@@ -88,11 +88,12 @@ namespace detail {
 
 using PassHandle = Handle<OCPass, ocRetainPass, ocReleasePass>;
 
-// Records cross the C ABI as bytes, into arrays aligned as operator new's (OCPassDesc).
+// Records cross the C ABI as bytes, into the library's arrays, aligned as malloc's
+// (OCPassDesc); the host's __STDCPP_DEFAULT_NEW_ALIGNMENT__ follows its own flags.
 template <class R> constexpr bool is_record() {
     static_assert(std::is_trivially_copyable_v<R>, "records cross the C ABI as bytes");
-    static_assert(alignof(R) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__,
-                  "a record needs no more alignment than operator new gives");
+    static_assert(alignof(R) <= alignof(std::max_align_t),
+                  "a record needs no more alignment than malloc gives (max_align_t)");
     return true;
 }
 
@@ -154,10 +155,11 @@ inline OCPass new_pass(Device const& d, OCPassKind kind, std::size_t record_byte
 } // namespace detail
 
 // A pass's deposits of the host's record R, which must be trivially copyable and need
-// no more alignment than operator new gives. Blocks are filled from any threads, each by
-// one thread at a time, and joined in block order. A block buffers its deposits and
-// appends them when it is flushed or destroyed, so every block must be flushed or
-// destroyed before the pass is built: what it still holds goes into the next build.
+// no more alignment than malloc gives (std::max_align_t). Blocks are filled from any
+// threads, each by one thread at a time, and joined in block order. A block buffers its
+// deposits and appends them when it is flushed or destroyed, so every block must be
+// flushed or destroyed before the pass is built: what it still holds goes into the next
+// build.
 template <class R, OCPassKind Kind, class H> class Pass : public detail::PassHandle {
     static_assert(detail::is_record<R>());
 

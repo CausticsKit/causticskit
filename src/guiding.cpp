@@ -3,6 +3,7 @@
 #include "guiding.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -24,12 +25,14 @@ void check(bool ok, char const* message) {
 }
 
 // What store() writes before the learned arrays: the guide's kind, its desc's emitter
-// count, and its pairs and cells.
+// count, and its pairs and cells; then a BlobId per pair (Power: per emitter).
 struct BlobHeader {
     uint32_t magic, version, kind, n_pairs, cells, n_emitters;
 };
+// A pair's light, caster and infinite flag; Power: an emitter's light, kNone and flag.
+using BlobId = std::array<uint32_t, 3>;
 constexpr uint32_t kMagic = 0x4447434fu; // "OCGD"
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3;
 // Per cell: the table, every pass's visibility and this pass's, surface and beam.
 constexpr size_t kCellBytes = sizeof(float) + 2 * sizeof(double) + 2 * sizeof(uint64_t);
 
@@ -58,6 +61,14 @@ struct OCGuideImpl::State {
           lights(d), infinite(d) {}
 
     bool empty() const { return pairs.empty() && lights.empty(); }
+
+    // What a load must match, so learned cells stay with their lights and casters.
+    size_t n_ids() const { return kind == OC_GUIDE_PAIRS ? pairs.size() : lights.size(); }
+    BlobId id(size_t i) const {
+        if (kind == OC_GUIDE_PAIRS)
+            return {pairs[i].light, pairs[i].target, pairs[i].infinite};
+        return {lights[i], oc::kNone, infinite[i]};
+    }
 
     // mr-sanders CausticGuiding::update_from_feedback, given its t: eq. 7 with U each
     // pair's prior and V every pass's (eq. 6); surface and beam visibility each over its
@@ -284,8 +295,8 @@ std::size_t OCGuideImpl::store(void* buffer, std::size_t size) const {
     State& s = *s_;
     if (s.empty())
         throw Failure(OC_ERROR_INVALID_OPERATION, "ocGuideStore: the guide is empty");
-    size_t const n = s.seen.size();
-    size_t const need = sizeof(BlobHeader) + n * kCellBytes;
+    size_t const n = s.seen.size(), m = s.n_ids();
+    size_t const need = sizeof(BlobHeader) + m * sizeof(BlobId) + n * kCellBytes;
     if (!buffer || size < need)
         return need;
     BlobHeader const h{
@@ -299,6 +310,10 @@ std::size_t OCGuideImpl::store(void* buffer, std::size_t size) const {
             std::memcpy(p, src, bytes);
         p += bytes;
     };
+    for (size_t i = 0; i < m; ++i) {
+        BlobId const id = s.id(i);
+        put(id.data(), sizeof id);
+    }
     put(s.table.func.data(), n * sizeof(float));
     put(s.seen.data(), n * sizeof(double));
     put(s.seen_beam.data(), n * sizeof(double));
@@ -319,9 +334,13 @@ void OCGuideImpl::load(void const* buffer, std::size_t size) {
     check(h.kind == static_cast<uint32_t>(s.kind) && h.n_pairs == s.pairs.size() &&
               h.cells == s.cells && h.n_emitters == s.n_emitters,
           "ocGuideLoad: stored from another guide's desc");
-    size_t const n = s.seen.size();
-    check(size == sizeof h + n * kCellBytes, "ocGuideLoad: the size does not match");
-    auto const* const p = static_cast<unsigned char const*>(buffer) + sizeof h;
+    size_t const n = s.seen.size(), m = s.n_ids();
+    check(size == sizeof h + m * sizeof(BlobId) + n * kCellBytes,
+          "ocGuideLoad: the size does not match");
+    auto const* const ids = static_cast<unsigned char const*>(buffer) + sizeof h;
+    for (size_t i = 0; i < m; ++i)
+        check(read<BlobId>(ids, i) == s.id(i), "ocGuideLoad: stored for other lights or casters");
+    auto const* const p = ids + m * sizeof(BlobId);
     auto const* const p_seen = p + n * sizeof(float);
     // A built guide has no cell without mass, which sample() could pick at u = 0; the values
     // are checked under FTZ/DAZ, as the table's build sees them.
