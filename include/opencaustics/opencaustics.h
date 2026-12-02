@@ -49,11 +49,19 @@ typedef void (*OCDispatchFunction)(void* user, uint32_t count, OCTaskFunction ta
 
 typedef struct OCDeviceImpl* OCDevice;
 
+/* OIDN's maxMemoryMB -1: the library picks the budget. On the CPU that is max(physical RAM / 4,
+   1 GiB), mr-sanders' rule (lens_effects.cpp), and 1 GiB where RAM cannot be read (this
+   version reads it on Linux only). A GPU device (M3) will take its free memory less 256 MiB
+   (mr-sanders gpu/device.h kMemoryReserve). */
+#define OC_MEMORY_BUDGET_AUTO INT64_C(-1)
+
 typedef struct OCDeviceDesc {
     uint32_t size;         /* sizeof(OCDeviceDesc), so fields can be appended */
     uint32_t view_version; /* OC_VIEW_VERSION */
     uint32_t threads;      /* the default backend's worker cap, at most INT_MAX; 0: all */
-    int64_t memory_budget; /* bytes, >= 0; 0: unlimited */
+    /* The bytes the device may hold ("memory.bytes"): OC_MEMORY_BUDGET_AUTO (the default),
+       0 for unlimited, or a limit. */
+    int64_t memory_budget;
     OCErrorFunction error;
     void* error_user;
     OCMemoryFunction memory;
@@ -70,6 +78,7 @@ static inline void ocDeviceDescInit(OCDeviceDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
     d->view_version = OC_VIEW_VERSION;
+    d->memory_budget = OC_MEMORY_BUDGET_AUTO;
 }
 
 OC_API uint32_t ocGetVersion(void) OC_NOEXCEPT; /* OC_VERSION of the library */
@@ -90,11 +99,17 @@ OC_API OCError ocGetDeviceError(OCDevice device, const char** message) OC_NOEXCE
 /* Whether this build has a feature: "beams", "gpu", "tbb". */
 OC_API bool ocDeviceSupports(OCDevice device, const char* feature) OC_NOEXCEPT;
 
+/* The budget as OCDeviceDesc.memory_budget takes it (OC_MEMORY_BUDGET_AUTO reads the RAM
+   again), from any thread at any time, as OIIO's max_memory_MB: it applies to later
+   reservations. Bytes already held stay held; above the budget, every reservation is
+   refused until releases bring them under. False with OC_ERROR_INVALID_ARGUMENT below -1. */
+OC_API bool ocDeviceSetMemoryBudget(OCDevice device, int64_t bytes) OC_NOEXCEPT;
+
 /* A counter or timing by name (OSL's stat: attributes): "memory.bytes", the bytes held
-   against the budget now; summed over the device's life, "pass.failed" (passes that
-   failed), "photon_map.deposits" and "photon_map.build_seconds", "beam_map.beams" and
-   "beam_map.build_seconds", and "guide.build_seconds", the builds that succeeded. False
-   for another name. */
+   against the budget now, and "memory.budget", the budget in bytes (0: unlimited); summed
+   over the device's life, "pass.failed" (passes that failed), "photon_map.deposits" and
+   "photon_map.build_seconds", "beam_map.beams" and "beam_map.build_seconds", and
+   "guide.build_seconds", the builds that succeeded. False for another name. */
 OC_API bool ocDeviceGetStat(OCDevice device, const char* name, double* value) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------------ passes */
@@ -135,8 +150,13 @@ typedef struct OCPassDesc {
        Linux, 8 with MSVC or on Apple arm64), which is all a record may need. */
     uint32_t record_bytes;
     bool timed; /* every deposit has an OCPhotonTime */
-    /* Deposits (beams: segments). 0: as many as the budget allows, which keeps no room
-       for the build: a pass that fills the budget then fails at its build. */
+    /* Deposits (beams: segments), or 0 to derive it once, at ocNewPass, so that the pass and
+       its build fit in the budget's headroom then (budget - "memory.bytes"): the headroom
+       over 3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak in its blocks
+       grown by doubling and, at the join, a block's copy. A photon build's later steps peak
+       lower, Knn's scratch included up to knn 500 (PLAN.md 7). Not set aside: memory the
+       device takes after ocNewPass, a beam map's BVH, and Knn's scratch past knn 500.
+       Unlimited under an unlimited budget. */
     int64_t capacity;
 } OCPassDesc;
 
@@ -163,9 +183,12 @@ OC_API bool ocPassAppend(OCPass pass, uint32_t block, const void* headers, const
                          const OCPhotonTime* times, uint32_t n) OC_NOEXCEPT;
 /* The deposits the pass holds: neither dropped nor in a failing append, nor in any append
    after it fails. For PLAN.md 7's retry with n x capacity / needed, the host counts the
-   deposits it offered. */
+   deposits it offered (needed) and reads the capacity from ocPassCapacity. */
 OC_API int64_t ocPassCount(OCPass pass) OC_NOEXCEPT;
 OC_API bool ocPassFailed(OCPass pass) OC_NOEXCEPT;
+/* OCPassDesc.capacity, or the one derived at ocNewPass, which a later budget change leaves
+   as it is; INT64_MAX if unlimited. */
+OC_API int64_t ocPassCapacity(OCPass pass) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------- photon maps */
 

@@ -49,6 +49,7 @@ struct OCPassImpl : oc::detail::Object {
 
     OCPassDesc const desc;
     uint32_t const header_bytes; // sizeof(OCPhotonHeader) or sizeof(OCBeamHeader)
+    int64_t const capacity;      // desc's, or derived from the budget (OCPassDesc)
 
   private:
     struct Block {

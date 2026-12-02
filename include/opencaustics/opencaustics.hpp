@@ -57,6 +57,8 @@ class Device : public Handle<OCDevice, ocRetainDevice, ocReleaseDevice> {
         return e;
     }
     bool supports(char const* feature) const { return ocDeviceSupports(get(), feature); }
+    // OC_MEMORY_BUDGET_AUTO, 0 (unlimited) or bytes, for later reservations.
+    bool set_memory_budget(int64_t bytes) { return ocDeviceSetMemoryBudget(get(), bytes); }
     double stat(char const* name) const {
         double v = 0.0;
         return ocDeviceGetStat(get(), name, &v) ? v : 0.0;
@@ -165,8 +167,8 @@ template <class R, OCPassKind Kind, class H> class Pass : public detail::PassHan
 
   public:
     Pass() = default;
-    // capacity: deposits (beams: segments); 0: as many as the memory budget allows.
-    Pass(Device const& d, int64_t capacity, bool timed = false)
+    // capacity: deposits (beams: segments); 0: derived from the memory budget (OCPassDesc).
+    explicit Pass(Device const& d, int64_t capacity = 0, bool timed = false)
         : Handle(detail::new_pass(d, Kind, sizeof(R), capacity, timed)), timed_(timed) {}
 
     class Block : public detail::PassBlock<H, R> {
@@ -189,6 +191,7 @@ template <class R, OCPassKind Kind, class H> class Pass : public detail::PassHan
     Block block(uint32_t b) const { return Block(*this, b, timed_); }
     int64_t count() const { return ocPassCount(get()); }
     bool failed() const { return ocPassFailed(get()); }
+    int64_t capacity() const { return ocPassCapacity(get()); }
 
   private:
     bool timed_ = false;

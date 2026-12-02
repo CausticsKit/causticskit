@@ -569,7 +569,7 @@ TEST(Beams, BudgetRefusesTheBuild) {
     dd.error_user = &errors;
     oc::Device d(dd);
     oc::BeamMap m(d);
-    EXPECT_FALSE(m.build(fill(d, b.h, nullptr, blocks), kInf));
+    EXPECT_FALSE(m.build(fill(d, b.h, nullptr, blocks, int64_t(b.h.size())), kInf));
     std::string message;
     EXPECT_EQ(d.error(&message), OC_ERROR_OUT_OF_MEMORY);
     EXPECT_NE(message.find("memory budget"), std::string::npos) << message;

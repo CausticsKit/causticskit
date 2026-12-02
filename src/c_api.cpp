@@ -96,9 +96,10 @@ OC_API OCDevice ocNewDevice(OCDeviceDesc const* desc) OC_NOEXCEPT {
     if (desc->view_version != OC_VIEW_VERSION)
         return creation_failed(desc, OC_ERROR_VERSION_MISMATCH,
                                "the host was compiled against another OC_VIEW_VERSION");
-    if (desc->memory_budget < 0 || desc->threads > static_cast<uint32_t>(INT_MAX))
+    if (desc->memory_budget < OC_MEMORY_BUDGET_AUTO ||
+        desc->threads > static_cast<uint32_t>(INT_MAX))
         return creation_failed(desc, OC_ERROR_INVALID_ARGUMENT,
-                               "OCDeviceDesc: memory_budget < 0 or threads > INT_MAX");
+                               "OCDeviceDesc: memory_budget < -1 or threads > INT_MAX");
     try {
         return new OCDeviceImpl(*desc);
     } catch (...) {
@@ -134,6 +135,16 @@ OC_API bool ocDeviceSupports(OCDevice d, char const* feature) OC_NOEXCEPT {
     if (std::strcmp(feature, "tbb") == 0)
         return OC_TASKING_TBB != 0;
     return false;
+}
+
+OC_API bool ocDeviceSetMemoryBudget(OCDevice d, int64_t bytes) OC_NOEXCEPT {
+    if (!d)
+        return false;
+    return guarded(d, false, [&] {
+        check(bytes >= OC_MEMORY_BUDGET_AUTO, "ocDeviceSetMemoryBudget: bytes < -1");
+        d->set_budget(bytes);
+        return true;
+    });
 }
 
 OC_API bool ocDeviceGetStat(OCDevice d, char const* name, double* value) OC_NOEXCEPT {
@@ -181,6 +192,9 @@ OC_API int64_t ocPassCount(OCPass p) OC_NOEXCEPT {
 }
 OC_API bool ocPassFailed(OCPass p) OC_NOEXCEPT {
     return p && p->failed();
+}
+OC_API int64_t ocPassCapacity(OCPass p) OC_NOEXCEPT {
+    return p ? p->capacity : 0;
 }
 
 /* ------------------------------------------------------------- photon maps */

@@ -1,9 +1,14 @@
 #include "device.h"
 
+#include <algorithm>
 #include <exception>
 #include <limits>
 #include <string>
 #include <utility>
+#if defined(__linux__)
+#include <cstdio>
+#include <fstream>
+#endif
 
 #include "fp_env.h"
 
@@ -26,10 +31,41 @@ uint64_t thread_key() noexcept {
     return t_thread;
 }
 
+// mr-sanders core/sys_info.cpp, which reads Linux only; 0 where RAM cannot be read.
+#if defined(__linux__)
+size_t total_ram_mb() {
+    std::ifstream f("/proc/meminfo");
+    if (!f.is_open())
+        return 0;
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.rfind("MemTotal:", 0) == 0) {
+            size_t kb = 0;
+            if (std::sscanf(line.c_str(), "MemTotal: %zu", &kb) == 1)
+                return kb / 1024;
+            return 0;
+        }
+    }
+    return 0;
+}
+#else
+size_t total_ram_mb() {
+    return 0;
+}
+#endif
+
+// mr-sanders post/lens_effects.cpp transform_budget_bytes: a quarter of RAM, at least 1 GiB.
+int64_t automatic_budget() {
+    int64_t const total_mb = static_cast<int64_t>(total_ram_mb());
+    int64_t const quarter = (total_mb / 4) * 1024 * 1024;
+    return std::max<int64_t>(quarter, int64_t{1} << 30);
+}
+
 } // namespace
 
 OCDeviceImpl::OCDeviceImpl(OCDeviceDesc const& d)
     : desc(d), serial(g_serial.fetch_add(1, std::memory_order_relaxed)) {
+    set_budget(desc.memory_budget);
     for (char const* name : {"pass.failed", "photon_map.deposits", "photon_map.build_seconds",
                              "beam_map.beams", "beam_map.build_seconds", "guide.build_seconds"})
         stats_.emplace(name, 0.0);
@@ -94,7 +130,7 @@ void OCDeviceImpl::reserve(int64_t n, char const* what) {
         return;
     // The budget is checked before the bytes are published, so its refusals are never
     // visible to other threads; a host refusal is, until it is rolled back.
-    int64_t const budget = desc.memory_budget;
+    int64_t const budget = budget_.load(std::memory_order_relaxed);
     int64_t cur = bytes_.load(std::memory_order_relaxed);
     bool over;
     do {
@@ -115,6 +151,10 @@ void OCDeviceImpl::release(int64_t n) noexcept {
     bytes_.fetch_sub(n, std::memory_order_relaxed);
     if (desc.memory)
         desc.memory(desc.memory_user, -n, true);
+}
+
+void OCDeviceImpl::set_budget(int64_t b) {
+    budget_.store(b == OC_MEMORY_BUDGET_AUTO ? automatic_budget() : b, std::memory_order_relaxed);
 }
 
 void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn) {
@@ -173,8 +213,8 @@ void OCDeviceImpl::add_stat(std::string_view name, double v) {
 }
 
 bool OCDeviceImpl::stat(std::string_view name, double& v) const {
-    if (name == "memory.bytes") {
-        v = static_cast<double>(bytes());
+    if (name == "memory.bytes" || name == "memory.budget") {
+        v = static_cast<double>(name == "memory.bytes" ? bytes() : budget());
         return true;
     }
     std::lock_guard<std::mutex> lock(mutex_);

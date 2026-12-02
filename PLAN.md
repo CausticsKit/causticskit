@@ -252,11 +252,11 @@ float cull_distance(float sigma_cull, float u);                                /
 
 // ---- runtime: <opencaustics/opencaustics.hpp>, RAII over the C ABI
 oc::DeviceDesc dd = oc::DeviceDesc::defaults();
-dd.threads = 0;  dd.memory_budget = budget;  dd.error = on_error;
+dd.threads = 0;  dd.memory_budget = budget;  dd.error = on_error;   // budget: OC_MEMORY_BUDGET_AUTO by default (§7)
 oc::Device dev(dd);
 oc::Guide guide(dev);
 guide.build(oc::GuideDesc::pairs(emitters, casters, prior));   // prior: L*C weights, e.g. oc::guide::ck20_prior(...); or ::power(light_powers)
-oc::PhotonPass<MyPhoton> pass(dev, capacity_records, timed);   // typed wrapper; the C ABI takes a stride
+oc::PhotonPass<MyPhoton> pass(dev, capacity_records, timed);   // typed wrapper; the C ABI takes a stride; capacity 0 (the default): from the budget (§7)
 pass.block(b).push(rec, time);                // any thread; joined by block; fails the pass if over capacity
 oc::PhotonMap map(dev);
 bool ok = map.build(std::move(pass), oc::Radius::knn(16));   // on failure: error set, map empty
@@ -437,6 +437,10 @@ A tier whose example needs a custom record, functor or allocator fails this test
 ## 7. Memory, threads, errors, ABI, determinism
 
 **Memory: bounded and degrading, never truncating.**
+- The budget, `OCDeviceDesc.memory_budget` in bytes, is automatic by default (`OC_MEMORY_BUDGET_AUTO`, OIDN's `maxMemoryMB` −1 [OIDN]); 0 is unlimited.
+  - CPU: max(physical RAM / 4, 1 GiB), MRS's budget for a lens-effects transform (`post/lens_effects.cpp` `transform_budget_bytes`), with RAM read by MRS `core/sys_info.cpp`. That reads Linux's `/proc/meminfo` only, so other platforms get 1 GiB until they have a reader.
+  - GPU devices (M3): the free memory `cudaMemGetInfo` reports, less 256 MiB (MRS `gpu/device.h` `kMemoryReserve`).
+  - The host may change it from any thread at any time, as OIIO's `max_memory_MB` attribute [OIIO]: `ocDeviceSetMemoryBudget` applies to later reservations. Bytes already held stay held, and above the budget every reservation is refused until releases bring them under. The stat `memory.budget` reports it.
 - The budget counts:
   - records and times;
   - build peaks (CPU measured; GPU via `optixAccelComputeMemoryUsage`);
@@ -445,9 +449,17 @@ A tier whose example needs a custom record, functor or allocator fails this test
   - guide cells: L·C·256 × ~45 B on the host, plus the table and feedback copies on each GPU.
 - Capacity is expressed in deposit records, because SPPM and global maps deposit at every bounce.
 - Beams: capacity is counted in segments, and a pass over it fails (contract below). v1 keeps MRS's p_beam rule, so M2 stays bitwise. Choosing p_beam from the previous pass's segments per beam photon, so the expected count fits, is an M6 change.
+- **Capacity from the budget.** A pass created with capacity 0 gets one at `ocNewPass`, once: the budget's headroom then (budget − `memory.bytes`) over 3d bytes, where d = h + r + 8t is a deposit's bytes (header h = 24 B, a beam's 28 B; record r; t = 1 when timed). `ocPassCapacity` reports it, and `INT64_MAX` under an unlimited budget; a later budget change leaves it as it is. 3d is the most a deposit holds from its append to the end of a photon build of n deposits:
+  - the pass: its blocks' arrays grow by doubling (`Buffer::append`), so they hold under 2d;
+  - the join: the pass plus a copy of the block being moved, which may be all of it, so under 3d;
+  - the build's copy (d + 24), gather (2d − 24) and finished map (d) peak lower;
+  - Knn's per-task scratch comes on top of the map: 4·min(knn + 1, n) B, and for timed deposits 32·min(max(2knn, ∛n) + 1, n) B and a flag byte per deposit. A build runs at most ⌈n/1024⌉ tasks, so the scratch fits in what the join leaves while knn ≤ 6143 untimed and knn ≤ 503 timed (below 10^9 timed deposits). The tightest case is 1025 timed deposits with no record, on two tasks.
+  - The pass refilled beside the map it built fits too: the map holds d and the pass under 2d a deposit.
+  - Measured with the device's memory callback (tests `PhotonMapBudget.*`): a single block filled one deposit past a doubling peaks at 0.9999 of the budget, at its join; blocks of 1000 deposits peak at 0.52–0.67 (the copy or the gather); timed Knn with knn 500 at 1025 deposits on two concurrent tasks peaks at 0.995, and knn 504 fails there.
+  - Not set aside: memory the device takes after `ocNewPass`, Knn's scratch past those knn, and a beam map's BVH. Embree's monitor charges the BVH while it builds, and its size isn't known in advance. Measured on 20 threads, it holds 30–36 B a beam at `RTC_BUILD_QUALITY_LOW` and 74–86 B at `HIGH` (MRS's), and peaks higher during the build. `HIGH` builds of beam passes filled to their derived capacity peaked at 0.86–0.96 of 16 and 256 MiB budgets, and an untimed one failed at 1 MiB.
 - **Failure contract.** A pass that would exceed capacity or memory fails as a whole; truncating would bias the image and depend on the schedule. The library reports the error, and the host then:
   - in the hybrid, renders the pass without photons or beams (MIS gives PT weight 1 through MRS `caustic_held`);
-  - in a standalone flavour, doesn't count the pass (N_p, pass index and SPPM iteration stay put), or retries with n × capacity/needed.
+  - in a standalone flavour, doesn't count the pass (N_p, pass index and SPPM iteration stay put), or retries with n × capacity/needed, where capacity is `ocPassCapacity` and needed counts the deposits the host offered. A pass with a derived capacity sets its build's room aside, so it fails on capacity (`OC_ERROR_CAPACITY`) before the budget refuses it, unless the device took memory after its creation or the budget was lowered (`OC_ERROR_OUT_OF_MEMORY`). A retry in a reused pass keeps its capacity; a new pass derives its own from the headroom at its creation.
 - An over-budget guide is refused and the host falls back to `Power` (Q4).
 
 **Errors.**
