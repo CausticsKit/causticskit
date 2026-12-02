@@ -58,7 +58,7 @@ void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, Pass::B
             return;
         if (h.surface == Surface::Floor) { // diffuse
             if (bounce > 0)
-                out.push(oc::Deposit{p}, oc::RgbPhoton{-d, beta});
+                out.push({p}, {-d, beta});
             return;
         }
         // The mirror: wi is d reflected about the shading normal ns, as BSDFs sample in the

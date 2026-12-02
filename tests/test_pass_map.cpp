@@ -765,6 +765,16 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
 
 // ---- the C++ wrapper
 
+// A block takes its own kind's deposit, braced too, and not the other kind's.
+template <class B, class D> constexpr bool kTakes = requires(B& b, D const& d) { b.push(d, {}); };
+template <class B> constexpr bool kTakesBraced = requires(B& b, oc::Vec3f p) { b.push({p}, {}); };
+using PhotonBlock = oc::PhotonPass<oc::RgbPhoton>::Block;
+using BeamBlock = oc::BeamPass<oc::RgbBeam>::Block;
+static_assert(kTakes<PhotonBlock, oc::Deposit> && kTakesBraced<PhotonBlock> &&
+              !kTakes<PhotonBlock, oc::beam::Header>);
+static_assert(kTakes<BeamBlock, oc::beam::Header> && kTakesBraced<BeamBlock> &&
+              !kTakes<BeamBlock, oc::Deposit>);
+
 // A block keeps its pass alive, so one that outlives the pass's handle appends to it and
 // frees it last.
 TEST(PhotonPass, BlockKeepsItsPass) {

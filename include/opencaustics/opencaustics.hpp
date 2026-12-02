@@ -172,17 +172,18 @@ template <class R, OCPassKind Kind, class H> class Pass : public detail::PassHan
     class Block : public detail::PassBlock<H, R> {
       public:
         using detail::PassBlock<H, R>::PassBlock;
-        void push(Deposit const& d, R const& rec, PhotonTime t = {}) {
-            static_assert(Kind == OC_PASS_PHOTONS, "a photon pass's");
-            PhotonNode n;
-            n.pos = d.pos;
-            n.radius = d.radius;
-            n.host_bits = d.host_bits;
-            this->add(n, rec, t);
-        }
-        void push(beam::Header const& h, R const& rec, PhotonTime t = {}) {
-            static_assert(Kind == OC_PASS_BEAMS, "a beam pass's");
-            this->add(h, rec, t);
+        // Only the pass's own kind is taken, so a braced deposit is unambiguous.
+        void push(std::conditional_t<Kind == OC_PASS_PHOTONS, Deposit, beam::Header> const& d,
+                  R const& rec, PhotonTime t = {}) {
+            if constexpr (Kind == OC_PASS_PHOTONS) {
+                PhotonNode n;
+                n.pos = d.pos;
+                n.radius = d.radius;
+                n.host_bits = d.host_bits;
+                this->add(n, rec, t);
+            } else {
+                this->add(d, rec, t);
+            }
         }
     };
     Block block(uint32_t b) const { return Block(*this, b, timed_); }
