@@ -156,10 +156,9 @@ typedef struct OCPassDesc {
        blocks grown by doubling and, at the join, a block's copy, and at most 2^32 - 1, the
        most a build takes. A photon build's later steps peak lower, Knn's scratch included up
        to knn 500 (PLAN.md 7). Not set aside: memory the device takes after ocNewPass, Knn's
-       scratch past knn 500, and a beam map's BVH and time widths. So a beam pass filled to
-       its derived capacity failed its build (OC_ERROR_OUT_OF_MEMORY) at every budget
-       measured while 28 + record_bytes (+ 8 if timed) was 52 B or less at
-       RTC_BUILD_QUALITY_MEDIUM or HIGH (the default), 32 B or less at LOW (PLAN.md 7).
+       scratch past knn 500, and a beam map's BVH and time widths. The BVH's bytes depend on
+       the beams, so a beam pass filled to its derived capacity can fail its build
+       (OC_ERROR_OUT_OF_MEMORY) at any record size, oc::RgbBeam's included (PLAN.md 7).
        Unlimited under an unlimited budget. */
     int64_t capacity;
 } OCPassDesc;
