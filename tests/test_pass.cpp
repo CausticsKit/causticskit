@@ -210,8 +210,9 @@ TEST(Pass, ConcurrentAppends) {
     EXPECT_FALSE(ocPassFailed(p.get()));
 }
 
-// Capacity 0: the budget's headroom at ocNewPass over 3 deposits' bytes (OCPassDesc), kept
-// when the budget changes; unlimited under an unlimited budget.
+// Capacity 0: the budget's headroom at ocNewPass over 3 deposits' bytes (OCPassDesc), at most
+// the 2^32 - 1 deposits a build takes, kept when the budget changes; unlimited under an
+// unlimited budget.
 TEST(Pass, DerivedCapacity) {
     int64_t const budget = 1 << 20;
     Device d = new_device(budget);
@@ -235,6 +236,9 @@ TEST(Pass, DerivedCapacity) {
     EXPECT_EQ(ocPassCapacity(p.get()), capacity);
     EXPECT_EQ(ocPassCapacity(new_pass(d.get(), OC_PASS_BEAMS, 0, false).get()),
               std::numeric_limits<int64_t>::max());
+    EXPECT_TRUE(ocDeviceSetMemoryBudget(d.get(), int64_t{1} << 40)); // room for 1.5e10
+    EXPECT_EQ(ocPassCapacity(new_pass(d.get(), OC_PASS_PHOTONS, 0, false).get()),
+              int64_t{std::numeric_limits<uint32_t>::max()});
     EXPECT_EQ(ocPassCapacity(nullptr), 0);
 }
 

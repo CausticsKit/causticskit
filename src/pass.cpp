@@ -12,14 +12,16 @@ OC_API_NAMESPACE_BEGIN
 namespace {
 
 // PLAN.md 7: the headroom over a deposit's peak, 3 deposits' bytes: its blocks hold under
-// twice its bytes (Buffer::append's doubling), and the join adds a block's copy.
+// twice its bytes (Buffer::append's doubling), and the join adds a block's copy. At most the
+// 2^32 - 1 deposits take() joins, so a pass filled to it can build.
 int64_t derived_capacity(OCDeviceImpl const& d, OCPassDesc const& desc, uint32_t header_bytes) {
     int64_t const budget = d.budget();
     if (budget == 0)
         return std::numeric_limits<int64_t>::max();
     int64_t const deposit = int64_t{header_bytes} + desc.record_bytes +
                             (desc.timed ? int64_t{sizeof(OCPhotonTime)} : 0);
-    return std::max(budget - d.bytes(), int64_t{0}) / (3 * deposit);
+    return std::min<int64_t>(std::max(budget - d.bytes(), int64_t{0}) / (3 * deposit),
+                             std::numeric_limits<uint32_t>::max());
 }
 
 } // namespace

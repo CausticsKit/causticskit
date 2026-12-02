@@ -151,11 +151,15 @@ typedef struct OCPassDesc {
     uint32_t record_bytes;
     bool timed; /* every deposit has an OCPhotonTime */
     /* Deposits (beams: segments), or 0 to derive it once, at ocNewPass, so that the pass and
-       its build fit in the budget's headroom then (budget - "memory.bytes"): the headroom
-       over 3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak in its blocks
-       grown by doubling and, at the join, a block's copy. A photon build's later steps peak
-       lower, Knn's scratch included up to knn 500 (PLAN.md 7). Not set aside: memory the
-       device takes after ocNewPass, a beam map's BVH, and Knn's scratch past knn 500.
+       its photon build fit in the budget's headroom then (budget - "memory.bytes"): the
+       headroom over 3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak in its
+       blocks grown by doubling and, at the join, a block's copy, and at most 2^32 - 1, the
+       most a build takes. A photon build's later steps peak lower, Knn's scratch included up
+       to knn 500 (PLAN.md 7). Not set aside: memory the device takes after ocNewPass, Knn's
+       scratch past knn 500, and a beam map's BVH and time widths. So a beam pass filled to
+       its derived capacity failed its build (OC_ERROR_OUT_OF_MEMORY) at every budget
+       measured while 28 + record_bytes (+ 8 if timed) was 52 B or less at
+       RTC_BUILD_QUALITY_MEDIUM or HIGH (the default), 32 B or less at LOW (PLAN.md 7).
        Unlimited under an unlimited budget. */
     int64_t capacity;
 } OCPassDesc;
@@ -182,12 +186,15 @@ OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
 OC_API bool ocPassAppend(OCPass pass, uint32_t block, const void* headers, const void* records,
                          const OCPhotonTime* times, uint32_t n) OC_NOEXCEPT;
 /* The deposits the pass holds: neither dropped nor in a failing append, nor in any append
-   after it fails. For PLAN.md 7's retry with n x capacity / needed, the host counts the
-   deposits it offered (needed) and reads the capacity from ocPassCapacity. */
+   after it fails. For PLAN.md 7's retry after OC_ERROR_CAPACITY, n x capacity / needed, the
+   host counts the deposits it offered (needed) and takes min(ocPassCapacity, 2^32 - 1) as
+   the capacity. After OC_ERROR_OUT_OF_MEMORY that factor does not shrink the pass to fit,
+   and the host doesn't count the pass. */
 OC_API int64_t ocPassCount(OCPass pass) OC_NOEXCEPT;
 OC_API bool ocPassFailed(OCPass pass) OC_NOEXCEPT;
-/* OCPassDesc.capacity, or the one derived at ocNewPass, which a later budget change leaves
-   as it is; INT64_MAX if unlimited. */
+/* OCPassDesc.capacity, or the one derived at ocNewPass (0: no headroom then), which a later
+   budget change leaves as it is; INT64_MAX if unlimited. A build takes at most 2^32 - 1
+   deposits and fails with OC_ERROR_CAPACITY past them, whatever the capacity. */
 OC_API int64_t ocPassCapacity(OCPass pass) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------- photon maps */
