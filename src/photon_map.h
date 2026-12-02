@@ -15,7 +15,8 @@ struct OCPhotonMapImpl : oc::detail::Object {
     explicit OCPhotonMapImpl(OCDeviceImpl* d) : Object(d), nodes_(d), records_(d), times_(d) {}
 
     // Takes the pass's deposits; on any failure the map is left empty and the failure
-    // thrown. Bumps the generation either way.
+    // thrown. Bumps the generation either way. A build adds to the device's stats
+    // "photon_map.build_seconds" and "photon_map.deposits".
     void build(OCPassImpl& pass, OCRadiusDesc const& radius);
     OCPhotonMapData data() const;
     // The core's gather over the nodes, for ocPhotonMapGather.
