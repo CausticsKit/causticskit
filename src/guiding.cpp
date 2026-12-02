@@ -3,7 +3,7 @@
 #include "guiding.h"
 
 #include <algorithm>
-#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -23,12 +23,13 @@ void check(bool ok, char const* message) {
         throw Failure(OC_ERROR_INVALID_ARGUMENT, message);
 }
 
-// What store() writes before the learned arrays.
+// What store() writes before the learned arrays: the guide's kind, its desc's emitter
+// count, and its pairs and cells.
 struct BlobHeader {
-    uint32_t magic, version, kind, n_pairs, cells;
+    uint32_t magic, version, kind, n_pairs, cells, n_emitters;
 };
 constexpr uint32_t kMagic = 0x4447434fu; // "OCGD"
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 // Per cell: the table, every pass's visibility and this pass's, surface and beam.
 constexpr size_t kCellBytes = sizeof(float) + 2 * sizeof(double) + 2 * sizeof(uint64_t);
 
@@ -36,6 +37,17 @@ template <class T> T read(unsigned char const* p, size_t i) {
     T v;
     std::memcpy(&v, p + i * sizeof(T), sizeof(T));
     return v;
+}
+
+// A cell's credits, taken with a relaxed exchange as oc::detail::atomic_add adds them
+// (std::atomic_ref needs libc++ 19).
+uint64_t take(uint64_t& v) {
+#if defined(_MSC_VER)
+    return static_cast<uint64_t>(
+        _InterlockedExchange64(reinterpret_cast<long long volatile*>(&v), 0));
+#else
+    return __atomic_exchange_n(&v, uint64_t{0}, __ATOMIC_RELAXED);
+#endif
 }
 
 } // namespace
@@ -55,10 +67,8 @@ struct OCGuideImpl::State {
             return;
         double ms = 0.0, mb = 0.0;
         for (size_t i = 0; i < seen.size(); ++i) {
-            seen[i] += static_cast<double>(
-                std::atomic_ref<uint64_t>(vis[i]).exchange(0, std::memory_order_relaxed));
-            seen_beam[i] += static_cast<double>(
-                std::atomic_ref<uint64_t>(vis_beam[i]).exchange(0, std::memory_order_relaxed));
+            seen[i] += static_cast<double>(take(vis[i]));
+            seen_beam[i] += static_cast<double>(take(vis_beam[i]));
             ms = std::max(ms, seen[i]);
             mb = std::max(mb, seen_beam[i]);
         }
@@ -87,7 +97,7 @@ struct OCGuideImpl::State {
     }
 
     OCGuideKind kind = OC_GUIDE_POWER;
-    uint32_t res = 0, cells = 0;
+    uint32_t n_emitters = 0, res = 0, cells = 0;
     // Pairs [CK20 4.1-4.2]: every pair's tile in one table, pair p's at rows p * res;
     // this pass's visibility by cell, surface and beam, and every pass's (eq. 6 V).
     Buffer<OCGuidePair> pairs;
@@ -99,7 +109,6 @@ struct OCGuideImpl::State {
     float power_int = 0.0f;
     Buffer<uint32_t> lights;
     Buffer<uint8_t> infinite;
-    uint32_t generation = 0;
 };
 
 OCGuideImpl::OCGuideImpl(OCDeviceImpl* d) : Object(d), s_(new State(d)) {}
@@ -107,15 +116,18 @@ OCGuideImpl::~OCGuideImpl() {
     delete s_;
 }
 
+void OCGuideImpl::clear() noexcept {
+    ++generation_;
+    *s_ = State(device);
+}
+
 void OCGuideImpl::build(OCGuideDesc const& desc) {
     oc::detail::FtzScope const ftz;
-    uint32_t const generation = s_->generation + 1;
-    // The old guide goes first, so its bytes are free for the new one.
-    auto const clear = [&] {
-        *s_ = State(device);
-        s_->generation = generation;
+    auto const start = std::chrono::steady_clock::now();
+    auto const built = [&] {
+        std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
+        device->add_stat("guide.build_seconds", seconds.count());
     };
-    clear();
     try {
         bool const is_pairs = desc.kind == OC_GUIDE_PAIRS;
         check(is_pairs || desc.kind == OC_GUIDE_POWER, "OCGuideDesc: unknown kind");
@@ -145,6 +157,7 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
                   "OCGuideDesc: a weight is negative or not finite");
 
         State& s = *s_;
+        s.n_emitters = desc.n_emitters;
         if (!is_pairs) {
             s.power.resize(n, "guide powers");
             s.power_cdf.resize(n + 1, "guide powers");
@@ -160,6 +173,7 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
             // sample()'s density divides by n * power_int.
             check(s.power_int > 0.0f && oc::detail::is_finite(static_cast<float>(n) * s.power_int),
                   "OCGuideDesc: the weights' sum is 0 or not finite");
+            built();
             return;
         }
 
@@ -203,8 +217,9 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
         s.seen_beam.resize(n_kept * cells, "guide feedback");
         s.kind = OC_GUIDE_PAIRS;
         s.reset();
+        built();
     } catch (...) {
-        clear();
+        *s_ = State(device);
         throw;
     }
 }
@@ -213,29 +228,32 @@ void OCGuideImpl::update(uint32_t pass) {
     oc::detail::FtzScope const ftz;
     // mr-sanders' t = 1 / (pass_index + 2) with pass_index = pass - 1 [CK20 5: 1/n].
     s_->fold(1.0f / static_cast<float>(uint64_t{pass} + 1));
-    ++s_->generation;
+    ++generation_;
 }
 
 void OCGuideImpl::reset() {
     oc::detail::FtzScope const ftz;
     s_->reset();
-    ++s_->generation;
+    ++generation_;
 }
 
 // mr-sanders add_visibility: a plain add, as credit()'s, so sums are exact mod 2^64 in any
 // order (PLAN.md 6).
 void OCGuideImpl::add_feedback(OCChannel channel, uint64_t const* fixed, uint32_t n) {
+    if (s_->kind != OC_GUIDE_PAIRS)
+        throw Failure(OC_ERROR_INVALID_OPERATION, "ocGuideAddFeedback: not a Pairs guide");
     auto& vis = channel == OC_CHANNEL_BEAM ? s_->vis_beam : s_->vis;
-    for (size_t i = 0; i < std::min<size_t>(n, vis.size()); ++i)
+    check(n == vis.size(), "ocGuideAddFeedback: n is not OCGuideData.n_feedback");
+    for (size_t i = 0; i < n; ++i)
         if (fixed[i])
-            std::atomic_ref<uint64_t>(vis[i]).fetch_add(fixed[i], std::memory_order_relaxed);
+            oc::detail::atomic_add(&vis[i], fixed[i]);
 }
 
 OCGuideData OCGuideImpl::data() const {
     State& s = *s_;
     OCGuideData d{};
     d.kind = s.kind;
-    d.generation = s.generation;
+    d.generation = generation_;
     if (s.kind == OC_GUIDE_PAIRS) {
         d.pairs = s.pairs.data();
         d.n_pairs = static_cast<uint32_t>(s.pairs.size());
@@ -270,8 +288,9 @@ std::size_t OCGuideImpl::store(void* buffer, std::size_t size) const {
     size_t const need = sizeof(BlobHeader) + n * kCellBytes;
     if (!buffer || size < need)
         return need;
-    BlobHeader const h{kMagic, kVersion, static_cast<uint32_t>(s.kind),
-                       static_cast<uint32_t>(s.pairs.size()), s.cells};
+    BlobHeader const h{
+        kMagic,  kVersion,    static_cast<uint32_t>(s.kind), static_cast<uint32_t>(s.pairs.size()),
+        s.cells, s.n_emitters};
     auto* p = static_cast<unsigned char*>(buffer);
     std::memcpy(p, &h, sizeof h);
     p += sizeof h;
@@ -298,7 +317,7 @@ void OCGuideImpl::load(void const* buffer, std::size_t size) {
     check(h.magic == kMagic && h.version == kVersion,
           "ocGuideLoad: not a guide's state, or another version's");
     check(h.kind == static_cast<uint32_t>(s.kind) && h.n_pairs == s.pairs.size() &&
-              h.cells == s.cells,
+              h.cells == s.cells && h.n_emitters == s.n_emitters,
           "ocGuideLoad: stored from another guide's desc");
     size_t const n = s.seen.size();
     check(size == sizeof h + n * kCellBytes, "ocGuideLoad: the size does not match");
@@ -324,7 +343,7 @@ void OCGuideImpl::load(void const* buffer, std::size_t size) {
                     n * sizeof(uint64_t));
         s.table.build();
     }
-    ++s.generation;
+    ++generation_;
 }
 
 // The density sample() gives a photon from each cell: the table's pdf, as

@@ -15,6 +15,9 @@ struct OCGuideImpl : oc::detail::Object {
     explicit OCGuideImpl(OCDeviceImpl* d);
     ~OCGuideImpl();
 
+    // Empties the guide and bumps its generation: what every ocGuideBuild does first, so a
+    // refused or failed build leaves it empty (the old guide's bytes freed for the new).
+    void clear() noexcept;
     // Each throws a Failure on refusal; a failed build leaves the guide empty.
     void build(OCGuideDesc const& desc);
     void update(uint32_t pass);
@@ -28,6 +31,7 @@ struct OCGuideImpl : oc::detail::Object {
   private:
     struct State;
     State* s_; // the implementation's, so this header stays light
+    uint32_t generation_ = 0;
 };
 
 OC_API_NAMESPACE_END

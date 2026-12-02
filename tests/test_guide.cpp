@@ -531,6 +531,38 @@ TEST(Guide, ResetReturnsToThePriors) {
     EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
 }
 
+// A device's credits come one per cell of a Pairs guide: any other count, or another kind
+// of guide, is refused and adds nothing.
+TEST(Guide, FeedbackIsOneCreditPerCell) {
+    Rng rng(12);
+    Scene const sc = scene(rng, 2, 2);
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::Guide g(dev), h(dev);
+    ASSERT_TRUE(g.build(sc.desc(4)));
+    ASSERT_TRUE(h.build(sc.desc(4)));
+    uint32_t const n = get(g).n_feedback;
+    std::vector<uint64_t> const fixed(n + 1, oc::guide::quantize(1.0f));
+    for (uint32_t m : {0u, 3u, n - 1, n + 1}) {
+        EXPECT_FALSE(g.add_feedback(Channel::Surface, fixed.data(), m));
+        EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
+    }
+    expect_same_state(get(g), get(h));
+    EXPECT_TRUE(g.add_feedback(Channel::Beam, fixed.data(), n));
+    EXPECT_EQ(get(g).feedback_beam[n - 1], fixed[0]);
+
+    oc::Guide power(dev), empty(dev);
+    ASSERT_TRUE(power.build(oc::GuideDesc::power(sc.emitters.data(), 2, sc.weights.data())));
+    for (oc::Guide const* x : {&power, &empty}) {
+        EXPECT_FALSE(ocGuideAddFeedback(x->get(), OC_CHANNEL_SURFACE, fixed.data(), 0));
+        EXPECT_EQ(dev.error(), OC_ERROR_INVALID_OPERATION);
+    }
+    EXPECT_GE(dev.stat("guide.build_seconds"), 0.0);
+    double v = -1.0;
+    oc::Device fresh(oc::DeviceDesc::defaults());
+    EXPECT_TRUE(ocDeviceGetStat(fresh.get(), "guide.build_seconds", &v));
+    EXPECT_EQ(v, 0.0);
+}
+
 // What store writes, load restores bit for bit, so learning continues as it would have;
 // anything else is refused and changes nothing.
 TEST(Guide, StoreAndLoad) {
@@ -545,7 +577,7 @@ TEST(Guide, StoreAndLoad) {
     credit_some(rng, a.feedback()); // not folded yet
 
     std::vector<uint8_t> const blob = a.store();
-    ASSERT_EQ(blob.size(), 20u + 6 * 64 * 36);
+    ASSERT_EQ(blob.size(), 24u + 6 * 64 * 36);
     uint8_t small[16] = {};
     EXPECT_EQ(ocGuideStore(a.get(), small, sizeof small), blob.size());
     EXPECT_EQ(std::count(small, small + 16, 0), 16);
@@ -574,34 +606,43 @@ TEST(Guide, StoreAndLoad) {
         return c;
     };
     refused(changed(0, uint32_t{0}), OC_ERROR_INVALID_ARGUMENT);  // magic
-    refused(changed(4, uint32_t{2}), OC_ERROR_INVALID_ARGUMENT);  // version
+    refused(changed(4, uint32_t{1}), OC_ERROR_INVALID_ARGUMENT);  // version 1, without lights
     refused(changed(8, uint32_t{0}), OC_ERROR_INVALID_ARGUMENT);  // kind
     refused(changed(12, uint32_t{5}), OC_ERROR_INVALID_ARGUMENT); // pairs
     refused(changed(16, uint32_t{4}), OC_ERROR_INVALID_ARGUMENT); // cells
+    refused(changed(20, uint32_t{3}), OC_ERROR_INVALID_ARGUMENT); // emitters
     refused({blob.begin(), blob.end() - 1}, OC_ERROR_INVALID_ARGUMENT);
     refused({blob.begin(), blob.begin() + 10}, OC_ERROR_INVALID_ARGUMENT);
     std::vector<uint8_t> longer = blob;
     longer.push_back(0);
     refused(longer, OC_ERROR_INVALID_ARGUMENT);
-    refused(changed(20 + 4 * 7, std::numeric_limits<float>::quiet_NaN()),
+    refused(changed(24 + 4 * 7, std::numeric_limits<float>::quiet_NaN()),
             OC_ERROR_INVALID_ARGUMENT);
-    refused(changed(20 + 4 * 384 + 8 * 3, -1.0), OC_ERROR_INVALID_ARGUMENT);
-    refused(changed(20, 0.0f), OC_ERROR_INVALID_ARGUMENT); // a cell without mass
+    refused(changed(24 + 4 * 384 + 8 * 3, -1.0), OC_ERROR_INVALID_ARGUMENT);
+    refused(changed(24, 0.0f), OC_ERROR_INVALID_ARGUMENT); // a cell without mass
     std::vector<uint8_t> zero = blob;
-    std::fill(zero.begin() + 20, zero.begin() + 20 + 4 * 384, uint8_t{0});
+    std::fill(zero.begin() + 24, zero.begin() + 24 + 4 * 384, uint8_t{0});
     refused(zero, OC_ERROR_INVALID_ARGUMENT);
 
+    // Another desc's: other casters, or as many pairs and cells from other lights.
     oc::Guide other(dev), power(dev);
     Scene const more = scene(rng, 2, 4);
     ASSERT_TRUE(other.build(more.desc(8)));
     refused(other.store(), OC_ERROR_INVALID_ARGUMENT);
+    Scene const transposed = scene(rng, 3, 2);
+    ASSERT_TRUE(other.build(transposed.desc(8)));
+    ASSERT_EQ(get(other).n_pairs, get(b).n_pairs);
+    refused(other.store(), OC_ERROR_INVALID_ARGUMENT);
     ASSERT_TRUE(power.build(oc::GuideDesc::power(sc.emitters.data(), 2, sc.weights.data())));
     std::vector<uint8_t> const pb = power.store();
-    EXPECT_EQ(pb.size(), 20u);
+    EXPECT_EQ(pb.size(), 24u);
     refused(pb, OC_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(power.load(blob));
     EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
     EXPECT_TRUE(power.load(pb));
+    ASSERT_TRUE(other.build(oc::GuideDesc::power(more.emitters.data(), 1, more.weights.data())));
+    EXPECT_FALSE(other.load(pb)); // a Power guide for other lights
+    EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
 
     oc::Guide empty(dev);
     EXPECT_EQ(ocGuideStore(empty.get(), nullptr, 0), 0u);
@@ -706,8 +747,16 @@ TEST(Guide, RefusesInvalidDescs) {
     using D = oc::GuideDesc;
     D uninitialized = sc.desc();
     uninitialized.size = 0;
+    ASSERT_TRUE(g.build(sc.desc()));
+    uint32_t const gen = get(g).generation;
     EXPECT_FALSE(g.build(uninitialized));
     EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
+    expect_empty(g);
+    EXPECT_EQ(get(g).generation, gen + 1);
+    ASSERT_TRUE(g.build(sc.desc()));
+    EXPECT_FALSE(ocGuideBuild(g.get(), nullptr));
+    EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
+    expect_empty(g);
     refused([](Scene&, D& d) { d.n_emitters = 0; });
     refused([](Scene&, D& d) { d.emitters = nullptr; });
     refused([](Scene&, D& d) { d.n_casters = 0; });

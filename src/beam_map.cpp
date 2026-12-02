@@ -8,7 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
-#include <climits>
+#include <chrono>
 #include <cmath>
 #include <embree4/rtcore.h>
 #include <exception>
@@ -159,7 +159,7 @@ struct OCBeamMapImpl::State {
         headers.reset();
         records.reset();
         times.reset();
-        n = 0;
+        n = record_bytes = 0;
     }
 
     // Embree's memory monitor [Emb]: bytes > 0 for an allocation, before it or (post) after
@@ -296,12 +296,6 @@ struct OCBeamMapImpl::State {
 
 OCBeamMapImpl::OCBeamMapImpl(OCDeviceImpl* d, OCBeamMapDesc const& desc)
     : Object(d), s_(std::make_unique<State>(d, desc)) {
-    // The time widths' arithmetic is MRS's, in int; a scene takes these three qualities.
-    if (desc.np > (INT_MAX - 3) / 6)
-        throw Failure(OC_ERROR_INVALID_ARGUMENT, "OCBeamMapDesc: np > (INT_MAX - 3) / 6");
-    if (desc.rtc_build_quality > RTC_BUILD_QUALITY_HIGH)
-        throw Failure(OC_ERROR_INVALID_ARGUMENT, "OCBeamMapDesc: rtc_build_quality not LOW, "
-                                                 "MEDIUM or HIGH");
     State& s = *s_;
     if (desc.rtc_device) {
         s.rtc = static_cast<RTCDevice>(desc.rtc_device);
@@ -320,13 +314,17 @@ OCBeamMapImpl::OCBeamMapImpl(OCDeviceImpl* d, OCBeamMapDesc const& desc)
 
 OCBeamMapImpl::~OCBeamMapImpl() = default;
 
+void OCBeamMapImpl::clear() noexcept {
+    ++s_->generation;
+    s_->clear();
+}
+
 void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
     State& s = *s_;
-    ++s.generation;
-    s.clear();
-    s.record_bytes = pass.desc.record_bytes;
+    auto const start = std::chrono::steady_clock::now();
     oc::detail::Joined j = pass.take();
     try {
+        s.record_bytes = pass.desc.record_bytes;
         s.headers = std::move(j.headers);
         s.records = std::move(j.records);
         s.times = std::move(j.times);
@@ -347,6 +345,9 @@ void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
         device->parallel_for(1, [&](uint32_t) { s.commit(); });
         if (pass.desc.timed)
             s.set_time_radii(max_radius);
+        std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
+        device->add_stat("beam_map.build_seconds", seconds.count());
+        device->add_stat("beam_map.beams", s.n);
     } catch (...) {
         s.clear();
         throw;

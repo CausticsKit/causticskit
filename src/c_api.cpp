@@ -202,6 +202,7 @@ OC_API bool ocPhotonMapBuild(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) OC_
     if (!m)
         return false;
     return guarded(m->device, false, [&] {
+        m->clear();
         check(p != nullptr, "ocPhotonMapBuild: null pass");
         check_device(m, p);
         check(p->desc.kind == OC_PASS_PHOTONS, "ocPhotonMapBuild: not a photon pass");
@@ -256,6 +257,7 @@ OC_API bool ocGuideBuild(OCGuide g, OCGuideDesc const* desc) OC_NOEXCEPT {
     if (!g)
         return false;
     return guarded(g->device, false, [&] {
+        g->clear();
         check_desc(desc, "OCGuideDesc: not initialized by ocGuideDescInit");
         g->build(*desc);
         return true;
@@ -339,7 +341,11 @@ OC_API OCBeamMap ocNewBeamMap(OCDevice d, OCBeamMapDesc const* desc) OC_NOEXCEPT
         return nullptr;
     return guarded(d, OCBeamMap{}, [&] {
         check_desc(desc, "OCBeamMapDesc: not initialized by ocBeamMapDescInit");
-        check(desc->np >= 1, "OCBeamMapDesc: np < 1");
+        // The time widths' arithmetic is MRS's, in int; a scene takes these three qualities.
+        check(desc->np >= 1 && desc->np <= (INT_MAX - 3) / 6,
+              "OCBeamMapDesc: np < 1 or > (INT_MAX - 3) / 6");
+        check(desc->rtc_build_quality <= 2, // RTC_BUILD_QUALITY_HIGH
+              "OCBeamMapDesc: rtc_build_quality not LOW, MEDIUM or HIGH");
         return new OCBeamMapImpl(d, *desc);
     });
 }
@@ -355,6 +361,7 @@ OC_API bool ocBeamMapBuild(OCBeamMap m, OCPass p, float max_radius) OC_NOEXCEPT 
     if (!m)
         return false;
     return guarded(m->device, false, [&] {
+        m->clear();
         check(p != nullptr, "ocBeamMapBuild: null pass");
         check_device(m, p);
         check(p->desc.kind == OC_PASS_BEAMS, "ocBeamMapBuild: not a beam pass");

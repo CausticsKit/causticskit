@@ -124,6 +124,7 @@ bool OCPassImpl::fail(oc::detail::Failure const& f) {
         } catch (std::bad_alloc const&) { // the code alone
         }
     }
+    device->add_stat("pass.failed", 1.0);
     throw f;
 }
 

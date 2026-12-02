@@ -15,8 +15,11 @@ struct OCBeamMapImpl : oc::detail::Object {
     OCBeamMapImpl(OCDeviceImpl* d, OCBeamMapDesc const& desc);
     ~OCBeamMapImpl();
 
-    // Takes the pass's deposits; on any failure the map is left empty and the failure
-    // thrown. Bumps the generation either way.
+    // Empties the map and bumps its generation: what every ocBeamMapBuild does first, so a
+    // refused or failed build leaves it empty.
+    void clear() noexcept;
+    // Takes the pass's deposits into the cleared map; on any failure the map is left empty
+    // and the failure thrown.
     void build(OCPassImpl& pass, float max_radius);
     OCBeamMapData data() const;
     void gather(OCBeamQuery const& q, OCBeamVisitFunction visit, void* user) const;

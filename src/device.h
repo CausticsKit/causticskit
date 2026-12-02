@@ -11,6 +11,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #if OC_TASKING_TBB
@@ -50,8 +51,9 @@ struct OCDeviceImpl {
     // rethrows the first exception a task threw.
     void parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn);
 
-    void add_stat(std::string const& name, double v);
-    bool stat(std::string const& name, double& v) const;
+    // ocDeviceGetStat's names exist from the start, so adding to one never allocates.
+    void add_stat(std::string_view name, double v);
+    bool stat(std::string_view name, double& v) const;
 
     std::atomic<int> refs{1};
     OCDeviceDesc desc;
@@ -71,7 +73,7 @@ struct OCDeviceImpl {
     uint64_t lost_thread_ = 0;
     OCError lost_code_ = OC_ERROR_NONE;
     std::atomic<int64_t> bytes_{0};
-    std::map<std::string, double> stats_;
+    std::map<std::string, double, std::less<>> stats_;
 #if OC_TASKING_TBB
     std::unique_ptr<tbb::task_arena> arena_;
 #endif

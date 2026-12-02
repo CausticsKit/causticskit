@@ -471,6 +471,41 @@ TEST(Beams, FailedPassLeavesTheMapEmpty) {
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
 
+// A refused build after a good one leaves the map empty with its generation bumped, as a
+// failed one does, and the pass as it was; the good ones count in the device's stats.
+TEST(Beams, RefusedArgumentsLeaveTheMapEmpty) {
+    oc::Device d{oc::DeviceDesc()}, other{oc::DeviceDesc()};
+    EXPECT_EQ(d.stat("beam_map.beams"), 0.0);
+    oc::BeamMap m(d);
+    Beams const b = random_beams(100, 0.05f, 1);
+    auto const pass = fill(d, b.h), foreign = fill(other, b.h);
+    oc::PhotonPass<RgbBeam> const photons(d, 0);
+    uint32_t generation = 0;
+    auto const refused = [&](OCPass p, float max_radius) {
+        ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+        EXPECT_FALSE(ocBeamMapBuild(m.get(), p, max_radius));
+        EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+        OCBeamMapData data{};
+        ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+        EXPECT_EQ(data.count, 0u);
+        EXPECT_EQ(data.headers, nullptr);
+        EXPECT_EQ(data.record_bytes, 0u);
+        EXPECT_EQ(data.generation, generation += 2);
+        EXPECT_TRUE(gather(m, query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f)).empty());
+    };
+    refused(pass.get(), 0.0f);
+    refused(pass.get(), -1.0f);
+    refused(pass.get(), std::numeric_limits<float>::quiet_NaN());
+    refused(nullptr, kInf);
+    refused(foreign.get(), kInf);
+    refused(photons.get(), kInf);
+    auto const n = static_cast<int64_t>(b.h.size());
+    EXPECT_EQ(pass.count(), n);
+    EXPECT_EQ(foreign.count(), n);
+    EXPECT_EQ(d.stat("beam_map.beams"), 6.0 * static_cast<double>(n));
+    EXPECT_GE(d.stat("beam_map.build_seconds"), 0.0);
+}
+
 // Beams Embree would leave out of the BVH (a box with a NaN, an Inf or a value past
 // 1.844e18) are refused, so no gather or time width silently misses one.
 TEST(Beams, BeamsOutsideEmbreesRangeAreRefused) {
@@ -627,6 +662,37 @@ TEST(Beams, CommitIsALibraryTask) {
     oc::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, b.h), kInf));
     EXPECT_EQ(dispatches.load(), 1);
+}
+
+// With a dispatcher the BVH build runs on Embree's tasking, which a host confines through
+// its own device (OCDeviceDesc.dispatch): "threads=1" keeps it on the dispatcher's thread.
+TEST(Beams, DispatcherHostConfinesTheBuildThroughItsDevice) {
+    struct Threads {
+        std::mutex mutex;
+        std::set<std::thread::id> ids;
+    } seen;
+    RTCDevice rtc = rtcNewDevice("threads=1");
+    rtcSetDeviceMemoryMonitorFunction(
+        rtc,
+        [](void* u, ssize_t, bool) {
+            auto& s = *static_cast<Threads*>(u);
+            std::lock_guard<std::mutex> lock(s.mutex);
+            s.ids.insert(std::this_thread::get_id());
+            return true;
+        },
+        &seen);
+    {
+        oc::DeviceDesc dd;
+        dd.dispatch = [](void*, uint32_t count, OCTaskFunction task, void* task_user) {
+            for (uint32_t i = 0; i < count; ++i)
+                task(task_user, i);
+        };
+        oc::Device d(dd);
+        oc::BeamMap m(d, rtc);
+        ASSERT_TRUE(m.build(fill(d, random_beams(100000, 0.01f, 12).h), kInf));
+    }
+    rtcReleaseDevice(rtc);
+    EXPECT_EQ(seen.ids, std::set<std::thread::id>{std::this_thread::get_id()});
 }
 
 #if OC_TASKING_TBB

@@ -237,8 +237,6 @@ void time_widths(OCDeviceImpl* d, PhotonNode* p, oc::PhotonTime* times, uint32_t
 } // namespace
 
 void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
-    ++generation_;
-    clear();
     try {
         // PLAN.md 3.3: v1 defines time widths for Knn only, so the pass is not taken.
         if (pass.desc.timed && radius.policy != OC_RADIUS_KNN)
@@ -322,7 +320,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         device->add_stat("photon_map.build_seconds", seconds.count());
         device->add_stat("photon_map.deposits", n);
     } catch (...) {
-        clear();
+        discard();
         throw;
     }
 }
@@ -351,6 +349,11 @@ void OCPhotonMapImpl::gather(OCQuery const& q, OCKernel k, OCGatherFunction visi
 }
 
 void OCPhotonMapImpl::clear() noexcept {
+    ++generation_;
+    discard();
+}
+
+void OCPhotonMapImpl::discard() noexcept {
     nodes_.reset();
     records_.reset();
     times_.reset();

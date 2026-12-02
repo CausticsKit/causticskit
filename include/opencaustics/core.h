@@ -1,4 +1,5 @@
-// OpenCaustics core: header-only, C++17, host and device (OC_HD).
+// OpenCaustics core: header-only, C++17, host and device (OC_HD). Lookups run in the
+// calling thread's floating-point mode: mr-sanders' bits need FTZ/DAZ, as it renders.
 #pragma once
 
 #include <opencaustics/beam.h>

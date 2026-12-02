@@ -30,6 +30,9 @@ uint64_t thread_key() noexcept {
 
 OCDeviceImpl::OCDeviceImpl(OCDeviceDesc const& d)
     : desc(d), serial(g_serial.fetch_add(1, std::memory_order_relaxed)) {
+    for (char const* name : {"pass.failed", "photon_map.deposits", "photon_map.build_seconds",
+                             "beam_map.beams", "beam_map.build_seconds", "guide.build_seconds"})
+        stats_.emplace(name, 0.0);
 #if OC_TASKING_TBB
     // The library's own arena, so the host's TBB settings stay its own (no global_control).
     if (!desc.dispatch)
@@ -160,12 +163,16 @@ void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const&
 #endif
 }
 
-void OCDeviceImpl::add_stat(std::string const& name, double v) {
+void OCDeviceImpl::add_stat(std::string_view name, double v) {
     std::lock_guard<std::mutex> lock(mutex_);
-    stats_[name] += v;
+    auto const it = stats_.find(name);
+    if (it != stats_.end())
+        it->second += v;
+    else
+        stats_.emplace(name, v);
 }
 
-bool OCDeviceImpl::stat(std::string const& name, double& v) const {
+bool OCDeviceImpl::stat(std::string_view name, double& v) const {
     if (name == "memory.bytes") {
         v = static_cast<double>(bytes());
         return true;

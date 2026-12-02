@@ -1,6 +1,13 @@
 /* OpenCaustics runtime: the C ABI (C99). Builds, learning, memory, errors and
    threads; lookups, warps and MIS are the core's C++ headers (core.h). Every object
-   keeps its device alive and reports errors on it. */
+   keeps its device alive and reports errors on it.
+
+   Threads: appends, credits and lookups may come from any thread during rendering;
+   builds, updates, resets, stores and loads run between passes. The runtime's tasks run
+   with flush-to-zero and denormals-are-zero, so builds do not depend on who schedules
+   them; lookups (the core's, ocPhotonMapGather, ocBeamMapGather) run in the calling
+   thread's floating-point mode, so a host that wants mr-sanders' bits renders with
+   FTZ/DAZ set, as it does. */
 #pragma once
 
 #include <opencaustics/common.h>
@@ -45,13 +52,17 @@ typedef struct OCDeviceImpl* OCDevice;
 typedef struct OCDeviceDesc {
     uint32_t size;         /* sizeof(OCDeviceDesc), so fields can be appended */
     uint32_t view_version; /* OC_VIEW_VERSION */
-    uint32_t threads;      /* worker cap, at most INT_MAX; 0: all */
+    uint32_t threads;      /* the default backend's worker cap, at most INT_MAX; 0: all */
     int64_t memory_budget; /* bytes, >= 0; 0: unlimited */
     OCErrorFunction error;
     void* error_user;
     OCMemoryFunction memory;
     void* memory_user;
-    OCDispatchFunction dispatch; /* null: the default backend */
+    /* Null: the default backend. A beam map's BVH build runs on Embree's own tasking
+       either way (TBB workers for a TBB Embree), confined only by the default TBB
+       backend's arena; a dispatcher host that needs it confined passes an rtc_device
+       created with "threads=N" (OCBeamMapDesc). */
+    OCDispatchFunction dispatch;
     void* dispatch_user;
 } OCDeviceDesc;
 
@@ -79,7 +90,11 @@ OC_API OCError ocGetDeviceError(OCDevice device, const char** message) OC_NOEXCE
 /* Whether this build has a feature: "beams", "gpu", "tbb". */
 OC_API bool ocDeviceSupports(OCDevice device, const char* feature) OC_NOEXCEPT;
 
-/* A counter or timing by name (OSL's stat: attributes), e.g. "memory.bytes". */
+/* A counter or timing by name (OSL's stat: attributes): "memory.bytes", the bytes held
+   against the budget now; summed over the device's life, "pass.failed" (passes that
+   failed), "photon_map.deposits" and "photon_map.build_seconds", "beam_map.beams" and
+   "beam_map.build_seconds", and "guide.build_seconds", the builds that succeeded. False
+   for another name. */
 OC_API bool ocDeviceGetStat(OCDevice device, const char* name, double* value) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------------ passes */
@@ -115,9 +130,14 @@ typedef enum OCPassKind { OC_PASS_PHOTONS = 0, OC_PASS_BEAMS } OCPassKind;
 typedef struct OCPassDesc {
     uint32_t size;
     OCPassKind kind;
-    uint32_t record_bytes; /* the host's payload per deposit; 0 for none */
-    bool timed;            /* every deposit has an OCPhotonTime */
-    int64_t capacity;      /* deposits (beams: segments); 0: as many as the budget allows */
+    /* The host's payload per deposit; 0 for none. Built maps keep the records in arrays
+       aligned as C++'s operator new (__STDCPP_DEFAULT_NEW_ALIGNMENT__, 16 on 64-bit
+       platforms), which is all a record may need. */
+    uint32_t record_bytes;
+    bool timed; /* every deposit has an OCPhotonTime */
+    /* Deposits (beams: segments). 0: as many as the budget allows, which keeps no room
+       for the build: a pass that fills the budget then fails at its build. */
+    int64_t capacity;
 } OCPassDesc;
 
 static inline void ocPassDescInit(OCPassDesc* d) {
@@ -141,12 +161,19 @@ OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
    refuses its arguments (see ocPhotonMapBuild). */
 OC_API bool ocPassAppend(OCPass pass, uint32_t block, const void* headers, const void* records,
                          const OCPhotonTime* times, uint32_t n) OC_NOEXCEPT;
-/* The deposits the pass holds: neither dropped nor in a failing append. */
+/* The deposits the pass holds: neither dropped nor in a failing append, nor in any append
+   after it fails. For PLAN.md 7's retry with n x capacity / needed, the host counts the
+   deposits it offered. */
 OC_API int64_t ocPassCount(OCPass pass) OC_NOEXCEPT;
 OC_API bool ocPassFailed(OCPass pass) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------- photon maps */
 
+/* Knn: a deposit with fewer than knn others within max_radius gets max_radius, which at
+   its default (FLT_MAX) is infinite, as mr-sanders: hosts pass the scene's radius.
+   Deposited: a radius of 0 is never found and +inf is found by every query, its kernel
+   radius the query's (oc::kernel_radius); NaN or negative fails the build with
+   OC_ERROR_INVALID_ARGUMENT. */
 typedef enum OCRadiusPolicy {
     OC_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
     OC_RADIUS_GLOBAL,    /* oc::radius::global(r0, alpha, pass, dims) for every deposit */
@@ -182,7 +209,7 @@ typedef struct OCPhotonMapData {
     const OCPhotonTime* times;   /* a timed pass's, else null */
     uint32_t count;
     uint32_t record_bytes;
-    uint32_t generation; /* bumped by every build */
+    uint32_t generation; /* bumped by every ocPhotonMapBuild, refused or failed too */
 } OCPhotonMapData;
 
 OC_API OCPhotonMap ocNewPhotonMap(OCDevice device) OC_NOEXCEPT;
@@ -190,9 +217,12 @@ OC_API void ocRetainPhotonMap(OCPhotonMap map) OC_NOEXCEPT;
 OC_API void ocReleasePhotonMap(OCPhotonMap map) OC_NOEXCEPT;
 
 /* Builds over a photon pass's deposits, taking them: the pass is left empty for reuse.
-   A failed pass leaves the map empty and returns false with the error set. Timed
-   deposits with any policy but Knn (v1 defines no other) are refused before they are
-   taken: false, OC_ERROR_UNSUPPORTED, the map empty and the pass unchanged. */
+   Every call first empties the map, so a refused or failed build leaves it empty and
+   returns false with the error set. Refused arguments leave the pass unchanged: a null
+   pass, another device's or a beam pass, an invalid desc, and timed deposits with any
+   policy but Knn (v1 defines no other; OC_ERROR_UNSUPPORTED). A failed pass, a refused
+   deposit (OCRadiusPolicy) or a refused allocation fails the build after the deposits
+   are taken. */
 OC_API bool ocPhotonMapBuild(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius) OC_NOEXCEPT;
 /* What the core's PhotonMapView reads, valid until the next build. */
 OC_API bool ocPhotonMapGetData(OCPhotonMap map, OCPhotonMapData* data) OC_NOEXCEPT;
@@ -277,10 +307,12 @@ typedef struct OCGuideData {
     const uint32_t* lights;
     const uint8_t* infinite;
     uint32_t n_lights;
-    uint64_t* feedback_surface; /* n_feedback cells each, credited with relaxed atomics */
+    /* n_feedback cells each, credited with relaxed atomic adds that wrap at 2^64, as
+       mr-sanders' (PLAN.md 6) */
+    uint64_t* feedback_surface;
     uint64_t* feedback_beam;
     uint32_t n_feedback;
-    uint32_t generation;
+    uint32_t generation; /* bumped by every build, update and reset, and a load that succeeds */
 } OCGuideData;
 
 typedef enum OCChannel { OC_CHANNEL_SURFACE = 0, OC_CHANNEL_BEAM } OCChannel;
@@ -291,20 +323,25 @@ OC_API OCGuide ocNewGuide(OCDevice device) OC_NOEXCEPT;
 OC_API void ocRetainGuide(OCGuide guide) OC_NOEXCEPT;
 OC_API void ocReleaseGuide(OCGuide guide) OC_NOEXCEPT;
 
-/* Pairs whose cells would exceed the memory budget are refused: false, the guide empty,
-   and the host falls back to Power (PLAN.md 7). */
+/* Every call first empties the guide, so a refused or failed build leaves it empty and
+   returns false with the error set. Pairs whose cells would exceed the memory budget are
+   refused, and the host falls back to Power (PLAN.md 7). */
 OC_API bool ocGuideBuild(OCGuide guide, const OCGuideDesc* desc) OC_NOEXCEPT;
 /* Before photon pass k >= 1: folds every credit so far into the table [CK20 eqs. 6-7],
    blending in the prior by t = 1 / (k + 1). */
 OC_API bool ocGuideUpdate(OCGuide guide, uint32_t pass) OC_NOEXCEPT;
 /* Forgets what was learned. */
 OC_API bool ocGuideReset(OCGuide guide) OC_NOEXCEPT;
-/* Adds a device's credits, already in fixed point (oc::guide::quantize), one per cell. */
+/* Adds a device's credits, already in fixed point (oc::guide::quantize), one per cell:
+   n is OCGuideData.n_feedback (else OC_ERROR_INVALID_ARGUMENT), and the guide Pairs (else
+   OC_ERROR_INVALID_OPERATION); a refusal adds nothing. */
 OC_API bool ocGuideAddFeedback(OCGuide guide, OCChannel channel, const uint64_t* fixed,
                                uint32_t n) OC_NOEXCEPT;
 OC_API bool ocGuideGetData(OCGuide guide, OCGuideData* data) OC_NOEXCEPT;
-/* The learned state, to load into a guide built from the same desc: returns the bytes
-   it needs, writing them if size allows; 0 on error. */
+/* The learned state, to load into a guide built from the same desc (its kind, emitter
+   count, pairs and cells): returns the bytes it needs, writing them if size allows; 0 on
+   error. Both run between passes, as builds do: no credits may land meanwhile. A refused
+   load changes nothing. */
 OC_API size_t ocGuideStore(OCGuide guide, void* buffer, size_t size) OC_NOEXCEPT;
 OC_API bool ocGuideLoad(OCGuide guide, const void* buffer, size_t size) OC_NOEXCEPT;
 /* The table's density per cell, every pair's tile stacked (CK20 Fig. 8): width
@@ -319,11 +356,14 @@ typedef struct OCBeamMapDesc {
     /* An RTCDevice whose memory monitor accounts for ours; null: the library's own. Embree
        runs on the most threads any of its devices asks for, and ours asks for all: a host
        that caps threads with "threads=N" passes its device, or the cap lapses while the map
-       lives. */
+       lives. The BVH build runs on Embree's tasking, not on OCDeviceDesc.dispatch: within
+       the default TBB backend's arena it keeps OCDeviceDesc.threads, and otherwise only a
+       host device's "threads=N" confines it. */
     void* rtc_device;
-    uint32_t np;                /* the time kernel's neighbours (16) */
-    uint32_t rtc_scene_flags;   /* RTCSceneFlags for the BVH, e.g. RTC_SCENE_FLAG_COMPACT; 0 */
-    uint32_t rtc_build_quality; /* RTCBuildQuality; RTC_BUILD_QUALITY_HIGH (2), mr-sanders' */
+    uint32_t np;              /* the time kernel's neighbours, 1 to (INT_MAX - 3) / 6 (16) */
+    uint32_t rtc_scene_flags; /* RTCSceneFlags for the BVH, e.g. RTC_SCENE_FLAG_COMPACT; 0 */
+    /* RTC_BUILD_QUALITY_LOW, MEDIUM or HIGH (0 to 2); HIGH, mr-sanders' */
+    uint32_t rtc_build_quality;
 } OCBeamMapDesc;
 
 static inline void ocBeamMapDescInit(OCBeamMapDesc* d) {
@@ -341,7 +381,7 @@ typedef struct OCBeamMapData {
     const OCPhotonTime* times;
     uint32_t count;
     uint32_t record_bytes;
-    uint32_t generation;
+    uint32_t generation; /* bumped by every ocBeamMapBuild, refused or failed too */
 } OCBeamMapData;
 
 /* oc::beam::Query: a finite origin and dir, and t_near and t_far >= 0 (t_far may be +inf),
@@ -366,8 +406,9 @@ typedef struct OCBeamHit {
     float sin_theta;
 } OCBeamHit;
 
-/* Called for every beam the query's window meets; time_weight is its time kernel. It must
-   not throw: if it does, the gather visits no more and returns false with the error set. */
+/* Called for every beam the query's window meets whose time kernel, time_weight, is > 0:
+   a timed beam whose weight is 0 is not visited, as mr-sanders. It must not throw: if it
+   does, the gather visits no more and returns false with the error set. */
 typedef void (*OCBeamVisitFunction)(void* user, uint32_t index, const OCBeamHit* hit,
                                     float time_weight);
 
@@ -376,7 +417,10 @@ OC_API OCBeamMap ocNewBeamMap(OCDevice device, const OCBeamMapDesc* desc) OC_NOE
 OC_API void ocRetainBeamMap(OCBeamMap map) OC_NOEXCEPT;
 OC_API void ocReleaseBeamMap(OCBeamMap map) OC_NOEXCEPT;
 /* Builds over a beam pass's deposits, taking them; a timed pass's widths come from the
-   beams of other photons within max_radius. */
+   beams of other photons within max_radius (> 0). Refusals and failures as
+   ocPhotonMapBuild's: every call first empties the map; a null pass, another device's or
+   a photon pass, or max_radius <= 0 leaves the pass unchanged, and a refused beam
+   (OCBeamHeader) fails the build after the deposits are taken. */
 OC_API bool ocBeamMapBuild(OCBeamMap map, OCPass pass, float max_radius) OC_NOEXCEPT;
 OC_API bool ocBeamMapGetData(OCBeamMap map, OCBeamMapData* data) OC_NOEXCEPT;
 /* Any thread during rendering. */

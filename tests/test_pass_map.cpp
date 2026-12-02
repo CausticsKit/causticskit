@@ -534,16 +534,33 @@ TEST(PhotonMap, EmptyMapFindsNothing) {
                           [](uint32_t) { return 1.0f; }));
 }
 
+// The documented names exist before anything counts; a failed build counts nothing but
+// its pass.
 TEST(PhotonMap, Stats) {
     Device d = new_device();
+    for (char const* name :
+         {"memory.bytes", "pass.failed", "photon_map.deposits", "photon_map.build_seconds",
+          "beam_map.beams", "beam_map.build_seconds", "guide.build_seconds"})
+        EXPECT_EQ(stat(d.get(), name), 0.0) << name;
+    double v = 0.0;
+    EXPECT_FALSE(ocDeviceGetStat(d.get(), "no.such.stat", &v));
     Map map = new_map(d.get());
+    OCRadiusDesc const r = knn();
     for (uint32_t n : {100u, 250u}) {
         Pass p = fill(d.get(), random_input(n, n, false));
-        OCRadiusDesc const r = knn();
         ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
     }
     EXPECT_EQ(stat(d.get(), "photon_map.deposits"), 350.0);
     EXPECT_GE(stat(d.get(), "photon_map.build_seconds"), 0.0);
+    Input const in = random_input(11, 2, false);
+    for (int k = 0; k < 2; ++k) {
+        Pass p = fill(d.get(), Input{}, 10);
+        EXPECT_FALSE(ocPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 11));
+        EXPECT_FALSE(ocPassAppend(p.get(), 1, in.headers.data(), in.records.data(), nullptr, 1));
+        EXPECT_FALSE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    }
+    EXPECT_EQ(stat(d.get(), "pass.failed"), 2.0);
+    EXPECT_EQ(stat(d.get(), "photon_map.deposits"), 350.0);
 }
 
 // The host's monitor refuses the k-th reservation of a build, for every k a build makes:
@@ -618,6 +635,53 @@ TEST(PhotonMapFailure, FailedPass) {
     EXPECT_TRUE(ocPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 10));
     EXPECT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_EQ(data(map.get()).count, 10u);
+}
+
+// A refused build after a good one leaves the map empty with its generation bumped, as a
+// failed one does, and the pass as it was.
+TEST(PhotonMapFailure, RefusedArgumentsLeaveTheMapEmpty) {
+    Device d = new_device(), other = new_device();
+    Map map = new_map(d.get());
+    Input const in = random_input(100, 12, false);
+    Pass p = fill(d.get(), in), foreign = fill(other.get(), in);
+    OCPassDesc pd;
+    ocPassDescInit(&pd);
+    pd.kind = OC_PASS_BEAMS;
+    Pass beams(ocNewPass(d.get(), &pd), ocReleasePass);
+    OCRadiusDesc const good = knn();
+    uint32_t generation = 0;
+    auto const refused = [&](OCPass pass, OCRadiusDesc const* r) {
+        Pass q = fill(d.get(), in);
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), q.get(), &good));
+        ASSERT_EQ(data(map.get()).count, 100u);
+        EXPECT_FALSE(ocPhotonMapBuild(map.get(), pass, r));
+        EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_INVALID_ARGUMENT);
+        expect_empty(map.get());
+        EXPECT_EQ(data(map.get()).generation, generation += 2);
+        EXPECT_EQ(ocPassCount(p.get()), 100);
+    };
+    OCRadiusDesc bad = good;
+    bad.size = 0;
+    refused(p.get(), &bad);
+    refused(p.get(), nullptr);
+    refused(nullptr, &good);
+    refused(foreign.get(), &good);
+    refused(beams.get(), &good);
+    bad = good;
+    bad.knn = 0;
+    refused(p.get(), &bad);
+    bad = good;
+    bad.max_radius = 0.0f;
+    refused(p.get(), &bad);
+    bad = policy(OC_RADIUS_GLOBAL);
+    bad.r0 = 0.0f;
+    refused(p.get(), &bad);
+    bad = policy(OC_RADIUS_GLOBAL);
+    bad.dims = 4;
+    refused(p.get(), &bad);
+    EXPECT_EQ(ocPassCount(foreign.get()), 100);
+    EXPECT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &good));
+    EXPECT_EQ(ocPassCount(p.get()), 0);
 }
 
 // Timed deposits take Knn only (PLAN.md 3.3): any other policy is refused before the pass
