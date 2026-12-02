@@ -22,14 +22,16 @@ using oc::PhotonNode;
 using oc::detail::Buffer;
 using oc::detail::kLeaf;
 
-// MRS kSerialRange: smaller ranges are built serially, one task each. Up to it the copies
-// and fills run on the calling thread too, so a Global, PerQuery or Deposited build below it
-// wakes no worker: "The grainsize sets a minimum threshold for parallelization" [oneTBB
-// Developer Guide, Controlling Chunking].
+// MRS kSerialRange (unsourced, mr-sanders): smaller ranges are built serially, one task
+// each. Up to it the copies and fills run on the calling thread too, so a Global, PerQuery
+// or Deposited build below it wakes no worker: "The grainsize sets a minimum threshold for
+// parallelization" [oneTBB Developer Guide, Controlling Chunking].
 constexpr uint32_t kSerialRange = 1u << 14;
-// Deposits per task. Copies and fills in tasks halved from 100,000 instead [ibid.] built
-// 10^5 and 10^6 deposits as fast on twelve threads from 6,250 down; above it, 10^5 up to
-// 13% slower.
+// Deposits per task (unsourced). Copies and fills in tasks halved from 100,000 instead
+// [ibid.] built 10^5 and 10^6 deposits as fast on twelve threads from 6,250 down; above it,
+// 10^5 up to 13% slower. Open question: neither constant is the guide's grainsize, one G
+// that is both the threshold and the tasks' size, whose tasks take "at least 100,000 clock
+// cycles".
 constexpr uint32_t kChunk = 1024;
 
 // fn(lo, hi) over n deposits in tasks of kChunk, or, up to `grain` (at least kChunk)
