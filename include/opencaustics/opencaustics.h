@@ -60,7 +60,7 @@ typedef struct OCDeviceDesc {
     uint32_t view_version; /* OC_VIEW_VERSION */
     uint32_t threads;      /* the default backend's worker cap, at most INT_MAX; 0: all */
     /* The bytes the device may hold ("memory.bytes"): OC_MEMORY_BUDGET_AUTO (the default),
-       0 for unlimited, or a limit. */
+       0 for unlimited, or a limit; below -1, ocNewDevice fails with OC_ERROR_INVALID_ARGUMENT. */
     int64_t memory_budget;
     OCErrorFunction error;
     void* error_user;
