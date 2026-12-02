@@ -364,8 +364,8 @@ TEST(PhotonMap, SameMapWhateverTheThreads) {
     }
 }
 
-// A build under the copies' grain runs on the calling thread and hands the device's tasks
-// nothing, so it wakes no worker.
+// A build below MRS kSerialRange (2^14) runs on the calling thread and hands the device's
+// tasks nothing, so it wakes no worker.
 TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
     std::atomic<uint32_t> tasks{0};
     OCDeviceDesc dd = device_desc();
@@ -376,8 +376,8 @@ TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
     dd.dispatch_user = &tasks;
     Device d = new_device(dd);
     Map map = new_map(d.get());
-    for (uint32_t n : {5000u, 40000u})
-        for (OCRadiusPolicy p : {OC_RADIUS_GLOBAL, OC_RADIUS_DEPOSITED}) {
+    for (uint32_t n : {(1u << 14) - 1, 40000u})
+        for (OCRadiusPolicy p : {OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED}) {
             tasks = 0;
             Pass pass = fill(d.get(), random_input(n, 7, false));
             OCRadiusDesc const r = policy(p);

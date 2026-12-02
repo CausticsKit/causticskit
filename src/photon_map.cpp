@@ -22,15 +22,15 @@ using oc::PhotonNode;
 using oc::detail::Buffer;
 using oc::detail::kLeaf;
 
-// MRS kSerialRange: smaller ranges are built serially, one task each.
-constexpr uint32_t kSerialRange = 1u << 14;
-// Deposits per task.
-constexpr uint32_t kChunk = 1024;
-// Up to this many deposits, a copy or fill (2-30 cycles a deposit) runs on the calling
-// thread: "The grainsize sets a minimum threshold for parallelization", and "grainsize
-// iterations of operator() should take at least 100,000 clock cycles to execute" [oneTBB
+// MRS kSerialRange: smaller ranges are built serially, one task each. Up to it the copies
+// and fills run on the calling thread too, so a Global, PerQuery or Deposited build below it
+// wakes no worker: "The grainsize sets a minimum threshold for parallelization" [oneTBB
 // Developer Guide, Controlling Chunking].
-constexpr uint32_t kGrain = 1u << 14;
+constexpr uint32_t kSerialRange = 1u << 14;
+// Deposits per task. Copies and fills in tasks halved from 100,000 instead [ibid.] built
+// 10^5 and 10^6 deposits as fast on twelve threads from 6,250 down; above it, 10^5 up to
+// 13% slower.
+constexpr uint32_t kChunk = 1024;
 
 // fn(lo, hi) over n deposits in tasks of kChunk, or, up to `grain` (at least kChunk)
 // deposits, in one task on the calling thread, which wakes no worker.
@@ -130,7 +130,7 @@ void gather_payload(OCDeviceImpl* d, PhotonNode* p, uint32_t n, Buffer<uint8_t>&
     Buffer<oc::PhotonTime> u(d);
     r.resize(rec.size(), "photon map: records");
     u.resize(t.size(), "photon map: times");
-    for_chunks(d, n, kGrain, [&](uint32_t lo, uint32_t hi) {
+    for_chunks(d, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
         for (uint32_t i = lo; i < hi; ++i) {
             uint32_t const s = source(p[i]);
             if (rb)
@@ -257,7 +257,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         nodes_.resize(n, "photon map: nodes");
         PhotonNode* const p = nodes_.data();
         // A node holds its deposit's index in oc_reach until the payload follows it.
-        for_chunks(device, n, kGrain, [&](uint32_t lo, uint32_t hi) {
+        for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
             for (uint32_t i = lo; i < hi; ++i) {
                 std::memcpy(&p[i], j.headers.data() + std::size_t{i} * sizeof(PhotonNode),
                             sizeof(PhotonNode));
@@ -292,7 +292,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
                                 ? oc::radius::global(radius.r0, radius.alpha, radius.pass,
                                                      static_cast<int>(radius.dims))
                                 : std::numeric_limits<float>::infinity();
-            for_chunks(device, n, kGrain, [&](uint32_t lo, uint32_t hi) {
+            for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
                 for (uint32_t i = lo; i < hi; ++i)
                     p[i].radius = r;
             });
@@ -301,7 +301,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         case OC_RADIUS_DEPOSITED:
             // 0 is never found and inf takes the query's; NaN would hide its whole range
             // from the walk, and a negative radius squares to a positive one.
-            for_chunks(device, n, kGrain, [&](uint32_t lo, uint32_t hi) {
+            for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
                 for (uint32_t i = lo; i < hi; ++i)
                     if (!(p[i].radius >= 0.0f))
                         throw oc::detail::Failure(OC_ERROR_INVALID_ARGUMENT,
