@@ -24,10 +24,21 @@ using oc::detail::kLeaf;
 
 // MRS kSerialRange: smaller ranges are built serially, one task each.
 constexpr uint32_t kSerialRange = 1u << 14;
-// Deposits per task of the radius searches.
+// Deposits per task.
 constexpr uint32_t kChunk = 1024;
+// Up to this many deposits, a copy or fill (2-30 cycles a deposit) runs on the calling
+// thread: "The grainsize sets a minimum threshold for parallelization", and "grainsize
+// iterations of operator() should take at least 100,000 clock cycles to execute" [oneTBB
+// Developer Guide, Controlling Chunking].
+constexpr uint32_t kGrain = 1u << 14;
 
-template <class F> void for_chunks(OCDeviceImpl* d, uint32_t n, F const& fn) {
+// fn(lo, hi) over n deposits in tasks of kChunk, or, up to `grain` (at least kChunk)
+// deposits, in one task on the calling thread, which wakes no worker.
+template <class F> void for_chunks(OCDeviceImpl* d, uint32_t n, uint32_t grain, F const& fn) {
+    if (n <= grain) {
+        fn(0u, n);
+        return;
+    }
     d->parallel_for(n / kChunk + (n % kChunk != 0), [&](uint32_t c) {
         uint32_t const lo = c * kChunk;
         fn(lo, lo + std::min(kChunk, n - lo));
@@ -35,9 +46,13 @@ template <class F> void for_chunks(OCDeviceImpl* d, uint32_t n, F const& fn) {
 }
 
 // fn(lo, hi) for each range at depth `level` of the implicit tree over n nodes, one task
-// each. A depth's ranges differ in size by at most 1, so every range above the serial
-// depth is internal.
+// each, the root's on the calling thread. A depth's ranges differ in size by at most 1, so
+// every range above the serial depth is internal.
 template <class F> void for_level(OCDeviceImpl* d, uint32_t n, uint32_t level, F const& fn) {
+    if (level == 0) {
+        fn(0u, n);
+        return;
+    }
     d->parallel_for(1u << level, [&](uint32_t j) {
         uint32_t lo = 0, hi = n;
         for (uint32_t b = level; b-- > 0;) {
@@ -115,7 +130,7 @@ void gather_payload(OCDeviceImpl* d, PhotonNode* p, uint32_t n, Buffer<uint8_t>&
     Buffer<oc::PhotonTime> u(d);
     r.resize(rec.size(), "photon map: records");
     u.resize(t.size(), "photon map: times");
-    for_chunks(d, n, [&](uint32_t lo, uint32_t hi) {
+    for_chunks(d, n, kGrain, [&](uint32_t lo, uint32_t hi) {
         for (uint32_t i = lo; i < hi; ++i) {
             uint32_t const s = source(p[i]);
             if (rb)
@@ -133,7 +148,7 @@ void gather_payload(OCDeviceImpl* d, PhotonNode* p, uint32_t n, Buffer<uint8_t>&
 // heap search [Jen01c 2.3.4]; the knn + 1 nearest count the deposit itself.
 void knn_radii(OCDeviceImpl* d, PhotonNode* p, uint32_t n, uint32_t knn, float cap2) {
     uint64_t const N = uint64_t{knn} + 1;
-    for_chunks(d, n, [&](uint32_t lo, uint32_t hi) {
+    for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
         Buffer<float> heap(d);
         heap.resize(std::min<uint64_t>(N, n), "photon map: neighbour heap"); // n at most found
         float* const d2 = heap.data();
@@ -180,7 +195,7 @@ void time_widths(OCDeviceImpl* d, PhotonNode* p, oc::PhotonTime* times, uint32_t
     };
     auto const farther = [](Neighbour a, Neighbour b) { return a.d2 < b.d2; };
     uint64_t const room = std::min<uint64_t>(N, n_timed); // n_timed at most found
-    for_chunks(d, n, [&](uint32_t lo, uint32_t hi) {
+    for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
         Buffer<Neighbour> nb(d);
         Buffer<Near> near(d);
         nb.resize(room, "photon map: time neighbours");
@@ -242,7 +257,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         nodes_.resize(n, "photon map: nodes");
         PhotonNode* const p = nodes_.data();
         // A node holds its deposit's index in oc_reach until the payload follows it.
-        for_chunks(device, n, [&](uint32_t lo, uint32_t hi) {
+        for_chunks(device, n, kGrain, [&](uint32_t lo, uint32_t hi) {
             for (uint32_t i = lo; i < hi; ++i) {
                 std::memcpy(&p[i], j.headers.data() + std::size_t{i} * sizeof(PhotonNode),
                             sizeof(PhotonNode));
@@ -277,7 +292,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
                                 ? oc::radius::global(radius.r0, radius.alpha, radius.pass,
                                                      static_cast<int>(radius.dims))
                                 : std::numeric_limits<float>::infinity();
-            for_chunks(device, n, [&](uint32_t lo, uint32_t hi) {
+            for_chunks(device, n, kGrain, [&](uint32_t lo, uint32_t hi) {
                 for (uint32_t i = lo; i < hi; ++i)
                     p[i].radius = r;
             });
@@ -286,7 +301,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         case OC_RADIUS_DEPOSITED:
             // 0 is never found and inf takes the query's; NaN would hide its whole range
             // from the walk, and a negative radius squares to a positive one.
-            for_chunks(device, n, [&](uint32_t lo, uint32_t hi) {
+            for_chunks(device, n, kGrain, [&](uint32_t lo, uint32_t hi) {
                 for (uint32_t i = lo; i < hi; ++i)
                     if (!(p[i].radius >= 0.0f))
                         throw oc::detail::Failure(OC_ERROR_INVALID_ARGUMENT,

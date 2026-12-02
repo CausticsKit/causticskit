@@ -364,6 +364,28 @@ TEST(PhotonMap, SameMapWhateverTheThreads) {
     }
 }
 
+// A build under the copies' grain runs on the calling thread and hands the device's tasks
+// nothing, so it wakes no worker.
+TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
+    std::atomic<uint32_t> tasks{0};
+    OCDeviceDesc dd = device_desc();
+    dd.dispatch = [](void* u, uint32_t count, OCTaskFunction task, void* task_user) {
+        *static_cast<std::atomic<uint32_t>*>(u) += count;
+        pool_dispatch(nullptr, count, task, task_user);
+    };
+    dd.dispatch_user = &tasks;
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    for (uint32_t n : {5000u, 40000u})
+        for (OCRadiusPolicy p : {OC_RADIUS_GLOBAL, OC_RADIUS_DEPOSITED}) {
+            tasks = 0;
+            Pass pass = fill(d.get(), random_input(n, 7, false));
+            OCRadiusDesc const r = policy(p);
+            ASSERT_TRUE(ocPhotonMapBuild(map.get(), pass.get(), &r));
+            EXPECT_EQ(tasks > 0, n == 40000u) << n << " policy " << p;
+        }
+}
+
 // mr-sanders' RadiusIsTheNpthNeighbour: the knn + 1 nearest count the deposit itself.
 TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
     Device d = new_device();
