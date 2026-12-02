@@ -10,11 +10,17 @@
 #include <cstring>
 #include <embree4/rtcore.h>
 #include <limits>
+#include <mutex>
 #include <random>
+#include <set>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
+#if OC_TASKING_TBB
+#include <tbb/global_control.h>
+#endif
 
 #include "mrs/beams_ref.h"
 
@@ -258,6 +264,66 @@ TEST(Beams, ConcurrentGathers) {
         t.join();
 }
 
+// Embree's ray segments lie in [0, inf]: it culls by max(t_near, 0), where beam::hit takes
+// the window as given, so a window starting behind the origin or with a NaN end is refused,
+// as is a non-finite origin or direction, along which beam::hit meets every beam. A window
+// reaching infinity matches brute force.
+TEST(Beams, GatherTakesEmbreeRaySegments) {
+    Beams const b = random_beams(2000, 0.1f, 10);
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+    auto q = query({0.5f, 0.5f, 0.5f}, {0.f, 0.f, 1.f}, kInf);
+    auto const v = gather(m, q);
+    EXPECT_FALSE(v.empty());
+    expect_same(v, brute_force(m.view<RgbBeam>(), q));
+
+    int visits = 0;
+    auto const refused = [&](oc::beam::Query const& r) {
+        EXPECT_FALSE(m.gather(r, [&](uint32_t, oc::beam::Hit const&, float) { ++visits; }));
+        EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+    };
+    float const nan = std::numeric_limits<float>::quiet_NaN();
+    q.t_far = 2.f;
+    for (float const t : {-1.f, nan}) {
+        auto r = q;
+        r.t_near = t;
+        refused(r);
+        r = q;
+        r.t_far = t;
+        refused(r);
+    }
+    for (float const x : {nan, kInf})
+        for (int c = 0; c < 6; ++c) {
+            auto r = q;
+            (c < 3 ? r.origin : r.dir)[c % 3] = x;
+            refused(r);
+        }
+    EXPECT_EQ(visits, 0);
+}
+
+// What visit throws ends the gather, which fails with it rather than returning a part.
+TEST(Beams, ThrowingVisitFailsTheGather) {
+    std::vector<Header> hs;
+    for (int i = 0; i < 10; ++i)
+        hs.push_back({{-1.f, 0.f, 0.1f * float(i)}, {1.f, 0.f, 0.1f * float(i)}, 0.02f});
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, hs), kInf));
+    auto const q = query({0.f, 0.f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
+    ASSERT_EQ(gather(m, q).size(), hs.size());
+    int seen = 0;
+    EXPECT_FALSE(m.gather(q, [&](uint32_t, oc::beam::Hit const&, float) {
+        if (++seen == 3)
+            throw std::runtime_error("visit failed");
+    }));
+    EXPECT_EQ(seen, 3);
+    std::string message;
+    EXPECT_EQ(d.error(&message), OC_ERROR_UNKNOWN);
+    EXPECT_EQ(message, "visit failed");
+    EXPECT_EQ(gather(m, q).size(), hs.size());
+}
+
 // ------------------------------------------------------------------------- geometry
 
 // beam::hit's closest approach against the lines' in double, away from its thresholds.
@@ -403,6 +469,34 @@ TEST(Beams, FailedPassLeavesTheMapEmpty) {
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
 
+// Beams Embree would leave out of the BVH (a box with a NaN, an Inf or a value past
+// 1.844e18) are refused, so no gather or time width silently misses one.
+TEST(Beams, BeamsOutsideEmbreesRangeAreRefused) {
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    Header const good{{-1.f, 0.f, 1.f}, {1.f, 0.f, 1.f}, 0.1f};
+    std::vector<Header> const bad = {{good.p0, good.p1, kInf},
+                                     {good.p0, good.p1, std::numeric_limits<float>::quiet_NaN()},
+                                     {good.p0, good.p1, -0.1f},
+                                     {good.p0, good.p1, 1e19f},
+                                     {{1.8e18f, 0.f, 1.f}, good.p1, 1e17f}};
+    uint32_t generation = 0;
+    for (Header const& h : bad) {
+        EXPECT_FALSE(m.build(fill(d, {good, h}), kInf));
+        EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+        OCBeamMapData data{};
+        ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+        EXPECT_EQ(data.count, 0u);
+        EXPECT_EQ(data.generation, ++generation);
+    }
+    // Inside the range, far out: built and gathered.
+    ASSERT_TRUE(m.build(fill(d, {good, {{1.8e18f, 0.f, 1.f}, good.p1, 1e16f}}), kInf));
+    auto const q = query({0.f, 0.f, 0.f}, {0.f, 0.f, 1.f}, 2.f);
+    auto const v = gather(m, q);
+    EXPECT_EQ(v.size(), 2u);
+    expect_same(v, brute_force(m.view<RgbBeam>(), q));
+}
+
 // The BVH is in the budget and the host's monitor: a budget that holds the pass but not the
 // BVH refuses the build, which leaves the map empty and every byte returned.
 TEST(Beams, BudgetRefusesTheBuild) {
@@ -491,6 +585,75 @@ TEST(Beams, HostRtcDeviceRefusal) {
     EXPECT_EQ(m.view<RgbBeam>().n, 0u);
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
+
+// The BVH commit is a library task: on a device of one thread every Embree allocation comes
+// from that thread, and on a host's dispatcher an untimed build dispatches the commit.
+TEST(Beams, CommitIsALibraryTask) {
+    struct Threads {
+        std::mutex mutex;
+        std::set<std::thread::id> ids;
+    } seen;
+    RTCDevice rtc = rtcNewDevice(nullptr);
+    rtcSetDeviceMemoryMonitorFunction(
+        rtc,
+        [](void* u, ssize_t, bool) {
+            auto& s = *static_cast<Threads*>(u);
+            std::lock_guard<std::mutex> lock(s.mutex);
+            s.ids.insert(std::this_thread::get_id());
+            return true;
+        },
+        &seen);
+    Beams const b = random_beams(100000, 0.01f, 11);
+    {
+        oc::DeviceDesc dd;
+        dd.threads = 1;
+        oc::Device d(dd);
+        oc::BeamMap m(d, rtc);
+        ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+        EXPECT_EQ(seen.ids.size(), 1u);
+    }
+    rtcReleaseDevice(rtc);
+
+    std::atomic<int> dispatches{0};
+    oc::DeviceDesc dd;
+    dd.dispatch = [](void* u, uint32_t count, OCTaskFunction task, void* task_user) {
+        ++*static_cast<std::atomic<int>*>(u);
+        threads_dispatch(nullptr, count, task, task_user);
+    };
+    dd.dispatch_user = &dispatches;
+    oc::Device d(dd);
+    oc::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+    EXPECT_EQ(dispatches.load(), 1);
+}
+
+#if OC_TASKING_TBB
+// Embree runs on the most threads its devices ask for, and the library's own device asks for
+// all: a host's "threads=2" lapses for the whole process while a map on that device lives,
+// and holds with a map on the host's device (OCBeamMapDesc.rtc_device).
+TEST(Beams, HostEmbreeThreadCap) {
+    auto const cap = [] {
+        return tbb::global_control::active_value(tbb::global_control::max_allowed_parallelism);
+    };
+    std::size_t const all = cap();
+    RTCDevice rtc = rtcNewDevice("threads=2");
+    if (all <= 2 || rtcGetDeviceProperty(rtc, RTC_DEVICE_PROPERTY_TASKING_SYSTEM) != 1) {
+        rtcReleaseDevice(rtc);
+        GTEST_SKIP() << "needs more than 2 threads and Embree on TBB";
+    }
+    EXPECT_EQ(cap(), 2u);
+    oc::Device d{oc::DeviceDesc()};
+    {
+        oc::BeamMap const hosts(d, rtc);
+        EXPECT_EQ(cap(), 2u);
+        oc::BeamMap const own(d);
+        EXPECT_EQ(cap(), all);
+    }
+    EXPECT_EQ(cap(), 2u);
+    rtcReleaseDevice(rtc);
+    EXPECT_EQ(cap(), all);
+}
+#endif
 
 TEST(Beams, DescIsValidated) {
     oc::Device d{oc::DeviceDesc()};

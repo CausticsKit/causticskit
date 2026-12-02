@@ -16,6 +16,9 @@ add_executable(oc_tests
 if(OPENCAUSTICS_ENABLE_BEAMS)
     target_sources(oc_tests PRIVATE test_beams.cpp)
     target_link_libraries(oc_tests PRIVATE embree) # a host RTCDevice and the MRS reference
+    if(TARGET TBB::tbb)
+        target_link_libraries(oc_tests PRIVATE TBB::tbb) # Embree's thread cap
+    endif()
 endif()
 # Verbatim mr-sanders code the parity tests compare against (tests/mrs/).
 target_include_directories(oc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -337,7 +337,8 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
   public:
     BeamMap() = default;
     // rtc_device: an RTCDevice whose memory monitor accounts for the library's; null for
-    // the library's own.
+    // the library's own, which lifts a host's Embree thread cap while the map lives
+    // (OCBeamMapDesc).
     explicit BeamMap(Device const& d, void* rtc_device = nullptr, uint32_t np = 16)
         : Handle(new_map(d, rtc_device, np)) {}
 

@@ -19,7 +19,7 @@ struct Header {
 // One window of a camera ray.
 struct Query {
     Vec3f origin, dir;
-    float t_near = 0.0f;
+    float t_near = 0.0f;  // >= 0, as Embree's ray segments and MRS's windows
     float t_far = 0.0f;   // at the culling distance or the window's end
     float u_width = 0.0f; // one width draw for every beam [CK20 6.2.1]
     float w_pixel = 0.0f; // the pixel's footprint; <= 0: unknown

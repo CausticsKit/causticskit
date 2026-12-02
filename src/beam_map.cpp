@@ -11,6 +11,7 @@
 #include <climits>
 #include <cmath>
 #include <embree4/rtcore.h>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -43,35 +44,45 @@ OCError code_of(RTCError e) {
     }
 }
 
-// What a gather's intersect callback reads.
+// What a gather's intersect callback reads, and what the host's visit threw.
 struct GatherContext {
     RTCRayQueryContext base;
     oc::beam::Query q;
     oc::PhotonTime const* times = nullptr; // a timed pass's
     OCBeamVisitFunction visit = nullptr;
     void* user = nullptr;
+    std::exception_ptr error;
 };
 
-// MRS beam_bounds_cb and beam_gather.h beam_bounds: the box a beam's kernel reaches.
-void beam_bounds_cb(RTCBoundsFunctionArguments const* args) {
-    Header const& b = beams_at(args->geometryUserPtr)[args->primID];
+struct Box {
+    Vec3f lo, hi;
+};
+
+// MRS beam_gather.h beam_bounds: the box a beam's kernel reaches.
+Box beam_bounds(Header const& b) {
     Vec3f const r{b.radius, b.radius, b.radius};
-    Vec3f const lo = min(b.p0, b.p1) - r, hi = max(b.p0, b.p1) + r;
-    args->bounds_o->lower_x = lo.x;
-    args->bounds_o->lower_y = lo.y;
-    args->bounds_o->lower_z = lo.z;
-    args->bounds_o->upper_x = hi.x;
-    args->bounds_o->upper_y = hi.y;
-    args->bounds_o->upper_z = hi.z;
+    return {min(b.p0, b.p1) - r, max(b.p0, b.p1) + r};
+}
+
+// MRS beam_bounds_cb.
+void beam_bounds_cb(RTCBoundsFunctionArguments const* args) {
+    Box const b = beam_bounds(beams_at(args->geometryUserPtr)[args->primID]);
+    args->bounds_o->lower_x = b.lo.x;
+    args->bounds_o->lower_y = b.lo.y;
+    args->bounds_o->lower_z = b.lo.z;
+    args->bounds_o->upper_x = b.hi.x;
+    args->bounds_o->upper_y = b.hi.y;
+    args->bounds_o->upper_z = b.hi.z;
 }
 
 // MRS beam_intersect_cb: the host gets every beam the ray passes, a timed pass's weighed
 // by its time kernel. None reports a hit, so traversal visits them all; rtcIntersect1
-// hands the callback one lane.
+// hands the callback one lane. Embree would swallow what visit throws, so it is kept for
+// gather() and the rest of the traversal visits nothing.
 void beam_intersect_cb(RTCIntersectFunctionNArguments const* args) {
-    if (args->valid[0] == 0)
+    auto* ctx = reinterpret_cast<GatherContext*>(args->context);
+    if (args->valid[0] == 0 || ctx->error)
         return;
-    auto const* ctx = reinterpret_cast<GatherContext const*>(args->context);
     Header const& b = beams_at(args->geometryUserPtr)[args->primID];
     float kt = 1.0f;
     if (ctx->times) {
@@ -83,7 +94,11 @@ void beam_intersect_cb(RTCIntersectFunctionNArguments const* args) {
     if (!oc::beam::hit(b, ctx->q, h))
         return;
     OCBeamHit const out{{h.dir.x, h.dir.y, h.dir.z}, h.s, h.tc, h.d_cam, h.k, h.sin_theta};
-    ctx->visit(ctx->user, args->primID, &out, kt);
+    try {
+        ctx->visit(ctx->user, args->primID, &out, kt);
+    } catch (...) {
+        ctx->error = std::current_exception();
+    }
 }
 
 // MRS: the M timed beams of other photons nearest a point, by their distance from it.
@@ -291,7 +306,9 @@ OCBeamMapImpl::OCBeamMapImpl(OCDeviceImpl* d, OCBeamMapDesc const& desc)
         rtcRetainDevice(s.rtc);
         return;
     }
-    // The library's own, whose one monitor [Emb] puts the BVH in the budget.
+    // The library's own, whose one monitor [Emb] puts the BVH in the budget. Embree runs
+    // on the most threads its devices ask for, all for this one (Embree device.cpp
+    // initTaskingSystem), so a host's "threads=N" lapses while the map lives.
     s.rtc = rtcNewDevice(nullptr);
     if (!s.rtc)
         throw Failure(code_of(rtcGetDeviceError(nullptr)), "beam BVH: rtcNewDevice failed");
@@ -314,6 +331,17 @@ void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
         s.n = j.n;
         if (s.n == 0)
             return;
+        // Embree drops a box with a NaN, an Inf or a value past 1.844e18 [Emb rtcCommitScene],
+        // or an empty one (a negative radius), which no gather or time width would then see.
+        Header const* const beams = beams_at(s.headers.data());
+        for (uint32_t i = 0; i < s.n; ++i) {
+            Box const b = beam_bounds(beams[i]);
+            for (int c = 0; c < 3; ++c)
+                if (!(beams[i].radius >= 0.0f && b.lo[c] > -1.844e18f && b.hi[c] < 1.844e18f))
+                    throw Failure(OC_ERROR_INVALID_ARGUMENT,
+                                  "ocBeamMapBuild: beam " + std::to_string(i) +
+                                      ": radius < 0 or NaN, or ends +- radius past 1.844e18");
+        }
         device->parallel_for(1, [&](uint32_t) { s.commit(); });
         if (pass.desc.timed)
             s.set_time_radii(max_radius);
@@ -337,6 +365,14 @@ OCBeamMapData OCBeamMapImpl::data() const {
 
 // MRS PhotonBeamBvh::gather_: one ray over the window.
 void OCBeamMapImpl::gather(OCBeamQuery const& q, OCBeamVisitFunction visit, void* user) const {
+    // Embree's rays: a segment in [0, inf] [Emb rtcIntersect1], from a finite origin along a
+    // finite direction. On others its culling (by max(t_near, 0), say) and beam::hit disagree.
+    bool ray = q.t_near >= 0.0f && q.t_far >= 0.0f;
+    for (int c = 0; c < 3; ++c)
+        ray = ray && std::isfinite(q.origin[c]) && std::isfinite(q.dir[c]);
+    if (!ray)
+        throw Failure(OC_ERROR_INVALID_ARGUMENT, "ocBeamMapGather: t_near or t_far < 0 or NaN, "
+                                                 "or a non-finite origin or dir");
     if (!s_->scene)
         return;
 
@@ -369,6 +405,8 @@ void OCBeamMapImpl::gather(OCBeamQuery const& q, OCBeamVisitFunction visit, void
     rtcInitIntersectArguments(&ia);
     ia.context = &ctx.base;
     rtcIntersect1(s_->scene, &rh, &ia);
+    if (ctx.error)
+        std::rethrow_exception(ctx.error);
 }
 
 OC_API_NAMESPACE_END
