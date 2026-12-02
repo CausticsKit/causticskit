@@ -1,0 +1,181 @@
+#include "device.h"
+
+#include <exception>
+#include <limits>
+#include <string>
+#include <utility>
+
+#include "fp_env.h"
+
+#if OC_TASKING_TBB
+#include <tbb/parallel_for.h>
+#endif
+
+OC_API_NAMESPACE_BEGIN
+
+namespace {
+
+std::atomic<uint64_t> g_serial{0}, g_thread{0};
+
+// Trivially destructible, so they stay valid through thread and static teardown.
+thread_local uint64_t t_thread = 0;
+
+uint64_t thread_key() noexcept {
+    if (!t_thread)
+        t_thread = g_thread.fetch_add(1, std::memory_order_relaxed) + 1;
+    return t_thread;
+}
+
+} // namespace
+
+OCDeviceImpl::OCDeviceImpl(OCDeviceDesc const& d)
+    : desc(d), serial(g_serial.fetch_add(1, std::memory_order_relaxed)) {
+#if OC_TASKING_TBB
+    // The library's own arena, so the host's TBB settings stay its own (no global_control).
+    if (!desc.dispatch)
+        arena_ = std::make_unique<tbb::task_arena>(desc.threads ? static_cast<int>(desc.threads)
+                                                                : tbb::task_arena::automatic);
+#endif
+}
+
+void OCDeviceImpl::record(OCError code, char const* message) noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        uint64_t const key = thread_key();
+        // A lost error is the thread's first, so nothing is recorded behind it.
+        if (lost_code_ == OC_ERROR_NONE || lost_thread_ != key) {
+            try {
+                Slot& s = errors_[key];
+                if (s.code == OC_ERROR_NONE) {
+                    s.message = message; // before the code, so a failed copy records nothing
+                    s.code = code;
+                }
+            } catch (...) { // out of memory: keep the code without a message
+                lost_thread_ = key;
+                lost_code_ = code;
+            }
+        }
+    }
+    if (desc.error)
+        desc.error(desc.error_user, code, OC_SEVERITY_ERROR, message);
+}
+
+OCError OCDeviceImpl::take_error(char const** message) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uint64_t const key = thread_key();
+    auto const it = errors_.find(key);
+    if (lost_code_ != OC_ERROR_NONE && lost_thread_ == key) {
+        if (it != errors_.end()) {
+            it->second.code = OC_ERROR_NONE;
+            it->second.message.clear();
+        }
+        if (message)
+            *message = "(message lost: out of memory)";
+        return std::exchange(lost_code_, OC_ERROR_NONE);
+    }
+    if (it == errors_.end() || it->second.code == OC_ERROR_NONE) {
+        if (message)
+            *message = "";
+        return OC_ERROR_NONE;
+    }
+    Slot& s = it->second;
+    s.taken.swap(s.message);
+    s.message.clear();
+    if (message)
+        *message = s.taken.c_str();
+    return std::exchange(s.code, OC_ERROR_NONE);
+}
+
+void OCDeviceImpl::reserve(int64_t n, char const* what) {
+    if (n <= 0)
+        return;
+    // The budget is checked before the bytes are published, so its refusals are never
+    // visible to other threads; a host refusal is, until it is rolled back.
+    int64_t const budget = desc.memory_budget;
+    int64_t cur = bytes_.load(std::memory_order_relaxed);
+    bool over;
+    do {
+        over = cur > std::numeric_limits<int64_t>::max() - n || (budget > 0 && cur + n > budget);
+    } while (!over && !bytes_.compare_exchange_weak(cur, cur + n, std::memory_order_relaxed));
+    bool const host = !over && desc.memory && !desc.memory(desc.memory_user, n, false);
+    if (host)
+        bytes_.fetch_sub(n, std::memory_order_relaxed);
+    if (over || host)
+        throw oc::detail::Failure(OC_ERROR_OUT_OF_MEMORY,
+                                  std::string(what) + ": " + std::to_string(n) + " bytes refused" +
+                                      (over ? " by the memory budget" : " by the host"));
+}
+
+void OCDeviceImpl::release(int64_t n) noexcept {
+    if (n <= 0)
+        return;
+    bytes_.fetch_sub(n, std::memory_order_relaxed);
+    if (desc.memory)
+        desc.memory(desc.memory_user, -n, true);
+}
+
+void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn) {
+    if (n == 0)
+        return;
+    if (desc.dispatch) {
+        // Nothing may unwind into the host's job system: keep the first exception and
+        // skip the remaining tasks.
+        struct Run {
+            std::function<void(uint32_t)> const* fn;
+            std::atomic<bool> failed{false};
+            std::mutex mutex;
+            std::exception_ptr error;
+        } run;
+        run.fn = &fn;
+        desc.dispatch(
+            desc.dispatch_user, n,
+            [](void* u, uint32_t i) {
+                auto& r = *static_cast<Run*>(u);
+                if (r.failed.load(std::memory_order_relaxed))
+                    return;
+                try {
+                    oc::detail::FtzScope const ftz;
+                    (*r.fn)(i);
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(r.mutex);
+                    if (!r.failed.exchange(true))
+                        r.error = std::current_exception();
+                }
+            },
+            &run);
+        if (run.error)
+            std::rethrow_exception(run.error);
+        return;
+    }
+    auto const task = [&fn](uint32_t i) {
+        oc::detail::FtzScope const ftz;
+        fn(i);
+    };
+#if OC_TASKING_TBB
+    // TBB cancels the rest and rethrows the first exception here.
+    arena_->execute([&] { tbb::parallel_for(uint32_t{0}, n, task); });
+#else
+    for (uint32_t i = 0; i < n; ++i)
+        task(i);
+#endif
+}
+
+void OCDeviceImpl::add_stat(std::string const& name, double v) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stats_[name] += v;
+}
+
+bool OCDeviceImpl::stat(std::string const& name, double& v) const {
+    if (name == "memory.bytes") {
+        v = static_cast<double>(bytes());
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto const it = stats_.find(name);
+    if (it == stats_.end())
+        return false;
+    v = it->second;
+    return true;
+}
+
+OC_API_NAMESPACE_END

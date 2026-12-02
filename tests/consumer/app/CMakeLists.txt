@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.25)
+project(oc_consumer LANGUAGES C CXX)
+
+find_package(OpenCaustics 0.1 REQUIRED CONFIG)
+
+add_executable(consumer consumer.cpp)
+target_link_libraries(consumer PRIVATE OpenCaustics::runtime)
+
+# The C ABI from C99; a static runtime still needs the C++ linker.
+add_executable(consumer_c consumer_c.c)
+target_link_libraries(consumer_c PRIVATE OpenCaustics::runtime)
+set_target_properties(consumer_c PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON
+                                            LINKER_LANGUAGE CXX)

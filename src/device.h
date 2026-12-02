@@ -1,0 +1,80 @@
+// The runtime's device: errors, memory, threads and statistics.
+#pragma once
+
+#include <opencaustics/opencaustics.h>
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+
+#if OC_TASKING_TBB
+#include <tbb/task_arena.h>
+#endif
+
+OC_NAMESPACE_BEGIN
+namespace detail {
+
+// A failure inside the runtime, reported by the C entry point on its calling thread.
+struct Failure : std::runtime_error {
+    Failure(OCError c, std::string const& message) : std::runtime_error(message), code(c) {}
+    OCError code;
+};
+
+} // namespace detail
+OC_NAMESPACE_END
+
+OC_API_NAMESPACE_BEGIN
+
+struct OCDeviceImpl {
+    explicit OCDeviceImpl(OCDeviceDesc const& d);
+
+    // Keeps the first error on the calling thread since its last take_error, and passes
+    // every error to the host's callback.
+    void record(OCError code, char const* message) noexcept;
+    OCError take_error(char const** message) noexcept;
+
+    // Accounts `bytes` against the budget and the host's monitor, throwing a Failure
+    // if either refuses.
+    void reserve(int64_t bytes, char const* what);
+    void release(int64_t bytes) noexcept;
+    int64_t bytes() const { return bytes_.load(std::memory_order_relaxed); }
+
+    // fn(i) for every i < n, on the host's dispatcher or the device's arena, each task
+    // with flush-to-zero and denormals-are-zero set; returns when all have run, then
+    // rethrows the first exception a task threw.
+    void parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn);
+
+    void add_stat(std::string const& name, double v);
+    bool stat(std::string const& name, double& v) const;
+
+    std::atomic<int> refs{1};
+    OCDeviceDesc desc;
+    uint64_t const serial; // never reused
+
+  private:
+    // A thread's errors on this device, keyed by an id threads never reuse (Embree keeps
+    // per-device storage and only a key in TLS, so nothing in TLS needs destroying).
+    struct Slot {
+        OCError code = OC_ERROR_NONE;
+        std::string message, taken;
+    };
+    mutable std::mutex mutex_;
+    std::unordered_map<uint64_t, Slot> errors_;
+    // An error no slot could hold for lack of memory, kept here so it dies with the
+    // device. The newest replaces another thread's, so an exited thread's cannot linger.
+    uint64_t lost_thread_ = 0;
+    OCError lost_code_ = OC_ERROR_NONE;
+    std::atomic<int64_t> bytes_{0};
+    std::map<std::string, double> stats_;
+#if OC_TASKING_TBB
+    std::unique_ptr<tbb::task_arena> arena_;
+#endif
+};
+
+OC_API_NAMESPACE_END

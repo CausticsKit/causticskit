@@ -1,0 +1,55 @@
+# Correctness only; performance and GPU tests run on fixed machines (PLAN.md §8).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc,   cc: gcc,   cxx: g++,     flags: "" }
+          - { name: clang, cc: clang, cxx: clang++, flags: "" }
+          - { name: asan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_SANITIZERS=ON" }
+          # libtbb and libembree are not instrumented, so TSan runs without them: the
+          # parallel tests then go through a std::thread dispatcher.
+          - { name: tsan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_TSAN=ON -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF" }
+    name: linux-${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libtbb-dev libembree-dev libgtest-dev
+      - run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON ${{ matrix.flags }}
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure ${{ matrix.flags != '' && '-LE consumer' || '' }}
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: vcpkg install tbb embree gtest --triplet x64-windows
+      - run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake
+          -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON
+      - run: cmake --build build --config RelWithDebInfo
+      - run: ctest --test-dir build -C RelWithDebInfo --output-on-failure
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install ninja tbb embree googletest
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure

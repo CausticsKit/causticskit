@@ -1,0 +1,27 @@
+# Flags for first-party targets, through the build interface only.
+add_library(oc_options INTERFACE)
+
+set(_oc_gnu_warnings
+    -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wdouble-promotion
+    -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wnull-dereference
+    -Wformat=2 -Wimplicit-fallthrough)
+if(OPENCAUSTICS_WARNINGS_AS_ERRORS)
+    list(APPEND _oc_gnu_warnings -Werror)
+endif()
+
+target_compile_options(oc_options INTERFACE
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:${_oc_gnu_warnings}>
+    # mr-sanders' floating-point flags, so moved code gives its bits.
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-ffp-contract=off -fno-math-errno>
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/W4 /permissive- /fp:precise /utf-8>
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>,$<BOOL:${OPENCAUSTICS_WARNINGS_AS_ERRORS}>>:/WX>)
+
+if(OPENCAUSTICS_ENABLE_SANITIZERS)
+    target_compile_options(oc_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer
+                                                -fno-sanitize-recover=undefined)
+    target_link_options(oc_options INTERFACE -fsanitize=address,undefined)
+endif()
+if(OPENCAUSTICS_ENABLE_TSAN)
+    target_compile_options(oc_options INTERFACE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(oc_options INTERFACE -fsanitize=thread)
+endif()
