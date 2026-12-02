@@ -219,7 +219,7 @@ class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonM
     explicit PhotonMap(Device const& d) : Handle(ocNewPhotonMap(d.get())) {}
 
     // Takes the pass's deposits, leaving it empty; on failure the map is empty and the
-    // device's error set.
+    // device's error set. A refused build keeps them (ocPhotonMapBuild).
     template <class R> bool build(PhotonPass<R> const& pass, Radius const& r) {
         return ocPhotonMapBuild(get(), pass.get(), &r.desc);
     }

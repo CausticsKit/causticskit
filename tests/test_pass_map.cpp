@@ -638,6 +638,7 @@ TEST(PhotonMapFailure, TimedNeedsKnn) {
     OCRadiusDesc const r = knn();
     EXPECT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_EQ(data(map.get()).count, 100u);
+    EXPECT_EQ(ocPassCount(p.get()), 0);
 }
 
 // A Deposited radius may be 0 (never found) or inf (the query's); NaN or negative is

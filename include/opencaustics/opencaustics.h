@@ -136,7 +136,8 @@ OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
    depend on threads. Deposits with a non-finite position (a beam: either end) or, in a
    timed pass, a non-finite t or h are dropped. Past the capacity or the memory budget
    the pass fails as a whole (PLAN.md 7): false, the error set, and every later append
-   does nothing but return false. A build takes the deposits, failed or not. */
+   does nothing but return false. A build takes the deposits, failed or not, unless it
+   refuses its arguments (see ocPhotonMapBuild). */
 OC_API bool ocPassAppend(OCPass pass, uint32_t block, const void* headers, const void* records,
                          const OCPhotonTime* times, uint32_t n) OC_NOEXCEPT;
 /* The deposits the pass holds: neither dropped nor in a failing append. */
@@ -188,8 +189,9 @@ OC_API void ocRetainPhotonMap(OCPhotonMap map) OC_NOEXCEPT;
 OC_API void ocReleasePhotonMap(OCPhotonMap map) OC_NOEXCEPT;
 
 /* Builds over a photon pass's deposits, taking them: the pass is left empty for reuse.
-   A failed pass, or timed deposits with any policy but Knn (v1 defines no other), leave
-   the map empty and return false with the error set. */
+   A failed pass leaves the map empty and returns false with the error set. Timed
+   deposits with any policy but Knn (v1 defines no other) are refused before they are
+   taken: false, OC_ERROR_UNSUPPORTED, the map empty and the pass unchanged. */
 OC_API bool ocPhotonMapBuild(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius) OC_NOEXCEPT;
 /* What the core's PhotonMapView reads, valid until the next build. */
 OC_API bool ocPhotonMapGetData(OCPhotonMap map, OCPhotonMapData* data) OC_NOEXCEPT;
