@@ -94,7 +94,8 @@ typedef struct OCPhotonHeader {
     uint16_t host_bits;
 } OCPhotonHeader;
 
-/* A beam segment and its kernel radius (oc::beam::Header). */
+/* A beam segment and its kernel radius (oc::beam::Header). The radius is >= 0 and each end
+   +- radius within +-1.844e18, Embree's range; a beam map refuses others. */
 typedef struct OCBeamHeader {
     float p0[3];
     float p1[3];
@@ -315,8 +316,12 @@ OC_API bool ocGuideDebugImage(OCGuide guide, float* out, uint32_t* width,
 
 typedef struct OCBeamMapDesc {
     uint32_t size;
-    void* rtc_device; /* an RTCDevice whose memory monitor accounts for ours; null: the library's */
-    uint32_t np;      /* the time kernel's neighbours (16) */
+    /* An RTCDevice whose memory monitor accounts for ours; null: the library's own. Embree
+       runs on the most threads any of its devices asks for, and ours asks for all: a host
+       that caps threads with "threads=N" passes its device, or the cap lapses while the map
+       lives. */
+    void* rtc_device;
+    uint32_t np;                /* the time kernel's neighbours (16) */
     uint32_t rtc_scene_flags;   /* RTCSceneFlags for the BVH, e.g. RTC_SCENE_FLAG_COMPACT; 0 */
     uint32_t rtc_build_quality; /* RTCBuildQuality; RTC_BUILD_QUALITY_HIGH (2), mr-sanders' */
 } OCBeamMapDesc;
@@ -339,7 +344,8 @@ typedef struct OCBeamMapData {
     uint32_t generation;
 } OCBeamMapData;
 
-/* oc::beam::Query */
+/* oc::beam::Query: a finite origin and dir, and t_near and t_far >= 0 (t_far may be +inf),
+   as an Embree ray's. */
 typedef struct OCBeamQuery {
     float origin[3];
     float dir[3];
@@ -360,7 +366,8 @@ typedef struct OCBeamHit {
     float sin_theta;
 } OCBeamHit;
 
-/* Called for every beam the query's window meets; time_weight is its time kernel. */
+/* Called for every beam the query's window meets; time_weight is its time kernel. It must
+   not throw: if it does, the gather visits no more and returns false with the error set. */
 typedef void (*OCBeamVisitFunction)(void* user, uint32_t index, const OCBeamHit* hit,
                                     float time_weight);
 
