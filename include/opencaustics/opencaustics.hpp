@@ -86,11 +86,22 @@ struct Deposit {
 
 namespace detail {
 
-// One block's deposits, buffered on the host's thread and appended in batches.
+using PassHandle = Handle<OCPass, ocRetainPass, ocReleasePass>;
+
+// Records cross the C ABI as bytes, into arrays aligned as operator new's (OCPassDesc).
+template <class R> constexpr bool is_record() {
+    static_assert(std::is_trivially_copyable_v<R>, "records cross the C ABI as bytes");
+    static_assert(alignof(R) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__,
+                  "a record needs no more alignment than operator new gives");
+    return true;
+}
+
+// One block's deposits, buffered on the host's thread and appended in batches; it keeps
+// its pass alive.
 template <class H, class R> class PassBlock {
   public:
-    PassBlock(OCPass pass, uint32_t block, bool timed)
-        : pass_(pass), block_(block), timed_(timed) {}
+    PassBlock(PassHandle pass, uint32_t block, bool timed)
+        : pass_(std::move(pass)), block_(block), timed_(timed) {}
     PassBlock(PassBlock const&) = delete;
     PassBlock& operator=(PassBlock const&) = delete;
     PassBlock(PassBlock&&) = default;
@@ -100,7 +111,7 @@ template <class H, class R> class PassBlock {
     bool flush() {
         bool const ok =
             h_.empty() ||
-            ocPassAppend(pass_, block_, h_.data(), r_.data(),
+            ocPassAppend(pass_.get(), block_, h_.data(), r_.data(),
                          timed_ ? reinterpret_cast<OCPhotonTime const*>(t_.data()) : nullptr,
                          static_cast<uint32_t>(h_.size()));
         h_.clear();
@@ -121,7 +132,7 @@ template <class H, class R> class PassBlock {
 
   private:
     static constexpr std::size_t kBatch = 256;
-    OCPass pass_;
+    PassHandle pass_;
     uint32_t block_;
     bool timed_;
     std::vector<H> h_;
@@ -142,11 +153,13 @@ inline OCPass new_pass(Device const& d, OCPassKind kind, std::size_t record_byte
 
 } // namespace detail
 
-// A pass's deposits of the host's record R, which must be trivially copyable. Blocks
-// are filled from any threads, each by one thread at a time, and joined in block order.
-template <class R, OCPassKind Kind, class H>
-class Pass : public Handle<OCPass, ocRetainPass, ocReleasePass> {
-    static_assert(std::is_trivially_copyable_v<R>, "records cross the C ABI as bytes");
+// A pass's deposits of the host's record R, which must be trivially copyable and need
+// no more alignment than operator new gives. Blocks are filled from any threads, each by
+// one thread at a time, and joined in block order. A block buffers its deposits and
+// appends them when it is flushed or destroyed, so every block must be flushed or
+// destroyed before the pass is built: what it still holds goes into the next build.
+template <class R, OCPassKind Kind, class H> class Pass : public detail::PassHandle {
+    static_assert(detail::is_record<R>());
 
   public:
     Pass() = default;
@@ -170,7 +183,7 @@ class Pass : public Handle<OCPass, ocRetainPass, ocReleasePass> {
             this->add(h, rec, t);
         }
     };
-    Block block(uint32_t b) const { return Block(get(), b, timed_); }
+    Block block(uint32_t b) const { return Block(*this, b, timed_); }
     int64_t count() const { return ocPassCount(get()); }
     bool failed() const { return ocPassFailed(get()); }
 
@@ -218,13 +231,15 @@ class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonM
     PhotonMap() = default;
     explicit PhotonMap(Device const& d) : Handle(ocNewPhotonMap(d.get())) {}
 
-    // Takes the pass's deposits, leaving it empty; on failure the map is empty and the
-    // device's error set. A refused build keeps them (ocPhotonMapBuild).
+    // Takes the pass's deposits, leaving it empty, but not those its blocks still buffer
+    // (Pass); on failure the map is empty and the device's error set, and refused
+    // arguments leave the pass as it was (ocPhotonMapBuild).
     template <class R> bool build(PhotonPass<R> const& pass, Radius const& r) {
         return ocPhotonMapBuild(get(), pass.get(), &r.desc);
     }
     // Valid until the next build; R must be the pass's record.
     template <class R> PhotonMapView<R> view() const {
+        static_assert(detail::is_record<R>());
         OCPhotonMapData const d = data();
         if (d.count && d.record_bytes != sizeof(R))
             return {};
@@ -342,10 +357,12 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     explicit BeamMap(Device const& d, void* rtc_device = nullptr, uint32_t np = 16)
         : Handle(new_map(d, rtc_device, np)) {}
 
+    // As PhotonMap::build (ocBeamMapBuild).
     template <class R> bool build(BeamPass<R> const& pass, float max_radius) {
         return ocBeamMapBuild(get(), pass.get(), max_radius);
     }
     template <class R> BeamMapView<R> view() const {
+        static_assert(detail::is_record<R>());
         OCBeamMapData d{};
         if (!ocBeamMapGetData(get(), &d) || (d.count && d.record_bytes != sizeof(R)))
             return {};

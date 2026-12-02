@@ -1,13 +1,13 @@
 // Photon maps built from passes: parity with mr-sanders' build (tests/mrs/photon_map_ref.h),
 // the same map whatever the threads, brute force, mr-sanders' map tests
 // (tests/render/test_photon_map.cpp) repaired against the library, and the failure contract.
-#include <opencaustics/core.h>
-#include <opencaustics/opencaustics.h>
+#include <opencaustics/opencaustics.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -724,4 +724,53 @@ TEST(PhotonMapFailure, DepositedRadii) {
             expect_empty(map.get());
         }
     }
+}
+
+// ---- the C++ wrapper
+
+// A block keeps its pass alive, so one that outlives the pass's handle appends to it and
+// frees it last.
+TEST(PhotonPass, BlockKeepsItsPass) {
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonPass<oc::RgbPhoton>::Block b = oc::PhotonPass<oc::RgbPhoton>(dev, 0).block(0);
+    b.push(oc::Deposit{oc::Vec3f{0.0f, 0.0f, 0.0f}}, oc::RgbPhoton{});
+    EXPECT_TRUE(b.flush());
+    b.push(oc::Deposit{oc::Vec3f{1.0f, 0.0f, 0.0f}}, oc::RgbPhoton{});
+    EXPECT_GT(dev.stat("memory.bytes"), 0.0);
+    {
+        auto const moved = std::move(b);
+    }
+    EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
+
+    // A block's deposits reach the pass when it is flushed or destroyed.
+    oc::PhotonPass<oc::RgbPhoton> pass(dev, 0);
+    oc::PhotonMap map(dev);
+    {
+        auto block = pass.block(3);
+        for (int i = 0; i < 10; ++i)
+            block.push(oc::Deposit{oc::Vec3f{float(i), 0.0f, 0.0f}}, oc::RgbPhoton{});
+        EXPECT_EQ(pass.count(), 0);
+    }
+    EXPECT_EQ(pass.count(), 10);
+    ASSERT_TRUE(map.build(pass, oc::Radius::knn(4, 1.0f)));
+    EXPECT_EQ(map.size(), 10u);
+}
+
+// Records as aligned as operator new gives are aligned in the map.
+TEST(PhotonPass, RecordsKeepTheirAlignment) {
+    struct alignas(__STDCPP_DEFAULT_NEW_ALIGNMENT__) Wide {
+        float v[4];
+    };
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonPass<Wide> pass(dev, 0);
+    for (uint32_t b = 0; b < 3; ++b) {
+        auto block = pass.block(b);
+        for (int i = 0; i < 1000; ++i)
+            block.push(oc::Deposit{oc::Vec3f{float(i), float(b), 0.0f}}, Wide{{float(i)}});
+    }
+    oc::PhotonMap map(dev);
+    ASSERT_TRUE(map.build(pass, oc::Radius::knn(16, 1.0f)));
+    oc::PhotonMapView<Wide> const v = map.view<Wide>();
+    ASSERT_EQ(v.n, 3000u);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(v.records) % alignof(Wide), 0u);
 }
