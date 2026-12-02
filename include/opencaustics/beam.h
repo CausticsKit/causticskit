@@ -87,8 +87,9 @@ OC_HD inline float cull_distance(float sigma_cull, float u) {
 } // namespace beam
 
 // N channels summed in 32.32 fixed point, so a sum does not depend on the order the
-// traversal visits beams in (neither Embree's nor OptiX's is specified). A term is
-// clamped at 1e6 so a firefly cannot overflow; non-positive terms add nothing.
+// traversal visits beams in (neither Embree's nor OptiX's is specified). As mr-sanders, a
+// term is clamped at 1e6, +Inf too, so a firefly cannot overflow; NaN and non-positive
+// terms add nothing.
 template <std::size_t N> struct FixedSum {
     static constexpr float kFix = 4294967296.0f; // 2^32, so the products are exact in float
     uint64_t fx[N] = {};

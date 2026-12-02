@@ -377,6 +377,7 @@ TEST(FixedSum, ExactWhateverTheOrder) {
 }
 
 TEST(FixedSum, ClampsATermAtAMillion) {
+    // +Inf saturates, as in mr-sanders; PLAN.md 7 has non-finite values become 0 (open).
     uint64_t const max = 1000000ull << 32;
     for (float const v : {1e6f, 1e7f, std::numeric_limits<float>::max(), kInf}) {
         FixedSum<1> s;
@@ -425,8 +426,8 @@ TEST(Credit, QuantizeMatchesMrsAndSaturates) {
             w > 0.0f ? static_cast<uint64_t>(std::ldexp(std::min(ld(w), 1e6L), 24)) : 0;
         ASSERT_EQ(q, expect) << w;
     }
-    // A credit saturates at 1e6, so a cell wraps only after about 10^6 such credits in one
-    // pass (PLAN.md 6).
+    // A credit saturates at 1e6, +Inf too as in mr-sanders, so a cell wraps only after
+    // about 10^6 such credits in one pass (PLAN.md 6).
     uint64_t const max = guide::quantize(kInf);
     EXPECT_EQ(max, 1000000ull << 24);
     EXPECT_EQ(std::numeric_limits<uint64_t>::max() / max, 1099511u);
@@ -487,6 +488,15 @@ TEST(Radius, GlobalMatchesKz11) {
         }
     for (uint32_t const pass : {0u, 1u, 7u, 1000u}) // alpha = 1: a fixed radius
         EXPECT_EQ(radius::global(r1, 1.0f, pass), r1);
+}
+
+TEST(Radius, GlobalEndsAtTheLastPass) {
+    // pass P = UINT32_MAX (about 5 s): KZ11's product Gamma(P + 1 + alpha) / (Gamma(1 +
+    // alpha) Gamma(P + 2)) is (P + 1)^(alpha - 1) / Gamma(1 + alpha) to O(1/P) (DLMF 5.11.12).
+    float const alpha = 2.0f / 3.0f;
+    double const a = static_cast<double>(alpha);
+    double const expect = std::sqrt(std::pow(4294967296.0, a - 1.0) / std::tgamma(1.0 + a));
+    EXPECT_NEAR(static_cast<double>(radius::global(1.0f, alpha, UINT32_MAX)) / expect, 1.0, 2.5e-7);
 }
 
 TEST(Radius, SppmUpdateMatchesPbrtV3) {
@@ -729,6 +739,54 @@ TEST(Records, PickMatchesMrs) {
     EXPECT_GT(found, 2500);
 }
 
+TEST(Records, GatherKnnMatchesBruteForce) {
+    // Nodes sorted on x, every split on x, are a valid kd order. Copies give equal distances.
+    Rng rng{20};
+    for (int t = 0; t < 4000; ++t) {
+        uint32_t const n = 1 + rng.next() % (t % 2 ? detail::kLeaf : 200u);
+        std::vector<PhotonNode> nodes(n);
+        for (uint32_t i = 0; i < n; ++i)
+            nodes[i].pos =
+                i && rng.next() % 4 == 0 ? nodes[rng.next() % i].pos : rng.box(0.0f, 1.0f);
+        std::sort(nodes.begin(), nodes.end(),
+                  [](PhotonNode const& a, PhotonNode const& b) { return a.pos.x < b.pos.x; });
+        PhotonMapView<RgbPhoton> const v{nodes.data(), nullptr, nullptr, n};
+        Query q;
+        q.x = rng.next() % 4 ? rng.box(-0.1f, 1.1f) : nodes[rng.next() % n].pos;
+        uint32_t const ks[] = {0, 1, 4, n, n + 3};
+        uint32_t const k = ks[t % 5];
+        float const r_max = t % 3 ? rng.in(0.05f, 1.0f) : kInf;
+        uint32_t const rejected = rng.next() % (2 * n); // >= n: none
+        auto const accept = [&](uint32_t i) { return i != rejected; };
+
+        std::vector<float> expect;
+        for (uint32_t i = 0; i < n; ++i) {
+            float const d2 = length_squared(nodes[i].pos - q.x);
+            if (d2 < r_max * r_max && accept(i))
+                expect.push_back(d2);
+        }
+        std::sort(expect.begin(), expect.end());
+        bool const full = k > 0 && expect.size() >= k;
+        expect.resize(std::min<size_t>(expect.size(), k));
+
+        std::vector<HeapEntry> heap(k); // k = 0: no storage at all
+        std::vector<float> got;
+        std::vector<bool> seen(n);
+        float const r2 = gather_knn(
+            v, q, k, r_max, heap.data(),
+            [&](uint32_t i, float d2) {
+                ASSERT_TRUE(i < n && !seen[i] && accept(i)) << t;
+                ASSERT_EQ(d2, length_squared(nodes[i].pos - q.x));
+                seen[i] = true;
+                got.push_back(d2);
+            },
+            accept);
+        std::sort(got.begin(), got.end());
+        ASSERT_EQ(got, expect) << t;
+        ASSERT_EQ(r2, full ? expect.back() : r_max * r_max) << t;
+    }
+}
+
 TEST(Records, HgPhaseMatchesMrs) {
     Rng rng{15};
     float const special[] = {0.0f, 1e-4f, -1e-4f, 1e-3f, 0.999f, 1.0f, -1.0f, 2.0f};
@@ -858,6 +916,10 @@ TEST(Guide, Ck20PriorMatchesMrs) {
         ASSERT_TRUE(same(guide::ck20_prior(omega, p_avg, power / p_avg),
                          mrs::pair_importance(M(center), radius, M(eye), power, p_avg)));
     }
+    // From inside the sphere or on it, a hemisphere: CK20 4.2's clamp to the camera plane.
+    for (float const z : {0.0f, 0.5f, 1.0f})
+        EXPECT_EQ(guide::sphere_solid_angle({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, z}, 1.0f),
+                  two_pi<float>);
 }
 
 // ---- math substrate

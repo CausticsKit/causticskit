@@ -191,8 +191,9 @@ OC_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&
 // The k accepted photons nearest x within r_max, by max-heap, the search shrinking to the
 // root's distance once the heap is full [Jen01c 2.3.4's prose], each
 // visited once with its squared distance; returns the squared radius that holds them,
-// the area pi r^2 of Jensen's estimate [Jen01c 2.3.1] (r_max^2 with fewer than k).
-// `heap` is caller storage for k (distance, index) pairs. CPU only (PLAN.md 6).
+// the area pi r^2 of Jensen's estimate [Jen01c 2.3.1] (r_max^2 with fewer than k, k = 0
+// visiting nothing). `heap` is caller storage for k (distance, index) pairs. CPU only
+// (PLAN.md 6).
 struct HeapEntry {
     float d2;
     uint32_t i;
@@ -202,6 +203,8 @@ inline float gather_knn(PhotonMapView<R> const& m, Query const& q, uint32_t k, f
                         HeapEntry* heap, V&& visit, A&& accept = {}) {
     uint32_t size = 0;
     float r2 = r_max * r_max;
+    if (k == 0)
+        return r2;
     auto const less = [](HeapEntry const& a, HeapEntry const& b) { return a.d2 < b.d2; };
     detail::walk(
         m.nodes, m.n, q.x, [&](uint32_t) { return r2; },
