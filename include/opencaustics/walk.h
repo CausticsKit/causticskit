@@ -11,7 +11,7 @@ OC_NAMESPACE_BEGIN
 // largest component (Jen01c, pbrt-v4 SPPM) or the luminance (pbrt-v3 SPPM). A survivor
 // divides its throughput by it, so that scalar stays constant.
 OC_HD inline float roulette_survival(float before, float after) {
-    return detail::min(1.f, after / before);
+    return (detail::min)(1.f, after / before);
 }
 
 // The shading-normal factor of the adjoint BSDF [Vea97 5.3; pbrt-v3 bdpt.cpp

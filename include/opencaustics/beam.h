@@ -62,7 +62,7 @@ OC_HD inline bool hit(Header const& b, Query const& q, Hit& h) {
     // A width between the pixel's and the beam's own [CK20 6.2.1, Appendix A]; an unknown
     // pixel width is 0.05 w (unsourced, mr-sanders).
     float const w = b.radius;
-    float const wp = detail::min(q.w_pixel > 0.0f ? q.w_pixel : 0.05f * w, w);
+    float const wp = (detail::min)(q.w_pixel > 0.0f ? q.w_pixel : 0.05f * w, w);
     float const wr = wp + (w - wp) * std::sqrt(detail::clamp(q.u_width, 0.0f, 1.0f));
     if (wr <= 1e-7f)
         return false;
@@ -72,7 +72,7 @@ OC_HD inline bool hit(Header const& b, Query const& q, Hit& h) {
     h.dir = v;
     h.s = s;
     h.tc = tc;
-    h.d_cam = detail::max(0.0f, tc - q.t_near);
+    h.d_cam = (detail::max)(0.0f, tc - q.t_near);
     h.k = 1.0f / (2.0f * wr);
     h.sin_theta = std::sqrt(denom);
     return true;
@@ -96,7 +96,7 @@ template <std::size_t N> struct FixedSum {
 
     OC_HD void add(int c, float v) {
         if (v > 0.0f)
-            fx[c] += static_cast<uint64_t>(detail::min(v, 1.0e6f) * kFix);
+            fx[c] += static_cast<uint64_t>((detail::min)(v, 1.0e6f) * kFix);
     }
     OC_HD float value(int c) const { return static_cast<float>(fx[c]) / kFix; }
 };

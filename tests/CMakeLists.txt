@@ -12,7 +12,8 @@ add_executable(oc_tests
     test_device.cpp
     test_guide.cpp
     test_pass.cpp
-    test_pass_map.cpp)
+    test_pass_map.cpp
+    test_windows.cpp)
 if(OPENCAUSTICS_ENABLE_BEAMS)
     target_sources(oc_tests PRIVATE test_beams.cpp)
     target_link_libraries(oc_tests PRIVATE embree) # a host RTCDevice and the MRS reference

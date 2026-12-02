@@ -127,7 +127,7 @@ OC_HD inline Aim aim(GuideView const& g, Sample const& s, Vec3f light_point) {
         cone = s2 / (1.f + std::sqrt(1.f - s2));
     }
     float const cos_t = 1.f - s.u_dir.x * cone;
-    float const sin_t = std::sqrt(detail::max(0.f, 1.f - cos_t * cos_t));
+    float const sin_t = std::sqrt((detail::max)(0.f, 1.f - cos_t * cos_t));
     float const phi = two_pi<float> * s.u_dir.y;
     Aim a;
     a.origin = light_point;
@@ -145,7 +145,7 @@ OC_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, Ve
     Pair const& pr = g.pairs[s.id / g.cells];
     Vec2f const d = detail::concentric_disk_sample(s.u_dir) * pr.radius;
     Vec3f const disk = pr.center + Frame(dir).to_world({d.x, d.y, 0.f});
-    float const back = detail::max(0.f, dot(disk - scene_center, dir) + scene_radius);
+    float const back = (detail::max)(0.f, dot(disk - scene_center, dir) + scene_radius);
     Aim a;
     a.origin = disk - dir * back;
     a.dir = dir;
@@ -159,7 +159,7 @@ OC_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, Ve
 OC_HD inline float sphere_solid_angle(Vec3f eye, Vec3f center, float radius) {
     float const d = length(center - eye);
     float const sin_t = d > radius ? radius / d : 1.0f;
-    float const cos_t = std::sqrt(detail::max(0.f, 1.f - sin_t * sin_t));
+    float const cos_t = std::sqrt((detail::max)(0.f, 1.f - sin_t * sin_t));
     return two_pi<float> * (1.0f - cos_t);
 }
 
@@ -185,7 +185,7 @@ OC_HD inline uint64_t quantize(float w) {
     constexpr float kFix = 16777216.0f;
     if (!(w > 0.0f))
         return 0;
-    return static_cast<uint64_t>(detail::min(w, 1e6f) * kFix);
+    return static_cast<uint64_t>((detail::min)(w, 1e6f) * kFix);
 }
 
 // Any thread, during rendering.

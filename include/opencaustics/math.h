@@ -18,10 +18,12 @@ template <typename T> inline constexpr T two_pi = T(6.28318530717958647692);
 namespace detail {
 
 // std::min, std::max and std::clamp, usable on a device without --expt-relaxed-constexpr.
-template <class T> OC_HD constexpr T min(T a, T b) {
+// Every min( and max( in the public headers is parenthesized, so <windows.h>'s macros
+// without NOMINMAX leave them alone (Boost's guideline).
+template <class T> OC_HD constexpr T(min)(T a, T b) {
     return b < a ? b : a;
 }
-template <class T> OC_HD constexpr T max(T a, T b) {
+template <class T> OC_HD constexpr T(max)(T a, T b) {
     return a < b ? b : a;
 }
 template <class T> OC_HD constexpr T clamp(T v, T lo, T hi) {
@@ -107,14 +109,14 @@ template <typename T> OC_HD constexpr T length_squared(Vec3<T> a) {
 template <typename T> OC_HD inline T length(Vec3<T> a) {
     return std::sqrt(length_squared(a));
 }
-template <typename T> OC_HD constexpr Vec3<T> min(Vec3<T> a, Vec3<T> b) {
-    return {detail::min(a.x, b.x), detail::min(a.y, b.y), detail::min(a.z, b.z)};
+template <typename T> OC_HD constexpr Vec3<T>(min)(Vec3<T> a, Vec3<T> b) {
+    return {(detail::min)(a.x, b.x), (detail::min)(a.y, b.y), (detail::min)(a.z, b.z)};
 }
-template <typename T> OC_HD constexpr Vec3<T> max(Vec3<T> a, Vec3<T> b) {
-    return {detail::max(a.x, b.x), detail::max(a.y, b.y), detail::max(a.z, b.z)};
+template <typename T> OC_HD constexpr Vec3<T>(max)(Vec3<T> a, Vec3<T> b) {
+    return {(detail::max)(a.x, b.x), (detail::max)(a.y, b.y), (detail::max)(a.z, b.z)};
 }
 template <typename T> OC_HD constexpr T max_component(Vec3<T> a) {
-    return detail::max(detail::max(a.x, a.y), a.z);
+    return (detail::max)((detail::max)(a.x, a.y), a.z);
 }
 
 // Orthonormal basis about a unit normal (Duff et al., JCGT 2017).
@@ -136,7 +138,7 @@ struct Frame {
 namespace detail {
 
 struct Bounds3f {
-    Vec3f lo{std::numeric_limits<float>::max()};
+    Vec3f lo{(std::numeric_limits<float>::max)()};
     Vec3f hi{std::numeric_limits<float>::lowest()};
 
     OC_HD Vec3f diagonal() const { return hi - lo; }
@@ -148,7 +150,7 @@ struct Bounds3f {
     }
 };
 OC_HD inline Bounds3f expand(Bounds3f b, Vec3f p) {
-    return {min(b.lo, p), max(b.hi, p)};
+    return {(oc::min)(b.lo, p), (oc::max)(b.hi, p)};
 }
 
 OC_HD inline Vec2f uniform_disk_sample(Vec2f u) {

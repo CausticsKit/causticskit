@@ -55,7 +55,7 @@ OC_HD inline float kernel(Kernel k, float w, float d2, float r) {
 // A lookup's kernel radius: the photon's, clipped to the query's where it has one
 // (Conty & Kulla 2020 sec. 6.1).
 OC_HD inline float kernel_radius(float own, float r) {
-    return r > 0.0f ? detail::min(own, r) : own;
+    return r > 0.0f ? (detail::min)(own, r) : own;
 }
 
 // Jen01c 2.3.1's disc search has no sourced thickness, so a lookup is a sphere; a host
@@ -117,14 +117,14 @@ OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& re
         Vec3f plane = r.off;
         plane[p.oc_axis] = x[p.oc_axis] - p.pos[p.oc_axis];
         Range const below{r.lo, mid, r.off}, above{mid + 1, r.hi, r.off};
-        Range near = plane[p.oc_axis] < 0.0f ? below : above;
-        Range far = plane[p.oc_axis] < 0.0f ? above : below;
-        far.off = plane;
-        if (far.lo < far.hi)
-            todo[top++] = far;
+        Range const closer = plane[p.oc_axis] < 0.0f ? below : above;
+        Range further = plane[p.oc_axis] < 0.0f ? above : below;
+        further.off = plane;
+        if (further.lo < further.hi)
+            todo[top++] = further;
         todo[top++] = {mid, mid + 1, plane};
-        if (near.lo < near.hi)
-            todo[top++] = near;
+        if (closer.lo < closer.hi)
+            todo[top++] = closer;
     }
 }
 

@@ -20,3 +20,4 @@ IncludeCategories:
   - Regex: '.*'
     Priority: 4
 SortIncludes: CaseSensitive
+StatementMacros: [RTC_NAMESPACE_USE]

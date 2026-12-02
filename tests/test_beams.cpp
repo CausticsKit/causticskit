@@ -22,6 +22,8 @@
 #include <tbb/global_control.h>
 #endif
 
+RTC_NAMESPACE_USE // before the verbatim reference, which names Embree's types unqualified
+
 #include "mrs/beams_ref.h"
 
 OC_NAMESPACE_USE

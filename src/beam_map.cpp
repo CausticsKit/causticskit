@@ -16,6 +16,8 @@
 #include <string>
 #include <utility>
 
+RTC_NAMESPACE_USE // an Embree built with EMBREE_API_NAMESPACE
+
 OC_API_NAMESPACE_BEGIN
 
 namespace {

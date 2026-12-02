@@ -65,7 +65,7 @@ jobs:
       - run: ctest --test-dir build -C RelWithDebInfo --output-on-failure
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: brew install ninja tbb embree googletest

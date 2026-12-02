@@ -48,7 +48,7 @@ template <class R> struct FluxLuminance {
 // Henyey-Greenstein's phase (pbrt-v4 HenyeyGreenstein, in mr-sanders' cancellation-free
 // form); wi and wo both point away from the scatter, g is clamped to (-1, 1).
 OC_HD inline float hg_phase(float g, Vec3f wi, Vec3f wo) {
-    g = std::abs(g) < 1e-3f ? 0.f : std::copysign(detail::min(std::abs(g), 1.f - 1e-3f), g);
+    g = std::abs(g) < 1e-3f ? 0.f : std::copysign((detail::min)(std::abs(g), 1.f - 1e-3f), g);
     float const a = std::abs(g);
     Vec3f const h = wi + std::copysign(1.f, g) * wo;
     float const den = (1.f - a) * (1.f - a) + a * length_squared(h);
