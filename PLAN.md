@@ -128,7 +128,7 @@ The moved code uses C++20 (bit-field default initialisers, `std::span`); the pub
 **Candidate test (every estimator).** A lookup takes an optional host predicate `accept(rec)` that runs before a photon enters the pick, the sum, the heap or the K-list, and an optional surface normal that flattens the search sphere into a disc.
 - Both are Jensen's remedy for photons leaking across corners and thin walls [Jen01c §2.3.1, Fig. 2.9]; Kern23 §3.8 rejects by face normal in the intersection program for the same reason, before the reservoir.
 - It can't be left to the visitor: `GatherKnn` takes its area from the k-th accepted photon, and `Gather<K>` weights by the accepted count n, so a rejection after selection biases both.
-- MRS's side test (`backfacing`, `caustic_admits`) becomes its predicate. `Pick` already has this through a zero weight.
+- MRS applies its side tests to the picked photon only: `backfacing` zeroes it at a bounding dielectric, and `caustic_admits` rescales its lobes per bucket, which is no yes/no test. Moving them into the predicate, or into the weight as a zero, changes the pick's sum and which photon is picked, so M2 keeps them after the pick, passes no `accept`, and weighs by `seen_luminance` alone (§10 gates). Moving them before the pick is a later, gated change (Q5, M6).
 
 **Features** (opted into by data, not by flags):
 - **Beams** [Jar11 §7.3, CK20 §6.2.1–6.2.2, Nov18 §5.2.2]. Phase, σ and transmittance come from the host functor. v1 gathers them on CPU and GPU, but the host traces them on the CPU only (MRS `photon_gap`).
@@ -231,7 +231,7 @@ Sample sample(GuideView const&, uint32_t path, float2 u_point, float2 u_dir);
 struct Aim { float3 origin, dir; float power_scale, cone_radius, cone_spread; };
 Aim aim(GuideView const&, Sample const&, float3 light_point);                  // Pairs, local light
 Aim aim_infinite(GuideView const&, Sample const&, float3 dir, SceneSphere);    // disk over the caster
-void credit(FeedbackView, Channel, uint32_t id, float w);                      // saturating fixed point
+void credit(FeedbackView, Channel, uint32_t id, float w);                      // 2^24 fixed point, clamped per credit; sums wrap (§6)
 }
 namespace mis {   // [CK20 eqs. 8-9]
 float light_weight(float pb, float pl, int np = 16);
@@ -501,7 +501,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
   - chi-square tests of sampled ids against the table pdf, and of aim directions against the cone (Mitsuba-style χ² tests);
   - emitted power matches light power × target fraction within 3σ;
   - shuffled credit order gives a bitwise-identical table;
-  - saturation holds at the overflow bounds.
+  - a credit clamps at 1e6 and a cell's sum wraps at 2^64, as MRS's (§6).
 - The time kernel integrates to 1 on the shutter, edges included.
 - Beam geometry matches the analytic result, and gather matches brute force (from the MRS beam test, which is disabled today and is rewritten).
 - `sppm_update` matches pbrt-v3 bitwise on pbrt-v3's inputs; `radius::global` matches the KZ11 product.

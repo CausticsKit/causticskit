@@ -486,32 +486,44 @@ TEST(PhotonMap, PickAveragesToTheGather) {
     OCRadiusDesc const r = knn(16, 10.f);
     ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
     oc::PhotonMapView<Payload> const m = view(data(map.get()));
-    for (float r_g : {0.f, 0.004f, 0.03f}) {
-        oc::Query q;
-        q.x = {0.52f, 0.49f, 0.f};
-        q.r = r_g;
-        double full = 0.0;
-        oc::gather(m, q, oc::Kernel::Cone,
-                   [&](uint32_t i, float w) { full += double(m[i].flux.x * w); });
-        double brute = 0.0;
-        for (uint32_t j = 0; j < m.n; ++j) {
-            float const rr = oc::kernel_radius(m.nodes[j].radius, r_g);
-            float const dist = length(m.nodes[j].pos - q.x);
-            if (dist < rr)
-                brute += double(m[j].flux.x * 3.f * (1.f - dist / rr) / (oc::pi<float> * rr * rr));
+    // Without a candidate test, and with one rejecting half the focus's photons before they
+    // enter the pick or the sum (PLAN.md 3.1).
+    for (bool const reject : {true, false})
+        for (float r_g : {0.f, 0.004f, 0.03f}) {
+            auto const accept = [&](uint32_t i) { return !reject || m[i].index % 3 != 1; };
+            oc::Query q;
+            q.x = {0.52f, 0.49f, 0.f};
+            q.r = r_g;
+            double full = 0.0;
+            oc::gather(
+                m, q, oc::Kernel::Cone,
+                [&](uint32_t i, float w) {
+                    EXPECT_TRUE(accept(i));
+                    full += double(m[i].flux.x * w);
+                },
+                accept);
+            double brute = 0.0;
+            for (uint32_t j = 0; j < m.n; ++j) {
+                float const rr = oc::kernel_radius(m.nodes[j].radius, r_g);
+                float const dist = length(m.nodes[j].pos - q.x);
+                if (dist < rr && accept(j))
+                    brute +=
+                        double(m[j].flux.x * 3.f * (1.f - dist / rr) / (oc::pi<float> * rr * rr));
+            }
+            EXPECT_NEAR(full, brute, 1e-5 * brute) << "r_g " << r_g << " reject " << reject;
+            double mc = 0.0;
+            int const S = 100000;
+            for (int s = 0; s < S; ++s) {
+                q.u = (static_cast<float>(s) + 0.5f) / static_cast<float>(S);
+                oc::Picked const pk = oc::pick(
+                    m, q, oc::Kernel::Cone, [&](uint32_t i) { return kLum(m[i].flux); }, accept);
+                if (pk) {
+                    ASSERT_TRUE(accept(pk.index));
+                    mc += double(m[pk.index].flux.x * pk.scale);
+                }
+            }
+            EXPECT_NEAR(mc / S, full, 1e-3 * full) << "r_g " << r_g << " reject " << reject;
         }
-        EXPECT_NEAR(full, brute, 1e-5 * brute) << "r_g " << r_g;
-        double mc = 0.0;
-        int const S = 100000;
-        for (int s = 0; s < S; ++s) {
-            q.u = (static_cast<float>(s) + 0.5f) / static_cast<float>(S);
-            oc::Picked const pk =
-                oc::pick(m, q, oc::Kernel::Cone, [&](uint32_t i) { return kLum(m[i].flux); });
-            if (pk)
-                mc += double(m[pk.index].flux.x * pk.scale);
-        }
-        EXPECT_NEAR(mc / S, full, 1e-3 * full) << "r_g " << r_g;
-    }
 }
 
 // mr-sanders' EmptyMapFindsNothing, from an empty pass.
