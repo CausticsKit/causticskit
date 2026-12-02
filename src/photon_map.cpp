@@ -107,33 +107,26 @@ void set_source(PhotonNode& p, uint32_t s) {
     std::memcpy(&p.oc_reach, &s, sizeof(s));
 }
 
-// Moves the records (rb bytes each) and times to their nodes, following each cycle of the
-// permutation the nodes' sources form, and zeroes oc_reach, which MRS leaves 0 off a
-// range's middle.
-void permute(PhotonNode* p, uint32_t n, uint8_t* rec, std::size_t rb, oc::PhotonTime* t,
-             uint8_t* tmp) {
-    for (uint32_t k = 0; k < n; ++k) {
-        uint32_t s = source(p[k]);
-        if (s != k) {
+// Gathers the records (rb bytes each) and times into their nodes' order, out of place so
+// the loads are independent, and zeroes oc_reach, which MRS leaves 0 off a range's middle.
+void gather_payload(OCDeviceImpl* d, PhotonNode* p, uint32_t n, Buffer<uint8_t>& rec,
+                    std::size_t rb, Buffer<oc::PhotonTime>& t) {
+    Buffer<uint8_t> r(d);
+    Buffer<oc::PhotonTime> u(d);
+    r.resize(rec.size(), "photon map: records");
+    u.resize(t.size(), "photon map: times");
+    for_chunks(d, n, [&](uint32_t lo, uint32_t hi) {
+        for (uint32_t i = lo; i < hi; ++i) {
+            uint32_t const s = source(p[i]);
             if (rb)
-                std::memcpy(tmp, rec + k * rb, rb);
-            oc::PhotonTime const tk = t ? t[k] : oc::PhotonTime{};
-            uint32_t j = k;
-            for (; s != k; j = s, s = source(p[j])) {
-                if (rb)
-                    std::memcpy(rec + j * rb, rec + s * rb, rb);
-                if (t)
-                    t[j] = t[s];
-                set_source(p[j], j);
-            }
-            if (rb)
-                std::memcpy(rec + j * rb, tmp, rb);
-            if (t)
-                t[j] = tk;
-            set_source(p[j], j);
+                std::memcpy(r.data() + i * rb, rec.data() + s * rb, rb);
+            if (!u.empty())
+                u[i] = t[s];
+            p[i].oc_reach = 0.0f;
         }
-        p[k].oc_reach = 0.0f;
-    }
+    });
+    rec = std::move(r);
+    t = std::move(u);
 }
 
 // MRS build: the distance to the Np-th neighbour, capped [Jar08 5, BMP77], by Jensen's
@@ -268,12 +261,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         for (uint32_t l = 0; l < levels; ++l)
             for_level(device, n, l, [p](uint32_t lo, uint32_t hi) { split(p, lo, hi); });
         for_level(device, n, levels, [p](uint32_t lo, uint32_t hi) { build_range(p, lo, hi); });
-        {
-            Buffer<uint8_t> tmp(device);
-            tmp.resize(record_bytes_, "photon map: record");
-            permute(p, n, records_.data(), record_bytes_, times_.empty() ? nullptr : times_.data(),
-                    tmp.data());
-        }
+        gather_payload(device, p, n, records_, record_bytes_, times_);
 
         float const cap2 = radius.max_radius * radius.max_radius;
         switch (radius.policy) {
