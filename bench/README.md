@@ -1,7 +1,7 @@
 # Microbenchmarks
 
 google-benchmark over the CPU runtime and core (PLAN.md 9, M1's baseline). It uses an
-installed google-benchmark, else fetches v1.10.0.
+installed google-benchmark 1.x of at least 1.8, else fetches v1.10.0.
 
 ```sh
 cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
@@ -37,7 +37,8 @@ walks the tree with its own copy of the same walk, so the layout is the only dif
 
 **Library against mr-sanders:** `build/lib/<knn|timed_knn>/*/threads:1` against
 `build/mrs/*`, and `lookup/pick/lib/*` against `lookup/pick/mrs/*`. The reference build
-runs serially, so the builds are compared on one thread.
+runs serially, so the builds are compared on one thread. Both builds' times include
+joining the host's blocks and freeing them, as mr-sanders' `photon_tracer.cpp` does.
 
 ## Baseline
 

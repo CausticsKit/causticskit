@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <benchmark/benchmark.h>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -119,7 +120,8 @@ double seconds(Clock::time_point t0) {
     return std::chrono::duration<double>(Clock::now() - t0).count();
 }
 
-// A build alone, its deposits already pushed by the host's tasks.
+// A build, its deposits already pushed by the host's tasks: it joins their blocks (the
+// pass's take, which frees them), then builds.
 void build_lib(benchmark::State& state, Dist dist, uint32_t n, Policy policy, uint32_t threads) {
     Deposits const& in = last<Deposits>(dist, n);
     oc::DeviceDesc dd;
@@ -142,24 +144,41 @@ void build_lib(benchmark::State& state, Dist dist, uint32_t n, Policy policy, ui
     state.SetItemsProcessed(state.iterations() * n);
 }
 
-// mr-sanders' build of the same deposits (Knn(16), its only policy); its reference runs
-// serially.
+// mr-sanders' photon_tracer.cpp join(), verbatim.
+// clang-format off
+template <class T>
+std::vector<T> join(std::vector<std::vector<T>> const& blocks) {
+    std::vector<T> all;
+    size_t total = 0;
+    for (auto const& v : blocks) total += v.size();
+    all.reserve(total);
+    for (auto const& v : blocks) all.insert(all.end(), v.begin(), v.end());
+    return all;
+}
+// clang-format on
+
+// mr-sanders' build of the same deposits (Knn(16), its only policy) as photon_tracer.cpp
+// runs it, in kBlock blocks: joined, built, and the blocks freed, the library's work above.
+// Its reference runs serially.
 void build_mrs(benchmark::State& state, Dist dist, uint32_t n, Policy policy) {
     Deposits const& in = last<Deposits>(dist, n);
-    std::vector<mrs::SurfacePhoton> ps(n);
+    std::vector<std::vector<mrs::SurfacePhoton>> photons((n + kBlock - 1) / kBlock);
+    std::vector<std::vector<oc::PhotonTime>> times(photons.size());
     for (uint32_t i = 0; i < n; ++i) {
         oc::PhotonNode node;
         node.pos = in.d[i].pos;
-        ps[i] = surface_photon(node, in.rec[i]);
+        photons[i / kBlock].push_back(surface_photon(node, in.rec[i]));
+        if (policy == kTimedKnn)
+            times[i / kBlock].push_back(in.t[i]);
     }
     mrs::PhotonMap ref;
     for (auto _ : state) {
-        std::vector<mrs::SurfacePhoton> p = ps;
-        std::vector<oc::PhotonTime> t;
-        if (policy == kTimedKnn)
-            t = in.t;
+        auto block_photons = photons; // as the tasks leave them, as fill() does
+        auto block_photon_times = times;
         auto const t0 = Clock::now();
-        ref.build(std::move(p), std::move(t), kSceneRadius);
+        ref.build(join(block_photons), join(block_photon_times), kSceneRadius);
+        block_photons.clear();
+        block_photon_times.clear();
         state.SetIterationTime(seconds(t0));
     }
     state.SetItemsProcessed(state.iterations() * n);
