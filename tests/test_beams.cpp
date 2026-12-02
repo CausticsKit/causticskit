@@ -1,2 +1,509 @@
-// PLACEHOLDER: written in M1's runtime step.
+// Photon beams: the geometry against the closest approach, gathers against brute force, time
+// widths against mr-sanders' (tests/mrs/beams_ref.h), the failure contract and the budget,
+// a host RTCDevice, and mr-sanders' tests/render/test_photon_beams.cpp (disabled there and
+// stale) on the library.
+#include <opencaustics/opencaustics.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <embree4/rtcore.h>
+#include <limits>
+#include <random>
+#include <thread>
+#include <vector>
+
 #include <gtest/gtest.h>
+
+#include "mrs/beams_ref.h"
+
+OC_NAMESPACE_USE
+
+namespace {
+
+using oc::RgbBeam;
+using oc::Vec3f;
+using oc::beam::Header;
+
+float const kInf = std::numeric_limits<float>::infinity();
+
+// mr-sanders' test beam: unit flux, sigma_t 0.5, a delta light's pdf.
+RgbBeam record() {
+    RgbBeam r;
+    r.flux = Vec3f(1.f);
+    r.sigma_t = Vec3f(0.5f);
+    r.light_pdf = kInf;
+    return r;
+}
+
+// A window of a ray, u_width 1 making the width the beam's own (mr-sanders' query()).
+oc::beam::Query query(Vec3f o, Vec3f d, float t1) {
+    oc::beam::Query q;
+    q.origin = o;
+    q.dir = d;
+    q.t_far = t1;
+    q.u_width = 1.f;
+    q.w_pixel = 0.01f;
+    return q;
+}
+
+// mr-sanders' query medium: isotropic, albedo 1, culled at half density.
+oc::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
+
+Vec3f normalize(Vec3f v) {
+    return v / length(v);
+}
+
+// Pushes beams over `blocks` blocks of the pass.
+oc::BeamPass<RgbBeam> fill(oc::Device const& d, std::vector<Header> const& hs,
+                           std::vector<oc::PhotonTime> const* ts = nullptr, uint32_t blocks = 1,
+                           int64_t capacity = 0) {
+    oc::BeamPass<RgbBeam> pass(d, capacity, ts != nullptr);
+    std::size_t const per = (hs.size() + blocks - 1) / blocks;
+    for (uint32_t b = 0; b < blocks; ++b) {
+        auto block = pass.block(b);
+        for (std::size_t i = b * per; i < std::min(hs.size(), (b + 1) * per); ++i)
+            block.push(hs[i], record(), ts ? (*ts)[i] : oc::PhotonTime{});
+    }
+    return pass;
+}
+
+struct Visit {
+    uint32_t i;
+    OCBeamHit h;
+    float kt;
+};
+
+std::vector<Visit> gather(oc::BeamMap const& m, oc::beam::Query const& q) {
+    std::vector<Visit> v;
+    EXPECT_TRUE(m.gather(q, [&](uint32_t i, oc::beam::Hit const& h, float kt) {
+        OCBeamHit out;
+        std::memcpy(&out, &h, sizeof(out));
+        v.push_back({i, out, kt});
+    }));
+    std::sort(v.begin(), v.end(), [](Visit const& a, Visit const& b) { return a.i < b.i; });
+    return v;
+}
+
+// Every beam beam::hit finds, in index order: what a gather must visit.
+std::vector<Visit> brute_force(oc::BeamMapView<RgbBeam> const& m, oc::beam::Query const& q) {
+    std::vector<Visit> v;
+    for (uint32_t i = 0; i < m.n; ++i) {
+        float const kt = oc::time_kernel(m.times ? m.times + i : nullptr, q.time);
+        oc::beam::Hit h{};
+        if (!(kt > 0.f) || !oc::beam::hit(m.headers[i], q, h))
+            continue;
+        OCBeamHit out;
+        std::memcpy(&out, &h, sizeof(out));
+        v.push_back({i, out, kt});
+    }
+    return v;
+}
+
+void expect_same(std::vector<Visit> const& a, std::vector<Visit> const& b) {
+    ASSERT_EQ(a.size(), b.size());
+    for (std::size_t j = 0; j < a.size(); ++j) {
+        EXPECT_EQ(a[j].i, b[j].i);
+        EXPECT_EQ(std::memcmp(&a[j].h, &b[j].h, sizeof(OCBeamHit)), 0) << "beam " << a[j].i;
+        EXPECT_EQ(a[j].kt, b[j].kt);
+    }
+}
+
+// Beams in the unit cube as photons leave them: a photon's chunks share its time, and a
+// quarter of the photons met nothing that moves (h = 1).
+struct Beams {
+    std::vector<Header> h;
+    std::vector<oc::PhotonTime> t;
+};
+
+Beams random_beams(uint32_t photons, float len, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    Beams b;
+    for (uint32_t p = 0; p < photons; ++p) {
+        oc::PhotonTime const t{u(rng), u(rng) < 0.25f ? 1.f : 0.5f};
+        Vec3f x{u(rng), u(rng), u(rng)};
+        for (int c = 1 + int(4.f * u(rng)); c > 0; --c) {
+            Vec3f const y = x + normalize(Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f)) * len;
+            b.h.push_back({x, y, 0.005f + 0.03f * u(rng) * u(rng)});
+            b.t.push_back(t);
+            x = y;
+        }
+    }
+    return b;
+}
+
+// A host job system of plain threads.
+void threads_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+    std::vector<std::thread> ts;
+    for (uint32_t i = 0; i < count; ++i)
+        ts.emplace_back(task, task_user, i);
+    for (auto& t : ts)
+        t.join();
+}
+
+struct Errors {
+    std::atomic<int> n{0};
+    std::atomic<int> last{OC_ERROR_NONE};
+};
+
+void on_error(void* u, OCError code, OCSeverity, char const*) {
+    auto& e = *static_cast<Errors*>(u);
+    e.n++;
+    e.last = code;
+}
+
+// A host's memory monitor: its running total of the library's bytes.
+bool count_bytes(void* u, int64_t bytes, bool) {
+    *static_cast<std::atomic<int64_t>*>(u) += bytes;
+    return true;
+}
+
+bool count_rtc_bytes(void* u, ssize_t bytes, bool) {
+    *static_cast<std::atomic<int64_t>*>(u) += bytes;
+    return true;
+}
+
+} // namespace
+
+// ------------------------------------------------- mr-sanders' test_photon_beams.cpp
+
+// Jarosz et al. 2011 eq. 38 for one beam crossed at right angles mid-length.
+TEST(PhotonBeams, BeamBeam1DMatchesAnalytic) {
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, {{{-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.1f}}), kInf));
+    auto const q = query({0.f, -2.f, 0.f}, {0.f, 1.f, 0.f}, 4.f);
+    auto const v = m.view<RgbBeam>();
+    float L = 0.f;
+    ASSERT_TRUE(m.gather(
+        q, [&](uint32_t i, oc::beam::Hit const& h, float kt) { L += kMedium(v[i], h, q).x * kt; }));
+
+    // f K Tr_beam Tr_resid: tc = 2 and s = 1, w_r = w.
+    float const want = 0.5f / (4.f * oc::pi<float>) / (2.f * 0.1f) * std::exp(-0.5f * 1.f) *
+                       std::exp(-0.25f * 2.f);
+    EXPECT_NEAR(L, want, 1e-6f);
+}
+
+TEST(PhotonBeams, ParallelAndMissedBeamsAddNothing) {
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, {{{-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.1f}}), kInf));
+    EXPECT_TRUE(gather(m, query({-2.f, -0.05f, 0.f}, {1.f, 0.f, 0.f}, 4.f)).empty());
+    EXPECT_TRUE(gather(m, query({0.f, -2.f, 1.f}, {0.f, 1.f, 0.f}, 4.f)).empty());
+}
+
+// Traversal visits every beam the window meets once, with beam::hit's values: what brute
+// force over all of them gives, untimed and timed (each with its time kernel).
+TEST(PhotonBeams, GatherMatchesBruteForce) {
+    std::mt19937 rng(9);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    auto const point = [&] { return Vec3f{u(rng), u(rng), u(rng)}; };
+    std::vector<Header> all;
+    std::vector<oc::PhotonTime> times;
+    for (int i = 0; i < 3000; ++i) {
+        Vec3f const p0 = point();
+        all.push_back({p0, p0 + (point() - Vec3f(0.5f)) * 0.3f, 0.005f + 0.03f * u(rng) * u(rng)});
+        times.push_back({u(rng), 0.5f});
+    }
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap untimed(d), timed(d);
+    ASSERT_TRUE(untimed.build(fill(d, all), kInf));
+    ASSERT_TRUE(timed.build(fill(d, all, &times), kInf));
+    std::size_t visits = 0, timed_visits = 0;
+    for (int k = 0; k < 1000; ++k) {
+        auto q = query(point() * 3.f - Vec3f(1.f), normalize(point() - Vec3f(0.5f)), 3.f);
+        q.u_width = u(rng);
+        q.t_near = 0.5f * u(rng);
+        auto const all_v = gather(untimed, q);
+        expect_same(all_v, brute_force(untimed.view<RgbBeam>(), q));
+        visits += all_v.size();
+        q.time = u(rng);
+        auto const v = gather(timed, q);
+        expect_same(v, brute_force(timed.view<RgbBeam>(), q));
+        timed_visits += v.size();
+    }
+    EXPECT_GT(visits, 300u);
+    EXPECT_GT(timed_visits, 100u);
+}
+
+// Gathers from many threads at once see what one thread sees.
+TEST(Beams, ConcurrentGathers) {
+    Beams const b = random_beams(2000, 0.1f, 8);
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, b.h, &b.t), kInf));
+    std::vector<oc::beam::Query> qs;
+    std::mt19937 rng(8);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    for (int k = 0; k < 400; ++k) {
+        qs.push_back(query(Vec3f{u(rng), u(rng), -1.f}, Vec3f{0.f, 0.f, 1.f}, 3.f));
+        qs.back().time = u(rng);
+    }
+    std::vector<std::vector<Visit>> want;
+    std::size_t visits = 0;
+    for (auto const& q : qs) {
+        want.push_back(gather(m, q));
+        visits += want.back().size();
+    }
+    EXPECT_GT(visits, 1000u);
+    std::vector<std::thread> ts;
+    for (int t = 0; t < 8; ++t)
+        ts.emplace_back([&] {
+            for (std::size_t k = 0; k < qs.size(); ++k)
+                expect_same(gather(m, qs[k]), want[k]);
+        });
+    for (auto& t : ts)
+        t.join();
+}
+
+// ------------------------------------------------------------------------- geometry
+
+// beam::hit's closest approach against the lines' in double, away from its thresholds.
+TEST(Beams, HitIsTheClosestApproach) {
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    int hits = 0;
+    for (int k = 0; k < 20000; ++k) {
+        Header const b{{u(rng), u(rng), u(rng)}, {u(rng), u(rng), u(rng)}, 0.2f * u(rng)};
+        Vec3f const dir = normalize(Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f));
+        auto q = query(Vec3f{u(rng), u(rng), u(rng)} - dir, dir, 3.f * u(rng));
+        q.t_near = 0.5f * u(rng);
+        q.u_width = u(rng);
+
+        using V = oc::Vec3<double>;
+        auto const dv = [](Vec3f a) { return V{double(a.x), double(a.y), double(a.z)}; };
+        V const o = dv(q.origin), w = dv(q.dir), p0 = dv(b.p0);
+        double const len = length(dv(b.p1) - p0);
+        V const e = (dv(b.p1) - p0) / len;
+        double const uv = dot(w, e), a = dot(w, o - p0), bb = dot(e, o - p0);
+        double const sin2 = 1.0 - uv * uv;
+        double const s = (bb - uv * a) / sin2, tc = (uv * bb - a) / sin2;
+        double const dist = length(o + w * tc - (p0 + e * s));
+        double const t0 = double(q.t_near), t1 = double(q.t_far), r = double(b.radius);
+        double const wp = std::min(0.01, r);
+        double const wr = wp + (r - wp) * std::sqrt(double(q.u_width));
+        double const margin = 1e-3;
+        if (sin2 < 1e-2 || std::abs(s) < margin || std::abs(s - len) < margin ||
+            std::abs(tc - t0) < margin || std::abs(tc - t1) < margin ||
+            std::abs(dist - wr) < margin || wr < 1e-3)
+            continue;
+        bool const want = s > 0 && s < len && tc > t0 && tc < t1 && dist < wr;
+
+        oc::beam::Hit h{};
+        ASSERT_EQ(oc::beam::hit(b, q, h), want) << k;
+        if (!want)
+            continue;
+        ++hits;
+        EXPECT_NEAR(h.s, s, 1e-4);
+        EXPECT_NEAR(h.tc, tc, 1e-4);
+        EXPECT_NEAR(h.d_cam, tc - t0, 1e-4);
+        EXPECT_NEAR(h.sin_theta, std::sqrt(sin2), 1e-4);
+        EXPECT_NEAR(h.k, 1.0 / (2.0 * wr), 1e-4 / wr);
+        EXPECT_NEAR(h.dir.x, e.x, 1e-6);
+        EXPECT_NEAR(h.dir.y, e.y, 1e-6);
+        EXPECT_NEAR(h.dir.z, e.z, 1e-6);
+    }
+    EXPECT_GT(hits, 100);
+}
+
+// ---------------------------------------------------------------------- time widths
+
+// mr-sanders' set_time_radii_ bit for bit, with M past 2 Np (the cube root of the timed
+// count) and isolated beams that see too few, on the library's arena at any width and on a
+// host's dispatcher.
+TEST(Beams, TimeWidthsMatchMrSandersOnAnyThreads) {
+    Beams b = random_beams(24000, 0.02f, 5);
+    for (int i = 0; i < 200; ++i) {
+        b.h.push_back({{10.f + float(i), 0.f, 0.f}, {10.5f + float(i), 0.f, 0.f}, 0.01f});
+        b.t.push_back({0.5f, 0.5f});
+    }
+    float const max_radius = 0.08f;
+
+    std::vector<mrs::PhotonBeam> beams;
+    std::vector<mrs::PhotonTime> times;
+    uint32_t n_timed = 0;
+    for (std::size_t i = 0; i < b.h.size(); ++i) {
+        beams.push_back({b.h[i].p0, b.h[i].p1, b.h[i].radius});
+        times.push_back({b.t[i].t, b.t[i].h});
+        n_timed += b.t[i].h < 1.f;
+    }
+    ASSERT_GT(std::cbrt(double(n_timed)), 2.0 * mrs::kCausticNp + 1.0);
+    RTCDevice rtc = rtcNewDevice(nullptr);
+    std::vector<mrs::PhotonTime> want;
+    {
+        mrs::PhotonBeamBvh ref; // its scene goes before the device
+        ref.build(rtc, beams, times, max_radius);
+        want = ref.times();
+    }
+    rtcReleaseDevice(rtc);
+
+    int narrowed = 0, too_few = 0;
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        narrowed += want[i].h < 1.f;
+        too_few += b.t[i].h < 1.f && want[i].h == 1.f;
+    }
+    EXPECT_GT(narrowed, 10000);
+    EXPECT_GE(too_few, 200);
+
+    for (int config = 0; config < 3; ++config) {
+        oc::DeviceDesc dd;
+        dd.threads = config == 1 ? 1 : 0;
+        dd.dispatch = config == 2 ? threads_dispatch : nullptr;
+        oc::Device d(dd);
+        oc::BeamMap m(d);
+        ASSERT_TRUE(m.build(fill(d, b.h, &b.t, 7), max_radius));
+        auto const v = m.view<RgbBeam>();
+        ASSERT_EQ(v.n, want.size());
+        ASSERT_NE(v.times, nullptr);
+        EXPECT_EQ(std::memcmp(v.times, want.data(), want.size() * sizeof(oc::PhotonTime)), 0)
+            << "config " << config;
+    }
+}
+
+// ------------------------------------------------------------- failures and memory
+
+TEST(Beams, FailedPassLeavesTheMapEmpty) {
+    Errors errors;
+    oc::DeviceDesc dd;
+    dd.error = on_error;
+    dd.error_user = &errors;
+    oc::Device d(dd);
+    oc::BeamMap m(d);
+    Beams const b = random_beams(100, 0.05f, 1);
+    ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+    OCBeamMapData data{};
+    ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+    EXPECT_EQ(data.count, b.h.size());
+    EXPECT_EQ(data.generation, 1u);
+    EXPECT_EQ(data.record_bytes, sizeof(RgbBeam));
+    EXPECT_EQ(data.times, nullptr);
+
+    auto over = fill(d, b.h, nullptr, 1, 10);
+    EXPECT_TRUE(over.failed());
+    EXPECT_EQ(d.error(), OC_ERROR_CAPACITY); // the append's
+    errors.n = 0;
+    EXPECT_FALSE(m.build(over, kInf));
+    EXPECT_EQ(errors.n.load(), 1);
+    EXPECT_EQ(d.error(), OC_ERROR_CAPACITY);
+    ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+    EXPECT_EQ(data.count, 0u);
+    EXPECT_EQ(data.headers, nullptr);
+    EXPECT_EQ(data.generation, 2u);
+    EXPECT_TRUE(gather(m, query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f)).empty());
+
+    // An empty pass builds an empty map.
+    EXPECT_TRUE(m.build(oc::BeamPass<RgbBeam>(d, 0), kInf));
+    ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+    EXPECT_EQ(data.count, 0u);
+    EXPECT_EQ(data.generation, 3u);
+    over = {};
+    m = {};
+    EXPECT_EQ(d.stat("memory.bytes"), 0.0);
+}
+
+// The BVH is in the budget and the host's monitor: a budget that holds the pass but not the
+// BVH refuses the build, which leaves the map empty and every byte returned.
+TEST(Beams, BudgetRefusesTheBuild) {
+    Beams const b = random_beams(2000, 0.05f, 2);
+    uint32_t const blocks = 64; // so the join stays near one copy of the pass
+    double pass_bytes, built_bytes;
+    {
+        std::atomic<int64_t> host{0};
+        oc::DeviceDesc dd;
+        dd.memory = count_bytes;
+        dd.memory_user = &host;
+        oc::Device d(dd);
+        auto pass = fill(d, b.h, nullptr, blocks);
+        pass_bytes = d.stat("memory.bytes");
+        oc::BeamMap m(d);
+        ASSERT_TRUE(m.build(pass, kInf));
+        built_bytes = d.stat("memory.bytes");
+        EXPECT_EQ(double(host.load()), built_bytes);
+        m = {};
+        pass = {};
+        EXPECT_EQ(host.load(), 0);
+        EXPECT_EQ(d.stat("memory.bytes"), 0.0);
+    }
+    double const joined = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
+    EXPECT_EQ(pass_bytes, joined);
+    ASSERT_GT(built_bytes - joined,
+              2.0 * double((b.h.size() / blocks + 1) * (sizeof(Header) + sizeof(RgbBeam))));
+
+    Errors errors;
+    oc::DeviceDesc dd;
+    dd.memory_budget = int64_t(joined + (built_bytes - joined) / 2);
+    dd.error = on_error;
+    dd.error_user = &errors;
+    oc::Device d(dd);
+    oc::BeamMap m(d);
+    EXPECT_FALSE(m.build(fill(d, b.h, nullptr, blocks), kInf));
+    std::string message;
+    EXPECT_EQ(d.error(&message), OC_ERROR_OUT_OF_MEMORY);
+    EXPECT_NE(message.find("memory budget"), std::string::npos) << message;
+    EXPECT_EQ(errors.n.load(), 1);
+    EXPECT_EQ(m.view<RgbBeam>().n, 0u);
+    EXPECT_EQ(d.stat("memory.bytes"), 0.0);
+
+    // What fits builds.
+    Beams const few = random_beams(50, 0.05f, 3);
+    EXPECT_TRUE(m.build(fill(d, few.h), kInf));
+    EXPECT_EQ(m.view<RgbBeam>().n, few.h.size());
+}
+
+// ------------------------------------------------------------------ host RTCDevice
+
+// A host's device is retained and used, and its own monitor sees the BVH.
+TEST(Beams, HostRtcDevice) {
+    std::atomic<int64_t> rtc_bytes{0};
+    RTCDevice rtc = rtcNewDevice(nullptr);
+    rtcSetDeviceMemoryMonitorFunction(rtc, count_rtc_bytes, &rtc_bytes);
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d, rtc);
+    rtcReleaseDevice(rtc); // the map's reference keeps it
+
+    Beams const b = random_beams(500, 0.05f, 4);
+    ASSERT_TRUE(m.build(fill(d, b.h, &b.t), 0.1f));
+    EXPECT_GT(rtc_bytes.load(), 0);
+    EXPECT_EQ(d.stat("memory.bytes"),
+              double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam) + sizeof(oc::PhotonTime))));
+    auto const q = query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
+    auto const v = gather(m, q);
+    EXPECT_FALSE(v.empty());
+    expect_same(v, brute_force(m.view<RgbBeam>(), q));
+
+    m = {};
+    EXPECT_EQ(rtc_bytes.load(), 0);
+}
+
+// A host monitor's refusal fails the build as the budget's does.
+TEST(Beams, HostRtcDeviceRefusal) {
+    RTCDevice rtc = rtcNewDevice(nullptr);
+    rtcSetDeviceMemoryMonitorFunction(
+        rtc, [](void*, ssize_t bytes, bool) { return bytes <= 0; }, nullptr);
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d, rtc);
+    rtcReleaseDevice(rtc);
+    Beams const b = random_beams(100, 0.05f, 6);
+    EXPECT_FALSE(m.build(fill(d, b.h), kInf));
+    EXPECT_EQ(d.error(), OC_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(m.view<RgbBeam>().n, 0u);
+    EXPECT_EQ(d.stat("memory.bytes"), 0.0);
+}
+
+TEST(Beams, DescIsValidated) {
+    oc::Device d{oc::DeviceDesc()};
+    OCBeamMapDesc bd;
+    ocBeamMapDescInit(&bd);
+    bd.np = 0;
+    EXPECT_EQ(ocNewBeamMap(d.get(), &bd), nullptr);
+    EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+    bd.np = 1u << 30;
+    EXPECT_EQ(ocNewBeamMap(d.get(), &bd), nullptr);
+    EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+    bd.np = 16;
+    bd.rtc_build_quality = RTC_BUILD_QUALITY_REFIT;
+    EXPECT_EQ(ocNewBeamMap(d.get(), &bd), nullptr);
+    EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+}

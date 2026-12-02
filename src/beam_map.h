@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
 #include "object.h"
 #include "pass.h"
@@ -10,6 +11,7 @@
 OC_API_NAMESPACE_BEGIN
 
 struct OCBeamMapImpl : oc::detail::Object {
+    // Creates its RTCDevice, or retains desc.rtc_device.
     OCBeamMapImpl(OCDeviceImpl* d, OCBeamMapDesc const& desc);
     ~OCBeamMapImpl();
 
@@ -21,7 +23,7 @@ struct OCBeamMapImpl : oc::detail::Object {
 
   private:
     struct State;
-    State* s_;
+    std::unique_ptr<State> s_; // Embree's types stay out of this header
 };
 
 OC_API_NAMESPACE_END
