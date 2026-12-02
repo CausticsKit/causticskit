@@ -651,6 +651,37 @@ TEST(PhotonMapFailure, BudgetRefusesTheNodes) {
     EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
 }
 
+// A budget for a build must count its searches' scratch: on one thread, with room for every
+// timed deposit, the time widths' 32 B a neighbour outweigh the copy and the gather.
+TEST(PhotonMapFailure, TimeWidthScratchCanSetTheBuildPeak) {
+    struct Track {
+        int64_t bytes = 0, peak = 0;
+    } track;
+    OCDeviceDesc dd = device_desc();
+    dd.threads = 1;
+    dd.memory_user = &track;
+    dd.memory = [](void* u, int64_t bytes, bool) {
+        auto& t = *static_cast<Track*>(u);
+        t.peak = std::max(t.peak, t.bytes += bytes);
+        return true;
+    };
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    uint32_t const n = 2048;
+    Input in = random_input(n, 13, true);
+    for (OCPhotonTime& time : in.times)
+        time.h = 0.5f;
+    Pass p = fill(d.get(), in);
+    track.peak = track.bytes;
+    OCRadiusDesc const r = knn(n / 2); // room: min(2 knn + 1, n) = n neighbours
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    int64_t const node = sizeof(OCPhotonHeader), rb = sizeof(Payload), t = sizeof(OCPhotonTime);
+    // The map, the timed flags and one task's neighbours.
+    EXPECT_EQ(track.peak, (node + rb + t + 1 + 32) * n);
+    EXPECT_GT(track.peak, (2 * node + rb + t) * n);     // the copy
+    EXPECT_GT(track.peak, (node + 2 * rb + 2 * t) * n); // the gather
+}
+
 // A failed pass's failure is the build's; the pass is emptied for reuse.
 TEST(PhotonMapFailure, FailedPass) {
     Device d = new_device();
