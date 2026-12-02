@@ -13,10 +13,10 @@ namespace radius {
 // counts from 0, so pass k is i = k + 1. d is the kernel's dimension: 2 on surfaces, 3
 // in volumes (eq. 20). The averaged error's variance falls as N^-alpha and its bias as
 // N^(alpha-1) (eqs. 14, 19); alpha = 1 keeps r0. O(pass), in double so long runs keep
-// their precision.
+// their precision; a 64-bit count so pass = UINT32_MAX ends.
 OC_HD inline float global(float r0, float alpha, uint32_t pass, int dims = 2) {
     double f = 1.0;
-    for (uint32_t i = 1; i <= pass; ++i)
+    for (uint64_t i = 1; i <= pass; ++i)
         f *= (static_cast<double>(i) + static_cast<double>(alpha)) / static_cast<double>(i + 1);
     return r0 * static_cast<float>(dims == 3 ? std::cbrt(f) : std::sqrt(f));
 }

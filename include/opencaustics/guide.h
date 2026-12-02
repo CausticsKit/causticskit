@@ -154,7 +154,8 @@ OC_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, Ve
     return a;
 }
 
-// The solid angle of a sphere seen from `eye`, the whole sphere from inside it.
+// The solid angle of a sphere seen from `eye`, as mr-sanders computes Omega: 2 pi, a
+// hemisphere, from inside it, which is CK20 4.2's clamp to the camera plane.
 OC_HD inline float sphere_solid_angle(Vec3f eye, Vec3f center, float radius) {
     float const d = length(center - eye);
     float const sin_t = d > radius ? radius / d : 1.0f;
@@ -178,7 +179,8 @@ struct FeedbackView {
     uint32_t n = 0;
 };
 
-// A credit in 2^24 fixed point, clamped at 1e6, so sums do not depend on their order.
+// A credit in 2^24 fixed point, so sums do not depend on their order. As mr-sanders, a
+// NaN or non-positive credit adds nothing and one above 1e6, +Inf too, adds 1e6.
 OC_HD inline uint64_t quantize(float w) {
     constexpr float kFix = 16777216.0f;
     if (!(w > 0.0f))

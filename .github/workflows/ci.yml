@@ -33,6 +33,25 @@ jobs:
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure ${{ matrix.flags != '' && '-LE consumer' || '' }}
 
+  # The core compiled for the device by nvcc and by clang CUDA (tests/cuda/), compile only:
+  # one job, as CI minutes cost money.
+  cuda:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build nvidia-cuda-toolkit g++-12 libgtest-dev
+      # Ubuntu's nvcc is CUDA 12.0, which takes GCC up to 12.
+      - run: >
+          cmake -S . -B build-nvcc -G Ninja -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF
+          -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON -DCMAKE_CUDA_ARCHITECTURES=75
+        env:
+          CUDAHOSTCXX: g++-12
+      - run: cmake --build build-nvcc --target oc_cuda_core
+      - run: >
+          cmake -S . -B build-clang -G Ninja -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF
+          -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_COMPILER=clang++
+      - run: cmake --build build-clang --target oc_cuda_core
+
   windows:
     runs-on: windows-2022
     steps:
