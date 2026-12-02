@@ -22,11 +22,12 @@ namespace {
 
 using oc::guide::Channel;
 
-// Uniform in (0, 1), so no zero-mass bucket of a cdf is ever chosen.
+// Uniform in (0, 1), on 2^23 midpoints (exact in float); PairsWithoutMassAreLeftOut tries
+// the ends.
 struct Rng {
     std::mt19937 g;
     explicit Rng(uint32_t seed) : g(seed) {}
-    float u() { return (static_cast<float>(g() >> 8) + 0.5f) * 0x1p-24f; }
+    float u() { return (static_cast<float>(g() >> 9) + 0.5f) * 0x1p-23f; }
     oc::Vec2f u2() {
         float const x = u();
         return {x, u()};
@@ -104,6 +105,47 @@ void credit_some(Rng& rng, oc::guide::FeedbackView const& f, mrs::CausticGuiding
     }
 }
 
+std::vector<mrs::Emitter> mrs_emitters(std::vector<OCEmitter> const& em) {
+    std::vector<mrs::Emitter> r;
+    for (auto const& e : em)
+        r.push_back({e.light, e.infinite != 0});
+    return r;
+}
+
+std::vector<mrs::Caster> mrs_casters(std::vector<OCCaster> const& ca) {
+    std::vector<mrs::Caster> r;
+    for (auto const& c : ca)
+        r.push_back({c.id, {c.center[0], c.center[1], c.center[2]}, c.radius});
+    return r;
+}
+
+// The pairs, the table and the pending credits are mr-sanders', bit for bit.
+void expect_mrs(OCGuideData const& d, mrs::CausticGuiding const& ref) {
+    ASSERT_EQ(d.n_pairs, ref.pairs_.size());
+    EXPECT_EQ(d.cells, uint32_t(mrs::kGuideCells));
+    for (uint32_t i = 0; i < d.n_pairs; ++i) {
+        mrs::CausticPair const& p = ref.pairs_[i];
+        EXPECT_TRUE(same(&d.pairs[i].prior, &p.prior, 1));
+        EXPECT_EQ(d.pairs[i].light, p.light_id);
+        EXPECT_EQ(d.pairs[i].target, p.target_object);
+        EXPECT_EQ(d.pairs[i].infinite != 0, p.infinite_light);
+        EXPECT_EQ(d.pairs[i].radius, p.target_radius);
+    }
+    mrs::Distribution2D const& t = ref.table_;
+    ASSERT_EQ(d.table_nu, t.nu);
+    ASSERT_EQ(d.table_nv, t.nv);
+    EXPECT_TRUE(same(d.table_func, t.func.data(), t.func.size()));
+    EXPECT_TRUE(same(d.table_cdf, t.cdf.data(), t.cdf.size()));
+    EXPECT_TRUE(same(d.table_row_int, t.row_int.data(), t.row_int.size()));
+    EXPECT_TRUE(same(d.table_marg_cdf, t.marg_cdf.data(), t.marg_cdf.size()));
+    EXPECT_TRUE(same(&d.table_marg_int, &t.marg_int, 1));
+    ASSERT_EQ(d.n_feedback, ref.vis_.size());
+    for (uint32_t i = 0; i < d.n_feedback; ++i) {
+        EXPECT_EQ(d.feedback_surface[i], ref.vis_[i].load());
+        EXPECT_EQ(d.feedback_beam[i], ref.vis_beam_[i].load());
+    }
+}
+
 // A cell's share of the table.
 std::vector<double> cell_probabilities(OCGuideData const& d) {
     size_t const n = static_cast<size_t>(d.table_nu) * static_cast<size_t>(d.table_nv);
@@ -163,37 +205,9 @@ TEST(Guide, MatchesMrsBitForBit) {
     oc::Guide g(dev);
     ASSERT_TRUE(g.build(sc.desc(0))); // 0: mr-sanders' 16
 
-    std::vector<mrs::Emitter> em;
-    for (auto const& e : sc.emitters)
-        em.push_back({e.light, e.infinite != 0});
-    std::vector<mrs::Caster> ca;
-    for (auto const& c : sc.casters)
-        ca.push_back({c.id, {c.center[0], c.center[1], c.center[2]}, c.radius});
     mrs::CausticGuiding ref;
-    ref.build(em, ca, sc.weights);
-
-    auto const expect_mrs = [&] {
-        OCGuideData const d = get(g);
-        ASSERT_EQ(d.n_pairs, ref.pairs_.size());
-        EXPECT_EQ(d.cells, uint32_t(mrs::kGuideCells));
-        for (uint32_t i = 0; i < d.n_pairs; ++i) {
-            mrs::CausticPair const& p = ref.pairs_[i];
-            EXPECT_TRUE(same(&d.pairs[i].prior, &p.prior, 1));
-            EXPECT_EQ(d.pairs[i].light, p.light_id);
-            EXPECT_EQ(d.pairs[i].target, p.target_object);
-            EXPECT_EQ(d.pairs[i].infinite != 0, p.infinite_light);
-            EXPECT_EQ(d.pairs[i].radius, p.target_radius);
-        }
-        mrs::Distribution2D const& t = ref.table_;
-        ASSERT_EQ(d.table_nu, t.nu);
-        ASSERT_EQ(d.table_nv, t.nv);
-        EXPECT_TRUE(same(d.table_func, t.func.data(), t.func.size()));
-        EXPECT_TRUE(same(d.table_cdf, t.cdf.data(), t.cdf.size()));
-        EXPECT_TRUE(same(d.table_row_int, t.row_int.data(), t.row_int.size()));
-        EXPECT_TRUE(same(d.table_marg_cdf, t.marg_cdf.data(), t.marg_cdf.size()));
-        EXPECT_TRUE(same(&d.table_marg_int, &t.marg_int, 1));
-    };
-    expect_mrs();
+    ref.build(mrs_emitters(sc.emitters), mrs_casters(sc.casters), sc.weights);
+    expect_mrs(get(g), ref);
 
     for (uint32_t k = 1; k <= 6; ++k) {
         oc::guide::FeedbackView const f = g.feedback();
@@ -205,14 +219,15 @@ TEST(Guide, MatchesMrsBitForBit) {
         bool const beam = k % 2 == 0;
         ASSERT_TRUE(g.add_feedback(beam ? Channel::Beam : Channel::Surface, fixed.data(), f.n));
         ref.add_visibility(std::span<unsigned long long const>(ull), beam);
+        expect_mrs(get(g), ref);
 
         ASSERT_TRUE(g.update(k));
         ref.update_from_feedback(static_cast<int>(k) - 1);
-        expect_mrs();
+        expect_mrs(get(g), ref);
     }
     ASSERT_TRUE(g.reset());
     ref.reset();
-    expect_mrs();
+    expect_mrs(get(g), ref);
 }
 
 // Sampled cells against the table's shares; each sample's pair, target and point.
@@ -416,9 +431,10 @@ TEST(Guide, CreditOrderDoesNotMatter) {
     expect_same_state(get(a), get(b));
 }
 
-// One credit saturates at 1e6 in 2^24 fixed point; a device's credits saturate at
-// 2^64 - 1, about 1.1e6 maximal credits, where an add would wrap.
-TEST(Guide, CreditsSaturate) {
+// One credit saturates at 1e6 in 2^24 fixed point. A cell's sum wraps at 2^64, about
+// 1.1e6 maximal credits, as mr-sanders' does (PLAN.md 6), so a thread's credits and a
+// device's commute even there and the table stays mr-sanders'.
+TEST(Guide, CreditsSaturateAndSumsWrap) {
     uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
     uint64_t constexpr one = 16777216, max_credit = 1000000 * one;
     float constexpr inf = std::numeric_limits<float>::infinity();
@@ -433,34 +449,54 @@ TEST(Guide, CreditsSaturate) {
     EXPECT_EQ(oc::guide::quantize(std::numeric_limits<float>::denorm_min()), 0u);
     EXPECT_EQ(top / max_credit, 1099511u);
 
-    std::vector<OCEmitter> const em{{1, 0}};
-    std::vector<OCCaster> const ca{{2, {0.0f, 0.0f, 0.0f}, 1.0f}};
-    float const w = 1.0f;
+    std::vector<OCEmitter> const em{{1, 0}, {2, 1}};
+    std::vector<OCCaster> const ca{{3, {0.0f, 0.0f, 0.0f}, 1.0f}};
+    std::vector<float> const w{1.0f, 2.0f};
     oc::Device dev(oc::DeviceDesc::defaults());
-    oc::Guide g(dev);
-    ASSERT_TRUE(g.build(oc::GuideDesc::pairs(em.data(), 1, ca.data(), 1, &w, 2)));
-    std::vector<uint64_t> f{top - 5, max_credit, 0, 0};
+    oc::Guide a(dev), b(dev);
+    mrs::CausticGuiding ref;
+    ASSERT_TRUE(a.build(oc::GuideDesc::pairs(em.data(), 2, ca.data(), 1, w.data(), 0)));
+    ASSERT_TRUE(b.build(oc::GuideDesc::pairs(em.data(), 2, ca.data(), 1, w.data(), 0)));
+    ref.build(mrs_emitters(em), mrs_casters(ca), w);
+    uint32_t const n = 2 * mrs::kGuideCells;
+    ASSERT_EQ(a.feedback().n, n);
+    std::vector<uint64_t> f(n);
+    f[0] = top - 5;
+    f[1] = uint64_t{1} << 40;
+    f[300] = top;
+    std::vector<unsigned long long> const ull(f.begin(), f.end());
+    struct Credit {
+        uint32_t id;
+        float w;
+    };
+    std::vector<Credit> const credits{{0, 1.0f}, {1, 1e6f}, {300, 2e6f}, {300, 0.5f}, {7, 3.0f}};
+
+    // a: the device's credits first; b: the threads'.
     for (Channel c : {Channel::Surface, Channel::Beam}) {
-        ASSERT_TRUE(g.add_feedback(c, f.data(), 4));
-        f[0] = max_credit;
-        ASSERT_TRUE(g.add_feedback(c, f.data(), 4));
-        ASSERT_TRUE(g.add_feedback(c, f.data(), 4));
-        f[0] = top - 5;
+        bool const beam = c == Channel::Beam;
+        ASSERT_TRUE(a.add_feedback(c, f.data(), n));
+        for (Credit const& k : credits) {
+            oc::guide::credit(a.feedback(), c, k.id, k.w);
+            oc::guide::credit(b.feedback(), c, k.id, k.w);
+            ref.record_visibility(k.id / mrs::kGuideCells, k.id % mrs::kGuideCells, k.w, beam);
+        }
+        ASSERT_TRUE(b.add_feedback(c, f.data(), n));
+        ref.add_visibility(std::span<unsigned long long const>(ull), beam);
     }
-    OCGuideData d = get(g);
+    OCGuideData const d = get(a);
     for (uint64_t const* fb : {d.feedback_surface, d.feedback_beam}) {
-        EXPECT_EQ(fb[0], top);
-        EXPECT_EQ(fb[1], 3 * max_credit);
-        EXPECT_EQ(fb[2], 0u);
+        EXPECT_EQ(fb[0], one - 6);
+        EXPECT_EQ(fb[1], (uint64_t{1} << 40) + max_credit);
+        EXPECT_EQ(fb[300], max_credit + one / 2 - 1);
+        EXPECT_EQ(fb[7], 3 * one);
     }
-    // Saturated cells fold into a finite table that favours them.
-    ASSERT_TRUE(g.update(1));
-    d = get(g);
-    for (int i = 0; i < 4; ++i)
-        EXPECT_TRUE(std::isfinite(d.table_func[i]));
-    EXPECT_GT(d.table_func[0], d.table_func[1]);
-    EXPECT_GT(d.table_func[1], d.table_func[2]);
-    EXPECT_GT(d.table_marg_int, 0.0f);
+    expect_same_state(get(a), get(b));
+    expect_mrs(get(a), ref);
+    ASSERT_TRUE(a.update(1));
+    ASSERT_TRUE(b.update(1));
+    ref.update_from_feedback(0);
+    expect_same_state(get(a), get(b));
+    expect_mrs(get(a), ref);
 }
 
 // The table after a build is the priors, which a reset returns to; update and reset
@@ -522,11 +558,15 @@ TEST(Guide, StoreAndLoad) {
     ASSERT_TRUE(b.update(2));
     expect_same_state(get(a), get(b));
 
-    std::vector<float> const before(get(b).table_func, get(b).table_func + 6 * 64);
+    // The whole learned state, and the generation, stay as they were.
+    credit_some(rng, b.feedback());
+    std::vector<uint8_t> const before = b.store();
+    uint32_t const gen_before = get(b).generation;
     auto const refused = [&](std::vector<uint8_t> const& bytes, OCError code) {
         EXPECT_FALSE(b.load(bytes));
         EXPECT_EQ(dev.error(), code);
-        EXPECT_TRUE(same(get(b).table_func, before.data(), before.size()));
+        EXPECT_EQ(b.store(), before);
+        EXPECT_EQ(get(b).generation, gen_before);
     };
     auto const changed = [&](size_t at, auto value) {
         std::vector<uint8_t> c = blob;
@@ -546,6 +586,7 @@ TEST(Guide, StoreAndLoad) {
     refused(changed(20 + 4 * 7, std::numeric_limits<float>::quiet_NaN()),
             OC_ERROR_INVALID_ARGUMENT);
     refused(changed(20 + 4 * 384 + 8 * 3, -1.0), OC_ERROR_INVALID_ARGUMENT);
+    refused(changed(20, 0.0f), OC_ERROR_INVALID_ARGUMENT); // a cell without mass
     std::vector<uint8_t> zero = blob;
     std::fill(zero.begin() + 20, zero.begin() + 20 + 4 * 384, uint8_t{0});
     refused(zero, OC_ERROR_INVALID_ARGUMENT);
@@ -691,10 +732,76 @@ TEST(Guide, RefusesInvalidDescs) {
         d.kind = OC_GUIDE_POWER;
         s.weights[0] = s.weights[1] = 0.0f;
     });
-    // A pair whose weight is 0 is kept and never sampled.
-    float const w[4] = {sc.weights[0], sc.weights[1], 0.0f, sc.weights[3]};
-    D d = sc.desc();
-    d.weights = w;
-    ASSERT_TRUE(g.build(d));
-    EXPECT_EQ(get(g).pairs[2].prior, 0.0f);
+    // Power's density divides by their sum, which must be finite as Pairs' is.
+    refused([](Scene& s, D& d) {
+        d.kind = OC_GUIDE_POWER;
+        s.weights[0] = s.weights[1] = 3e38f;
+    });
+}
+
+// A pair without mass is left out, as mr-sanders leaves out the lights NEE never draws,
+// so no sample, even at the ends of [0, 1), has density 0.
+TEST(Guide, PairsWithoutMassAreLeftOut) {
+    float constexpr top = oc::detail::one_minus_epsilon;
+    oc::Device dev(oc::DeviceDesc::defaults());
+    std::vector<OCEmitter> const em{{1, 0}, {2, 1}};
+    std::vector<OCCaster> const ca{{5, {0.0f, 0.0f, 1.0f}, 1.0f}};
+    auto const expect_mass = [&](oc::Guide const& g) {
+        for (float uy : {0.0f, top})
+            for (float ux : {0.0f, top}) {
+                oc::guide::Sample const s = oc::guide::sample(g.view(), 0, {0.5f, 0.5f}, {ux, uy});
+                ASSERT_TRUE(s);
+                EXPECT_GT(s.density, 0.0f);
+                oc::guide::Aim const a =
+                    s.infinite ? oc::guide::aim_infinite(g.view(), s, {0.0f, 0.0f, -1.0f},
+                                                         {0.0f, 0.0f, 0.0f}, 10.0f)
+                               : oc::guide::aim(g.view(), s, {3.0f, 3.0f, 3.0f});
+                EXPECT_TRUE(std::isfinite(a.power_scale));
+            }
+    };
+    // A weight of 0, or one whose share of a cell underflows: only light 2 is left.
+    for (float const w0 : {0.0f, 1e-30f}) {
+        std::vector<float> const w{w0, w0 > 0.0f ? 1e16f : 1.0f};
+        oc::Guide g(dev);
+        ASSERT_TRUE(g.build(oc::GuideDesc::pairs(em.data(), 2, ca.data(), 1, w.data(), 4)));
+        OCGuideData const d = get(g);
+        ASSERT_EQ(d.n_pairs, 1u);
+        EXPECT_EQ(d.pairs[0].light, 2u);
+        EXPECT_EQ(d.pairs[0].prior, 1.0f);
+        EXPECT_EQ(d.n_feedback, 16u);
+        expect_mass(g);
+        oc::guide::credit(g.feedback(), Channel::Surface, 5, 1.0f);
+        ASSERT_TRUE(g.update(1));
+        expect_mass(g);
+    }
+    // A tiny weight is kept, its cells with mass before and after learning.
+    std::vector<float> const tiny{1e-30f, 1.0f};
+    oc::Guide g(dev);
+    ASSERT_TRUE(g.build(oc::GuideDesc::pairs(em.data(), 2, ca.data(), 1, tiny.data(), 4)));
+    EXPECT_EQ(get(g).n_pairs, 2u);
+    expect_mass(g);
+    oc::guide::credit(g.feedback(), Channel::Surface, 21, 1.0f);
+    ASSERT_TRUE(g.update(1));
+    expect_mass(g);
+
+    // A light whose weights are all 0 gives mr-sanders' pairs and table without it.
+    Rng rng(11);
+    Scene sc = scene(rng, 3, 4);
+    std::fill(sc.weights.begin() + 4, sc.weights.begin() + 8, 0.0f);
+    ASSERT_TRUE(g.build(sc.desc(0)));
+    std::vector<OCEmitter> const drawn{sc.emitters[0], sc.emitters[2]};
+    std::vector<float> w(sc.weights.begin(), sc.weights.begin() + 4);
+    w.insert(w.end(), sc.weights.begin() + 8, sc.weights.end());
+    mrs::CausticGuiding ref;
+    ref.build(mrs_emitters(drawn), mrs_casters(sc.casters), w);
+    expect_mrs(get(g), ref);
+
+    // Power picks no light without power either.
+    std::vector<float> const power{0.0f, 1.0f};
+    ASSERT_TRUE(g.build(oc::GuideDesc::power(em.data(), 2, power.data())));
+    for (float u : {0.0f, top}) {
+        oc::guide::Sample const s = oc::guide::sample(g.view(), 0, {u, 0.5f}, {0.5f, 0.5f});
+        EXPECT_EQ(s.light, 2u);
+        EXPECT_EQ(s.density, 1.0f);
+    }
 }

@@ -157,39 +157,50 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
             }
             oc::detail::build_cdf_1d(s.power.data(), static_cast<int>(n), s.power_cdf.data(),
                                      s.power_int);
-            check(s.power_int > 0.0f && oc::detail::is_finite(s.power_int),
+            // sample()'s density divides by n * power_int.
+            check(s.power_int > 0.0f && oc::detail::is_finite(static_cast<float>(n) * s.power_int),
                   "OCGuideDesc: the weights' sum is 0 or not finite");
             return;
         }
 
         // mr-sanders build: a pair per (emitter, caster), emitter-major, its prior its
-        // weight over their sum [CK20 4.2].
-        s.pairs.resize(n, "guide pairs");
+        // weight over their sum [CK20 4.2]. A pair whose prior per cell is 0 in float (its
+        // weight 0, or too small) has no mass, so it is left out, as mr-sanders leaves out
+        // the lights NEE never draws [CK20 eq. 8].
         float running = 0.f;
-        for (uint32_t e = 0; e < desc.n_emitters; ++e)
-            for (uint32_t c = 0; c < desc.n_casters; ++c) {
-                OCCaster const& k = desc.casters[c];
-                OCGuidePair& p = s.pairs[e * n_casters + c];
-                p.light = desc.emitters[e].light;
-                p.target = k.id;
-                std::memcpy(p.center, k.center, sizeof p.center);
-                p.radius = k.radius;
-                p.prior = desc.weights[e * n_casters + c];
-                p.infinite = desc.emitters[e].infinite != 0;
-                running += p.prior;
-            }
+        for (uint64_t i = 0; i < n; ++i)
+            running += desc.weights[i];
         check(running > 0.f && oc::detail::is_finite(running),
               "OCGuideDesc: the weights' sum is 0 or not finite");
-        for (auto& p : s.pairs)
-            p.prior /= running;
+        auto const kept = [&](uint64_t i) {
+            return desc.weights[i] / running / static_cast<float>(cells) > 0.f;
+        };
+        uint64_t n_kept = 0;
+        for (uint64_t i = 0; i < n; ++i)
+            n_kept += kept(i);
+        s.pairs.resize(n_kept, "guide pairs");
+        OCGuidePair* p = s.pairs.data();
+        for (uint32_t e = 0; e < desc.n_emitters; ++e)
+            for (uint32_t c = 0; c < desc.n_casters; ++c) {
+                if (!kept(e * n_casters + c))
+                    continue;
+                OCCaster const& k = desc.casters[c];
+                p->light = desc.emitters[e].light;
+                p->target = k.id;
+                std::memcpy(p->center, k.center, sizeof p->center);
+                p->radius = k.radius;
+                p->prior = desc.weights[e * n_casters + c] / running;
+                p->infinite = desc.emitters[e].infinite != 0;
+                ++p;
+            }
 
         s.res = res;
         s.cells = res * res;
-        s.table.resize(static_cast<int>(res), static_cast<int>(n * res), "guide table");
-        s.vis.resize(n * cells, "guide feedback");
-        s.vis_beam.resize(n * cells, "guide feedback");
-        s.seen.resize(n * cells, "guide feedback");
-        s.seen_beam.resize(n * cells, "guide feedback");
+        s.table.resize(static_cast<int>(res), static_cast<int>(n_kept * res), "guide table");
+        s.vis.resize(n_kept * cells, "guide feedback");
+        s.vis_beam.resize(n_kept * cells, "guide feedback");
+        s.seen.resize(n_kept * cells, "guide feedback");
+        s.seen_beam.resize(n_kept * cells, "guide feedback");
         s.kind = OC_GUIDE_PAIRS;
         s.reset();
     } catch (...) {
@@ -211,19 +222,13 @@ void OCGuideImpl::reset() {
     ++s_->generation;
 }
 
-// mr-sanders add_visibility, saturating at 2^64 - 1 where its add would wrap.
+// mr-sanders add_visibility: a plain add, as credit()'s, so sums are exact mod 2^64 in any
+// order (PLAN.md 6).
 void OCGuideImpl::add_feedback(OCChannel channel, uint64_t const* fixed, uint32_t n) {
     auto& vis = channel == OC_CHANNEL_BEAM ? s_->vis_beam : s_->vis;
-    uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
-    for (size_t i = 0; i < std::min<size_t>(n, vis.size()); ++i) {
-        if (!fixed[i])
-            continue;
-        std::atomic_ref<uint64_t> a(vis[i]);
-        uint64_t cur = a.load(std::memory_order_relaxed);
-        while (!a.compare_exchange_weak(cur, cur > top - fixed[i] ? top : cur + fixed[i],
-                                        std::memory_order_relaxed)) {
-        }
-    }
+    for (size_t i = 0; i < std::min<size_t>(n, vis.size()); ++i)
+        if (fixed[i])
+            std::atomic_ref<uint64_t>(vis[i]).fetch_add(fixed[i], std::memory_order_relaxed);
 }
 
 OCGuideData OCGuideImpl::data() const {
@@ -299,19 +304,18 @@ void OCGuideImpl::load(void const* buffer, std::size_t size) {
     check(size == sizeof h + n * kCellBytes, "ocGuideLoad: the size does not match");
     auto const* const p = static_cast<unsigned char const*>(buffer) + sizeof h;
     auto const* const p_seen = p + n * sizeof(float);
-    bool any = n == 0;
+    // A built guide has no cell without mass, which sample() could pick at u = 0; the values
+    // are checked under FTZ/DAZ, as the table's build sees them.
+    oc::detail::FtzScope const ftz;
     for (size_t i = 0; i < n; ++i) {
         float const f = read<float>(p, i);
         double const a = read<double>(p_seen, i), b = read<double>(p_seen, n + i);
-        check(oc::detail::is_finite(f) && f >= 0.0f && std::isfinite(a) && a >= 0.0 &&
+        check(oc::detail::is_finite(f) && f > 0.0f && std::isfinite(a) && a >= 0.0 &&
                   std::isfinite(b) && b >= 0.0,
-              "ocGuideLoad: a value is negative or not finite");
-        any = any || f > 0.0f;
+              "ocGuideLoad: a cell is not positive, or a sum negative, or not finite");
     }
-    check(any, "ocGuideLoad: the table is 0");
 
     if (n) {
-        oc::detail::FtzScope const ftz;
         std::memcpy(s.table.func.data(), p, n * sizeof(float));
         std::memcpy(s.seen.data(), p_seen, n * sizeof(double));
         std::memcpy(s.seen_beam.data(), p_seen + n * sizeof(double), n * sizeof(double));
