@@ -4,7 +4,7 @@ google-benchmark over the CPU runtime and core (PLAN.md 9, M1's baseline). It us
 installed google-benchmark 1.x of at least 1.8, else fetches v1.10.0.
 
 ```sh
-cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DOPENCAUSTICS_BUILD_BENCHMARKS=ON -DOPENCAUSTICS_BUILD_TESTS=OFF
 cmake --build build-bench --target oc_bench
 build-bench/bin/oc_bench --benchmark_list_tests
@@ -77,3 +77,7 @@ run "$ALL" '^beams/build/.*/threads:all/' beams-all
 Under `$ONE` the Q17 benchmarks have no threaded variant. A lookup map is built once and
 reused for every benchmark that reads it, which relies on the benchmarks running in
 registration order, so do not pass `--benchmark_enable_random_interleaving`.
+google-benchmark holds a threaded benchmark's minimum time against its threads' times
+summed (1.10 `benchmark_runner.cc`), so a `q17-all` repetition lasts about 0.5 s / T.
+
+M1's results are in [BASELINE.md](BASELINE.md).
