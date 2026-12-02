@@ -235,7 +235,8 @@ typedef struct OCGuideDesc {
     const OCCaster* casters; /* Pairs */
     uint32_t n_casters;
     /* Pairs: a prior weight per (emitter, caster), emitter-major, e.g. from
-       oc::guide::ck20_prior; Power: a power per emitter. Finite, >= 0, not all 0. */
+       oc::guide::ck20_prior; a pair whose share is 0 in float is left out of
+       OCGuideData.pairs. Power: a power per emitter. Finite, >= 0, not all 0. */
     const float* weights;
     uint32_t tile_res; /* Pairs: a pair's tile is tile_res^2 cells; 0: 16 */
 } OCGuideDesc;
