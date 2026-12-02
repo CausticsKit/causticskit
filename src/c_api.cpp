@@ -5,6 +5,13 @@
 #include <utility>
 
 #include "device.h"
+#include "guiding.h"
+#include "object.h"
+#include "pass.h"
+#include "photon_map.h"
+#if OC_ENABLE_BEAMS
+#include "beam_map.h"
+#endif
 
 OC_API_NAMESPACE_BEGIN
 
@@ -29,6 +36,25 @@ template <class R, class F> R guarded(OCDeviceImpl* d, R fallback, F&& f) noexce
             d->record(OC_ERROR_UNKNOWN, "unknown exception");
     }
     return fallback;
+}
+
+void check(bool ok, char const* message) {
+    if (!ok)
+        throw oc::detail::Failure(OC_ERROR_INVALID_ARGUMENT, message);
+}
+
+template <class T> void check_desc(T const* desc, char const* message) {
+    check(desc && desc->size >= sizeof(T), message);
+}
+
+// Objects given to one call must share a device.
+void check_device(oc::detail::Object const* a, oc::detail::Object const* b) {
+    check(a->device == b->device, "the objects belong to different devices");
+}
+
+template <class T> void retain(T* o) noexcept {
+    if (o)
+        o->refs.fetch_add(1, std::memory_order_relaxed);
 }
 
 // The calling thread's last failed ocNewDevice, for ocGetDeviceError(NULL).
@@ -86,8 +112,8 @@ OC_API void ocRetainDevice(OCDevice d) OC_NOEXCEPT {
 }
 
 OC_API void ocReleaseDevice(OCDevice d) OC_NOEXCEPT {
-    if (d && d->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
-        delete d;
+    if (d)
+        oc::detail::release(d);
 }
 
 OC_API OCError ocGetDeviceError(OCDevice d, char const** message) OC_NOEXCEPT {
@@ -115,6 +141,264 @@ OC_API bool ocDeviceGetStat(OCDevice d, char const* name, double* value) OC_NOEX
         return false;
     return guarded(d, false, [&] { return d->stat(name, *value); });
 }
+
+/* ------------------------------------------------------------------ passes */
+
+OC_API OCPass ocNewPass(OCDevice d, OCPassDesc const* desc) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCPass{}, [&]() -> OCPass {
+        check_desc(desc, "OCPassDesc: not initialized by ocPassDescInit");
+        check(desc->kind == OC_PASS_PHOTONS || desc->kind == OC_PASS_BEAMS,
+              "OCPassDesc: unknown kind");
+        check(desc->capacity >= 0, "OCPassDesc: capacity < 0");
+        return new OCPassImpl(d, *desc);
+    });
+}
+
+OC_API void ocRetainPass(OCPass p) OC_NOEXCEPT {
+    retain(p);
+}
+OC_API void ocReleasePass(OCPass p) OC_NOEXCEPT {
+    oc::detail::release_object(p);
+}
+
+OC_API bool ocPassAppend(OCPass p, uint32_t block, void const* headers, void const* records,
+                         OCPhotonTime const* times, uint32_t n) OC_NOEXCEPT {
+    if (!p)
+        return false;
+    return guarded(p->device, false, [&] {
+        if (n == 0)
+            return !p->failed();
+        check(headers && (records || p->desc.record_bytes == 0) && (times || !p->desc.timed),
+              "ocPassAppend: null array");
+        return p->append(block, headers, records, times, n);
+    });
+}
+
+OC_API int64_t ocPassCount(OCPass p) OC_NOEXCEPT {
+    return p ? p->count() : 0;
+}
+OC_API bool ocPassFailed(OCPass p) OC_NOEXCEPT {
+    return p && p->failed();
+}
+
+/* ------------------------------------------------------------- photon maps */
+
+OC_API OCPhotonMap ocNewPhotonMap(OCDevice d) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCPhotonMap{}, [&] { return new OCPhotonMapImpl(d); });
+}
+
+OC_API void ocRetainPhotonMap(OCPhotonMap m) OC_NOEXCEPT {
+    retain(m);
+}
+OC_API void ocReleasePhotonMap(OCPhotonMap m) OC_NOEXCEPT {
+    oc::detail::release_object(m);
+}
+
+OC_API bool ocPhotonMapBuild(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(p != nullptr, "ocPhotonMapBuild: null pass");
+        check_device(m, p);
+        check(p->desc.kind == OC_PASS_PHOTONS, "ocPhotonMapBuild: not a photon pass");
+        check_desc(r, "OCRadiusDesc: not initialized by ocRadiusDescInit");
+        check(r->policy >= OC_RADIUS_KNN && r->policy <= OC_RADIUS_DEPOSITED,
+              "OCRadiusDesc: unknown policy");
+        check(r->knn >= 1 && r->max_radius > 0.0f, "OCRadiusDesc: knn < 1 or max_radius <= 0");
+        if (r->policy == OC_RADIUS_GLOBAL)
+            check(r->r0 > 0.0f && r->r0 < 3.40282347e38f && r->alpha > 0.0f && r->alpha <= 1.0f &&
+                      (r->dims == 2 || r->dims == 3),
+                  "OCRadiusDesc: Global needs 0 < r0 < inf, 0 < alpha <= 1, dims 2 or 3");
+        m->build(*p, *r);
+        return true;
+    });
+}
+
+OC_API bool ocPhotonMapGetData(OCPhotonMap m, OCPhotonMapData* data) OC_NOEXCEPT {
+    if (!m || !data)
+        return false;
+    *data = m->data();
+    return true;
+}
+
+OC_API bool ocPhotonMapGather(OCPhotonMap m, OCQuery const* q, OCKernel k, OCGatherFunction visit,
+                              void* user) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(q && visit, "ocPhotonMapGather: null query or callback");
+        check(k == OC_KERNEL_CONE || k == OC_KERNEL_UNIFORM, "ocPhotonMapGather: unknown kernel");
+        m->gather(*q, k, visit, user);
+        return true;
+    });
+}
+
+/* ------------------------------------------------------------------ guides */
+
+OC_API OCGuide ocNewGuide(OCDevice d) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCGuide{}, [&] { return new OCGuideImpl(d); });
+}
+
+OC_API void ocRetainGuide(OCGuide g) OC_NOEXCEPT {
+    retain(g);
+}
+OC_API void ocReleaseGuide(OCGuide g) OC_NOEXCEPT {
+    oc::detail::release_object(g);
+}
+
+OC_API bool ocGuideBuild(OCGuide g, OCGuideDesc const* desc) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check_desc(desc, "OCGuideDesc: not initialized by ocGuideDescInit");
+        g->build(*desc);
+        return true;
+    });
+}
+
+OC_API bool ocGuideUpdate(OCGuide g, uint32_t pass) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(pass >= 1, "ocGuideUpdate: pass < 1");
+        g->update(pass);
+        return true;
+    });
+}
+
+OC_API bool ocGuideReset(OCGuide g) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        g->reset();
+        return true;
+    });
+}
+
+OC_API bool ocGuideAddFeedback(OCGuide g, OCChannel c, uint64_t const* fixed,
+                               uint32_t n) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(c == OC_CHANNEL_SURFACE || c == OC_CHANNEL_BEAM,
+              "ocGuideAddFeedback: unknown channel");
+        check(fixed || n == 0, "ocGuideAddFeedback: null credits");
+        g->add_feedback(c, fixed, n);
+        return true;
+    });
+}
+
+OC_API bool ocGuideGetData(OCGuide g, OCGuideData* data) OC_NOEXCEPT {
+    if (!g || !data)
+        return false;
+    *data = g->data();
+    return true;
+}
+
+OC_API size_t ocGuideStore(OCGuide g, void* buffer, size_t size) OC_NOEXCEPT {
+    if (!g)
+        return 0;
+    return guarded(g->device, size_t{0}, [&] {
+        check(buffer || size == 0, "ocGuideStore: null buffer");
+        return g->store(buffer, size);
+    });
+}
+
+OC_API bool ocGuideLoad(OCGuide g, void const* buffer, size_t size) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(buffer || size == 0, "ocGuideLoad: null buffer");
+        g->load(buffer, size);
+        return true;
+    });
+}
+
+OC_API bool ocGuideDebugImage(OCGuide g, float* out, uint32_t* width,
+                              uint32_t* height) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(width && height, "ocGuideDebugImage: null size");
+        g->debug_image(out, width, height);
+        return true;
+    });
+}
+
+/* ------------------------------------------------------------------- beams */
+
+#if OC_ENABLE_BEAMS
+OC_API OCBeamMap ocNewBeamMap(OCDevice d, OCBeamMapDesc const* desc) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCBeamMap{}, [&] {
+        check_desc(desc, "OCBeamMapDesc: not initialized by ocBeamMapDescInit");
+        check(desc->np >= 1, "OCBeamMapDesc: np < 1");
+        return new OCBeamMapImpl(d, *desc);
+    });
+}
+
+OC_API void ocRetainBeamMap(OCBeamMap m) OC_NOEXCEPT {
+    retain(m);
+}
+OC_API void ocReleaseBeamMap(OCBeamMap m) OC_NOEXCEPT {
+    oc::detail::release_object(m);
+}
+
+OC_API bool ocBeamMapBuild(OCBeamMap m, OCPass p, float max_radius) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(p != nullptr, "ocBeamMapBuild: null pass");
+        check_device(m, p);
+        check(p->desc.kind == OC_PASS_BEAMS, "ocBeamMapBuild: not a beam pass");
+        check(max_radius > 0.0f, "ocBeamMapBuild: max_radius <= 0");
+        m->build(*p, max_radius);
+        return true;
+    });
+}
+
+OC_API bool ocBeamMapGetData(OCBeamMap m, OCBeamMapData* data) OC_NOEXCEPT {
+    if (!m || !data)
+        return false;
+    *data = m->data();
+    return true;
+}
+
+OC_API bool ocBeamMapGather(OCBeamMap m, OCBeamQuery const* q, OCBeamVisitFunction visit,
+                            void* user) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(q && visit, "ocBeamMapGather: null query or callback");
+        m->gather(*q, visit, user);
+        return true;
+    });
+}
+#else
+OC_API OCBeamMap ocNewBeamMap(OCDevice d, OCBeamMapDesc const*) OC_NOEXCEPT {
+    if (d)
+        d->record(OC_ERROR_UNSUPPORTED, "this build has no beams (OPENCAUSTICS_ENABLE_BEAMS)");
+    return nullptr;
+}
+OC_API void ocRetainBeamMap(OCBeamMap) OC_NOEXCEPT {}
+OC_API void ocReleaseBeamMap(OCBeamMap) OC_NOEXCEPT {}
+OC_API bool ocBeamMapBuild(OCBeamMap, OCPass, float) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocBeamMapGetData(OCBeamMap, OCBeamMapData*) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocBeamMapGather(OCBeamMap, OCBeamQuery const*, OCBeamVisitFunction, void*) OC_NOEXCEPT {
+    return false;
+}
+#endif
 
 #if !defined(OPENCAUSTICS_API_NAMESPACE)
 }

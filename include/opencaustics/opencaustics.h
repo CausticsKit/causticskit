@@ -1,5 +1,6 @@
 /* OpenCaustics runtime: the C ABI (C99). Builds, learning, memory, errors and
-   threads; lookups, warps and MIS are the core's C++ headers (core.h). */
+   threads; lookups, warps and MIS are the core's C++ headers (core.h). Every object
+   keeps its device alive and reports errors on it. */
 #pragma once
 
 #include <opencaustics/common.h>
@@ -80,6 +81,295 @@ OC_API bool ocDeviceSupports(OCDevice device, const char* feature) OC_NOEXCEPT;
 
 /* A counter or timing by name (OSL's stat: attributes), e.g. "memory.bytes". */
 OC_API bool ocDeviceGetStat(OCDevice device, const char* name, double* value) OC_NOEXCEPT;
+
+/* ------------------------------------------------------------------ passes */
+
+/* A deposit as the library stores it (oc::PhotonNode): the host sets pos, host_bits
+   and, for the Deposited policy, radius; the build sets the rest. */
+typedef struct OCPhotonHeader {
+    float pos[3];
+    float radius;
+    float oc_reserved;
+    uint16_t oc_reserved2;
+    uint16_t host_bits;
+} OCPhotonHeader;
+
+/* A beam segment and its kernel radius (oc::beam::Header). */
+typedef struct OCBeamHeader {
+    float p0[3];
+    float p1[3];
+    float radius;
+} OCBeamHeader;
+
+/* A timed deposit's path time and kernel half width, fractions of the shutter
+   (oc::PhotonTime). The host leaves h below 1 where the path met something that moves,
+   and the build sets it; h = 1 is the whole shutter. */
+typedef struct OCPhotonTime {
+    float t;
+    float h;
+} OCPhotonTime;
+
+typedef enum OCPassKind { OC_PASS_PHOTONS = 0, OC_PASS_BEAMS } OCPassKind;
+
+typedef struct OCPassDesc {
+    uint32_t size;
+    OCPassKind kind;
+    uint32_t record_bytes; /* the host's payload per deposit; 0 for none */
+    bool timed;            /* every deposit has an OCPhotonTime */
+    int64_t capacity;      /* deposits (beams: segments); 0: as many as the budget allows */
+} OCPassDesc;
+
+static inline void ocPassDescInit(OCPassDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+}
+
+typedef struct OCPassImpl* OCPass;
+
+OC_API OCPass ocNewPass(OCDevice device, const OCPassDesc* desc) OC_NOEXCEPT;
+OC_API void ocRetainPass(OCPass pass) OC_NOEXCEPT;
+OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
+
+/* Appends n deposits to block `block`: n headers (OCPhotonHeader or OCBeamHeader), n
+   records of record_bytes, and n times for a timed pass. Any thread, one at a time per
+   block; a build joins the blocks in increasing index order, so the result does not
+   depend on threads. Deposits with a non-finite position are dropped. Past the capacity
+   or the memory budget the pass fails as a whole (PLAN.md 7): false, the error set,
+   and every later append does nothing. */
+OC_API bool ocPassAppend(OCPass pass, uint32_t block, const void* headers, const void* records,
+                         const OCPhotonTime* times, uint32_t n) OC_NOEXCEPT;
+OC_API int64_t ocPassCount(OCPass pass) OC_NOEXCEPT;
+OC_API bool ocPassFailed(OCPass pass) OC_NOEXCEPT;
+
+/* ------------------------------------------------------------- photon maps */
+
+typedef enum OCRadiusPolicy {
+    OC_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
+    OC_RADIUS_GLOBAL,    /* oc::radius::global(r0, alpha, pass, dims) for every deposit */
+    OC_RADIUS_PER_QUERY, /* none: each query's radius, which must be > 0 (CPU) */
+    OC_RADIUS_DEPOSITED  /* the radius the host wrote at the deposit */
+} OCRadiusPolicy;
+
+typedef struct OCRadiusDesc {
+    uint32_t size;
+    OCRadiusPolicy policy;
+    uint32_t knn;     /* Knn: Np (16) */
+    float max_radius; /* Knn: the cap, e.g. the scene's radius; also the time search's */
+    float r0;         /* Global */
+    float alpha;      /* Global (2/3) */
+    uint32_t pass;    /* Global: 0 for the first */
+    uint32_t dims;    /* Global: 2 on surfaces, 3 in volumes */
+} OCRadiusDesc;
+
+static inline void ocRadiusDescInit(OCRadiusDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+    d->knn = 16;
+    d->max_radius = 3.40282347e38f;
+    d->alpha = 2.0f / 3.0f;
+    d->dims = 2;
+}
+
+typedef struct OCPhotonMapImpl* OCPhotonMap;
+
+typedef struct OCPhotonMapData {
+    const OCPhotonHeader* nodes; /* kd order */
+    const void* records;         /* the host's, in the same order */
+    const OCPhotonTime* times;   /* a timed pass's, else null */
+    uint32_t count;
+    uint32_t record_bytes;
+    uint32_t generation; /* bumped by every build */
+} OCPhotonMapData;
+
+OC_API OCPhotonMap ocNewPhotonMap(OCDevice device) OC_NOEXCEPT;
+OC_API void ocRetainPhotonMap(OCPhotonMap map) OC_NOEXCEPT;
+OC_API void ocReleasePhotonMap(OCPhotonMap map) OC_NOEXCEPT;
+
+/* Builds over a photon pass's deposits, taking them: the pass is left empty for reuse.
+   A failed pass, or timed deposits with any policy but Knn (v1 defines no other), leave
+   the map empty and return false with the error set. */
+OC_API bool ocPhotonMapBuild(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius) OC_NOEXCEPT;
+/* What the core's PhotonMapView reads, valid until the next build. */
+OC_API bool ocPhotonMapGetData(OCPhotonMap map, OCPhotonMapData* data) OC_NOEXCEPT;
+
+typedef enum OCKernel { OC_KERNEL_CONE = 0, OC_KERNEL_UNIFORM } OCKernel;
+
+/* oc::Query */
+typedef struct OCQuery {
+    float x[3];
+    float u;
+    float r;
+    float time;
+} OCQuery;
+
+typedef void (*OCGatherFunction)(void* user, uint32_t index, float weight);
+
+/* oc::gather, not inlined: for bindings and tests. */
+OC_API bool ocPhotonMapGather(OCPhotonMap map, const OCQuery* query, OCKernel kernel,
+                              OCGatherFunction visit, void* user) OC_NOEXCEPT;
+
+/* ------------------------------------------------------------------ guides */
+
+typedef enum OCGuideKind { OC_GUIDE_POWER = 0, OC_GUIDE_PAIRS } OCGuideKind;
+
+typedef struct OCEmitter {
+    uint32_t light;    /* the host's id */
+    uint32_t infinite; /* nonzero for an infinite light */
+} OCEmitter;
+
+typedef struct OCCaster {
+    uint32_t id; /* the host's id, which a Pairs photon's first hit must be */
+    float center[3];
+    float radius;
+} OCCaster;
+
+typedef struct OCGuideDesc {
+    uint32_t size;
+    OCGuideKind kind;
+    const OCEmitter* emitters;
+    uint32_t n_emitters;
+    const OCCaster* casters; /* Pairs */
+    uint32_t n_casters;
+    /* Pairs: a prior weight per (emitter, caster), emitter-major, e.g. from
+       oc::guide::ck20_prior; Power: a power per emitter. Finite, >= 0, not all 0. */
+    const float* weights;
+    uint32_t tile_res; /* Pairs: a pair's tile is tile_res^2 cells; 0: 16 */
+} OCGuideDesc;
+
+static inline void ocGuideDescInit(OCGuideDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+}
+
+/* oc::guide::Pair */
+typedef struct OCGuidePair {
+    uint32_t light;
+    uint32_t target;
+    float center[3];
+    float radius;
+    float prior;
+    uint32_t infinite;
+} OCGuidePair;
+
+/* What oc::guide::GuideView and FeedbackView read, valid until the next build, update,
+   reset or load. */
+typedef struct OCGuideData {
+    OCGuideKind kind;
+    const OCGuidePair* pairs;
+    uint32_t n_pairs;
+    uint32_t cells; /* per pair */
+    const float* table_func;
+    const float* table_cdf;
+    const float* table_row_int;
+    const float* table_marg_cdf;
+    float table_marg_int;
+    int32_t table_nu;
+    int32_t table_nv;
+    const float* power;
+    const float* power_cdf;
+    float power_int;
+    const uint32_t* lights;
+    const uint8_t* infinite;
+    uint32_t n_lights;
+    uint64_t* feedback_surface; /* n_feedback cells each, credited with relaxed atomics */
+    uint64_t* feedback_beam;
+    uint32_t n_feedback;
+    uint32_t generation;
+} OCGuideData;
+
+typedef enum OCChannel { OC_CHANNEL_SURFACE = 0, OC_CHANNEL_BEAM } OCChannel;
+
+typedef struct OCGuideImpl* OCGuide;
+
+OC_API OCGuide ocNewGuide(OCDevice device) OC_NOEXCEPT;
+OC_API void ocRetainGuide(OCGuide guide) OC_NOEXCEPT;
+OC_API void ocReleaseGuide(OCGuide guide) OC_NOEXCEPT;
+
+/* Pairs whose cells would exceed the memory budget are refused: false, the guide empty,
+   and the host falls back to Power (PLAN.md 7). */
+OC_API bool ocGuideBuild(OCGuide guide, const OCGuideDesc* desc) OC_NOEXCEPT;
+/* Before photon pass k >= 1: folds every credit so far into the table [CK20 eqs. 6-7],
+   blending in the prior by t = 1 / (k + 1). */
+OC_API bool ocGuideUpdate(OCGuide guide, uint32_t pass) OC_NOEXCEPT;
+/* Forgets what was learned. */
+OC_API bool ocGuideReset(OCGuide guide) OC_NOEXCEPT;
+/* Adds a device's credits, already in fixed point (oc::guide::quantize), one per cell. */
+OC_API bool ocGuideAddFeedback(OCGuide guide, OCChannel channel, const uint64_t* fixed,
+                               uint32_t n) OC_NOEXCEPT;
+OC_API bool ocGuideGetData(OCGuide guide, OCGuideData* data) OC_NOEXCEPT;
+/* The learned state, to load into a guide built from the same desc: returns the bytes
+   it needs, writing them if size allows; 0 on error. */
+OC_API size_t ocGuideStore(OCGuide guide, void* buffer, size_t size) OC_NOEXCEPT;
+OC_API bool ocGuideLoad(OCGuide guide, const void* buffer, size_t size) OC_NOEXCEPT;
+/* The table's density per cell, every pair's tile stacked (CK20 Fig. 8): width
+   tile_res, height n_pairs x tile_res. With out null, only the size. */
+OC_API bool ocGuideDebugImage(OCGuide guide, float* out, uint32_t* width,
+                              uint32_t* height) OC_NOEXCEPT;
+
+/* ------------------------------------------------------------------- beams */
+
+typedef struct OCBeamMapDesc {
+    uint32_t size;
+    void* rtc_device; /* an RTCDevice whose memory monitor accounts for ours; null: the library's */
+    uint32_t np;      /* the time kernel's neighbours (16) */
+    uint32_t rtc_scene_flags;   /* RTCSceneFlags for the BVH, e.g. RTC_SCENE_FLAG_COMPACT; 0 */
+    uint32_t rtc_build_quality; /* RTCBuildQuality; RTC_BUILD_QUALITY_HIGH (2), mr-sanders' */
+} OCBeamMapDesc;
+
+static inline void ocBeamMapDescInit(OCBeamMapDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+    d->np = 16;
+    d->rtc_build_quality = 2;
+}
+
+typedef struct OCBeamMapImpl* OCBeamMap;
+
+typedef struct OCBeamMapData {
+    const OCBeamHeader* headers;
+    const void* records;
+    const OCPhotonTime* times;
+    uint32_t count;
+    uint32_t record_bytes;
+    uint32_t generation;
+} OCBeamMapData;
+
+/* oc::beam::Query */
+typedef struct OCBeamQuery {
+    float origin[3];
+    float dir[3];
+    float t_near;
+    float t_far;
+    float u_width;
+    float w_pixel;
+    float time;
+} OCBeamQuery;
+
+/* oc::beam::Hit */
+typedef struct OCBeamHit {
+    float dir[3];
+    float s;
+    float tc;
+    float d_cam;
+    float k;
+    float sin_theta;
+} OCBeamHit;
+
+/* Called for every beam the query's window meets; time_weight is its time kernel. */
+typedef void (*OCBeamVisitFunction)(void* user, uint32_t index, const OCBeamHit* hit,
+                                    float time_weight);
+
+/* Unsupported without beams (ocDeviceSupports "beams"). */
+OC_API OCBeamMap ocNewBeamMap(OCDevice device, const OCBeamMapDesc* desc) OC_NOEXCEPT;
+OC_API void ocRetainBeamMap(OCBeamMap map) OC_NOEXCEPT;
+OC_API void ocReleaseBeamMap(OCBeamMap map) OC_NOEXCEPT;
+/* Builds over a beam pass's deposits, taking them; a timed pass's widths come from the
+   beams of other photons within max_radius. */
+OC_API bool ocBeamMapBuild(OCBeamMap map, OCPass pass, float max_radius) OC_NOEXCEPT;
+OC_API bool ocBeamMapGetData(OCBeamMap map, OCBeamMapData* data) OC_NOEXCEPT;
+/* Any thread during rendering. */
+OC_API bool ocBeamMapGather(OCBeamMap map, const OCBeamQuery* query, OCBeamVisitFunction visit,
+                            void* user) OC_NOEXCEPT;
 
 OC_API_NAMESPACE_END
 #if defined(__cplusplus) && !defined(OPENCAUSTICS_API_NAMESPACE)

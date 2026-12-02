@@ -1,0 +1,27 @@
+// Photon beams on the CPU: an Embree 4 user-geometry BVH over the segments (mr-sanders
+// photon_beams.cpp), time widths, and a gather that hands every hit to the host.
+#pragma once
+
+#include <cstdint>
+
+#include "object.h"
+#include "pass.h"
+
+OC_API_NAMESPACE_BEGIN
+
+struct OCBeamMapImpl : oc::detail::Object {
+    OCBeamMapImpl(OCDeviceImpl* d, OCBeamMapDesc const& desc);
+    ~OCBeamMapImpl();
+
+    // Takes the pass's deposits; on any failure the map is left empty and the failure
+    // thrown. Bumps the generation either way.
+    void build(OCPassImpl& pass, float max_radius);
+    OCBeamMapData data() const;
+    void gather(OCBeamQuery const& q, OCBeamVisitFunction visit, void* user) const;
+
+  private:
+    struct State;
+    State* s_;
+};
+
+OC_API_NAMESPACE_END

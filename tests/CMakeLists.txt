@@ -8,7 +8,15 @@ FetchContent_MakeAvailable(googletest)
 include(GoogleTest)
 
 add_executable(oc_tests
-    test_device.cpp)
+    test_core.cpp
+    test_device.cpp
+    test_guide.cpp
+    test_pass_map.cpp)
+if(OPENCAUSTICS_ENABLE_BEAMS)
+    target_sources(oc_tests PRIVATE test_beams.cpp)
+endif()
+# Verbatim mr-sanders code the parity tests compare against (tests/mrs/).
+target_include_directories(oc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(oc_tests PRIVATE cxx_std_20)
 target_link_libraries(oc_tests PRIVATE OpenCaustics::runtime GTest::gtest_main oc_options)
 gtest_discover_tests(oc_tests DISCOVERY_MODE PRE_TEST)

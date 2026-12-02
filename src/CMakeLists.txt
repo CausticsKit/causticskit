@@ -1,6 +1,9 @@
 add_library(opencaustics
     c_api.cpp
-    device.cpp)
+    device.cpp
+    guiding.cpp
+    pass.cpp
+    photon_map.cpp)
 add_library(OpenCaustics::runtime ALIAS opencaustics)
 
 set_target_properties(opencaustics PROPERTIES
@@ -24,5 +27,6 @@ if(OPENCAUSTICS_TASKING STREQUAL "TBB")
     target_link_libraries(opencaustics PRIVATE TBB::tbb)
 endif()
 if(OPENCAUSTICS_ENABLE_BEAMS)
+    target_sources(opencaustics PRIVATE beam_map.cpp)
     target_link_libraries(opencaustics PRIVATE embree)
 endif()
