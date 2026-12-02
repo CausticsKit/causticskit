@@ -11,6 +11,7 @@ add_executable(oc_tests
     test_core.cpp
     test_device.cpp
     test_guide.cpp
+    test_pass.cpp
     test_pass_map.cpp)
 if(OPENCAUSTICS_ENABLE_BEAMS)
     target_sources(oc_tests PRIVATE test_beams.cpp)
@@ -24,7 +25,7 @@ gtest_discover_tests(oc_tests DISCOVERY_MODE PRE_TEST)
 # The runtime's internals, reachable only when it is linked statically.
 get_target_property(_oc_type opencaustics TYPE)
 if(_oc_type STREQUAL "STATIC_LIBRARY")
-    set(_oc_internal internal)
+    set(_oc_internal internal pass)
     if(NOT OPENCAUSTICS_ENABLE_SANITIZERS AND NOT OPENCAUSTICS_ENABLE_TSAN)
         list(APPEND _oc_internal fault) # replaces operator new, as the sanitizers do
     endif()
@@ -32,6 +33,7 @@ if(_oc_type STREQUAL "STATIC_LIBRARY")
         add_executable(oc_${t}_tests test_${t}.cpp)
         target_compile_features(oc_${t}_tests PRIVATE cxx_std_20)
         target_include_directories(oc_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_compile_definitions(oc_${t}_tests PRIVATE OC_TEST_INTERNAL=1)
         target_link_libraries(oc_${t}_tests PRIVATE OpenCaustics::runtime GTest::gtest_main oc_options)
         if(TARGET TBB::tbb)
             target_link_libraries(oc_${t}_tests PRIVATE TBB::tbb)

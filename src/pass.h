@@ -31,18 +31,20 @@ OC_API_NAMESPACE_BEGIN
 struct OCPassImpl : oc::detail::Object {
     OCPassImpl(OCDeviceImpl* d, OCPassDesc const& desc);
 
-    // Appends to `block`, dropping deposits with a non-finite header or time. Past the
-    // capacity or the budget the pass fails: the first failure is kept and thrown, and
-    // later appends return false. Its deposits are freed by take(), since other blocks
-    // may still be appending. False once failed.
+    // Appends to `block`, dropping deposits with a non-finite position (beams: either
+    // end) or, in a timed pass, a non-finite t or h. Past the capacity or the budget the
+    // pass fails as a whole: the append that fails it keeps and throws the failure, and
+    // every later one returns false without an error. A failed pass keeps its deposits
+    // until take(), since other blocks may still be appending.
     bool append(uint32_t block, void const* headers, void const* records, OCPhotonTime const* times,
                 uint32_t n);
+    // The deposits held: neither dropped nor in a failing append.
     int64_t count() const { return count_.load(std::memory_order_relaxed); }
     bool failed() const { return failed_.load(std::memory_order_acquire); }
 
-    // Joins the blocks in increasing index order and empties the pass for reuse. A failed
-    // pass throws its failure (after emptying); more than 2^32 - 1 deposits throw
-    // OC_ERROR_CAPACITY.
+    // Joins the blocks in increasing index order, freeing each as it is moved, and
+    // empties the pass for reuse. A failed pass throws its failure (after emptying); more
+    // than 2^32 - 1 deposits throw OC_ERROR_CAPACITY.
     oc::detail::Joined take();
 
     OCPassDesc const desc;
@@ -54,7 +56,8 @@ struct OCPassImpl : oc::detail::Object {
         oc::detail::Buffer<uint8_t> headers, records;
         oc::detail::Buffer<oc::PhotonTime> times;
     };
-    void fail(oc::detail::Failure const& f);
+    // Keeps and throws f if the pass has not failed yet; false if it has.
+    bool fail(oc::detail::Failure const& f);
 
     std::mutex mutex_; // guards blocks_' structure and failure_
     std::map<uint32_t, Block> blocks_;

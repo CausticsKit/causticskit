@@ -78,9 +78,14 @@ template <class T> class Buffer {
                 charge(size, what);
                 v_.reserve(size);
             }
+        } else {
+            charge(size, what); // what reserve_uncharged left uncharged; else a no-op
         }
         v_.insert(v_.end(), p, p + n);
     }
+    // Allocates room for n elements but charges only what append fills (pages are backed
+    // as they are written): a join that frees its sources as it fills stays near one copy.
+    void reserve_uncharged(std::size_t n) { v_.reserve(n); }
     // Frees everything and returns the bytes.
     void reset() noexcept {
         std::vector<T>().swap(v_);

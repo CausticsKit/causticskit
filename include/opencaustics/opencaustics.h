@@ -133,11 +133,13 @@ OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
 /* Appends n deposits to block `block`: n headers (OCPhotonHeader or OCBeamHeader), n
    records of record_bytes, and n times for a timed pass. Any thread, one at a time per
    block; a build joins the blocks in increasing index order, so the result does not
-   depend on threads. Deposits with a non-finite position are dropped. Past the capacity
-   or the memory budget the pass fails as a whole (PLAN.md 7): false, the error set,
-   and every later append does nothing. */
+   depend on threads. Deposits with a non-finite position (a beam: either end) or, in a
+   timed pass, a non-finite t or h are dropped. Past the capacity or the memory budget
+   the pass fails as a whole (PLAN.md 7): false, the error set, and every later append
+   does nothing but return false. A build takes the deposits, failed or not. */
 OC_API bool ocPassAppend(OCPass pass, uint32_t block, const void* headers, const void* records,
                          const OCPhotonTime* times, uint32_t n) OC_NOEXCEPT;
+/* The deposits the pass holds: neither dropped nor in a failing append. */
 OC_API int64_t ocPassCount(OCPass pass) OC_NOEXCEPT;
 OC_API bool ocPassFailed(OCPass pass) OC_NOEXCEPT;
 
