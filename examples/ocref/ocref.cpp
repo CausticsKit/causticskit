@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <vector>
 
 #include "scene.h"
@@ -60,11 +61,13 @@ void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, Pass::B
                 out.push(oc::Deposit{p}, oc::RgbPhoton{-d, beta});
             return;
         }
-        // The mirror: wi is d reflected, f cos / pdf the reflectance. A photon scatters by
-        // the adjoint BSDF [Vea97 3.7.6]: with a shading normal ns other than ng it takes
-        // oc::adjoint_shading_factor, and through a refraction oc::adjoint_refraction_scale.
+        // The mirror: wi is d reflected about the shading normal ns, as BSDFs sample in the
+        // shading frame (pbrt-v4 ConductorBxDF, mr-sanders photon_kernel.h), f cos / pdf the
+        // reflectance. A photon scatters by the adjoint BSDF [Vea97 3.7.6]: with ns other
+        // than ng it takes oc::adjoint_shading_factor, and through a refraction
+        // oc::adjoint_refraction_scale.
         Vec3f const ng = s.normal, ns = ng;
-        Vec3f const wi = d - ng * (2.0f * dot(d, ng));
+        Vec3f const wi = d - ns * (2.0f * dot(d, ns));
         Vec3f const scattered = beta * (s.reflectance * oc::adjoint_shading_factor(-d, wi, ng, ns));
         // Constant-power roulette [Jen01c 2.1.2]: a survivor keeps its largest channel.
         float const q = oc::roulette_survival(max_component(beta), max_component(scattered));
@@ -78,12 +81,12 @@ void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, Pass::B
 }
 
 // Power emission [Jen96]: lights in proportion to their powers, here the one point light's.
+// An empty (false) handle if the build failed.
 oc::Guide power_guide(oc::Device const& dev, Scene const& s) {
     OCEmitter const light{0, 0};
     float const power = 4.0f * oc::pi<float> * s.intensity;
     oc::Guide g(dev);
-    g.build(oc::GuideDesc::power(&light, 1, &power));
-    return g;
+    return g.build(oc::GuideDesc::power(&light, 1, &power)) ? g : oc::Guide();
 }
 
 // Pass k's n photons [Jen01c 2.1.1]: the guide picks the light, a point light emits
@@ -147,12 +150,12 @@ std::vector<Vec3f> pixels() {
 
 // A little-endian PFM, its rows bottom to top.
 bool write_pfm(char const* path, std::vector<Vec3f> const& img) {
-    std::FILE* f = std::fopen(path, "wb");
-    if (!f)
-        return false;
-    std::fprintf(f, "PF\n%d %d\n-1.0\n", kRes, kRes);
-    bool const ok = std::fwrite(img.data(), sizeof(Vec3f), img.size(), f) == img.size();
-    return std::fclose(f) == 0 && ok;
+    std::ofstream f(path, std::ios::binary);
+    f << "PF\n" << kRes << ' ' << kRes << "\n-1.0\n";
+    f.write(reinterpret_cast<char const*>(img.data()),
+            static_cast<std::streamsize>(img.size() * sizeof(Vec3f)));
+    f.close();
+    return !f.fail();
 }
 
 // Tier 1: one pass, a map with the library's default radius (the distance to the 16th
@@ -162,14 +165,14 @@ int tier1(char const* path) {
     Scene const s;
     oc::Guide const guide = power_guide(dev, s);
     oc::PhotonMap map(dev);
-    if (!map.build(trace(dev, guide.view(), s, 1u << 18, 1, 0), oc::Radius::knn()))
+    if (!guide || !map.build(trace(dev, guide.view(), s, 1u << 18, 1, 0), oc::Radius::knn()))
         return 1;
     MapView const view = map.view<oc::RgbPhoton>();
     std::vector<Vec3f> img = pixels();
     for (Vec3f& x : img)
         x = radiance(view, s, x, oc::Kernel::Cone);
     std::printf("tier 1: %u photons stored, %s\n", map.size(), path);
-    return write_pfm(path, img) ? 0 : 1;
+    return map.size() > 0 && write_pfm(path, img) ? 0 : 1; // the scene has a caustic
 }
 
 // Tier 2: progressive photon mapping with one global radius [KZ11 Fig. 13]. Pass k traces
@@ -181,6 +184,8 @@ template <class F>
 bool progressive(oc::Device const& dev, Scene const& s, std::vector<Vec3f> const& xs, float r0,
                  float alpha, uint32_t passes, uint32_t photons, uint32_t seed, F&& done) {
     oc::Guide const guide = power_guide(dev, s);
+    if (!guide)
+        return false;
     oc::PhotonMap map(dev);
     std::vector<Vec3f> sum(xs.size());
     for (uint32_t k = 0; k < passes; ++k) {
