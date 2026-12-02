@@ -21,6 +21,10 @@ if(OPENCAUSTICS_ENABLE_BEAMS)
         target_link_libraries(oc_tests PRIVATE TBB::tbb) # Embree's thread cap
     endif()
 endif()
+# The public headers in a host without aligned new, where GCC leaves
+# __STDCPP_DEFAULT_NEW_ALIGNMENT__ undefined (test_windows.cpp).
+set_source_files_properties(test_windows.cpp PROPERTIES
+    COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-aligned-new>)
 # Verbatim mr-sanders code the parity tests compare against (tests/mrs/).
 target_include_directories(oc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(oc_tests PRIVATE cxx_std_20)

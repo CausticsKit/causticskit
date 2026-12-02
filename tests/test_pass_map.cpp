@@ -7,6 +7,7 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -738,6 +739,30 @@ TEST(PhotonMapFailure, DepositedRadii) {
     }
 }
 
+// An infinite radius is found by every query with a radius, and weighs 0 in a query
+// without one (OCRadiusPolicy).
+TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonMap map(dev);
+    for (oc::Radius const& r : {oc::Radius::deposited(), oc::Radius::knn()}) {
+        oc::PhotonPass<oc::RgbPhoton> pass(dev, 0);
+        pass.block(0).push(oc::Deposit{oc::Vec3f{0.0f, 0.0f, 0.0f}, kInf}, oc::RgbPhoton{});
+        ASSERT_TRUE(map.build(pass, r));
+        oc::PhotonMapView<oc::RgbPhoton> const v = map.view<oc::RgbPhoton>();
+        for (float const qr : {0.0f, 1.0f}) {
+            oc::Query q;
+            q.x = {0.1f, 0.0f, 0.0f};
+            q.u = 0.5f;
+            q.r = qr;
+            int visits = 0;
+            oc::gather(v, q, oc::Kernel::Cone, [&](uint32_t, float) { ++visits; });
+            oc::Picked const pk = oc::pick(v, q, oc::Kernel::Cone, [](uint32_t) { return 1.0f; });
+            EXPECT_EQ(visits, qr > 0.0f ? 1 : 0) << r.desc.policy << " r " << qr;
+            EXPECT_EQ(bool(pk), qr > 0.0f) << r.desc.policy << " r " << qr;
+        }
+    }
+}
+
 // ---- the C++ wrapper
 
 // A block keeps its pass alive, so one that outlives the pass's handle appends to it and
@@ -768,9 +793,9 @@ TEST(PhotonPass, BlockKeepsItsPass) {
     EXPECT_EQ(map.size(), 10u);
 }
 
-// Records as aligned as operator new gives are aligned in the map.
+// Records as aligned as malloc gives are aligned in the map.
 TEST(PhotonPass, RecordsKeepTheirAlignment) {
-    struct alignas(__STDCPP_DEFAULT_NEW_ALIGNMENT__) Wide {
+    struct alignas(std::max_align_t) Wide {
         float v[4];
     };
     oc::Device dev(oc::DeviceDesc::defaults());

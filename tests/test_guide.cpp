@@ -577,7 +577,8 @@ TEST(Guide, StoreAndLoad) {
     credit_some(rng, a.feedback()); // not folded yet
 
     std::vector<uint8_t> const blob = a.store();
-    ASSERT_EQ(blob.size(), 24u + 6 * 64 * 36);
+    constexpr int at_cells = 24 + 6 * 12; // after the header and the pairs' ids
+    ASSERT_EQ(blob.size(), size_t{at_cells} + 6 * 64 * 36);
     uint8_t small[16] = {};
     EXPECT_EQ(ocGuideStore(a.get(), small, sizeof small), blob.size());
     EXPECT_EQ(std::count(small, small + 16, 0), 16);
@@ -606,25 +607,29 @@ TEST(Guide, StoreAndLoad) {
         return c;
     };
     refused(changed(0, uint32_t{0}), OC_ERROR_INVALID_ARGUMENT);  // magic
-    refused(changed(4, uint32_t{1}), OC_ERROR_INVALID_ARGUMENT);  // version 1, without lights
+    refused(changed(4, uint32_t{2}), OC_ERROR_INVALID_ARGUMENT);  // version 2, without ids
     refused(changed(8, uint32_t{0}), OC_ERROR_INVALID_ARGUMENT);  // kind
     refused(changed(12, uint32_t{5}), OC_ERROR_INVALID_ARGUMENT); // pairs
     refused(changed(16, uint32_t{4}), OC_ERROR_INVALID_ARGUMENT); // cells
     refused(changed(20, uint32_t{3}), OC_ERROR_INVALID_ARGUMENT); // emitters
+    refused(changed(24 + 12 * 3, uint32_t{12}), OC_ERROR_INVALID_ARGUMENT);      // a light
+    refused(changed(24 + 12 * 3 + 4, uint32_t{103}), OC_ERROR_INVALID_ARGUMENT); // a caster
+    refused(changed(24 + 8, uint32_t{0}), OC_ERROR_INVALID_ARGUMENT);            // a flag
     refused({blob.begin(), blob.end() - 1}, OC_ERROR_INVALID_ARGUMENT);
     refused({blob.begin(), blob.begin() + 10}, OC_ERROR_INVALID_ARGUMENT);
     std::vector<uint8_t> longer = blob;
     longer.push_back(0);
     refused(longer, OC_ERROR_INVALID_ARGUMENT);
-    refused(changed(24 + 4 * 7, std::numeric_limits<float>::quiet_NaN()),
+    refused(changed(at_cells + 4 * 7, std::numeric_limits<float>::quiet_NaN()),
             OC_ERROR_INVALID_ARGUMENT);
-    refused(changed(24 + 4 * 384 + 8 * 3, -1.0), OC_ERROR_INVALID_ARGUMENT);
-    refused(changed(24, 0.0f), OC_ERROR_INVALID_ARGUMENT); // a cell without mass
+    refused(changed(at_cells + 4 * 384 + 8 * 3, -1.0), OC_ERROR_INVALID_ARGUMENT);
+    refused(changed(at_cells, 0.0f), OC_ERROR_INVALID_ARGUMENT); // a cell without mass
     std::vector<uint8_t> zero = blob;
-    std::fill(zero.begin() + 24, zero.begin() + 24 + 4 * 384, uint8_t{0});
+    std::fill(zero.begin() + at_cells, zero.begin() + at_cells + 4 * 384, uint8_t{0});
     refused(zero, OC_ERROR_INVALID_ARGUMENT);
 
-    // Another desc's: other casters, or as many pairs and cells from other lights.
+    // Another desc's: other casters, as many pairs and cells from other lights, or as many
+    // lights with other ids.
     oc::Guide other(dev), power(dev);
     Scene const more = scene(rng, 2, 4);
     ASSERT_TRUE(other.build(more.desc(8)));
@@ -633,14 +638,18 @@ TEST(Guide, StoreAndLoad) {
     ASSERT_TRUE(other.build(transposed.desc(8)));
     ASSERT_EQ(get(other).n_pairs, get(b).n_pairs);
     refused(other.store(), OC_ERROR_INVALID_ARGUMENT);
+    Scene relit = sc;
+    relit.emitters[1].light = 12;
+    ASSERT_TRUE(other.build(relit.desc(8)));
+    refused(other.store(), OC_ERROR_INVALID_ARGUMENT);
     ASSERT_TRUE(power.build(oc::GuideDesc::power(sc.emitters.data(), 2, sc.weights.data())));
     std::vector<uint8_t> const pb = power.store();
-    EXPECT_EQ(pb.size(), 24u);
+    EXPECT_EQ(pb.size(), 24u + 2 * 12);
     refused(pb, OC_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(power.load(blob));
     EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
     EXPECT_TRUE(power.load(pb));
-    ASSERT_TRUE(other.build(oc::GuideDesc::power(more.emitters.data(), 1, more.weights.data())));
+    ASSERT_TRUE(other.build(oc::GuideDesc::power(relit.emitters.data(), 2, sc.weights.data())));
     EXPECT_FALSE(other.load(pb)); // a Power guide for other lights
     EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
 

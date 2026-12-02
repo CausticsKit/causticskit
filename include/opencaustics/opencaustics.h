@@ -131,8 +131,8 @@ typedef struct OCPassDesc {
     uint32_t size;
     OCPassKind kind;
     /* The host's payload per deposit; 0 for none. Built maps keep the records in arrays
-       aligned as C++'s operator new (__STDCPP_DEFAULT_NEW_ALIGNMENT__, 16 on 64-bit
-       platforms), which is all a record may need. */
+       aligned as malloc's, for any fundamental type (alignof(max_align_t): 16 on x86-64
+       Linux, 8 with MSVC or on Apple arm64), which is all a record may need. */
     uint32_t record_bytes;
     bool timed; /* every deposit has an OCPhotonTime */
     /* Deposits (beams: segments). 0: as many as the budget allows, which keeps no room
@@ -171,9 +171,10 @@ OC_API bool ocPassFailed(OCPass pass) OC_NOEXCEPT;
 
 /* Knn: a deposit with fewer than knn others within max_radius gets max_radius, which at
    its default (FLT_MAX) is infinite, as mr-sanders: hosts pass the scene's radius.
-   Deposited: a radius of 0 is never found and +inf is found by every query, its kernel
-   radius the query's (oc::kernel_radius); NaN or negative fails the build with
-   OC_ERROR_INVALID_ARGUMENT. */
+   Deposited: a radius of 0 is never found; NaN or negative fails the build with
+   OC_ERROR_INVALID_ARGUMENT. An infinite radius (Knn's default, or a deposited +inf) is
+   found by every query with r > 0, its kernel radius r (oc::kernel_radius); a query
+   without a radius gives it weight 0, so neither gather nor pick finds it. */
 typedef enum OCRadiusPolicy {
     OC_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
     OC_RADIUS_GLOBAL,    /* oc::radius::global(r0, alpha, pass, dims) for every deposit */
@@ -338,10 +339,11 @@ OC_API bool ocGuideReset(OCGuide guide) OC_NOEXCEPT;
 OC_API bool ocGuideAddFeedback(OCGuide guide, OCChannel channel, const uint64_t* fixed,
                                uint32_t n) OC_NOEXCEPT;
 OC_API bool ocGuideGetData(OCGuide guide, OCGuideData* data) OC_NOEXCEPT;
-/* The learned state, to load into a guide built from the same desc (its kind, emitter
-   count, pairs and cells): returns the bytes it needs, writing them if size allows; 0 on
-   error. Both run between passes, as builds do: no credits may land meanwhile. A refused
-   load changes nothing. */
+/* The learned state, to load into a guide built from the same desc (a load checks its
+   kind, emitter count and cells, and each pair's light, caster and infinite flag; Power:
+   each emitter's): returns the bytes it needs, writing them if size allows; 0 on error.
+   Both run between passes, as builds do: no credits may land meanwhile. A refused load
+   changes nothing. */
 OC_API size_t ocGuideStore(OCGuide guide, void* buffer, size_t size) OC_NOEXCEPT;
 OC_API bool ocGuideLoad(OCGuide guide, const void* buffer, size_t size) OC_NOEXCEPT;
 /* The table's density per cell, every pair's tile stacked (CK20 Fig. 8): width

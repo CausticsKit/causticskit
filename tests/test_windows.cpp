@@ -1,6 +1,7 @@
 // The public headers after <windows.h> without NOMINMAX, whose minwindef.h defines min and
 // max and, empty, near and far; elsewhere after the same macros, once the standard headers
-// they would break are in.
+// they would break are in. Built without aligned new where the compiler has the flag
+// (tests/CMakeLists.txt).
 #if defined(_WIN32)
 #include <windows.h>
 #else
