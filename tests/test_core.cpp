@@ -611,7 +611,7 @@ TEST(Beam, HitMatchesTheClosestApproach) {
             continue;
         bool const expect =
             sin2 >= 1e-5L && a.s >= 0 && a.s <= blen && a.tc >= t0 && a.tc <= t1 && a.dist < wr;
-        beam::Hit h;
+        beam::Hit h{};
         ASSERT_EQ(beam::hit(b, q, h), expect) << i;
         if (!expect)
             continue;
@@ -675,7 +675,7 @@ TEST(Beam, HgMediumAndCullMatchMrs) {
         mq.u_width = q.u_width;
         mq.w_pixel = q.w_pixel;
         mrs::BeamTerm const t = mrs::beam_estimate(mb, mq, nullptr);
-        beam::Hit h;
+        beam::Hit h{};
         bool const hit = beam::hit(b, q, h);
         ASSERT_EQ(hit, t.mis > 0.0f); // a hit's MIS weight is positive with light_pdf 1
         if (hit) {
