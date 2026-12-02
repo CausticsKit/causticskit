@@ -70,7 +70,8 @@ struct HgMedium {
         };
         Vec3f const Tr{leg(b.sigma_t.x, sigma_t.x), leg(b.sigma_t.y, sigma_t.y),
                        leg(b.sigma_t.z, sigma_t.z)};
-        return b.flux * sigma_s * Tr * (p * h.k / h.sin_theta);
+        // mr-sanders' order: flux x (beam_estimate's scale).
+        return b.flux * (sigma_s * Tr * (p * h.k / h.sin_theta));
     }
 };
 

@@ -21,6 +21,9 @@ target_compile_features(oc_tests PRIVATE cxx_std_20)
 target_link_libraries(oc_tests PRIVATE OpenCaustics::runtime GTest::gtest_main oc_options)
 gtest_discover_tests(oc_tests DISCOVERY_MODE PRE_TEST)
 
+# The core compiled for the device, where a CUDA compiler is found.
+add_subdirectory(cuda)
+
 # The runtime's internals, reachable only when it is linked statically.
 get_target_property(_oc_type opencaustics TYPE)
 if(_oc_type STREQUAL "STATIC_LIBRARY")
