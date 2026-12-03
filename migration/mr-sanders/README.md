@@ -130,10 +130,13 @@ mr-sanders already sets it on every TBB worker (`FpEnvObserver`).
 The 53 `scenes/demo_*.sand` listed with their sha256 in `demo_scenes.sha256`, rendered
 on one GPU by the pre-migration and migrated builds at 320×240 and 8 spp with
 `-dw -dp -v 0 --set options.device gpu`, compared by `iinfo --hash`.
-`scripts/demo_hash.sh BIN OUT [LIST]`, run from the checkout root, checks the list, renders
-them and writes `OUT/hashes.txt`, failing if a scene gave no image; two runs compare by `diff`. LIST defaults to the
-`demo_scenes.sha256` beside the snapshot's `scripts/`; a copy in a checkout passes it. M2's commits must keep these
-hashes (PLAN §10.3; §0.3: the host and device photon structs change together).
+`scripts/demo_hash.sh BIN OUT [LIST]`, run from the checkout root, checks the list,
+renders them and writes `OUT/hashes.txt`, failing if a scene gave no image or its device
+failed or fell back to the CPU (its line ends `fallback`; mr-sanders only warns, even at
+`-v 0`, and exits 0), so a GPU lost mid-run cannot pass for a hash change; two runs
+compare by `diff`. LIST defaults to the `demo_scenes.sha256` beside the snapshot's `scripts/`; a
+copy in a checkout passes it. M2's commits must keep these hashes (PLAN §10.3; §0.3: the
+host and device photon structs change together).
 
 ## Bit-identity set and caustic extras
 
@@ -221,7 +224,7 @@ a88457143b1eb5ca84dded9e82e68c056aec0bfbaf68fa33c843d6bff2bcf0b7  bitid.sh
 5fac6ae0d8e2843083c263d4aa78a4fd4afd61c10e906f8d87ceb0a75ff4eb82  cfg.sh
 e44fb4565fb30876328b71beb8da6a179998ea8a200dda73a21c466dc4f5e42c  cg.sh
 c9ed3eec83e57e3ea26cd848e6d4161f159732dd0e5a489857c69c5a04c13eba  cmp.py
-5b72ade5ef302a764e9644277d04b2f794f89531f4e840756ea01c33c120e8ea  demo_hash.sh
+76faaab147ff4c02e77771214db3d2a5b06838a7248d70ced9e551d5733a1e45  demo_hash.sh
 ccd868a901b994e4768b9424d90f10a31a0f3aab5b21e40be0470956bb4faacd  extras.sh
 f6a32f0301cecc6a883e9477f00215c24e584d3171615d8614277afccad4b548  means.py
 626a70942b86593a7bd34a9733426378d31e3b64b7a1c69395a72e4621a7dd5f  measure_peak.py
