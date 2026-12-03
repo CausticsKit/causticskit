@@ -1,6 +1,7 @@
 # Installs the library in several configurations and builds and runs a host against
-# each: static, shared, and two namespaced shared copies in one process. Run by CTest
-# (tests/CMakeLists.txt), which passes lists '|'-joined.
+# each: static, shared, and two namespaced shared copies in one process; then embeds it in
+# a host with its own dependency targets. Run by CTest (tests/CMakeLists.txt), which passes
+# lists '|'-joined.
 cmake_minimum_required(VERSION 3.25)
 
 function(oc_run)
@@ -83,3 +84,5 @@ oc_install(ns_b -DBUILD_SHARED_LIBS=ON -DOPENCAUSTICS_API_NAMESPACE=oc_b)
 oc_host(two two DEFS "-DOC_A_DIR=${OC_WORK}/prefix-ns_a/lib/cmake/OpenCaustics"
                      "-DOC_B_DIR=${OC_WORK}/prefix-ns_b/lib/cmake/OpenCaustics"
         RUN two PATHS "${OC_WORK}/prefix-ns_a/bin" "${OC_WORK}/prefix-ns_b/bin")
+
+oc_host(sub sub DEFS "-DOC_SOURCE=${OC_SOURCE}" ${library_options} RUN sub)
