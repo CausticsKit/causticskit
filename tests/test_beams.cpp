@@ -327,16 +327,21 @@ TEST(Beams, ThrowingVisitFailsTheGather) {
 }
 
 // A beam's host bits, all 16 of them, reach the view beside the rest of its header, in the
-// order its blocks join, where a gather's index finds them.
+// order its blocks join, where a gather's index finds them; oc_reserved is the build's 0
+// whatever the host left there.
 TEST(Beams, HostBitsReachTheViewAndTheGather) {
     Beams b = random_beams(2000, 0.1f, 14);
-    for (std::size_t i = 0; i < b.h.size(); ++i)
+    for (std::size_t i = 0; i < b.h.size(); ++i) {
         b.h[i].host_bits = static_cast<uint16_t>(0xFFFFu - i);
+        b.h[i].oc_reserved = static_cast<uint16_t>(i + 1);
+    }
     oc::Device d{oc::DeviceDesc()};
     oc::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, b.h, &b.t, 7), 0.1f));
     auto const v = m.view<RgbBeam>();
     ASSERT_EQ(v.n, b.h.size());
+    for (Header& h : b.h)
+        h.oc_reserved = 0;
     EXPECT_EQ(std::memcmp(v.headers, b.h.data(), b.h.size() * sizeof(Header)), 0);
     int visits = 0, same = 0;
     EXPECT_TRUE(m.gather(query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f),

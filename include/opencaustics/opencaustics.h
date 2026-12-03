@@ -131,8 +131,8 @@ typedef struct OCPhotonHeader {
 } OCPhotonHeader;
 
 /* A beam segment and its kernel radius (oc::beam::Header): the host sets p0, p1, radius
-   and host_bits, and leaves oc_reserved 0. The radius is >= 0 and each end +- radius within
-   +-1.844e18, Embree's range; a beam map refuses others. */
+   and host_bits; the build sets oc_reserved. The radius is >= 0 and each end +- radius
+   within +-1.844e18, Embree's range; a beam map refuses others. */
 typedef struct OCBeamHeader {
     float p0[3];
     float p1[3];
