@@ -14,7 +14,10 @@ namespace beam {
 struct Header {
     Vec3f p0, p1;
     float radius = 0.0f;
+    uint16_t oc_reserved = 0; // the library's
+    uint16_t host_bits = 0;   // free for the host, as PhotonNode's (mr-sanders: refracted)
 };
+static_assert(sizeof(Header) == 32, "a beam, shared with the device");
 
 // One window of a camera ray.
 struct Query {

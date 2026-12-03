@@ -69,7 +69,9 @@ class Device : public Handle<OCDevice, ocRetainDevice, ocReleaseDevice> {
 static_assert(sizeof(OCPhotonHeader) == sizeof(PhotonNode) &&
                   offsetof(OCPhotonHeader, host_bits) == offsetof(PhotonNode, host_bits),
               "the C ABI's node");
-static_assert(sizeof(OCBeamHeader) == sizeof(beam::Header), "the C ABI's beam");
+static_assert(sizeof(OCBeamHeader) == sizeof(beam::Header) &&
+                  offsetof(OCBeamHeader, host_bits) == offsetof(beam::Header, host_bits),
+              "the C ABI's beam");
 static_assert(sizeof(OCPhotonTime) == sizeof(PhotonTime), "the C ABI's time");
 static_assert(sizeof(OCQuery) == sizeof(Query) && offsetof(OCQuery, time) == offsetof(Query, time),
               "the C ABI's query");

@@ -326,6 +326,28 @@ TEST(Beams, ThrowingVisitFailsTheGather) {
     EXPECT_EQ(gather(m, q).size(), hs.size());
 }
 
+// A beam's host bits, all 16 of them, reach the view beside the rest of its header, in the
+// order its blocks join, where a gather's index finds them.
+TEST(Beams, HostBitsReachTheViewAndTheGather) {
+    Beams b = random_beams(2000, 0.1f, 14);
+    for (std::size_t i = 0; i < b.h.size(); ++i)
+        b.h[i].host_bits = static_cast<uint16_t>(0xFFFFu - i);
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, b.h, &b.t, 7), 0.1f));
+    auto const v = m.view<RgbBeam>();
+    ASSERT_EQ(v.n, b.h.size());
+    EXPECT_EQ(std::memcmp(v.headers, b.h.data(), b.h.size() * sizeof(Header)), 0);
+    int visits = 0, same = 0;
+    EXPECT_TRUE(m.gather(query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f),
+                         [&](uint32_t i, oc::beam::Hit const&, float) {
+                             ++visits;
+                             same += v.headers[i].host_bits == b.h[i].host_bits;
+                         }));
+    EXPECT_GT(visits, 0);
+    EXPECT_EQ(same, visits);
+}
+
 // ------------------------------------------------------------------------- geometry
 
 // beam::hit's closest approach against the lines' in double, away from its thresholds.

@@ -124,12 +124,15 @@ typedef struct OCPhotonHeader {
     uint16_t host_bits;
 } OCPhotonHeader;
 
-/* A beam segment and its kernel radius (oc::beam::Header). The radius is >= 0 and each end
-   +- radius within +-1.844e18, Embree's range; a beam map refuses others. */
+/* A beam segment and its kernel radius (oc::beam::Header): the host sets p0, p1, radius
+   and host_bits, and leaves oc_reserved 0. The radius is >= 0 and each end +- radius within
+   +-1.844e18, Embree's range; a beam map refuses others. */
 typedef struct OCBeamHeader {
     float p0[3];
     float p1[3];
     float radius;
+    uint16_t oc_reserved;
+    uint16_t host_bits;
 } OCBeamHeader;
 
 /* A timed deposit's path time and kernel half width, fractions of the shutter
