@@ -13,11 +13,57 @@ scene ray. This is Open PGL's division of labour, for photons.
 
 Status: pre-release (0.x). The design is in `PLAN.md`.
 
+## Quickstart
+
+Link the runtime:
+
+```cmake
+find_package(OpenCaustics 0.1 REQUIRED CONFIG)
+target_link_libraries(my_renderer PRIVATE OpenCaustics::runtime)
+```
+
+Store photons where your light tracer's paths land, build a map each pass, and gather
+at camera vertices:
+
+```cpp
+#include <opencaustics/opencaustics.hpp>
+
+oc::Device dev{oc::DeviceDesc()};                  // automatic memory budget, all threads
+oc::PhotonMap map(dev);
+
+// Each pass:
+oc::PhotonPass<oc::RgbPhoton> pass(dev);           // capacity from the memory budget
+{
+    auto block = pass.block(b);                    // any thread, one at a time per block
+    block.push({hit}, {-dir, flux});               // at a diffuse hit after a specular one
+}                                                  // a block appends what it holds when destroyed
+if (!map.build(pass, oc::Radius::knn(16, scene_radius)))
+    report(dev.error());                           // render this pass without photons
+
+// At a camera vertex x seen from wo:
+auto const view = map.view<oc::RgbPhoton>();
+oc::gather(view, oc::Query{x}, oc::Kernel::Cone, [&](uint32_t i, float w) {
+    L = L + bsdf(wo, view[i].dir) * view[i].flux * w;   // f without the cosine; w includes 1 / area
+});
+```
+
+`examples/ocref/ocref.cpp` is a complete CPU host to copy (PLAN.md 4.6's tiers 1 and 2),
+built as `build/bin/ocref`:
+
+- `ocref tier1`: one pass from a `Power` guide (`trace`), the photon walk with roulette
+  and the adjoint factor (`walk_photon`), a `Knn` map and a cone-filtered gather;
+- `ocref tier2`: progressive photon mapping, a new map each pass with `Radius::global`;
+- `ocref c1`: tier 2's convergence to an exact caustic (the test `ocref_c1`).
+
+`docs/conventions.md` says what a deposit's flux, the kernel weights and `Picked::scale`
+mean, which side the cosine is on, what the walk owes adjoint scattering, and what is
+deterministic.
+
 ## Building
 
 Requirements: CMake 3.25, a C++20 compiler (GCC 11, Clang 14, MSVC 2022), oneTBB
-(or `-DOPENCAUSTICS_TASKING=HOST` with a host dispatcher), and Embree 4 for photon
-beams (`-DOPENCAUSTICS_ENABLE_BEAMS=OFF` to build without).
+(or `-DOPENCAUSTICS_TASKING=HOST`), and Embree 4 for photon beams
+(`-DOPENCAUSTICS_ENABLE_BEAMS=OFF` to build without).
 
 ```sh
 cmake -S . -B build -G Ninja
@@ -25,7 +71,16 @@ cmake --build build
 cmake --install build --prefix <dir>
 ```
 
-Hosts use `find_package(OpenCaustics)` and link `OpenCaustics::runtime`.
+| Option | Default | |
+|---|---|---|
+| `BUILD_SHARED_LIBS` | `OFF` | a shared runtime instead of a static one |
+| `OPENCAUSTICS_TASKING` | `TBB` | `HOST`: no oneTBB; the runtime's tasks run on the host's dispatcher (`OCDeviceDesc.dispatch`), or serially without one, and Embree's BVH builds on Embree's own |
+| `OPENCAUSTICS_ENABLE_BEAMS` | `ON` | photon beams on the CPU (Embree 4) |
+| `OPENCAUSTICS_API_NAMESPACE` | empty | puts every exported symbol in this namespace, so two builds can share a process; C++ hosts only, which write `OC_NAMESPACE_USE` once |
+| `OPENCAUSTICS_LIBRARY_NAME` | `opencaustics`, or `opencaustics_<namespace>` | the runtime's file name |
+| `OPENCAUSTICS_BUILD_TESTS`, `_BUILD_EXAMPLES`, `_INSTALL` | `ON` at top level, else `OFF` | tests, `ocref`, install rules |
+| `OPENCAUSTICS_BUILD_BENCHMARKS` | `OFF` | `oc_bench` (`bench/README.md`) |
+| `OPENCAUSTICS_ENABLE_SANITIZERS`, `_ENABLE_TSAN`, `_WARNINGS_AS_ERRORS` | `OFF` | ASan and UBSan, TSan, warnings as errors |
 
 ## License
 
