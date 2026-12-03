@@ -65,9 +65,10 @@ OpenCaustics, it builds it from `OC_PIN` (default `~/Documents/oc-work/oc-pin`) 
 `pin.sh SRC` has checked that `OC_PIN` is a clean checkout of the full SHA its
 `FetchContent_Declare(opencaustics ...)` gives as `GIT_TAG`, since a source dir bypasses
 `GIT_TAG`. `build.sh BUILD` repeats the check on the cache's source dir before every
-build, so an edited or moved pin cannot be built. Any other configure with
-`-DFETCHCONTENT_SOURCE_DIR_OPENCAUSTICS` (the LTO preset, say) runs `pin.sh` first; its
-line goes in the report.
+build, so an edited or moved pin cannot be built. Every M2 build uses these two, never
+gmerge's originals, which check nothing, and passes no
+`-DFETCHCONTENT_SOURCE_DIR_OPENCAUSTICS` itself: `cfg.sh` adds it. Any other configure
+with it (the LTO preset, say) runs `pin.sh` first. Each gate log keeps the `pin:` line.
 
 The manifest's t0 hashes and t1 bands predate the scene files at 230e2ac, so:
 
