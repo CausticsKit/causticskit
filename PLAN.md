@@ -266,7 +266,7 @@ pass.block(b).push({pos}, rec, time);         // a block per thread at a time, f
 oc::PhotonMap map(dev);
 bool ok = map.build(pass, oc::Radius::knn(16));   // takes the deposits; on failure: error set, map empty
 oc::PhotonMapView<MyPhoton> v = map.view<MyPhoton>();
-oc::BeamMap beams(dev);                       // library-owned RTCDevice by default
+oc::BeamMap beams(dev);                       // library-owned RTCDevice by default; (dev, oc::BeamMapDesc) sets Embree's build quality and flags too
 beams.build(beam_pass, max_radius);
 beams.gather(query, visit);                   // CPU, any thread; visit(i, hit, kt) applies medium terms and credits
 guide.update(k);                              // before photon pass k >= 1; t = 1/(k+1)

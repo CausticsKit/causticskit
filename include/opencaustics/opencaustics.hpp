@@ -354,6 +354,10 @@ template <class R> struct BeamMapView {
     OC_HD R const& operator[](uint32_t i) const { return records[i]; }
 };
 
+struct BeamMapDesc : OCBeamMapDesc {
+    BeamMapDesc() { ocBeamMapDescInit(this); }
+};
+
 class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
   public:
     BeamMap() = default;
@@ -362,6 +366,10 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     // (OCBeamMapDesc).
     explicit BeamMap(Device const& d, void* rtc_device = nullptr, uint32_t np = 16)
         : Handle(new_map(d, rtc_device, np)) {}
+    // With Embree's build quality and scene flags too: passes filled to their derived
+    // capacity that failed at HIGH built at LOW (PLAN.md 7).
+    explicit BeamMap(Device const& d, BeamMapDesc const& bd)
+        : Handle(ocNewBeamMap(d.get(), &bd)) {}
 
     // As PhotonMap::build (ocBeamMapBuild).
     template <class R> bool build(BeamPass<R> const& pass, float max_radius) {
@@ -387,8 +395,7 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
 
   private:
     static OCBeamMap new_map(Device const& d, void* rtc_device, uint32_t np) {
-        OCBeamMapDesc bd;
-        ocBeamMapDescInit(&bd);
+        BeamMapDesc bd;
         bd.rtc_device = rtc_device;
         bd.np = np;
         return ocNewBeamMap(d.get(), &bd);

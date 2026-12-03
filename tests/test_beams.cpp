@@ -723,6 +723,29 @@ TEST(Beams, HostEmbreeThreadCap) {
 }
 #endif
 
+// The wrapper's desc reaches Embree: LOW keeps a smaller BVH than HIGH, and the compact flag
+// a smaller one than none; every map gathers as brute force does.
+TEST(Beams, WrapperTakesTheDesc) {
+    Beams const b = random_beams(20000, 0.01f, 13);
+    double const records = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
+    auto const q = query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
+    auto const bvh = [&](uint32_t quality, uint32_t flags) {
+        oc::Device d{oc::DeviceDesc()};
+        oc::BeamMapDesc bd;
+        bd.rtc_build_quality = quality;
+        bd.rtc_scene_flags = flags;
+        oc::BeamMap m(d, bd);
+        EXPECT_TRUE(m.build(fill(d, b.h), kInf));
+        auto const v = gather(m, q);
+        EXPECT_FALSE(v.empty());
+        expect_same(v, brute_force(m.view<RgbBeam>(), q));
+        return d.stat("memory.bytes") - records;
+    };
+    double const high = bvh(RTC_BUILD_QUALITY_HIGH, 0);
+    EXPECT_LT(bvh(RTC_BUILD_QUALITY_LOW, 0), high);
+    EXPECT_LT(bvh(RTC_BUILD_QUALITY_HIGH, RTC_SCENE_FLAG_COMPACT), high);
+}
+
 TEST(Beams, DescIsValidated) {
     oc::Device d{oc::DeviceDesc()};
     OCBeamMapDesc bd;
