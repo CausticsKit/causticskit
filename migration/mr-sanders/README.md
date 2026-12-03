@@ -46,6 +46,19 @@ ce8884c85fff79d76b46153b5eb7774cef67ad55b19754344456ecb3694d0654  gmerge/build.s
 293bf561ab192f079f0288482dcd8aedf542257a8bea2dab1a881a404432f869  gprobe-runs/vol/scripts/aov_arms.sh
 ```
 
+Their paths and GPU are now environment variables whose defaults are this machine's,
+so no run edits a script:
+
+| Variable | Default | Used by |
+|---|---|---|
+| `SCENES` | `scenes` (the checkout's) | `bitid.sh` |
+| `CW` | `~/Documents/caustics-work` (volc and the review scenes) | `bitid.sh` |
+| `VOL` | `~/Documents/pg-work/gprobe-runs/vol` (the AOV scene and frozen field) | `aov_arms.sh` |
+| `DEPS`, `OSL` | the probe build's `_deps`, the OSL toolchain | `cfg.sh` |
+| `GPUS` | the RTX 4070 Laptop's UUID (`aov_arms.sh` named the 3090's, now gone) | GPU renders |
+| `CPUJ` | 4 | `r.sh`'s CPU threads |
+| `WRAP` | none | a prefix for every render, e.g. a lock on a shared machine |
+
 The manifest's t0 hashes and t1 bands predate the scene files at 230e2ac, so:
 
 - t0 compares against the pre-migration build:
