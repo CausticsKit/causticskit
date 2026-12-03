@@ -14,12 +14,12 @@ current directory.
 | Script | Gate |
 |---|---|
 | `verify.py`, `verify_manifest.json` | t0 bitwise battery (22 scenes) and t1 bands |
-| `bench_ab.py` | ABBA render-time medians |
+| `bench_ab.py` | ABBA render-time medians (M2 added the caustic preset and metrics) |
 | `measure_peak.py` | peak RSS |
 | `relmse.py`, `vart.py` | paired-seed error and Var·t for the statistical gates (xpu, multi-GPU) |
 
 sha256: `verify.py` d771caec…0e9e23, `verify_manifest.json` b5cd6200…aea4c,
-`bench_ab.py` 472bb3e2…4ba8, `measure_peak.py` 626a7094…5f, `relmse.py` 37ff879b…16,
+`bench_ab.py` 837bd62b…0469 (M0 took 472bb3e2…4ba8), `measure_peak.py` 626a7094…5f, `relmse.py` 37ff879b…16,
 `vart.py` fc61a15f…ee (`sha256sum scripts/*`).
 
 M2 adds the scripts mr-sanders' GPU guiding and ADRR commits (5bc66a9, 230e2ac) were
@@ -69,9 +69,18 @@ The manifest's t0 hashes and t1 bands predate the scene files at 230e2ac, so:
 Binary paths given to `verify.py` and `bench_ab.py` must be absolute: they run the
 renderer from a cache directory.
 
-`bench_ab.py`'s default scenes do no photon mapping. Its ABBA gate runs them as they
-are, and again with `--extra "--set options.surface_caustics true"`; the caustic
-scenes below are timed by PLAN §9's paired-seed method.
+`bench_ab.py`'s default scenes do no photon mapping; with
+`--extra "--set options.surface_caustics true"` those with caustic casters do.
+`--scenes caustic` times caustics at 4 photons a sample: mr-sanders dc89ecc's set
+(water-caustic 256² at 32 spp, `_misc_caustic` 480×270 and caustic-beam-test 384² at
+64 spp), volumetric-caustic 320×240 at 32 spp, water-caustic 512² at 64 spp, whose passes
+reach the 5M-photon cap, and classroom 960×540 at 16 spp. `--spp` and `--res` resize a
+scene without an edit: W0 sizes each run to about 15 s from the base's times, keeping at
+least 9 spp so two photon passes run. Each run reports `bucket rendering`,
+`render done in` and, at `--verbosity 3`, the summed ` caustics pass ... ms`;
+`--metric name=regex` adds another sum (the library's build seconds, once the log has
+them), and each later arm gets its per-rep ratios to the first (the ABBA pairs).
+`--verbosity 3` arms mr-sanders' stage profiler (two rdtsc a scope) in both arms.
 
 ## Caustic scenes, bitwise against the pre-migration build
 
