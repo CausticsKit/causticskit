@@ -490,8 +490,8 @@ struct SppmData {
     // 0.08 over its floor's pixels. A band of a quarter of them, which no photon reached,
     // keeps r0; the rest have shrunk to 0.33 r0. n_ph deposits in trace order: half on the
     // receiver as kCaustic's, half on a caster above it, a sphere no visible point lies on.
-    SppmData(uint32_t n_vp, uint32_t n_ph) {
-        std::mt19937 rng(1);
+    SppmData(uint32_t n_vp, uint32_t n_ph, uint32_t seed = 1) {
+        std::mt19937 rng(seed);
         std::uniform_real_distribution<float> u(0.f, 1.f);
         std::normal_distribution<float> g(0.f, 0.05f), n01(0.f, 1.f);
         float const r0 = 1.5f / 128.0f;
@@ -547,12 +547,15 @@ template <class R> void fill(oc::PhotonPass<R> const& pass, SppmData const& d) {
 
 // SPPM's builds: the visible points Deposited (classic) or the deposits PerQuery (photon
 // storing), with pbrt's records, on the default backend or the pbrt-like pool.
+// With `fresh`, each build has new synthetic data, as each SPPM iteration does: repeated
+// input lets the branch predictor learn a build of up to about 2^10 deposits.
 template <Policy P, class... K>
-void build_sppm(benchmark::State& state, uint32_t threads, bool pool, K... key) {
+void build_sppm(benchmark::State& state, uint32_t threads, bool pool, bool fresh, K... key) {
     using R = std::conditional_t<P == kDeposited, VisiblePoint, SppmPhoton>;
-    SppmData const& d = last<SppmData>(key...);
-    if (!d.error.empty()) {
-        state.SkipWithError(d.error);
+    std::optional<SppmData> data;
+    SppmData const* d = &last<SppmData>(key...);
+    if (!d->error.empty()) {
+        state.SkipWithError(d->error);
         return;
     }
     std::optional<PbrtPool> pbrt;
@@ -566,8 +569,12 @@ void build_sppm(benchmark::State& state, uint32_t threads, bool pool, K... key) 
     oc::Device const dev(dd);
     oc::PhotonPass<R> const pass(dev);
     oc::PhotonMap map(dev);
+    uint32_t seed = 1;
     for (auto _ : state) {
-        fill(pass, d);
+        if constexpr (std::is_constructible_v<SppmData, K..., uint32_t>)
+            if (fresh)
+                d = &data.emplace(key..., ++seed);
+        fill(pass, *d);
         auto const t0 = Clock::now();
         bool const ok = map.build(pass, radius(P));
         state.SetIterationTime(seconds(t0));
@@ -577,7 +584,7 @@ void build_sppm(benchmark::State& state, uint32_t threads, bool pool, K... key) 
         }
     }
     state.SetItemsProcessed(state.iterations() *
-                            static_cast<int64_t>(P == kDeposited ? d.vp.size() : d.ph.size()));
+                            static_cast<int64_t>(P == kDeposited ? d->vp.size() : d->ph.size()));
     build_counters(state, dev);
 }
 
@@ -687,7 +694,7 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
     for (int b = 0; b < 3; ++b)
         benchmark::RegisterBenchmark(name + (b ? "/threads:all" : "/threads:1") +
                                          (b == 2 ? "/pbrt_pool" : ""),
-                                     build_sppm<P, K...>, b ? 0u : 1u, b == 2, key...)
+                                     build_sppm<P, K...>, b ? 0u : 1u, b == 2, false, key...)
             ->UseManualTime()
             ->Unit(benchmark::kMillisecond);
 }
@@ -762,9 +769,9 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
         register_build_sppm<kDeposited>("build/sppm/deposited/n:" + std::to_string(n), n, 0u);
         register_build_sppm<kPerQuery>("build/sppm/per_query/n:" + std::to_string(n), 0u, n);
     }
-    // One thread: a build below the tree's task grain is one serial fused tail, and one
-    // above it runs its tasks one after another, so bottom_ms over their number is a
-    // task's time, which sets the grain's floor (photon_map.cpp kTreeTask).
+    // One thread, fresh data each build: a build below the tree's task grain is one serial
+    // fused tail, and one above it runs its tasks one after another, so bottom_ms over
+    // their number is a task's time, which sets the grain's floor (photon_map.cpp kTreeTask).
     for (uint32_t n = 512; n < 16384; n *= 2)
         for (bool deposited : {true, false})
             benchmark::RegisterBenchmark(std::string("build/sppm/") +
@@ -772,7 +779,7 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
                                              "/n:" + std::to_string(n) + "/threads:1",
                                          deposited ? build_sppm<kDeposited, uint32_t, uint32_t>
                                                    : build_sppm<kPerQuery, uint32_t, uint32_t>,
-                                         1u, false, deposited ? n : 0u, deposited ? 0u : n)
+                                         1u, false, true, deposited ? n : 0u, deposited ? 0u : n)
                 ->UseManualTime()
                 ->Unit(benchmark::kMillisecond);
 
