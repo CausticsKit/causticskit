@@ -73,13 +73,24 @@ jobs:
   windows:
     if: github.event_name == 'workflow_dispatch' && inputs.all_platforms
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 120
+    # vcpkg builds Embree from source; release-only packages halve that, and the binary cache
+    # skips it while the ports' ABI hashes are unchanged.
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
     steps:
       - uses: actions/checkout@v4
-      - run: vcpkg install tbb embree gtest --triplet x64-windows
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-x64-windows-release-${{ github.run_id }}
+          restore-keys: vcpkg-x64-windows-release-
+      - run: New-Item -ItemType Directory -Force -Path vcpkg-cache | Out-Null
+      - run: vcpkg install tbb embree gtest --triplet x64-windows-release
       - run: >
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64
           -DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake
+          -DVCPKG_TARGET_TRIPLET=x64-windows-release
           -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON
       - run: cmake --build build --config RelWithDebInfo
       - run: ctest --test-dir build -C RelWithDebInfo --output-on-failure
