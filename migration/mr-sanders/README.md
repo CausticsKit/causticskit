@@ -22,6 +22,30 @@ sha256: `verify.py` d771caec…0e9e23, `verify_manifest.json` b5cd6200…aea4c,
 `bench_ab.py` 472bb3e2…4ba8, `measure_peak.py` 626a7094…5f, `relmse.py` 37ff879b…16,
 `vart.py` fc61a15f…ee (`sha256sum scripts/*`).
 
+M2 adds the scripts mr-sanders' GPU guiding and ADRR commits (5bc66a9, 230e2ac) were
+gated with, copied on 2026-12-02 from `~/Documents/pg-work` (these are the originals'
+hashes, `sha256sum -c` there):
+
+| Script | Gate |
+|---|---|
+| `bitid.sh`, `r.sh`, `cmp.py` | the 58 bit-identity files (29 renders, two binaries) |
+| `regs.py` | OptiX registers, stack and spills |
+| `arms.sh`, `means.py` | paired-seed images and their mean ratio |
+| `cfg.sh`, `build.sh` | the offline Release build |
+| `aov_arms.sh` | the 168 caustic AOV files |
+
+```
+7fc4e9cb5828ee9b184e15bdcd20be4020208a326d6b215e528b8aa9b4fc974e  gmerge/scripts/bitid.sh
+5e05693e31341d214118252de47e8b4c9f1f37d9ff14f6b88d7091e3389b6b3b  gmerge/scripts/r.sh
+d7ba8b6e7744f5e9bd77c1b4a2e9070225b0449b3236a240de88d0827a8ec2cb  gmerge/scripts/cmp.py
+432d56400855078297c28150f5225b1b7a040c1e0a4932c7f40e26518161bd4b  gmerge/scripts/regs.py
+1d08294153c6c58449af03b9ab0d5f6bd982246b070a9a1453e280ec3a968d6f  gmerge/scripts/arms.sh
+f6a32f0301cecc6a883e9477f00215c24e584d3171615d8614277afccad4b548  gmerge/scripts/means.py
+73d8e526c844393d9f0829f1761df6a688d6b23e9e8e38cb6d7ed915de9a8b9f  gmerge/cfg.sh
+ce8884c85fff79d76b46153b5eb7774cef67ad55b19754344456ecb3694d0654  gmerge/build.sh
+293bf561ab192f079f0288482dcd8aedf542257a8bea2dab1a881a404432f869  gprobe-runs/vol/scripts/aov_arms.sh
+```
+
 The manifest's t0 hashes and t1 bands predate the scene files at 230e2ac, so:
 
 - t0 compares against the pre-migration build:
