@@ -14,7 +14,8 @@ build-bench/bin/oc_bench --benchmark_filter='^lookup/pick/' --benchmark_min_time
 | Name | Measures |
 |---|---|
 | `build/lib/<policy>/<dist>/n:<N>/threads:<1\|all>` | `PhotonMap::build` of a pass already filled, by policy: `knn` (16), `global`, `deposited`, `timed_knn` |
-| `build/sppm/<deposited\|per_query>/n:<N>/threads:<1\|all>[/pbrt_pool]` | SPPM's visible points (Deposited, an 8 B record) or deposits (PerQuery, 28 B), on the default backend or the pbrt-like pool |
+| `build/sppm/<deposited\|per_query>/n:<N>/threads:<1\|all>[/pbrt_pool]` | SPPM's visible points (Deposited, an 8 B record) or deposits (PerQuery, 28 B), N = 16384, 32768 or 262144, on the default backend or the pbrt-like pool |
+| `build/sppm/<deposited\|per_query>/n:<M>/threads:1` | the same builds of M = 512, 1024, ..., 8192, with new data every build, for the tree's task grain (`kTreeTask`) |
 | `build/mrs/<knn\|timed_knn>/...` | mr-sanders' build (`tests/mrs/photon_map_ref.h`) of the same deposits |
 | `lookup/<pick\|gather\|gather_knn>/lib/<dist>/n:<N>/density:<K>` | one lookup; `found` is the mean number of photons in a query's kernel |
 | `lookup/pick/mrs/...` | mr-sanders' `photon_query` on the same tree |
@@ -64,7 +65,18 @@ per pixel is jittered over the receiver (z = 0, the unit square). Their radius r
 pixels at 128^2, near caustic-glass's 0.08 over its floor's pixels. A quarter of them, a
 band no photon reached, keep r0; the rest have shrunk to 0.33 r0. Half of the deposits lie
 on the receiver, as `caustic`'s do. The other half lie on a sphere above it, a caster where
-no visible point lies, so those queries find nothing.
+no visible point lies, so those queries find nothing; since 0.2 they end at the root box
+(`PhotonMapView::lo`, `hi`).
+
+**The task grain.** A build splits levels until its subtrees hold fewer than `kTreeTask`
+deposits, then runs one task a subtree (`src/photon_map.cpp`). In the one-thread builds
+of 512 to 8192 deposits, a build below the grain is one serial task, and one above it
+runs its 2^L tasks one after another, L being the levels it splits, so `bottom_ms` / 2^L
+is a task's time. oneTBB asks tasks to take at least 100,000 cycles [oneTBB Developer
+Guide, Controlling Chunking]; run these pinned to one P-core thread and note its clock.
+Each build takes new synthetic data (the next seed, untimed): on the same deposits
+every build the branch predictor learns builds of up to about 2^10 deposits, and SPPM
+builds new ones every iteration.
 
 `OC_BENCH_SPPM_DIR=<dir>` adds the `sppm/*` family. Every `<name>.vp` in `<dir>` needs a
 `<name>.ph` beside it. The `.vp` file holds one iteration's visible points as raw
@@ -145,7 +157,8 @@ run "$ONE" '^sppm/.*/(point|ball|build/.*/threads:1)/' sppm-dumps-1
 run "$ALL" '^sppm/.*/build/.*/threads:all/' sppm-dumps-all
 ```
 
-`build-all` includes `build/sppm/*`, on both backends.
+`build-all` includes `build/sppm/*`, on both backends, and `sppm-build-1` the task-grain
+builds.
 
 Under `$ONE` the Q17 benchmarks have no threaded variant. A lookup map is built once and
 reused for every benchmark that reads it, which relies on the benchmarks running in
