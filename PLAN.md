@@ -664,7 +664,7 @@ Q21–Q23 come from M1b. Q21 and Q23 were decided by the user; Q22 is settled by
 | # | Question | Decision |
 |---|---|---|
 | Q21 | SPPM's styles in the pbrt-v4 fork (M1b) | Both on the CPU, beside pbrt's grid kept verbatim: classic (`visiblepoints`) and photon storing (`photons`), on one kd-tree, with no hash grid in the library (§5). The docs give the user's advice for the hybrid case, a path tracer's caustics solver that deposits photons on surfaces only after specular events: store photons rather than camera positions, since photons land on only a few surfaces. On the GPU (M7): both styles recommended, pending the user (§6) |
-| Q22 | The fork's default lookup | `grid` stays the default unless `visiblepoints` is faster than or equal to it in every configuration of M1b's final timing. The fork's OPENCAUSTICS.md records the outcome, and the user confirms it |
+| Q22 | The fork's default lookup | `grid` stays the default unless `visiblepoints` is faster than or equal to it in every configuration of M1b's final resolution and photon-density sweeps (its other timings are reported, not gated). The fork's OPENCAUSTICS.md records the outcome, and the user confirms it |
 | Q23 | The SIMD library for leaf kernels (M6) | Embree's, vendored as Open PGL vendors it, not MRS `simd.h` (§5); mr-sanders moves onto it too. Decided on 2026-12-02 |
 
 ## 13. Revision 3 changes
