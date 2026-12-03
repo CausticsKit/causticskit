@@ -107,9 +107,14 @@ OC_API bool ocDeviceSetMemoryBudget(OCDevice device, int64_t bytes) OC_NOEXCEPT;
 
 /* A counter or timing by name (OSL's stat: attributes): "memory.bytes", the bytes held
    against the budget now, and "memory.budget", the budget in bytes (0: unlimited); summed
-   over the device's life, "pass.failed" (passes that failed), "photon_map.deposits" and
-   "photon_map.build_seconds", "beam_map.beams" and "beam_map.build_seconds", and
-   "guide.build_seconds", the builds that succeeded. False for another name. */
+   over the device's life, "device.dispatches" (parallel loops run on the dispatcher or the
+   default backend), "pass.failed" (passes that failed), and of the builds that succeeded,
+   "photon_map.deposits", "beam_map.beams", "beam_map.build_seconds",
+   "guide.build_seconds" and "photon_map.build_seconds", the sum of its phases'
+   "photon_map.<phase>_seconds": take (joining the pass's blocks), copy (deposits into
+   nodes), top (the parallel split levels), bottom (the subtrees below them), payload
+   (records and times into node order), radius (the radius policy) and reach. False for
+   another name. */
 OC_API bool ocDeviceGetStat(OCDevice device, const char* name, double* value) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------------ passes */

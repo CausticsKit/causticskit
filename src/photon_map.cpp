@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <new>
 
@@ -266,14 +267,30 @@ bool out_of_room() {
     }
 }
 
+// A build's phases, timed in this order; they sum to "photon_map.build_seconds".
+constexpr char const* kPhases[] = {"photon_map.take_seconds",    "photon_map.copy_seconds",
+                                   "photon_map.top_seconds",     "photon_map.bottom_seconds",
+                                   "photon_map.payload_seconds", "photon_map.radius_seconds",
+                                   "photon_map.reach_seconds"};
+
 } // namespace
 
 void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
     try {
         refuse_timed(pass, radius);
-        auto const start = std::chrono::steady_clock::now();
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point const start = Clock::now();
+        Clock::time_point t = start;
+        double phase[std::size(kPhases)];
+        std::size_t k = 0;
+        auto const lap = [&] {
+            Clock::time_point const now = Clock::now();
+            phase[k++] = std::chrono::duration<double>(now - t).count();
+            t = now;
+        };
         oc::detail::FtzScope const ftz; // the serial steps' mode, as every task's
         oc::detail::Joined j = pass.take();
+        lap();
         uint32_t const n = j.n;
         nodes_.resize(n, "photon map: nodes");
         PhotonNode* const p = nodes_.data();
@@ -290,14 +307,18 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         records_ = std::move(j.records);
         times_ = std::move(j.times);
         record_bytes_ = pass.desc.record_bytes;
+        lap();
 
         uint32_t levels = 0;
         while (n >> levels >= kSerialRange)
             ++levels;
         for (uint32_t l = 0; l < levels; ++l)
             for_level(device, n, l, [p](uint32_t lo, uint32_t hi) { split(p, lo, hi); });
+        lap();
         for_level(device, n, levels, [p](uint32_t lo, uint32_t hi) { build_range(p, lo, hi); });
+        lap();
         gather_payload(device, p, n, records_, record_bytes_, times_);
+        lap();
 
         float const cap2 = radius.max_radius * radius.max_radius;
         switch (radius.policy) {
@@ -331,6 +352,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
             });
             break;
         }
+        lap();
 
         for_level(device, n, levels, [p](uint32_t lo, uint32_t hi) { reach_range(p, lo, hi); });
         for (uint32_t l = levels; l-- > 0;)
@@ -339,9 +361,12 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
                 p[mid].oc_reach =
                     std::max({p[mid].radius, reach_of(p, lo, mid), reach_of(p, mid + 1, hi)});
             });
+        lap();
 
-        std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
-        device->add_stat("photon_map.build_seconds", seconds.count());
+        device->add_stat("photon_map.build_seconds",
+                         std::chrono::duration<double>(t - start).count());
+        for (k = 0; k < std::size(kPhases); ++k)
+            device->add_stat(kPhases[k], phase[k]);
         device->add_stat("photon_map.deposits", n);
     } catch (...) {
         discard();

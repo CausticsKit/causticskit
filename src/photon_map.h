@@ -18,8 +18,8 @@ struct OCPhotonMapImpl : oc::detail::Object {
     // a refused or failed build leaves it empty.
     void clear() noexcept;
     // Takes the pass's deposits into the cleared map; on any failure the map is left empty
-    // and the failure thrown. A build adds to the device's stats "photon_map.build_seconds"
-    // and "photon_map.deposits".
+    // and the failure thrown. A build adds to the device's stats "photon_map.deposits",
+    // "photon_map.build_seconds" and its phases' seconds (ocDeviceGetStat).
     void build(OCPassImpl& pass, OCRadiusDesc const& radius);
     // ocPhotonMapRunPasses after its argument checks.
     void run(OCPassImpl& pass, OCRadiusDesc const& radius, uint64_t count,

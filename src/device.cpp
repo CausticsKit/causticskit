@@ -66,8 +66,12 @@ int64_t automatic_budget() {
 OCDeviceImpl::OCDeviceImpl(OCDeviceDesc const& d)
     : desc(d), serial(g_serial.fetch_add(1, std::memory_order_relaxed)) {
     set_budget(desc.memory_budget);
-    for (char const* name : {"pass.failed", "photon_map.deposits", "photon_map.build_seconds",
-                             "beam_map.beams", "beam_map.build_seconds", "guide.build_seconds"})
+    for (char const* name :
+         {"device.dispatches", "pass.failed", "photon_map.deposits", "photon_map.build_seconds",
+          "photon_map.take_seconds", "photon_map.copy_seconds", "photon_map.top_seconds",
+          "photon_map.bottom_seconds", "photon_map.payload_seconds", "photon_map.radius_seconds",
+          "photon_map.reach_seconds", "beam_map.beams", "beam_map.build_seconds",
+          "guide.build_seconds"})
         stats_.emplace(name, 0.0);
 #if OC_TASKING_TBB
     // The library's own arena, so the host's TBB settings stay its own (no global_control).
@@ -160,6 +164,7 @@ void OCDeviceImpl::set_budget(int64_t b) {
 void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn) {
     if (n == 0)
         return;
+    add_stat("device.dispatches", 1.0);
     if (desc.dispatch) {
         // Nothing may unwind into the host's job system: keep the first exception and
         // skip the remaining tasks.

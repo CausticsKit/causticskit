@@ -366,24 +366,29 @@ TEST(PhotonMap, SameMapWhateverTheThreads) {
 }
 
 // A build below MRS kSerialRange (2^14) runs on the calling thread and hands the device's
-// tasks nothing, so it wakes no worker.
+// tasks nothing, so it wakes no worker; "device.dispatches" counts the dispatcher's calls.
 TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
-    std::atomic<uint32_t> tasks{0};
+    struct Count {
+        std::atomic<uint32_t> tasks{0}, calls{0};
+    } count;
     OCDeviceDesc dd = device_desc();
-    dd.dispatch = [](void* u, uint32_t count, OCTaskFunction task, void* task_user) {
-        *static_cast<std::atomic<uint32_t>*>(u) += count;
-        pool_dispatch(nullptr, count, task, task_user);
+    dd.dispatch = [](void* u, uint32_t n, OCTaskFunction task, void* task_user) {
+        auto& c = *static_cast<Count*>(u);
+        c.tasks += n;
+        ++c.calls;
+        pool_dispatch(nullptr, n, task, task_user);
     };
-    dd.dispatch_user = &tasks;
+    dd.dispatch_user = &count;
     Device d = new_device(dd);
     Map map = new_map(d.get());
     for (uint32_t n : {(1u << 14) - 1, 40000u})
         for (OCRadiusPolicy p : {OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED}) {
-            tasks = 0;
+            count.tasks = 0;
             Pass pass = fill(d.get(), random_input(n, 7, false));
             OCRadiusDesc const r = policy(p);
             ASSERT_TRUE(ocPhotonMapBuild(map.get(), pass.get(), &r));
-            EXPECT_EQ(tasks > 0, n == 40000u) << n << " policy " << p;
+            EXPECT_EQ(count.tasks > 0, n == 40000u) << n << " policy " << p;
+            EXPECT_EQ(stat(d.get(), "device.dispatches"), count.calls) << n << " policy " << p;
         }
 }
 
@@ -572,11 +577,18 @@ TEST(PhotonMap, EmptyMapFindsNothing) {
 
 // The documented names exist before anything counts; a failed build counts nothing but
 // its pass.
+char const* const kPhases[] = {"photon_map.take_seconds",    "photon_map.copy_seconds",
+                               "photon_map.top_seconds",     "photon_map.bottom_seconds",
+                               "photon_map.payload_seconds", "photon_map.radius_seconds",
+                               "photon_map.reach_seconds"};
+
 TEST(PhotonMap, Stats) {
     Device d = new_device();
-    for (char const* name :
-         {"memory.bytes", "pass.failed", "photon_map.deposits", "photon_map.build_seconds",
-          "beam_map.beams", "beam_map.build_seconds", "guide.build_seconds"})
+    for (char const* name : {"memory.bytes", "device.dispatches", "pass.failed",
+                             "photon_map.deposits", "photon_map.build_seconds", "beam_map.beams",
+                             "beam_map.build_seconds", "guide.build_seconds"})
+        EXPECT_EQ(stat(d.get(), name), 0.0) << name;
+    for (char const* name : kPhases)
         EXPECT_EQ(stat(d.get(), name), 0.0) << name;
     double v = 0.0;
     EXPECT_FALSE(ocDeviceGetStat(d.get(), "no.such.stat", &v));
@@ -587,7 +599,12 @@ TEST(PhotonMap, Stats) {
         ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
     }
     EXPECT_EQ(stat(d.get(), "photon_map.deposits"), 350.0);
-    EXPECT_GE(stat(d.get(), "photon_map.build_seconds"), 0.0);
+    double phases = 0.0;
+    for (char const* name : kPhases) {
+        EXPECT_GE(stat(d.get(), name), 0.0) << name;
+        phases += stat(d.get(), name);
+    }
+    EXPECT_NEAR(phases, stat(d.get(), "photon_map.build_seconds"), 1e-9);
     Input const in = random_input(11, 2, false);
     for (int k = 0; k < 2; ++k) {
         Pass p = fill(d.get(), Input{}, 10);

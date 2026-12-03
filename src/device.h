@@ -51,7 +51,8 @@ struct OCDeviceImpl {
 
     // fn(i) for every i < n, on the host's dispatcher or the device's arena, each task
     // with flush-to-zero and denormals-are-zero set; returns when all have run, then
-    // rethrows the first exception a task threw.
+    // rethrows the first exception a task threw. Each call with n > 0 adds 1 to the stat
+    // "device.dispatches".
     void parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn);
 
     // ocDeviceGetStat's names exist from the start, so adding to one never allocates.
