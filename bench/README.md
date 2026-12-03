@@ -102,6 +102,15 @@ two threads each) and the E-cores as 12-19 (3700). One-thread runs are pinned to
 Every run is its own process. The two halves of each A/B pair run in ABBA order, and the
 medians of A1+A2 are compared with those of B1+B2.
 
+Two builds differ in code layout as well as in code, which can move a ratio by a few
+percent with no change in work [Mytkowicz et al. 2009, "Producing Wrong Data Without Doing
+Anything Obviously Wrong!", ASPLOS; Curtsinger & Berger 2013, "STABILIZER: Statistically
+Sound Performance Evaluation", ASPLOS]. An interval over the rounds of two fixed binaries
+holds run-to-run noise only. To tell a small effect from layout, run A/A arms in the same
+rounds: A relinked with lld's `--shuffle-sections=.text*=<seed>`, which permutes the input
+sections. Judge each case against its own arms: B/A is a change only if its interval lies
+beyond that case's largest |log A'/A| estimate.
+
 ```sh
 B=build-bench/bin/oc_bench
 ONE='taskset -c 4'
