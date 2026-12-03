@@ -98,9 +98,56 @@ mr-sanders already sets it on every TBB worker (`FpEnvObserver`).
 
 The 53 `scenes/demo_*.sand` listed with their sha256 in `demo_scenes.sha256`, rendered
 on one GPU by the pre-migration and migrated builds at 320×240 and 8 spp with
-`-dw -dp -v 0 --set options.device gpu`, compared by `iinfo --hash`. No script exists
-yet. It lands before M2, whose commits must keep these hashes (PLAN §10.3; §0.3: the host and
-device photon structs change together).
+`-dw -dp -v 0 --set options.device gpu`, compared by `iinfo --hash`.
+`scripts/demo_hash.sh BIN OUT [LIST]`, run from the checkout root, checks the list, renders
+them and writes `OUT/hashes.txt`; two runs compare by `diff`. M2's commits must keep these
+hashes (PLAN §10.3; §0.3: the host and device photon structs change together).
+
+## Bit-identity set and caustic extras
+
+`bitid1.sh DEV OUT BIN` renders the 29 bit-identity images with one binary, so the
+pre-migration build renders them once per device and each candidate is compared with
+`cmp.py BASE OUT`; `bitid.sh` is the same with two binaries. They are 22 checkout scenes
+at 192×108 and 8 spp (4 for `demo_volume_motion_blur`; surface caustics on for
+`_misc_teapot`, `test_dispersion`, `demo_hair` and `demo_osl_glass`), volc at 192×108,
+three review scenes at 160×160 (caustic AOV files), and `_misc_caustic`, `water-caustic`
+and `caustic-beam-test` at 128×96 and 64 spp (three photon passes), all seed 5.
+
+`extras.sh DEV OUT BIN` adds what that set does not trace, at 16 spp (two photon passes:
+the guide's update and per-pass maps) and seed 5:
+
+| Render | sha256 of the `.sand` | Settings |
+|---|---|---|
+| `scenes/teapot-full.sand` | e79e75ddc10d0224e1dfd1ed634676aad436bbd20689a3481644288bba4ec81e | 192×108, surface caustics |
+| `scenes/test_transp_split.sand` | 8e9db5f13a44fff7502694879191df246656c92ee570a97f5879dcd388e42812 | 192×108, surface caustics |
+| `~/blend-corpus/b7/classroom/classroom.sand` | 386b4bcc3da27653af6e7319a84a0df232b5cc81c51b027dba7ad2cd4eb35184 | 480×270, surface caustics |
+| `scenes/water-caustic.sand` | 01f563e70cf9f1ecd6ccc379766745c5fb5e561d09ce74e54a413f2d1c7f50a6 | 256×256, 4 photons a sample |
+| `solver/review/scenes/mb_sphere.sand` | 39d9563ba46911299ade3e7ad3bc4788d75c8226ce863663eea8c6c0695febba | timed photons |
+| `solver/review/scenes/mb_track.sand` | 8bb59959bf1b7501c0784fbc9b7c2310b78cdeb21def5a9632956ee0041c3b6e | timed photons |
+| `solver/review/p2r1/scenes/beam_mb_soft.sand` | f7688b56b1e01d09c43627192a78dafb2ee242f7ea6b80cb53c66d356c3d3f3c | timed beams, varying window |
+| `exp/atm/nf_on.sand` | b41aa0f2d2d92dac3116325154bdceee084a2e08d51e36d01d94bb6caf1acc39 | 256×256, photons through an atmosphere |
+
+The last four and the bit-identity set's out-of-tree inputs are under `CW`
+(`~/Documents/caustics-work`); `CLASSROOM` overrides classroom's path. The others' sha256:
+
+```
+5ef181e5074e7a0648c0f4d27aa147cb04c8e3f4f0c369ffaffc84cabd63c7ca  exp/volc/volc.sand
+915b7a8d48b4e1b53ef49d6e5a6e0634ac5665a7351aad7116788bd66dad7bf2  solver/review/scenes/aovmix.sand
+9ad5d4b55ef9666524e6ec8af7203afc3018322c9bb31d3856ba36957fb0b840  solver/review/scenes/aovmix_soft.sand
+e08e2d96478d826f2cbc8578e3c79cd56164ef4fd8d4ffc900ffbf1fac42762b  solver/review/scenes/misc_aov.sand
+6ea2c42cdddb03f80c19fa0d39ed90b2fc4225d8844410573c67b3481ba9179b  scenes/_misc_teapot.sand (checkout)
+f8e3220a425e1cd3c2fcd7a68a5ee45f8a6c32ec1ac0bd2fae4fab9bd688c1a9  scenes/test_vdb_volume.sand (checkout)
+833b4443a502e15a005508a1ec23aa1e0a877297f715870428891fa7866986fc  scenes/test_image.sand (checkout)
+54aafa6e9b8ab66011889c08ace7e8d26654427daa8d05990a99d5d38909647b  wc/water_caustic_aov.sand (VOL, aov_arms.sh)
+```
+
+The bit-identity set's other checkout scenes are in `demo_scenes.sha256` or the caustic
+table above. `r.sh` writes each render's `scene.sha256` beside it, so a cached base
+records what it rendered, and removes the directory's old EXRs first, so a failed render
+leaves none for `cmp.py` to pass.
+
+The caustic AOV gate is the unguided arm only, 24 seeds of 7 files (168):
+`aov_arms.sh BIN OUT gpu 8 25 48 U`.
 
 ## Tests
 
