@@ -222,7 +222,7 @@ int c1(uint32_t seeds) {
     Scene const s;
     double const r0 = 0.45;
     uint32_t const passes = 256, photons = 1u << 14;
-    double const f = double{s.albedo} / oc::pi<double>;
+    double const f = static_cast<double>(s.albedo) / oc::pi<double>;
     auto const at = [](Vec3f x, double r, double turns) { // x + r (cos, sin) of 2 pi turns
         double const phi = 2.0 * oc::pi<double> * turns;
         return x + Vec3f{static_cast<float>(r * std::cos(phi)),
@@ -248,10 +248,10 @@ int c1(uint32_t seeds) {
             double mean = 0.0;
             for (int a = 0; a < 64; ++a)
                 for (int b = 0; b < 128; ++b)
-                    mean += double{
-                        s.irradiance(at(p, r0 * std::sqrt((a + 0.5) / 64), (b + 0.5) / 128))};
+                    mean += static_cast<double>(
+                        s.irradiance(at(p, r0 * std::sqrt((a + 0.5) / 64), (b + 0.5) / 128)));
             xs.push_back(p);
-            exact.push_back(double{s.irradiance(p)});
+            exact.push_back(static_cast<double>(s.irradiance(p)));
             bias.push_back(mean / (64 * 128) / exact.back() - 1.0);
         }
 
@@ -262,7 +262,7 @@ int c1(uint32_t seeds) {
         while ((1u << j) < n)
             ++j;
         for (std::size_t i = 0; (1u << j) == n && i < xs.size(); ++i) {
-            double const e = double{sum[i].x} / n / (f * exact[i]) - 1.0;
+            double const e = static_cast<double>(sum[i].x) / n / (f * exact[i]) - 1.0;
             e2[j] += e * e / static_cast<double>(xs.size() * seeds);
         }
     };
