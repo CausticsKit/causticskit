@@ -1,9 +1,22 @@
 # Correctness only; performance and GPU tests run on fixed machines (PLAN.md §8).
+# CI minutes cost money (GitHub Free: macOS minutes count 10x, Windows 2x): Linux and CUDA
+# run on pushes and pull requests to main; Windows and macOS only on a manual run with
+# all_platforms, which a release passes before it is tagged.
 name: ci
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE-*', 'NOTICE']
   pull_request:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE-*', 'NOTICE']
+  workflow_dispatch:
+    inputs:
+      all_platforms:
+        description: Also run Windows and macOS
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -24,6 +37,7 @@ jobs:
           - { name: tsan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_TSAN=ON -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF" }
     name: linux-${{ matrix.name }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libtbb-dev libembree-dev libgtest-dev
@@ -39,6 +53,7 @@ jobs:
   # one job, as CI minutes cost money.
   cuda:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y ninja-build nvidia-cuda-toolkit g++-12 libgtest-dev
@@ -55,7 +70,9 @@ jobs:
       - run: cmake --build build-clang --target oc_cuda_core
 
   windows:
+    if: github.event_name == 'workflow_dispatch' && inputs.all_platforms
     runs-on: windows-2022
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: vcpkg install tbb embree gtest --triplet x64-windows
@@ -67,7 +84,9 @@ jobs:
       - run: ctest --test-dir build -C RelWithDebInfo --output-on-failure
 
   macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.all_platforms
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: brew install ninja tbb embree googletest
