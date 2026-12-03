@@ -1,0 +1,368 @@
+// mr-sanders photon_map.cpp (230e2ac) over the split layout (Q17): the same arithmetic
+// in the same order, so the nodes, radii, widths and reach are its bits. Its recursion
+// by tbb::parallel_invoke runs here level by level through parallel_for; disjoint
+// ranges are independent, so every schedule gives the same tree.
+#include "photon_map.h"
+
+#include <opencaustics/radius.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <limits>
+
+#include "fp_env.h"
+
+OC_API_NAMESPACE_BEGIN
+
+namespace {
+
+using oc::PhotonNode;
+using oc::detail::Buffer;
+using oc::detail::kLeaf;
+
+// MRS kSerialRange (unsourced, mr-sanders): smaller ranges are built serially, one task
+// each. Up to it the copies and fills run on the calling thread too, so a Global, PerQuery
+// or Deposited build below it wakes no worker: "The grainsize sets a minimum threshold for
+// parallelization" [oneTBB Developer Guide, Controlling Chunking].
+constexpr uint32_t kSerialRange = 1u << 14;
+// Deposits per task (unsourced). Copies and fills in tasks halved from 100,000 instead
+// [ibid.] built 10^5 and 10^6 deposits as fast on twelve threads from 6,250 down; above it,
+// 10^5 up to 13% slower. Open question: neither constant is the guide's grainsize, one G
+// that is both the threshold and the tasks' size, whose tasks take "at least 100,000 clock
+// cycles".
+constexpr uint32_t kChunk = 1024;
+
+// fn(lo, hi) over n deposits in tasks of kChunk, or, up to `grain` (at least kChunk)
+// deposits, in one task on the calling thread, which wakes no worker.
+template <class F> void for_chunks(OCDeviceImpl* d, uint32_t n, uint32_t grain, F const& fn) {
+    if (n <= grain) {
+        fn(0u, n);
+        return;
+    }
+    d->parallel_for(n / kChunk + (n % kChunk != 0), [&](uint32_t c) {
+        uint32_t const lo = c * kChunk;
+        fn(lo, lo + std::min(kChunk, n - lo));
+    });
+}
+
+// fn(lo, hi) for each range at depth `level` of the implicit tree over n nodes, one task
+// each, the root's on the calling thread. A depth's ranges differ in size by at most 1, so
+// every range above the serial depth is internal.
+template <class F> void for_level(OCDeviceImpl* d, uint32_t n, uint32_t level, F const& fn) {
+    if (level == 0) {
+        fn(0u, n);
+        return;
+    }
+    d->parallel_for(1u << level, [&](uint32_t j) {
+        uint32_t lo = 0, hi = n;
+        for (uint32_t b = level; b-- > 0;) {
+            uint32_t const mid = lo + (hi - lo) / 2;
+            if (j >> b & 1u)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        fn(lo, hi);
+    });
+}
+
+// MRS build_range's step [Jen01c 2.2.2]: a range's median along its widest axis is its
+// node; false for a leaf.
+bool split(PhotonNode* e, uint32_t lo, uint32_t hi) {
+    if (hi - lo <= kLeaf)
+        return false;
+    oc::detail::Bounds3f b;
+    for (uint32_t i = lo; i < hi; ++i)
+        b = oc::detail::expand(b, e[i].pos);
+    int const axis = b.max_extent();
+    uint32_t const mid = lo + (hi - lo) / 2;
+    std::nth_element(e + lo, e + mid, e + hi, [axis](PhotonNode const& a, PhotonNode const& c) {
+        return a.pos[axis] < c.pos[axis];
+    });
+    e[mid].oc_axis = static_cast<uint16_t>(axis);
+    return true;
+}
+
+void build_range(PhotonNode* e, uint32_t lo, uint32_t hi) {
+    if (!split(e, lo, hi))
+        return;
+    uint32_t const mid = lo + (hi - lo) / 2;
+    build_range(e, lo, mid);
+    build_range(e, mid + 1, hi);
+}
+
+// MRS reach_range: the widest radius in [lo, hi), stored on its node (the scalar form of
+// Jarosz et al. 2008 Algorithm 1).
+float reach_range(PhotonNode* p, uint32_t lo, uint32_t hi) {
+    if (lo >= hi)
+        return 0.0f;
+    uint32_t const mid = lo + (hi - lo) / 2;
+    if (hi - lo <= kLeaf) {
+        float r = 0.0f;
+        for (uint32_t i = lo; i < hi; ++i)
+            r = std::max(r, p[i].radius);
+        return p[mid].oc_reach = r;
+    }
+    float const a = reach_range(p, lo, mid);
+    float const c = reach_range(p, mid + 1, hi);
+    return p[mid].oc_reach = std::max({p[mid].radius, a, c});
+}
+
+// What reach_range returned for [lo, hi).
+float reach_of(PhotonNode const* p, uint32_t lo, uint32_t hi) {
+    return lo < hi ? p[lo + (hi - lo) / 2].oc_reach : 0.0f;
+}
+
+uint32_t source(PhotonNode const& p) {
+    uint32_t s;
+    std::memcpy(&s, &p.oc_reach, sizeof(s));
+    return s;
+}
+void set_source(PhotonNode& p, uint32_t s) {
+    std::memcpy(&p.oc_reach, &s, sizeof(s));
+}
+
+// Gathers the records (rb bytes each) and times into their nodes' order, out of place so
+// the loads are independent, and zeroes oc_reach, which MRS leaves 0 off a range's middle.
+void gather_payload(OCDeviceImpl* d, PhotonNode* p, uint32_t n, Buffer<uint8_t>& rec,
+                    std::size_t rb, Buffer<oc::PhotonTime>& t) {
+    Buffer<uint8_t> r(d);
+    Buffer<oc::PhotonTime> u(d);
+    r.resize(rec.size(), "photon map: records");
+    u.resize(t.size(), "photon map: times");
+    for_chunks(d, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
+        for (uint32_t i = lo; i < hi; ++i) {
+            uint32_t const s = source(p[i]);
+            if (rb)
+                std::memcpy(r.data() + i * rb, rec.data() + s * rb, rb);
+            if (!u.empty())
+                u[i] = t[s];
+            p[i].oc_reach = 0.0f;
+        }
+    });
+    rec = std::move(r);
+    t = std::move(u);
+}
+
+// MRS build: the distance to the Np-th neighbour, capped [Jar08 5, BMP77], by Jensen's
+// heap search [Jen01c 2.3.4]; the knn + 1 nearest count the deposit itself.
+void knn_radii(OCDeviceImpl* d, PhotonNode* p, uint32_t n, uint32_t knn, float cap2) {
+    uint64_t const N = uint64_t{knn} + 1;
+    for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
+        Buffer<float> heap(d);
+        heap.resize(std::min<uint64_t>(N, n), "photon map: neighbour heap"); // n at most found
+        float* const d2 = heap.data();
+        for (uint32_t i = lo; i < hi; ++i) {
+            uint64_t k = 0;
+            float r2 = cap2;
+            oc::detail::walk(
+                p, n, p[i].pos, [&](uint32_t) { return r2; },
+                [&](uint32_t, float x) {
+                    if (!(x < r2))
+                        return;
+                    if (k == N)
+                        std::pop_heap(d2, d2 + k--);
+                    d2[k++] = x;
+                    std::push_heap(d2, d2 + k);
+                    if (k == N)
+                        r2 = d2[0];
+                });
+            p[i].radius = std::sqrt(r2);
+        }
+    });
+}
+
+// MRS build: a timed deposit's Np + 1 nearest in time among its M + 1 nearest timed ones
+// (itself included) set both its radius and its half width [CJ02 7.1, where M = 2 Np], a
+// neighbour counted with its mirror images at the shutter's ends [Sil86 2.10]. M also
+// grows as the cube root of the timed count (unsourced, mr-sanders, PLAN.md 2); with too
+// few neighbours a deposit keeps its radius and gets the whole shutter.
+void time_widths(OCDeviceImpl* d, PhotonNode* p, oc::PhotonTime* times, uint32_t n, uint32_t knn,
+                 float cap2) {
+    Buffer<uint8_t> timed(d);
+    timed.resize(n, "photon map: timed flags");
+    uint32_t n_timed = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        n_timed += timed[i] = times[i].h < 1.0f;
+    uint64_t const M =
+        std::max(2 * uint64_t{knn}, static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed))));
+    uint64_t const N = M + 1, kept = uint64_t{knn} + 1;
+    struct Neighbour {
+        float d2, t;
+    };
+    struct Near {
+        float d2, dt;
+    };
+    auto const farther = [](Neighbour a, Neighbour b) { return a.d2 < b.d2; };
+    uint64_t const room = std::min<uint64_t>(N, n_timed); // n_timed at most found
+    for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
+        Buffer<Neighbour> nb(d);
+        Buffer<Near> near(d);
+        nb.resize(room, "photon map: time neighbours");
+        near.resize(3 * room, "photon map: time neighbours");
+        for (uint32_t i = lo; i < hi; ++i) {
+            if (!timed[i])
+                continue;
+            uint64_t k = 0;
+            float r2 = cap2;
+            float const t = times[i].t;
+            oc::detail::walk(
+                p, n, p[i].pos, [&](uint32_t) { return r2; },
+                [&](uint32_t j, float x) {
+                    if (!(x < r2) || !timed[j])
+                        return;
+                    if (k == N)
+                        std::pop_heap(nb.begin(), nb.begin() + k--, farther);
+                    nb[k++] = {x, times[j].t};
+                    std::push_heap(nb.begin(), nb.begin() + k, farther);
+                    if (k == N)
+                        r2 = nb[0].d2;
+                });
+            if (k < kept) {
+                times[i].h = 1.0f;
+                continue;
+            }
+            for (uint64_t j = 0; j < k; ++j) {
+                Neighbour const e = nb[j];
+                near[3 * j] = {e.d2, std::abs(e.t - t)};
+                near[3 * j + 1] = {e.d2, e.t + t};
+                near[3 * j + 2] = {e.d2, 2.0f - e.t - t};
+            }
+            std::nth_element(near.begin(), near.begin() + kept - 1, near.begin() + 3 * k,
+                             [](Near a, Near b) { return a.dt < b.dt; });
+            r2 = 0.0f;
+            float h = 0.0f;
+            for (uint64_t j = 0; j < kept; ++j) {
+                r2 = std::max(r2, near[j].d2);
+                h = std::max(h, near[j].dt);
+            }
+            times[i].h = std::min(h, 1.0f);
+            p[i].radius = std::sqrt(r2);
+        }
+    });
+}
+
+} // namespace
+
+void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
+    try {
+        // PLAN.md 3.3: v1 defines time widths for Knn only, so the pass is not taken.
+        if (pass.desc.timed && radius.policy != OC_RADIUS_KNN)
+            throw oc::detail::Failure(OC_ERROR_UNSUPPORTED,
+                                      "ocPhotonMapBuild: timed deposits take the Knn policy only");
+        auto const start = std::chrono::steady_clock::now();
+        oc::detail::FtzScope const ftz; // the serial steps' mode, as every task's
+        oc::detail::Joined j = pass.take();
+        uint32_t const n = j.n;
+        nodes_.resize(n, "photon map: nodes");
+        PhotonNode* const p = nodes_.data();
+        // A node holds its deposit's index in oc_reach until the payload follows it.
+        for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
+            for (uint32_t i = lo; i < hi; ++i) {
+                std::memcpy(&p[i], j.headers.data() + std::size_t{i} * sizeof(PhotonNode),
+                            sizeof(PhotonNode));
+                set_source(p[i], i);
+                p[i].oc_axis = 0;
+            }
+        });
+        j.headers.reset();
+        records_ = std::move(j.records);
+        times_ = std::move(j.times);
+        record_bytes_ = pass.desc.record_bytes;
+
+        uint32_t levels = 0;
+        while (n >> levels >= kSerialRange)
+            ++levels;
+        for (uint32_t l = 0; l < levels; ++l)
+            for_level(device, n, l, [p](uint32_t lo, uint32_t hi) { split(p, lo, hi); });
+        for_level(device, n, levels, [p](uint32_t lo, uint32_t hi) { build_range(p, lo, hi); });
+        gather_payload(device, p, n, records_, record_bytes_, times_);
+
+        float const cap2 = radius.max_radius * radius.max_radius;
+        switch (radius.policy) {
+        case OC_RADIUS_KNN:
+            knn_radii(device, p, n, radius.knn, cap2);
+            if (!times_.empty())
+                time_widths(device, p, times_.data(), n, radius.knn, cap2);
+            break;
+        case OC_RADIUS_GLOBAL:
+        case OC_RADIUS_PER_QUERY: {
+            // PerQuery: kernel_radius then clips every photon's to the query's.
+            float const r = radius.policy == OC_RADIUS_GLOBAL
+                                ? oc::radius::global(radius.r0, radius.alpha, radius.pass,
+                                                     static_cast<int>(radius.dims))
+                                : std::numeric_limits<float>::infinity();
+            for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
+                for (uint32_t i = lo; i < hi; ++i)
+                    p[i].radius = r;
+            });
+            break;
+        }
+        case OC_RADIUS_DEPOSITED:
+            // 0 is never found and inf takes the query's; NaN would hide its whole range
+            // from the walk, and a negative radius squares to a positive one.
+            for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
+                for (uint32_t i = lo; i < hi; ++i)
+                    if (!(p[i].radius >= 0.0f))
+                        throw oc::detail::Failure(OC_ERROR_INVALID_ARGUMENT,
+                                                  "ocPhotonMapBuild: a Deposited radius is NaN "
+                                                  "or negative");
+            });
+            break;
+        }
+
+        for_level(device, n, levels, [p](uint32_t lo, uint32_t hi) { reach_range(p, lo, hi); });
+        for (uint32_t l = levels; l-- > 0;)
+            for_level(device, n, l, [p](uint32_t lo, uint32_t hi) {
+                uint32_t const mid = lo + (hi - lo) / 2;
+                p[mid].oc_reach =
+                    std::max({p[mid].radius, reach_of(p, lo, mid), reach_of(p, mid + 1, hi)});
+            });
+
+        std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
+        device->add_stat("photon_map.build_seconds", seconds.count());
+        device->add_stat("photon_map.deposits", n);
+    } catch (...) {
+        discard();
+        throw;
+    }
+}
+
+OCPhotonMapData OCPhotonMapImpl::data() const {
+    return {reinterpret_cast<OCPhotonHeader const*>(nodes_.data()),
+            records_.data(),
+            reinterpret_cast<OCPhotonTime const*>(times_.empty() ? nullptr : times_.data()),
+            static_cast<uint32_t>(nodes_.size()),
+            record_bytes_,
+            generation_};
+}
+
+void OCPhotonMapImpl::gather(OCQuery const& q, OCKernel k, OCGatherFunction visit,
+                             void* user) const {
+    oc::PhotonMapView<uint8_t> const m{nodes_.data(), records_.data(),
+                                       times_.empty() ? nullptr : times_.data(),
+                                       static_cast<uint32_t>(nodes_.size())};
+    oc::Query query;
+    query.x = {q.x[0], q.x[1], q.x[2]};
+    query.u = q.u;
+    query.r = q.r;
+    query.time = q.time;
+    oc::gather(m, query, k == OC_KERNEL_CONE ? oc::Kernel::Cone : oc::Kernel::Uniform,
+               [&](uint32_t i, float w) { visit(user, i, w); });
+}
+
+void OCPhotonMapImpl::clear() noexcept {
+    ++generation_;
+    discard();
+}
+
+void OCPhotonMapImpl::discard() noexcept {
+    nodes_.reset();
+    records_.reset();
+    times_.reset();
+    record_bytes_ = 0;
+}
+
+OC_API_NAMESPACE_END

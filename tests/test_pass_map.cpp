@@ -1,0 +1,975 @@
+// Photon maps built from passes: parity with mr-sanders' build (tests/mrs/photon_map_ref.h),
+// the same map whatever the threads, brute force, mr-sanders' map tests
+// (tests/render/test_photon_map.cpp) repaired against the library, and the failure contract.
+#include <opencaustics/opencaustics.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <random>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "mrs/photon_map_ref.h"
+
+OC_NAMESPACE_USE
+
+namespace {
+
+using Device = std::unique_ptr<OCDeviceImpl, decltype(&ocReleaseDevice)>;
+using Pass = std::unique_ptr<OCPassImpl, decltype(&ocReleasePass)>;
+using Map = std::unique_ptr<OCPhotonMapImpl, decltype(&ocReleasePhotonMap)>;
+
+float const kInf = std::numeric_limits<float>::infinity();
+float const kNan = std::numeric_limits<float>::quiet_NaN();
+float const kMax = std::numeric_limits<float>::max();
+oc::Luminance const kLum{{0.2722f, 0.6741f, 0.0537f}}; // the reference's
+
+// A deposit's payload: its index in the input, which shows the order, and its flux.
+struct Payload {
+    uint32_t index = 0;
+    oc::Vec3f flux;
+};
+
+struct Input {
+    std::vector<OCPhotonHeader> headers;
+    std::vector<Payload> records;
+    std::vector<OCPhotonTime> times; // empty: untimed
+
+    uint32_t size() const { return static_cast<uint32_t>(headers.size()); }
+    bool timed() const { return !times.empty(); }
+    void add(oc::Vec3f x, float radius, float flux, OCPhotonTime const* t) {
+        OCPhotonHeader h{};
+        h.pos[0] = x.x;
+        h.pos[1] = x.y;
+        h.pos[2] = x.z;
+        h.radius = radius;
+        h.oc_reserved = kNan; // the build's, whatever the host left
+        h.oc_reserved2 = 3;
+        h.host_bits = static_cast<uint16_t>(headers.size());
+        records.push_back({size(), {flux, flux, flux}});
+        headers.push_back(h);
+        if (t)
+            times.push_back(*t);
+    }
+};
+
+oc::Vec3f pos(OCPhotonHeader const& h) {
+    return {h.pos[0], h.pos[1], h.pos[2]};
+}
+
+// Uniform, planar (a caustic's receiver), clustered, duplicated and gridded positions;
+// timed, a third of the paths meet nothing that moves.
+Input random_input(uint32_t n, uint32_t seed, bool timed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    std::normal_distribution<float> g(0.f, 0.02f);
+    oc::Vec3f const centres[3] = {{0.3f, 0.6f, 0.5f}, {0.7f, 0.2f, 0.5f}, {0.5f, 0.5f, 0.1f}};
+    auto const grid = [&] { return static_cast<float>(rng() % 8) / 8.0f; };
+    Input in;
+    for (uint32_t i = 0; i < n; ++i) {
+        oc::Vec3f x;
+        if (i % 5 == 0) {
+            x = {u(rng), u(rng), u(rng)};
+        } else if (i % 5 == 1) {
+            x = {u(rng), u(rng), 0.0f};
+        } else if (i % 5 == 2) {
+            oc::Vec3f const c = centres[rng() % 3];
+            x = {c.x + g(rng), c.y + g(rng), c.z + g(rng)};
+        } else if (i % 5 == 3 && i > 5) {
+            x = pos(in.headers[rng() % i]);
+        } else {
+            x = {grid(), grid(), 0.25f};
+        }
+        OCPhotonTime const t{u(rng), i % 3 ? 0.0f : 1.0f};
+        float const radius = 0.005f + 0.03f * u(rng);
+        in.add(x, radius, 0.5f + u(rng), timed ? &t : nullptr);
+    }
+    return in;
+}
+
+// mr-sanders' test input: a plane with a dense focus, as a caustic is.
+Input caustic_photons(int n, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    std::normal_distribution<float> g(0.f, 0.05f);
+    Input in;
+    for (int i = 0; i < n; ++i) {
+        oc::Vec3f const p =
+            i % 3 ? oc::Vec3f{0.5f + g(rng), 0.5f + g(rng), 0.f} : oc::Vec3f{u(rng), u(rng), 0.f};
+        in.add(p, 0.0f, 0.5f + u(rng), nullptr);
+    }
+    return in;
+}
+
+OCDeviceDesc device_desc() {
+    OCDeviceDesc dd;
+    ocDeviceDescInit(&dd);
+    return dd;
+}
+Device new_device(OCDeviceDesc const& dd = device_desc()) {
+    return Device(ocNewDevice(&dd), ocReleaseDevice);
+}
+Map new_map(OCDevice d) {
+    return Map(ocNewPhotonMap(d), ocReleasePhotonMap);
+}
+
+double stat(OCDevice d, char const* name) {
+    double v = -1.0;
+    EXPECT_TRUE(ocDeviceGetStat(d, name, &v)) << name;
+    return v;
+}
+
+// The input in blocks of 1000, appended last first: the join puts them in order.
+Pass fill(OCDevice d, Input const& in, int64_t capacity = 0) {
+    OCPassDesc pd;
+    ocPassDescInit(&pd);
+    pd.record_bytes = sizeof(Payload);
+    pd.timed = in.timed();
+    pd.capacity = capacity;
+    Pass p(ocNewPass(d, &pd), ocReleasePass);
+    uint32_t const n = in.size();
+    for (uint32_t b = (n + 999) / 1000; b-- > 0;) {
+        uint32_t const lo = 1000 * b;
+        EXPECT_TRUE(ocPassAppend(p.get(), b, &in.headers[lo], &in.records[lo],
+                                 in.timed() ? &in.times[lo] : nullptr, std::min(1000u, n - lo)));
+    }
+    return p;
+}
+
+OCRadiusDesc knn(uint32_t np = 16, float max_radius = kMax) {
+    OCRadiusDesc r;
+    ocRadiusDescInit(&r);
+    r.knn = np;
+    r.max_radius = max_radius;
+    return r;
+}
+OCRadiusDesc policy(OCRadiusPolicy p) {
+    OCRadiusDesc r = knn();
+    r.policy = p;
+    r.r0 = 0.05f;
+    r.pass = 3;
+    return r;
+}
+
+OCPhotonMapData data(OCPhotonMap m) {
+    OCPhotonMapData d{};
+    EXPECT_TRUE(ocPhotonMapGetData(m, &d));
+    return d;
+}
+
+oc::PhotonMapView<Payload> view(OCPhotonMapData const& d) {
+    return {reinterpret_cast<oc::PhotonNode const*>(d.nodes),
+            static_cast<Payload const*>(d.records),
+            reinterpret_cast<oc::PhotonTime const*>(d.times), d.count};
+}
+
+void expect_empty(OCPhotonMap m) {
+    OCPhotonMapData const d = data(m);
+    EXPECT_EQ(d.count, 0u);
+    EXPECT_EQ(d.nodes, nullptr);
+    EXPECT_EQ(d.records, nullptr);
+    EXPECT_EQ(d.times, nullptr);
+}
+
+// A built map's arrays, copied.
+struct Built {
+    std::vector<OCPhotonHeader> nodes;
+    std::vector<Payload> records;
+    std::vector<OCPhotonTime> times;
+
+    explicit Built(OCPhotonMap m) {
+        OCPhotonMapData const d = data(m);
+        EXPECT_EQ(d.record_bytes, sizeof(Payload));
+        auto const* r = static_cast<Payload const*>(d.records);
+        nodes.assign(d.nodes, d.nodes + d.count);
+        records.assign(r, r + d.count);
+        if (d.times)
+            times.assign(d.times, d.times + d.count);
+    }
+    bool operator==(Built const& o) const {
+        auto const same = [](auto const& a, auto const& b) {
+            return a.size() == b.size() &&
+                   (a.empty() || !std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])));
+        };
+        return same(nodes, o.nodes) && same(records, o.records) && same(times, o.times);
+    }
+};
+
+uint32_t bits(float f) {
+    return std::bit_cast<uint32_t>(f);
+}
+
+mrs::PhotonMap reference(Input const& in, float max_radius) {
+    std::vector<mrs::SurfacePhoton> ps(in.size());
+    for (uint32_t i = 0; i < in.size(); ++i) {
+        ps[i].pos = pos(in.headers[i]);
+        oc::Vec3f const f = in.records[i].flux;
+        ps[i].flux = {f.x, f.y, f.z};
+        ps[i].guide_pair = in.records[i].index;
+    }
+    std::vector<oc::PhotonTime> ts;
+    for (OCPhotonTime const& t : in.times)
+        ts.push_back({t.t, t.h});
+    mrs::PhotonMap m;
+    m.build(std::move(ps), std::move(ts), max_radius);
+    return m;
+}
+
+// Node order, radii, reach, split axes and time widths are mr-sanders' bits.
+void expect_parity(Built const& b, mrs::PhotonMap const& ref) {
+    mrs::PhotonMapView const m = ref.view();
+    ASSERT_EQ(b.nodes.size(), m.n_photons);
+    ASSERT_EQ(b.times.size(), m.times ? m.n_photons : 0u);
+    for (uint32_t k = 0; k < m.n_photons; ++k) {
+        mrs::SurfacePhoton const& r = m.photons[k];
+        OCPhotonHeader const& h = b.nodes[k];
+        ASSERT_EQ(b.records[k].index, r.guide_pair) << k;
+        ASSERT_EQ(bits(h.radius), bits(r.radius)) << k;
+        ASSERT_EQ(bits(h.oc_reserved), bits(r.reach)) << k;
+        ASSERT_EQ(h.oc_reserved2, uint16_t(r.axis)) << k;
+        ASSERT_EQ(h.host_bits, uint16_t(r.guide_pair)) << k;
+        if (m.times) {
+            ASSERT_EQ(bits(b.times[k].t), bits(m.times[k].t)) << k;
+            ASSERT_EQ(bits(b.times[k].h), bits(m.times[k].h)) << k;
+        }
+    }
+}
+
+// The library's pick over its map chooses mr-sanders' photon_query's photon, with its bits.
+void expect_pick_parity(OCPhotonMap map, mrs::PhotonMap const& ref, uint32_t seed) {
+    oc::PhotonMapView<Payload> const v = view(data(map));
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    for (int q = 0; q < 200; ++q) {
+        oc::Query x;
+        x.x = q % 2 && v.n ? v.nodes[rng() % v.n].pos : oc::Vec3f{u(rng), u(rng), 0.25f};
+        x.u = u(rng);
+        x.r = q % 3 ? 0.0f : 0.01f;
+        x.time = q % 4 ? -1.0f : u(rng);
+        mrs::PhotonQuery const want = mrs::photon_query(ref.view(), x.x, x.u, x.r, x.time, -1);
+        oc::Picked const got =
+            oc::pick(v, x, oc::Kernel::Cone, [&](uint32_t i) { return kLum(v[i].flux); });
+        ASSERT_EQ(bool(got), want.found) << q;
+        if (got) {
+            ASSERT_EQ(v[got.index].index, want.guide_pair) << q;
+            ASSERT_EQ(bits(v[got.index].flux.x * got.scale), bits(want.flux.r)) << q;
+        }
+    }
+}
+
+// A host job system: four std::threads drawing task indices.
+void pool_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+    std::atomic<uint32_t> next{0};
+    std::vector<std::thread> ts;
+    for (uint32_t t = 0; t < std::min(count, 4u); ++t)
+        ts.emplace_back([&] {
+            for (uint32_t i; (i = next++) < count;)
+                task(task_user, i);
+        });
+    for (auto& t : ts)
+        t.join();
+}
+
+// Every range's node holds the widest radius in the range, the leaves' others 0.
+float expect_reach(std::vector<OCPhotonHeader> const& nodes, uint32_t lo, uint32_t hi) {
+    if (lo >= hi)
+        return 0.0f;
+    uint32_t const mid = lo + (hi - lo) / 2;
+    float r = 0.0f;
+    if (hi - lo <= oc::detail::kLeaf) {
+        for (uint32_t i = lo; i < hi; ++i) {
+            r = std::max(r, nodes[i].radius);
+            EXPECT_TRUE(i == mid || nodes[i].oc_reserved == 0.0f) << i;
+        }
+    } else {
+        r = std::max(
+            {nodes[mid].radius, expect_reach(nodes, lo, mid), expect_reach(nodes, mid + 1, hi)});
+    }
+    EXPECT_EQ(bits(nodes[mid].oc_reserved), bits(r)) << mid;
+    return r;
+}
+
+} // namespace
+
+TEST(PhotonMapParity, MatchesMrSanders) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    for (bool timed : {false, true})
+        for (uint32_t n : {0u, 1u, 8u, 9u, 17u, 300u, 5000u, 70000u})
+            for (float cap : {kMax, 0.02f}) {
+                SCOPED_TRACE(testing::Message()
+                             << "timed " << timed << " n " << n << " cap " << cap);
+                Input const in = random_input(n, n + timed, timed);
+                Pass p = fill(d.get(), in);
+                OCRadiusDesc const r = knn(16, cap);
+                ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+                mrs::PhotonMap const ref = reference(in, cap);
+                expect_parity(Built(map.get()), ref);
+                expect_pick_parity(map.get(), ref, n);
+            }
+}
+
+// Non-finite deposits are dropped at append; the map is the reference's over the rest.
+TEST(PhotonMapParity, DroppedDeposits) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Input in = random_input(3000, 4, true), kept;
+    for (uint32_t i = 0; i < in.size(); ++i) {
+        if (i % 13 == 4)
+            in.headers[i].pos[i % 3] = i % 2 ? kNan : -kInf;
+        if (i % 17 == 6)
+            (i % 2 ? in.times[i].t : in.times[i].h) = kNan;
+        if (i % 13 != 4 && i % 17 != 6) {
+            kept.headers.push_back(in.headers[i]);
+            kept.records.push_back(in.records[i]);
+            kept.times.push_back(in.times[i]);
+        }
+    }
+    Pass p = fill(d.get(), in);
+    EXPECT_EQ(ocPassCount(p.get()), int64_t(kept.size()));
+    OCRadiusDesc const r = knn();
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    expect_parity(Built(map.get()), reference(kept, kMax));
+}
+
+TEST(PhotonMap, SameMapWhateverTheThreads) {
+    Input const in = random_input(40000, 3, true);
+    Input untimed = in;
+    untimed.times.clear();
+    for (OCRadiusDesc const& r : {knn(), policy(OC_RADIUS_DEPOSITED)}) {
+        Input const& input = r.policy == OC_RADIUS_KNN ? in : untimed;
+        std::vector<Built> maps;
+        for (int v = 0; v < 3; ++v) {
+            OCDeviceDesc dd = device_desc();
+            dd.threads = v == 0 ? 1 : 0; // the TBB arena's
+            dd.dispatch = v == 2 ? pool_dispatch : nullptr;
+            Device d = new_device(dd);
+            Map map = new_map(d.get());
+            Pass p = fill(d.get(), input);
+            ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+            maps.emplace_back(map.get());
+        }
+        EXPECT_TRUE(maps[0] == maps[1]) << "policy " << r.policy;
+        EXPECT_TRUE(maps[0] == maps[2]) << "policy " << r.policy;
+    }
+}
+
+// A build below MRS kSerialRange (2^14) runs on the calling thread and hands the device's
+// tasks nothing, so it wakes no worker.
+TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
+    std::atomic<uint32_t> tasks{0};
+    OCDeviceDesc dd = device_desc();
+    dd.dispatch = [](void* u, uint32_t count, OCTaskFunction task, void* task_user) {
+        *static_cast<std::atomic<uint32_t>*>(u) += count;
+        pool_dispatch(nullptr, count, task, task_user);
+    };
+    dd.dispatch_user = &tasks;
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    for (uint32_t n : {(1u << 14) - 1, 40000u})
+        for (OCRadiusPolicy p : {OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED}) {
+            tasks = 0;
+            Pass pass = fill(d.get(), random_input(n, 7, false));
+            OCRadiusDesc const r = policy(p);
+            ASSERT_TRUE(ocPhotonMapBuild(map.get(), pass.get(), &r));
+            EXPECT_EQ(tasks > 0, n == 40000u) << n << " policy " << p;
+        }
+}
+
+// mr-sanders' RadiusIsTheNpthNeighbour: the knn + 1 nearest count the deposit itself.
+TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    for (uint32_t np : {1u, 5u, 16u, 40u})
+        for (float cap : {kMax, 0.03f})
+            for (uint32_t n : {30u, 3000u}) {
+                SCOPED_TRACE(testing::Message() << "knn " << np << " cap " << cap << " n " << n);
+                Pass p = fill(d.get(), random_input(n, np, false));
+                OCRadiusDesc const r = knn(np, cap);
+                ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+                Built const b(map.get());
+                for (uint32_t i = 0; i < n; i += 7) {
+                    std::vector<float> d2;
+                    for (OCPhotonHeader const& h : b.nodes)
+                        d2.push_back(length_squared(pos(h) - pos(b.nodes[i])));
+                    float r2 = cap * cap;
+                    if (np < n) {
+                        std::nth_element(d2.begin(), d2.begin() + np, d2.end());
+                        r2 = std::min(d2[np], r2);
+                    }
+                    EXPECT_EQ(bits(b.nodes[i].radius), bits(std::sqrt(r2))) << i;
+                }
+            }
+}
+
+// mr-sanders' WalkSeesExactlyThePhotonsInReach, through the gather: every policy finds
+// what brute force finds, with its weight.
+TEST(PhotonMap, GatherIsBruteForce) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Input const timed = random_input(3000, 21, true);
+    Input untimed = timed;
+    untimed.times.clear();
+    std::pair<Input const*, OCRadiusDesc> const builds[] = {
+        {&timed, knn()},
+        {&untimed, knn(4, 0.02f)},
+        {&untimed, policy(OC_RADIUS_GLOBAL)},
+        {&untimed, policy(OC_RADIUS_PER_QUERY)},
+        {&untimed, policy(OC_RADIUS_DEPOSITED)}};
+    for (auto const& [in, r] : builds) {
+        SCOPED_TRACE(testing::Message() << "policy " << r.policy << " timed " << in->timed());
+        Pass p = fill(d.get(), *in);
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+        Built const b(map.get());
+        expect_reach(b.nodes, 0, in->size());
+        for (uint32_t k = 0; k < in->size(); ++k) {
+            float const own = in->headers[b.records[k].index].radius;
+            float const want = r.policy == OC_RADIUS_GLOBAL
+                                   ? oc::radius::global(r.r0, r.alpha, r.pass, 2)
+                               : r.policy == OC_RADIUS_PER_QUERY ? kInf
+                               : r.policy == OC_RADIUS_DEPOSITED ? own
+                                                                 : b.nodes[k].radius;
+            ASSERT_EQ(bits(b.nodes[k].radius), bits(want)) << k;
+        }
+
+        std::mt19937 rng(5);
+        std::uniform_real_distribution<float> u(0.f, 1.f);
+        for (int q = 0; q < 200; ++q) {
+            OCQuery x{};
+            oc::Vec3f const c =
+                q % 2 ? pos(b.nodes[rng() % b.nodes.size()]) : oc::Vec3f{u(rng), u(rng), u(rng)};
+            x.x[0] = c.x;
+            x.x[1] = c.y;
+            x.x[2] = c.z;
+            float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
+            x.r = radii[q % 4];
+            x.time = q % 3 ? -1.0f : u(rng);
+            OCKernel const k = q % 5 ? OC_KERNEL_CONE : OC_KERNEL_UNIFORM;
+            std::vector<std::pair<uint32_t, float>> got, want;
+            ASSERT_TRUE(ocPhotonMapGather(
+                map.get(), &x, k,
+                [](void* user, uint32_t i, float w) {
+                    static_cast<std::vector<std::pair<uint32_t, float>>*>(user)->push_back({i, w});
+                },
+                &got));
+            for (uint32_t i = 0; i < b.nodes.size(); ++i) {
+                float const rr = oc::kernel_radius(b.nodes[i].radius, x.r);
+                float const d2 = length_squared(pos(b.nodes[i]) - c);
+                if (!(d2 < rr * rr))
+                    continue;
+                oc::PhotonTime const* t = reinterpret_cast<oc::PhotonTime const*>(
+                    b.times.empty() ? nullptr : &b.times[i]);
+                float const w =
+                    oc::kernel(k == OC_KERNEL_CONE ? oc::Kernel::Cone : oc::Kernel::Uniform, 1.0f,
+                               d2, rr) *
+                    oc::time_kernel(t, x.time);
+                if (w > 0.0f)
+                    want.push_back({i, w});
+            }
+            std::sort(got.begin(), got.end());
+            ASSERT_EQ(got, want) << q;
+        }
+    }
+}
+
+// The nodes split above the serial depth hold the widest radii, so their reach is their own.
+TEST(PhotonMap, ReachAboveTheSerialDepth) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+    Input in = random_input(70000, 12, false);
+    Pass p = fill(d.get(), in);
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    Built const first(map.get());
+    for (uint32_t k : {35000u, 17500u, 52500u, 8750u, 26250u, 43750u, 61250u}) // levels 0-2
+        in.headers[first.records[k].index].radius = 1.0f + float(k);
+    p = fill(d.get(), in);
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    Built const b(map.get());
+    EXPECT_EQ(b.nodes[35000].oc_reserved, 61251.0f);
+    expect_reach(b.nodes, 0, in.size());
+}
+
+// mr-sanders' PickAveragesToTheFullEstimate: the single pick, over its draws, is the
+// gather, every photon's kernel summed.
+TEST(PhotonMap, PickAveragesToTheGather) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Pass p = fill(d.get(), caustic_photons(5000, 5));
+    OCRadiusDesc const r = knn(16, 10.f);
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    oc::PhotonMapView<Payload> const m = view(data(map.get()));
+    // Without a candidate test, and with one rejecting half the focus's photons before they
+    // enter the pick or the sum (PLAN.md 3.1).
+    for (bool const reject : {true, false})
+        for (float r_g : {0.f, 0.004f, 0.03f}) {
+            auto const accept = [&](uint32_t i) { return !reject || m[i].index % 3 != 1; };
+            oc::Query q;
+            q.x = {0.52f, 0.49f, 0.f};
+            q.r = r_g;
+            double full = 0.0;
+            oc::gather(
+                m, q, oc::Kernel::Cone,
+                [&](uint32_t i, float w) {
+                    EXPECT_TRUE(accept(i));
+                    full += double(m[i].flux.x * w);
+                },
+                accept);
+            double brute = 0.0;
+            for (uint32_t j = 0; j < m.n; ++j) {
+                float const rr = oc::kernel_radius(m.nodes[j].radius, r_g);
+                float const dist = length(m.nodes[j].pos - q.x);
+                if (dist < rr && accept(j))
+                    brute +=
+                        double(m[j].flux.x * 3.f * (1.f - dist / rr) / (oc::pi<float> * rr * rr));
+            }
+            EXPECT_NEAR(full, brute, 1e-5 * brute) << "r_g " << r_g << " reject " << reject;
+            double mc = 0.0;
+            int const S = 100000;
+            for (int s = 0; s < S; ++s) {
+                q.u = (static_cast<float>(s) + 0.5f) / static_cast<float>(S);
+                oc::Picked const pk = oc::pick(
+                    m, q, oc::Kernel::Cone, [&](uint32_t i) { return kLum(m[i].flux); }, accept);
+                if (pk) {
+                    ASSERT_TRUE(accept(pk.index));
+                    mc += double(m[pk.index].flux.x * pk.scale);
+                }
+            }
+            EXPECT_NEAR(mc / S, full, 1e-3 * full) << "r_g " << r_g << " reject " << reject;
+        }
+}
+
+// mr-sanders' EmptyMapFindsNothing, from an empty pass.
+TEST(PhotonMap, EmptyMapFindsNothing) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    EXPECT_EQ(data(map.get()).generation, 0u);
+    Pass p = fill(d.get(), Input{});
+    OCRadiusDesc const r = knn();
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    EXPECT_EQ(data(map.get()).generation, 1u);
+    expect_empty(map.get());
+    OCQuery q{};
+    int visits = 0;
+    ASSERT_TRUE(ocPhotonMapGather(
+        map.get(), &q, OC_KERNEL_CONE, [](void* u, uint32_t, float) { ++*static_cast<int*>(u); },
+        &visits));
+    EXPECT_EQ(visits, 0);
+    EXPECT_FALSE(oc::pick(view(data(map.get())), oc::Query{}, oc::Kernel::Cone,
+                          [](uint32_t) { return 1.0f; }));
+}
+
+// The documented names exist before anything counts; a failed build counts nothing but
+// its pass.
+TEST(PhotonMap, Stats) {
+    Device d = new_device();
+    for (char const* name :
+         {"memory.bytes", "pass.failed", "photon_map.deposits", "photon_map.build_seconds",
+          "beam_map.beams", "beam_map.build_seconds", "guide.build_seconds"})
+        EXPECT_EQ(stat(d.get(), name), 0.0) << name;
+    double v = 0.0;
+    EXPECT_FALSE(ocDeviceGetStat(d.get(), "no.such.stat", &v));
+    Map map = new_map(d.get());
+    OCRadiusDesc const r = knn();
+    for (uint32_t n : {100u, 250u}) {
+        Pass p = fill(d.get(), random_input(n, n, false));
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    }
+    EXPECT_EQ(stat(d.get(), "photon_map.deposits"), 350.0);
+    EXPECT_GE(stat(d.get(), "photon_map.build_seconds"), 0.0);
+    Input const in = random_input(11, 2, false);
+    for (int k = 0; k < 2; ++k) {
+        Pass p = fill(d.get(), Input{}, 10);
+        EXPECT_FALSE(ocPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 11));
+        EXPECT_FALSE(ocPassAppend(p.get(), 1, in.headers.data(), in.records.data(), nullptr, 1));
+        EXPECT_FALSE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    }
+    EXPECT_EQ(stat(d.get(), "pass.failed"), 2.0);
+    EXPECT_EQ(stat(d.get(), "photon_map.deposits"), 350.0);
+}
+
+// The host's monitor refuses the k-th reservation of a build, for every k a build makes:
+// the map is left empty and the pass taken, so the device holds nothing.
+TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
+    std::atomic<int> countdown{-1};
+    OCDeviceDesc dd = device_desc();
+    dd.memory_user = &countdown;
+    dd.memory = [](void* u, int64_t, bool post) {
+        return post || static_cast<std::atomic<int>*>(u)->fetch_sub(1) != 0;
+    };
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    Input const in = random_input(5000, 9, true);
+    OCRadiusDesc const r = knn();
+    uint32_t generation = 0;
+    int site = 0;
+    for (;; ++site) {
+        Pass p = fill(d.get(), in);
+        countdown = site;
+        bool const ok = ocPhotonMapBuild(map.get(), p.get(), &r);
+        countdown = -1;
+        EXPECT_EQ(data(map.get()).generation, ++generation);
+        EXPECT_EQ(ocPassCount(p.get()), 0);
+        if (ok)
+            break;
+        EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_OUT_OF_MEMORY);
+        expect_empty(map.get());
+        p.reset();
+        EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
+    }
+    EXPECT_GT(site, 20); // the join's, the nodes', the searches'
+    expect_parity(Built(map.get()), reference(in, kMax));
+}
+
+// A budget the pass fits but its nodes do not; the earlier map is gone too.
+TEST(PhotonMapFailure, BudgetRefusesTheNodes) {
+    Input const in = random_input(5000, 10, true);
+    int64_t const pass_bytes =
+        in.size() * int64_t(sizeof(OCPhotonHeader) + sizeof(Payload) + sizeof(OCPhotonTime));
+    OCDeviceDesc dd = device_desc();
+    dd.memory_budget = pass_bytes + in.size() * int64_t(sizeof(OCPhotonHeader)) - 1;
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    Pass small = fill(d.get(), random_input(100, 1, false));
+    OCRadiusDesc const r = knn();
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), small.get(), &r));
+    Pass p = fill(d.get(), in, in.size()); // a derived capacity would leave room for the build
+    EXPECT_FALSE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(data(map.get()).generation, 2u);
+    expect_empty(map.get());
+    EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
+}
+
+// A budget for a build must count its searches' scratch: on one thread, with room for every
+// timed deposit, the time widths' 32 B a neighbour outweigh the copy and the gather.
+TEST(PhotonMapFailure, TimeWidthScratchCanSetTheBuildPeak) {
+    struct Track {
+        int64_t bytes = 0, peak = 0;
+    } track;
+    OCDeviceDesc dd = device_desc();
+    dd.threads = 1;
+    dd.memory_user = &track;
+    dd.memory = [](void* u, int64_t bytes, bool) {
+        auto& t = *static_cast<Track*>(u);
+        t.peak = std::max(t.peak, t.bytes += bytes);
+        return true;
+    };
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    uint32_t const n = 2048;
+    Input in = random_input(n, 13, true);
+    for (OCPhotonTime& time : in.times)
+        time.h = 0.5f;
+    Pass p = fill(d.get(), in);
+    track.peak = track.bytes;
+    OCRadiusDesc const r = knn(n / 2); // room: min(2 knn + 1, n) = n neighbours
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    int64_t const node = sizeof(OCPhotonHeader), rb = sizeof(Payload), t = sizeof(OCPhotonTime);
+    // The map, the timed flags and one task's neighbours.
+    EXPECT_EQ(track.peak, (node + rb + t + 1 + 32) * n);
+    EXPECT_GT(track.peak, (2 * node + rb + t) * n);     // the copy
+    EXPECT_GT(track.peak, (node + 2 * rb + 2 * t) * n); // the gather
+}
+
+// The device's bytes and their peak, as its memory callback sees them: a task's release may
+// reach it after another's reservation, so the peak may exceed the device's.
+struct Track {
+    std::atomic<int64_t> bytes{0}, peak{0};
+    static bool monitor(void* u, int64_t b, bool) {
+        auto& t = *static_cast<Track*>(u);
+        int64_t const now = t.bytes += b;
+        for (int64_t p = t.peak; now > p && !t.peak.compare_exchange_weak(p, now);) {
+        }
+        return true;
+    }
+};
+
+// The input with rb-byte records, one deposit an append into block 0, whose arrays then grow
+// by doubling to up to twice their size, or 1000 an append into blocks of their own.
+bool fill_records(OCPass p, Input const& in, uint32_t rb, bool one_block) {
+    std::vector<uint8_t> const records(std::size_t{in.size()} * rb, 0x5a);
+    uint32_t const batch = one_block ? 1 : 1000;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < in.size(); i += batch)
+        ok = ocPassAppend(p, one_block ? 0 : i / batch, &in.headers[i],
+                          records.data() + std::size_t{i} * rb, in.timed() ? &in.times[i] : nullptr,
+                          std::min(batch, in.size() - i));
+    return ok;
+}
+
+// PLAN.md 7: a pass whose capacity the budget derives, filled to it, builds within the budget
+// whatever its policy, record and blocks; refilled beside the map it built, it fails on its
+// capacity, not on the budget.
+TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
+    uint32_t const n = (1u << 13) + 1; // one past a doubling: a block's arrays hold near 2n
+    for (uint32_t rb : {0u, 4u, 32u, 64u})
+        for (bool timed : {false, true})
+            for (OCRadiusPolicy rp :
+                 {OC_RADIUS_KNN, OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED})
+                for (bool one_block : {true, false}) {
+                    if (timed && rp != OC_RADIUS_KNN)
+                        continue;
+                    SCOPED_TRACE(testing::Message()
+                                 << "rb " << rb << " timed " << timed << " policy " << rp
+                                 << " one block " << one_block);
+                    Track track;
+                    OCDeviceDesc dd = device_desc();
+                    dd.memory_budget = 3 * (24 + int64_t{rb} + (timed ? 8 : 0)) * n;
+                    dd.memory = Track::monitor;
+                    dd.memory_user = &track;
+                    Device d = new_device(dd);
+                    Map map = new_map(d.get());
+                    OCPassDesc pd;
+                    ocPassDescInit(&pd);
+                    pd.record_bytes = rb;
+                    pd.timed = timed;
+                    Pass p(ocNewPass(d.get(), &pd), ocReleasePass);
+                    ASSERT_EQ(ocPassCapacity(p.get()), n);
+                    Input const in = random_input(n, rb, timed);
+                    ASSERT_TRUE(fill_records(p.get(), in, rb, one_block));
+                    OCRadiusDesc const r = policy(rp);
+                    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+                    EXPECT_EQ(data(map.get()).count, n);
+                    if (one_block) { // the serial join: the doubled block and its copy
+                        EXPECT_GT(track.peak, dd.memory_budget - dd.memory_budget / 1000);
+                    }
+
+                    ASSERT_TRUE(fill_records(p.get(), in, rb, one_block));
+                    std::vector<uint8_t> const record(rb + 1);
+                    EXPECT_FALSE(ocPassAppend(p.get(), n, in.headers.data(), record.data(),
+                                              in.times.data(), 1));
+                    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_CAPACITY);
+                }
+}
+
+// Knn's scratch fits in what the join leaves up to knn 500, however many tasks run at once:
+// at 1025 timed deposits, two tasks hold 2 knn + 1 neighbours of 32 B each.
+TEST(PhotonMapBudget, KnnScratchFitsUpToKnn500) {
+    uint32_t const n = 1025;
+    OCDeviceDesc dd = device_desc();
+    dd.memory_budget = 3 * 32 * n;
+    dd.dispatch = [](void*, uint32_t count, OCTaskFunction task, void* task_user) {
+        std::vector<std::thread> ts;
+        for (uint32_t i = 0; i < count; ++i)
+            ts.emplace_back(task, task_user, i);
+        for (auto& t : ts)
+            t.join();
+    };
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    Input in = random_input(n, 14, true);
+    for (OCPhotonTime& time : in.times)
+        time.h = 0.5f;
+    OCPassDesc pd;
+    ocPassDescInit(&pd);
+    pd.timed = true;
+    Pass p(ocNewPass(d.get(), &pd), ocReleasePass);
+    ASSERT_EQ(ocPassCapacity(p.get()), n);
+    ASSERT_TRUE(fill_records(p.get(), in, 0, false));
+    OCRadiusDesc const r = knn(500);
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+}
+
+// A failed pass's failure is the build's; the pass is emptied for reuse.
+TEST(PhotonMapFailure, FailedPass) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Input const in = random_input(11, 2, false);
+    Pass p = fill(d.get(), random_input(50, 3, false));
+    OCRadiusDesc const r = knn();
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    p = fill(d.get(), Input{}, 10);
+    EXPECT_FALSE(ocPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 11));
+    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_CAPACITY);
+    EXPECT_FALSE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_CAPACITY);
+    EXPECT_EQ(data(map.get()).generation, 2u);
+    expect_empty(map.get());
+    EXPECT_FALSE(ocPassFailed(p.get()));
+    EXPECT_TRUE(ocPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 10));
+    EXPECT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    EXPECT_EQ(data(map.get()).count, 10u);
+}
+
+// A refused build after a good one leaves the map empty with its generation bumped, as a
+// failed one does, and the pass as it was.
+TEST(PhotonMapFailure, RefusedArgumentsLeaveTheMapEmpty) {
+    Device d = new_device(), other = new_device();
+    Map map = new_map(d.get());
+    Input const in = random_input(100, 12, false);
+    Pass p = fill(d.get(), in), foreign = fill(other.get(), in);
+    OCPassDesc pd;
+    ocPassDescInit(&pd);
+    pd.kind = OC_PASS_BEAMS;
+    Pass beams(ocNewPass(d.get(), &pd), ocReleasePass);
+    OCRadiusDesc const good = knn();
+    uint32_t generation = 0;
+    auto const refused = [&](OCPass pass, OCRadiusDesc const* r) {
+        Pass q = fill(d.get(), in);
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), q.get(), &good));
+        ASSERT_EQ(data(map.get()).count, 100u);
+        EXPECT_FALSE(ocPhotonMapBuild(map.get(), pass, r));
+        EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_INVALID_ARGUMENT);
+        expect_empty(map.get());
+        EXPECT_EQ(data(map.get()).generation, generation += 2);
+        EXPECT_EQ(ocPassCount(p.get()), 100);
+    };
+    OCRadiusDesc bad = good;
+    bad.size = 0;
+    refused(p.get(), &bad);
+    refused(p.get(), nullptr);
+    refused(nullptr, &good);
+    refused(foreign.get(), &good);
+    refused(beams.get(), &good);
+    bad = good;
+    bad.knn = 0;
+    refused(p.get(), &bad);
+    bad = good;
+    bad.max_radius = 0.0f;
+    refused(p.get(), &bad);
+    bad = policy(OC_RADIUS_GLOBAL);
+    bad.r0 = 0.0f;
+    refused(p.get(), &bad);
+    bad = policy(OC_RADIUS_GLOBAL);
+    bad.dims = 4;
+    refused(p.get(), &bad);
+    EXPECT_EQ(ocPassCount(foreign.get()), 100);
+    EXPECT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &good));
+    EXPECT_EQ(ocPassCount(p.get()), 0);
+}
+
+// Timed deposits take Knn only (PLAN.md 3.3): any other policy is refused before the pass
+// is taken.
+TEST(PhotonMapFailure, TimedNeedsKnn) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Pass p = fill(d.get(), random_input(100, 6, true));
+    uint32_t generation = 0;
+    for (OCRadiusPolicy pol : {OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED}) {
+        OCRadiusDesc const r = policy(pol);
+        EXPECT_FALSE(ocPhotonMapBuild(map.get(), p.get(), &r));
+        EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_UNSUPPORTED);
+        EXPECT_EQ(data(map.get()).generation, ++generation);
+        expect_empty(map.get());
+        EXPECT_EQ(ocPassCount(p.get()), 100);
+    }
+    OCRadiusDesc const r = knn();
+    EXPECT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    EXPECT_EQ(data(map.get()).count, 100u);
+    EXPECT_EQ(ocPassCount(p.get()), 0);
+}
+
+// A Deposited radius may be 0 (never found) or inf (the query's); NaN or negative is
+// refused.
+TEST(PhotonMapFailure, DepositedRadii) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+    for (float bad : {0.0f, kInf, -0.0f, -1e-30f, -kInf, kNan}) {
+        Input in = random_input(500, 8, false);
+        in.headers[123].radius = bad;
+        Pass p = fill(d.get(), in);
+        bool const ok = !(bad < 0.0f) && !std::isnan(bad);
+        EXPECT_EQ(ocPhotonMapBuild(map.get(), p.get(), &r), ok) << bad;
+        if (ok) {
+            expect_reach(Built(map.get()).nodes, 0, in.size());
+        } else {
+            EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_INVALID_ARGUMENT);
+            expect_empty(map.get());
+        }
+    }
+}
+
+// An infinite radius is found by every query with a radius, and weighs 0 in a query
+// without one (OCRadiusPolicy).
+TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonMap map(dev);
+    for (oc::Radius const& r : {oc::Radius::deposited(), oc::Radius::knn()}) {
+        oc::PhotonPass<oc::RgbPhoton> pass(dev, 0);
+        pass.block(0).push(oc::Deposit{oc::Vec3f{0.0f, 0.0f, 0.0f}, kInf}, oc::RgbPhoton{});
+        ASSERT_TRUE(map.build(pass, r));
+        oc::PhotonMapView<oc::RgbPhoton> const v = map.view<oc::RgbPhoton>();
+        for (float const qr : {0.0f, 1.0f}) {
+            oc::Query q;
+            q.x = {0.1f, 0.0f, 0.0f};
+            q.u = 0.5f;
+            q.r = qr;
+            int visits = 0;
+            oc::gather(v, q, oc::Kernel::Cone, [&](uint32_t, float) { ++visits; });
+            oc::Picked const pk = oc::pick(v, q, oc::Kernel::Cone, [](uint32_t) { return 1.0f; });
+            EXPECT_EQ(visits, qr > 0.0f ? 1 : 0) << r.desc.policy << " r " << qr;
+            EXPECT_EQ(bool(pk), qr > 0.0f) << r.desc.policy << " r " << qr;
+        }
+    }
+}
+
+// ---- the C++ wrapper
+
+// A block takes its own kind's deposit, braced too, and not the other kind's.
+template <class B, class D> constexpr bool kTakes = requires(B& b, D const& d) { b.push(d, {}); };
+template <class B> constexpr bool kTakesBraced = requires(B& b, oc::Vec3f p) { b.push({p}, {}); };
+using PhotonBlock = oc::PhotonPass<oc::RgbPhoton>::Block;
+using BeamBlock = oc::BeamPass<oc::RgbBeam>::Block;
+static_assert(kTakes<PhotonBlock, oc::Deposit> && kTakesBraced<PhotonBlock> &&
+              !kTakes<PhotonBlock, oc::beam::Header>);
+static_assert(kTakes<BeamBlock, oc::beam::Header> && kTakesBraced<BeamBlock> &&
+              !kTakes<BeamBlock, oc::Deposit>);
+
+// A block keeps its pass alive, so one that outlives the pass's handle appends to it and
+// frees it last.
+TEST(PhotonPass, BlockKeepsItsPass) {
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonPass<oc::RgbPhoton>::Block b = oc::PhotonPass<oc::RgbPhoton>(dev, 0).block(0);
+    b.push(oc::Deposit{oc::Vec3f{0.0f, 0.0f, 0.0f}}, oc::RgbPhoton{});
+    EXPECT_TRUE(b.flush());
+    b.push(oc::Deposit{oc::Vec3f{1.0f, 0.0f, 0.0f}}, oc::RgbPhoton{});
+    EXPECT_GT(dev.stat("memory.bytes"), 0.0);
+    {
+        auto const moved = std::move(b);
+    }
+    EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
+
+    // A block's deposits reach the pass when it is flushed or destroyed.
+    oc::PhotonPass<oc::RgbPhoton> pass(dev, 0);
+    oc::PhotonMap map(dev);
+    {
+        auto block = pass.block(3);
+        for (int i = 0; i < 10; ++i)
+            block.push(oc::Deposit{oc::Vec3f{float(i), 0.0f, 0.0f}}, oc::RgbPhoton{});
+        EXPECT_EQ(pass.count(), 0);
+    }
+    EXPECT_EQ(pass.count(), 10);
+    ASSERT_TRUE(map.build(pass, oc::Radius::knn(4, 1.0f)));
+    EXPECT_EQ(map.size(), 10u);
+}
+
+// Records as aligned as malloc gives are aligned in the map.
+TEST(PhotonPass, RecordsKeepTheirAlignment) {
+    struct alignas(std::max_align_t) Wide {
+        float v[4];
+    };
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonPass<Wide> pass(dev, 0);
+    for (uint32_t b = 0; b < 3; ++b) {
+        auto block = pass.block(b);
+        for (int i = 0; i < 1000; ++i)
+            block.push(oc::Deposit{oc::Vec3f{float(i), float(b), 0.0f}}, Wide{{float(i)}});
+    }
+    oc::PhotonMap map(dev);
+    ASSERT_TRUE(map.build(pass, oc::Radius::knn(16, 1.0f)));
+    oc::PhotonMapView<Wide> const v = map.view<Wide>();
+    ASSERT_EQ(v.n, 3000u);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(v.records) % alignof(Wide), 0u);
+}

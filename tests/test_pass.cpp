@@ -1,0 +1,526 @@
+// Passes: dropped deposits, the failure contract, and (OC_TEST_INTERNAL, which reaches
+// take()) the join in block order whatever the threads.
+#include <opencaustics/opencaustics.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#if OC_TEST_INTERNAL
+#include "pass.h"
+#endif
+
+OC_NAMESPACE_USE
+
+namespace {
+
+using Device = std::unique_ptr<OCDeviceImpl, decltype(&ocReleaseDevice)>;
+using Pass = std::unique_ptr<OCPassImpl, decltype(&ocReleasePass)>;
+
+struct Errors {
+    std::atomic<int> n{0};
+    std::atomic<int> last{OC_ERROR_NONE};
+};
+
+void on_error(void* u, OCError code, OCSeverity, char const*) {
+    auto& e = *static_cast<Errors*>(u);
+    e.n++;
+    e.last = code;
+}
+
+Device new_device(int64_t budget = 0, Errors* errors = nullptr) {
+    OCDeviceDesc dd;
+    ocDeviceDescInit(&dd);
+    dd.memory_budget = budget;
+    if (errors) {
+        dd.error = on_error;
+        dd.error_user = errors;
+    }
+    return Device(ocNewDevice(&dd), ocReleaseDevice);
+}
+
+Pass new_pass(OCDevice d, OCPassKind kind, uint32_t record_bytes, bool timed,
+              int64_t capacity = 0) {
+    OCPassDesc pd;
+    ocPassDescInit(&pd);
+    pd.kind = kind;
+    pd.record_bytes = record_bytes;
+    pd.timed = timed;
+    pd.capacity = capacity;
+    return Pass(ocNewPass(d, &pd), ocReleasePass);
+}
+
+double memory_bytes(OCDevice d) {
+    double v = -1.0;
+    EXPECT_TRUE(ocDeviceGetStat(d, "memory.bytes", &v));
+    return v;
+}
+
+float const kNan = std::numeric_limits<float>::quiet_NaN();
+float const kInf = std::numeric_limits<float>::infinity();
+int64_t const kNoCapacity = std::numeric_limits<int64_t>::max(); // only the budget refuses
+
+OCPhotonHeader photon(float x, float y, float z) {
+    OCPhotonHeader h{};
+    h.pos[0] = x;
+    h.pos[1] = y;
+    h.pos[2] = z;
+    return h;
+}
+
+} // namespace
+
+#if !OC_TEST_INTERNAL
+
+TEST(Pass, DropsNonFinitePositionsAndTimes) {
+    Device d = new_device();
+    {
+        Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 0, false);
+        OCPhotonHeader h[4] = {photon(0, 0, 0), photon(kNan, 0, 0), photon(0, 0, -kInf),
+                               photon(1, 2, 3)};
+        h[3].radius = kNan; // the position decides
+        EXPECT_TRUE(ocPassAppend(p.get(), 0, h, nullptr, nullptr, 4));
+        EXPECT_EQ(ocPassCount(p.get()), 2);
+    }
+    {
+        Pass p = new_pass(d.get(), OC_PASS_BEAMS, 0, false);
+        OCBeamHeader b[3] = {};
+        b[1].p0[1] = kNan;
+        b[2].p1[2] = kInf;
+        EXPECT_TRUE(ocPassAppend(p.get(), 0, b, nullptr, nullptr, 3));
+        EXPECT_EQ(ocPassCount(p.get()), 1);
+    }
+    {
+        Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 0, true);
+        OCPhotonHeader h[4] = {};
+        OCPhotonTime t[4] = {{0.5f, 1.0f}, {kNan, 1.0f}, {0.5f, -kInf}, {0.5f, 0.0f}};
+        EXPECT_TRUE(ocPassAppend(p.get(), 0, h, nullptr, t, 4));
+        EXPECT_EQ(ocPassCount(p.get()), 2);
+    }
+    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_NONE);
+}
+
+TEST(Pass, NullArrays) {
+    Device d = new_device();
+    OCPhotonHeader h[2] = {};
+    uint32_t r[2] = {};
+    OCPhotonTime t[2] = {};
+    EXPECT_FALSE(ocPassAppend(nullptr, 0, h, r, t, 2));
+
+    Pass timed = new_pass(d.get(), OC_PASS_PHOTONS, sizeof(uint32_t), true);
+    EXPECT_FALSE(ocPassAppend(timed.get(), 0, nullptr, r, t, 2));
+    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_FALSE(ocPassAppend(timed.get(), 0, h, nullptr, t, 2));
+    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_FALSE(ocPassAppend(timed.get(), 0, h, r, nullptr, 2));
+    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_TRUE(ocPassAppend(timed.get(), 0, nullptr, nullptr, nullptr, 0));
+    EXPECT_FALSE(ocPassFailed(timed.get())); // a refused call does not fail the pass
+    EXPECT_EQ(ocPassCount(timed.get()), 0);
+
+    // No records, no times: those arrays may be null.
+    Pass bare = new_pass(d.get(), OC_PASS_PHOTONS, 0, false);
+    EXPECT_TRUE(ocPassAppend(bare.get(), 0, h, nullptr, nullptr, 2));
+    EXPECT_EQ(ocPassCount(bare.get()), 2);
+    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_NONE);
+}
+
+TEST(Pass, CapacityFailsThePass) {
+    Errors e;
+    Device d = new_device(0, &e);
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, sizeof(uint32_t), false, 10);
+    std::vector<OCPhotonHeader> h(8);
+    std::vector<uint32_t> r(8);
+    EXPECT_TRUE(ocPassAppend(p.get(), 3, h.data(), r.data(), nullptr, 6));
+    EXPECT_TRUE(ocPassAppend(p.get(), 1, h.data(), r.data(), nullptr, 4)); // exactly full
+    h[0].pos[0] = kNan;
+    EXPECT_TRUE(ocPassAppend(p.get(), 1, h.data(), r.data(), nullptr, 1)); // dropped: no room
+    h[0].pos[0] = 0.0f;
+    EXPECT_EQ(ocPassCount(p.get()), 10);
+    EXPECT_FALSE(ocPassFailed(p.get()));
+
+    EXPECT_FALSE(ocPassAppend(p.get(), 2, h.data(), r.data(), nullptr, 1));
+    char const* m = nullptr;
+    EXPECT_EQ(ocGetDeviceError(d.get(), &m), OC_ERROR_CAPACITY);
+    EXPECT_NE(std::string(m).find("capacity"), std::string::npos);
+    EXPECT_TRUE(ocPassFailed(p.get()));
+    EXPECT_EQ(ocPassCount(p.get()), 10); // the failing append's are not held
+
+    // Every later append does nothing but return false: no error.
+    EXPECT_FALSE(ocPassAppend(p.get(), 4, h.data(), r.data(), nullptr, 1));
+    EXPECT_FALSE(ocPassAppend(p.get(), 4, nullptr, nullptr, nullptr, 0));
+    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_NONE);
+    EXPECT_EQ(e.n.load(), 1);
+    EXPECT_EQ(ocPassCount(p.get()), 10);
+}
+
+TEST(Pass, BudgetFailsThePass) {
+    Errors e;
+    int64_t const budget = 1 << 16;
+    Device d = new_device(budget, &e);
+    {
+        Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 40, true, kNoCapacity);
+        std::vector<OCPhotonHeader> h(100);
+        std::vector<uint8_t> r(100 * 40);
+        std::vector<OCPhotonTime> t(100);
+        int ok = 0;
+        while (ok < 1000 && ocPassAppend(p.get(), 7, h.data(), r.data(), t.data(), 100))
+            ++ok;
+        ASSERT_LT(ok, 1000);
+        EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_OUT_OF_MEMORY);
+        EXPECT_TRUE(ocPassFailed(p.get()));
+        EXPECT_EQ(ocPassCount(p.get()), ok * 100);
+        double const held = memory_bytes(d.get());
+        EXPECT_GT(held, 0.0);
+        EXPECT_LE(held, double(budget));
+
+        EXPECT_FALSE(ocPassAppend(p.get(), 8, h.data(), r.data(), t.data(), 1));
+        EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_NONE);
+        EXPECT_EQ(e.n.load(), 1);
+        EXPECT_EQ(e.last.load(), OC_ERROR_OUT_OF_MEMORY);
+    }
+    EXPECT_EQ(memory_bytes(d.get()), 0.0); // the pass's deposits die with it
+}
+
+TEST(Pass, ConcurrentAppends) {
+    Device d = new_device();
+    Pass p = new_pass(d.get(), OC_PASS_BEAMS, 8, true);
+    constexpr uint32_t kThreads = 8, kBlocks = 64, kCalls = 10, kN = 10;
+    std::vector<OCBeamHeader> h(kN);
+    std::vector<uint64_t> r(kN);
+    std::vector<OCPhotonTime> t(kN);
+    std::vector<std::thread> ts;
+    for (uint32_t i = 0; i < kThreads; ++i)
+        ts.emplace_back([&, i] {
+            for (uint32_t b = i; b < kBlocks; b += kThreads)
+                for (uint32_t c = 0; c < kCalls; ++c)
+                    EXPECT_TRUE(ocPassAppend(p.get(), b * 977u, h.data(), r.data(), t.data(), kN));
+        });
+    for (auto& th : ts)
+        th.join();
+    EXPECT_EQ(ocPassCount(p.get()), int64_t(kBlocks * kCalls * kN));
+    EXPECT_FALSE(ocPassFailed(p.get()));
+}
+
+// Capacity 0: the budget's headroom at ocNewPass over 3 deposits' bytes (OCPassDesc), at most
+// the 2^32 - 1 deposits a build takes, kept when the budget changes; unlimited under an
+// unlimited budget.
+TEST(Pass, DerivedCapacity) {
+    int64_t const budget = 1 << 20;
+    Device d = new_device(budget);
+    EXPECT_EQ(ocPassCapacity(new_pass(d.get(), OC_PASS_PHOTONS, 4, false, 10).get()), 10);
+    for (OCPassKind kind : {OC_PASS_PHOTONS, OC_PASS_BEAMS})
+        for (uint32_t rb : {0u, 4u, 100u})
+            for (bool timed : {false, true}) {
+                int64_t const deposit =
+                    (kind == OC_PASS_BEAMS ? 28 : 24) + int64_t{rb} + (timed ? 8 : 0);
+                EXPECT_EQ(ocPassCapacity(new_pass(d.get(), kind, rb, timed).get()),
+                          budget / (3 * deposit));
+            }
+
+    Pass held = new_pass(d.get(), OC_PASS_PHOTONS, 0, false, 1000);
+    std::vector<OCPhotonHeader> h(1000);
+    ASSERT_TRUE(ocPassAppend(held.get(), 0, h.data(), nullptr, nullptr, 1000));
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 0, false);
+    int64_t const capacity = (budget - 24000) / 72;
+    EXPECT_EQ(ocPassCapacity(p.get()), capacity);
+    EXPECT_TRUE(ocDeviceSetMemoryBudget(d.get(), 0));
+    EXPECT_EQ(ocPassCapacity(p.get()), capacity);
+    EXPECT_EQ(ocPassCapacity(new_pass(d.get(), OC_PASS_BEAMS, 0, false).get()),
+              std::numeric_limits<int64_t>::max());
+    EXPECT_TRUE(ocDeviceSetMemoryBudget(d.get(), int64_t{1} << 40)); // room for 1.5e10
+    EXPECT_EQ(ocPassCapacity(new_pass(d.get(), OC_PASS_PHOTONS, 0, false).get()),
+              int64_t{std::numeric_limits<uint32_t>::max()});
+    EXPECT_EQ(ocPassCapacity(nullptr), 0);
+}
+
+// The budget changes from any thread while others append (TSan).
+TEST(Pass, BudgetSetDuringAppends) {
+    Errors e;
+    Device d = new_device(0, &e);
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 4, false, kNoCapacity);
+    std::atomic<bool> done{false};
+    std::thread setter([&] {
+        int64_t const budgets[] = {OC_MEMORY_BUDGET_AUTO, 0, 1 << 16};
+        for (uint32_t i = 0; !done; ++i)
+            EXPECT_TRUE(ocDeviceSetMemoryBudget(d.get(), budgets[i % 3]));
+    });
+    std::vector<OCPhotonHeader> h(50);
+    std::vector<uint32_t> r(50);
+    std::vector<std::thread> ts;
+    for (uint32_t i = 0; i < 4; ++i)
+        ts.emplace_back([&, i] {
+            for (int c = 0; c < 200 && ocPassAppend(p.get(), i, h.data(), r.data(), nullptr, 50);)
+                ++c;
+        });
+    for (auto& t : ts)
+        t.join();
+    done = true;
+    setter.join();
+    EXPECT_EQ(e.n.load(), int(ocPassFailed(p.get())));
+    EXPECT_EQ(e.last.load(), ocPassFailed(p.get()) ? OC_ERROR_OUT_OF_MEMORY : OC_ERROR_NONE);
+    EXPECT_GT(memory_bytes(d.get()), 0.0);
+    p.reset();
+    EXPECT_EQ(memory_bytes(d.get()), 0.0);
+}
+
+// Threads that outgrow the capacity together: one failure, reported once.
+TEST(Pass, ConcurrentFailureReportedOnce) {
+    Errors e;
+    Device d = new_device(0, &e);
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 0, false, 1000);
+    std::vector<OCPhotonHeader> h(50);
+    std::atomic<int> errors{0};
+    std::vector<std::thread> ts;
+    for (uint32_t i = 0; i < 8; ++i)
+        ts.emplace_back([&, i] {
+            int c = 0;
+            while (c < 100 && ocPassAppend(p.get(), i, h.data(), nullptr, nullptr, 50))
+                ++c;
+            errors += ocGetDeviceError(d.get(), nullptr) != OC_ERROR_NONE;
+        });
+    for (auto& th : ts)
+        th.join();
+    EXPECT_TRUE(ocPassFailed(p.get()));
+    EXPECT_LE(ocPassCount(p.get()), 1000);
+    EXPECT_EQ(errors.load(), 1);
+    EXPECT_EQ(e.n.load(), 1);
+    EXPECT_EQ(e.last.load(), OC_ERROR_CAPACITY);
+}
+
+#else
+
+namespace {
+
+uint32_t header_bytes(OCPassKind k) {
+    return k == OC_PASS_BEAMS ? sizeof(OCBeamHeader) : sizeof(OCPhotonHeader);
+}
+
+struct Spec {
+    OCPassKind kind;
+    uint32_t record_bytes;
+    bool timed;
+};
+
+// A block's deposits as appended, or as kept.
+struct Deposits {
+    std::vector<uint8_t> headers, records;
+    std::vector<OCPhotonTime> times;
+
+    void add(Deposits const& o, std::size_t i, Spec const& s) {
+        std::size_t const hb = header_bytes(s.kind);
+        headers.insert(headers.end(), o.headers.data() + i * hb, o.headers.data() + (i + 1) * hb);
+        records.insert(records.end(), o.records.data() + i * s.record_bytes,
+                       o.records.data() + (i + 1) * s.record_bytes);
+        if (s.timed)
+            times.push_back(o.times[i]);
+    }
+};
+
+// Block `key`'s n deposits, some with a non-finite position or time; kept gets the rest.
+Deposits make_block(Spec const& s, uint32_t key, uint32_t n, Deposits& kept) {
+    Deposits all;
+    for (uint32_t i = 0; i < n; ++i) {
+        float const f = float(key % 1000) + 0.25f * float(i);
+        bool drop = false;
+        uint8_t h[sizeof(OCBeamHeader)];
+        if (s.kind == OC_PASS_PHOTONS) {
+            OCPhotonHeader p = photon(f, -f, 0.5f * f);
+            p.radius = i % 5 == 1 ? kNan : f; // not a position: kept
+            p.host_bits = uint16_t(i);
+            if (i % 7 == 3) {
+                p.pos[i % 3] = i % 2 ? kNan : -kInf;
+                drop = true;
+            }
+            std::memcpy(h, &p, sizeof(p));
+        } else {
+            OCBeamHeader b{{f, 1.0f, 2.0f}, {3.0f, f, 4.0f}, 0.1f * f};
+            if (i % 7 == 3) {
+                (i % 2 ? b.p0 : b.p1)[i % 3] = i % 4 == 1 ? kNan : kInf;
+                drop = true;
+            }
+            std::memcpy(h, &b, sizeof(b));
+        }
+        all.headers.insert(all.headers.end(), h, h + header_bytes(s.kind));
+        for (uint32_t b = 0; b < s.record_bytes; ++b)
+            all.records.push_back(uint8_t(key * 31u + i * 7u + b));
+        if (s.timed) {
+            OCPhotonTime t{0.001f * float(i % 1000), i % 3 ? 1.0f : 0.25f};
+            if (i % 11 == 5)
+                t.t = kNan;
+            if (i % 13 == 6)
+                t.h = kInf;
+            drop = drop || i % 11 == 5 || i % 13 == 6;
+            all.times.push_back(t);
+        }
+        if (!drop)
+            kept.add(all, i, s);
+    }
+    return all;
+}
+
+// Appends deposits [i0, i1) of `all` to block `key` in batches of random sizes.
+bool append_range(OCPass p, Spec const& s, uint32_t key, Deposits const& all, uint32_t i0,
+                  uint32_t i1) {
+    std::mt19937 rng(key ^ i0);
+    std::size_t const hb = header_bytes(s.kind);
+    bool ok = true;
+    for (uint32_t i = i0; i < i1;) {
+        uint32_t const m = std::min<uint32_t>(i1 - i, 1 + uint32_t(rng()) % 40);
+        ok &= ocPassAppend(p, key, all.headers.data() + i * hb,
+                           s.record_bytes ? all.records.data() + i * s.record_bytes : nullptr,
+                           s.timed ? all.times.data() + i : nullptr, m);
+        i += m;
+    }
+    return ok;
+}
+
+template <class T> std::vector<uint8_t> bytes(T const* p, std::size_t n) {
+    auto const* b = reinterpret_cast<uint8_t const*>(p);
+    return std::vector<uint8_t>(b, b + n * sizeof(T));
+}
+
+void expect_joined(oc::detail::Joined const& j, Deposits const& e, Spec const& s) {
+    EXPECT_EQ(j.n, e.headers.size() / header_bytes(s.kind));
+    EXPECT_EQ(bytes(j.headers.data(), j.headers.size()), e.headers);
+    EXPECT_EQ(bytes(j.records.data(), j.records.size()), e.records);
+    EXPECT_EQ(bytes(j.times.data(), j.times.size()), bytes(e.times.data(), e.times.size()));
+}
+
+} // namespace
+
+// Blocks appended in two halves, each by whichever thread a random schedule gives it,
+// join bytewise as appended in increasing key order.
+TEST(PassJoin, IndependentOfSchedule) {
+    Spec const specs[] = {{OC_PASS_PHOTONS, 20, false},
+                          {OC_PASS_PHOTONS, 0, true},
+                          {OC_PASS_BEAMS, 12, true},
+                          {OC_PASS_BEAMS, 0, false}};
+    Device d = new_device();
+    for (Spec const& s : specs) {
+        SCOPED_TRACE(testing::Message() << "kind " << s.kind << " record_bytes " << s.record_bytes
+                                        << " timed " << s.timed);
+        std::mt19937 rng(1);
+        std::vector<uint32_t> keys = {0u, std::numeric_limits<uint32_t>::max()};
+        while (keys.size() < 40)
+            keys.push_back(uint32_t(rng()));
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        std::vector<Deposits> blocks;
+        std::vector<uint32_t> sizes;
+        Deposits expected;
+        for (uint32_t k : keys) {
+            sizes.push_back(k % 5 == 0 ? 0 : uint32_t(rng()) % 300);
+            blocks.push_back(make_block(s, k, sizes.back(), expected));
+        }
+
+        Pass p = new_pass(d.get(), s.kind, s.record_bytes, s.timed);
+        for (uint32_t threads : {1u, 3u, 8u}) {
+            for (uint32_t half = 0; half < 2; ++half) {
+                std::vector<std::size_t> order(keys.size());
+                for (std::size_t i = 0; i < order.size(); ++i)
+                    order[i] = i;
+                std::shuffle(order.begin(), order.end(), rng);
+                std::atomic<std::size_t> next{0};
+                std::vector<std::thread> ts;
+                for (uint32_t t = 0; t < threads; ++t)
+                    ts.emplace_back([&] {
+                        for (std::size_t i; (i = next++) < order.size();) {
+                            std::size_t const b = order[i];
+                            uint32_t const mid = sizes[b] / 2;
+                            EXPECT_TRUE(append_range(p.get(), s, keys[b], blocks[b], half ? mid : 0,
+                                                     half ? sizes[b] : mid));
+                        }
+                    });
+                for (auto& t : ts)
+                    t.join();
+            }
+            EXPECT_EQ(ocPassCount(p.get()),
+                      int64_t(expected.headers.size() / header_bytes(s.kind)));
+            expect_joined(p->take(), expected, s);
+            EXPECT_EQ(ocPassCount(p.get()), 0);
+            EXPECT_EQ(memory_bytes(d.get()), 0.0);
+        }
+    }
+}
+
+TEST(PassJoin, ReuseAfterTake) {
+    Device d = new_device();
+    Spec const s{OC_PASS_PHOTONS, 8, true};
+    Pass p = new_pass(d.get(), s.kind, s.record_bytes, s.timed);
+    {
+        oc::detail::Joined const j = p->take(); // empty
+        EXPECT_EQ(j.n, 0u);
+        EXPECT_TRUE(j.headers.empty() && j.records.empty() && j.times.empty());
+    }
+    for (uint32_t round = 0; round < 3; ++round) {
+        Deposits expected;
+        Deposits const a = make_block(s, 5 + round, 50, expected);
+        Deposits const b = make_block(s, 9 + round, 30, expected);
+        EXPECT_TRUE(append_range(p.get(), s, 9 + round, b, 0, 30));
+        EXPECT_TRUE(append_range(p.get(), s, 5 + round, a, 0, 50));
+        {
+            oc::detail::Joined const j = p->take();
+            expect_joined(j, expected, s);
+            EXPECT_EQ(ocPassCount(p.get()), 0);
+            EXPECT_GT(memory_bytes(d.get()), 0.0); // the joined deposits are charged
+        }
+        EXPECT_EQ(memory_bytes(d.get()), 0.0);
+    }
+}
+
+// A failed pass throws its kept failure from take(), empty and reusable after it.
+TEST(PassJoin, FailedPassThrowsAfterEmptying) {
+    for (bool budget : {false, true}) {
+        Device d = new_device(budget ? 4096 : 0);
+        Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 0, false, budget ? kNoCapacity : 100);
+        std::vector<OCPhotonHeader> h(60);
+        bool ok = true;
+        for (uint32_t b = 0; b < 10 && ok; ++b)
+            ok = ocPassAppend(p.get(), b, h.data(), nullptr, nullptr, 60);
+        ASSERT_FALSE(ok);
+        char const* m = nullptr;
+        OCError const code = ocGetDeviceError(d.get(), &m);
+        std::string const message = m;
+        EXPECT_EQ(code, budget ? OC_ERROR_OUT_OF_MEMORY : OC_ERROR_CAPACITY);
+        try {
+            p->take();
+            ADD_FAILURE() << "a failed pass was taken";
+        } catch (oc::detail::Failure const& f) {
+            EXPECT_EQ(f.code, code);
+            EXPECT_EQ(f.what(), message);
+        }
+        EXPECT_FALSE(ocPassFailed(p.get()));
+        EXPECT_EQ(ocPassCount(p.get()), 0);
+        EXPECT_EQ(memory_bytes(d.get()), 0.0);
+
+        EXPECT_TRUE(ocPassAppend(p.get(), 0, h.data(), nullptr, nullptr, 50));
+        EXPECT_EQ(p->take().n, 50u);
+    }
+}
+
+// Each block is freed as it is moved: a pass holding most of the budget still joins.
+TEST(PassJoin, PeakNearOneCopy) {
+    constexpr uint32_t kBlocks = 100, kN = 100, kRecord = 40;
+    int64_t const held = int64_t(kBlocks) * kN * (sizeof(OCPhotonHeader) + kRecord);
+    Device d = new_device(held + held / 10);
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, kRecord, false, kNoCapacity);
+    std::vector<OCPhotonHeader> h(kN);
+    std::vector<uint8_t> r(kN * kRecord);
+    for (uint32_t b = 0; b < kBlocks; ++b) // one call each, so each holds exactly its bytes
+        ASSERT_TRUE(ocPassAppend(p.get(), b, h.data(), r.data(), nullptr, kN));
+    EXPECT_EQ(memory_bytes(d.get()), double(held));
+    oc::detail::Joined const j = p->take();
+    EXPECT_EQ(j.n, kBlocks * kN);
+    EXPECT_EQ(memory_bytes(d.get()), double(held));
+}
+
+#endif

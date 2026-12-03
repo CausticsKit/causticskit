@@ -1,0 +1,38 @@
+// The CPU photon map: mr-sanders' kd build over the split layout (Q17), radii by policy,
+// time widths and reach.
+#pragma once
+
+#include <opencaustics/photon.h>
+
+#include <cstdint>
+
+#include "object.h"
+#include "pass.h"
+
+OC_API_NAMESPACE_BEGIN
+
+struct OCPhotonMapImpl : oc::detail::Object {
+    explicit OCPhotonMapImpl(OCDeviceImpl* d) : Object(d), nodes_(d), records_(d), times_(d) {}
+
+    // Empties the map and bumps its generation: what every ocPhotonMapBuild does first, so
+    // a refused or failed build leaves it empty.
+    void clear() noexcept;
+    // Takes the pass's deposits into the cleared map; on any failure the map is left empty
+    // and the failure thrown. A build adds to the device's stats "photon_map.build_seconds"
+    // and "photon_map.deposits".
+    void build(OCPassImpl& pass, OCRadiusDesc const& radius);
+    OCPhotonMapData data() const;
+    // The core's gather over the nodes, for ocPhotonMapGather.
+    void gather(OCQuery const& q, OCKernel k, OCGatherFunction visit, void* user) const;
+
+  private:
+    void discard() noexcept; // clear() without the generation
+
+    oc::detail::Buffer<oc::PhotonNode> nodes_;
+    oc::detail::Buffer<uint8_t> records_;
+    oc::detail::Buffer<oc::PhotonTime> times_;
+    uint32_t record_bytes_ = 0;
+    uint32_t generation_ = 0;
+};
+
+OC_API_NAMESPACE_END
