@@ -59,6 +59,15 @@ so no run edits a script:
 | `CPUJ` | 4 | `r.sh`'s CPU threads |
 | `WRAP` | none | a prefix for every render, e.g. a lock on a shared machine |
 
+`cfg.sh SRC BUILD OPENPGL_SRC` configures a checkout offline. Where the checkout pins
+OpenCaustics, it builds it from `OC_PIN` (default `~/Documents/oc-work/oc-pin`) only once
+`pin.sh SRC` has checked that `OC_PIN` is a clean checkout of the full SHA its
+`FetchContent_Declare(opencaustics ...)` gives as `GIT_TAG`, since a source dir bypasses
+`GIT_TAG`. `build.sh BUILD` repeats the check on the cache's source dir before every
+build, so an edited or moved pin cannot be built. Any other configure with
+`-DFETCHCONTENT_SOURCE_DIR_OPENCAUSTICS` (the LTO preset, say) runs `pin.sh` first; its
+line goes in the report.
+
 The manifest's t0 hashes and t1 bands predate the scene files at 230e2ac, so:
 
 - t0 compares against the pre-migration build:
