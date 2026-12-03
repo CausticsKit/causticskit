@@ -43,9 +43,9 @@ constexpr uint32_t kChunk = 1024;
 // Tasks take "at least 100,000 clock cycles" [ibid.]. Timed with new deposits every build,
 // as SPPM's are (repeated input lets the branch predictor learn a small build), on one
 // thread at 3.8 GHz (bench build/sppm threads:1), a 2^10 grain's tasks of 511-512 deposits
-// take 127-138k, so every grain from 2^10 does. Of 2^10 to 2^14, 2^10 built the bench's SPPM
-// builds fastest, through TBB and a pool (against 2^11, 0.982 beyond its layout arms; 2^12
-// to 2^14 were slower than 2^11, without such arms).
+// take 127-138k, so every grain from 2^10 does. On the phases the grain runs, 2^10 against
+// 2^11 is a tie on the bench's SPPM builds (0.992 [0.977, 1.007]: faster at 16K, about 1% slower
+// at 32K and 262K); the tie goes to the least grain (2^12 to 2^14: slower).
 constexpr uint32_t kTreeTask = 1u << 10;
 
 // fn(lo, hi) over n deposits in tasks of kChunk, or, up to `grain` (at least kChunk)
