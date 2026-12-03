@@ -21,6 +21,9 @@ struct OCPhotonMapImpl : oc::detail::Object {
     // and the failure thrown. A build adds to the device's stats "photon_map.build_seconds"
     // and "photon_map.deposits".
     void build(OCPassImpl& pass, OCRadiusDesc const& radius);
+    // ocPhotonMapRunPasses after its argument checks.
+    void run(OCPassImpl& pass, OCRadiusDesc const& radius, uint64_t count,
+             OCPhotonRangeFunction trace, OCPhotonRangeFunction use, void* user);
     OCPhotonMapData data() const;
     // The core's gather over the nodes, for ocPhotonMapGather.
     void gather(OCQuery const& q, OCKernel k, OCGatherFunction visit, void* user) const;

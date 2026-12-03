@@ -57,6 +57,22 @@ template <class T> void retain(T* o) noexcept {
         o->refs.fetch_add(1, std::memory_order_relaxed);
 }
 
+// A photon map build's arguments, after emptying the map.
+void check_build(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) {
+    m->clear();
+    check(p != nullptr, "ocPhotonMapBuild: null pass");
+    check_device(m, p);
+    check(p->desc.kind == OC_PASS_PHOTONS, "ocPhotonMapBuild: not a photon pass");
+    check_desc(r, "OCRadiusDesc: not initialized by ocRadiusDescInit");
+    check(r->policy >= OC_RADIUS_KNN && r->policy <= OC_RADIUS_DEPOSITED,
+          "OCRadiusDesc: unknown policy");
+    check(r->knn >= 1 && r->max_radius > 0.0f, "OCRadiusDesc: knn < 1 or max_radius <= 0");
+    if (r->policy == OC_RADIUS_GLOBAL)
+        check(r->r0 > 0.0f && r->r0 < 3.40282347e38f && r->alpha > 0.0f && r->alpha <= 1.0f &&
+                  (r->dims == 2 || r->dims == 3),
+              "OCRadiusDesc: Global needs 0 < r0 < inf, 0 < alpha <= 1, dims 2 or 3");
+}
+
 // The calling thread's last failed ocNewDevice, for ocGetDeviceError(NULL).
 struct CreationError {
     OCError code = OC_ERROR_NONE;
@@ -216,19 +232,21 @@ OC_API bool ocPhotonMapBuild(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) OC_
     if (!m)
         return false;
     return guarded(m->device, false, [&] {
-        m->clear();
-        check(p != nullptr, "ocPhotonMapBuild: null pass");
-        check_device(m, p);
-        check(p->desc.kind == OC_PASS_PHOTONS, "ocPhotonMapBuild: not a photon pass");
-        check_desc(r, "OCRadiusDesc: not initialized by ocRadiusDescInit");
-        check(r->policy >= OC_RADIUS_KNN && r->policy <= OC_RADIUS_DEPOSITED,
-              "OCRadiusDesc: unknown policy");
-        check(r->knn >= 1 && r->max_radius > 0.0f, "OCRadiusDesc: knn < 1 or max_radius <= 0");
-        if (r->policy == OC_RADIUS_GLOBAL)
-            check(r->r0 > 0.0f && r->r0 < 3.40282347e38f && r->alpha > 0.0f && r->alpha <= 1.0f &&
-                      (r->dims == 2 || r->dims == 3),
-                  "OCRadiusDesc: Global needs 0 < r0 < inf, 0 < alpha <= 1, dims 2 or 3");
+        check_build(m, p, r);
         m->build(*p, *r);
+        return true;
+    });
+}
+
+OC_API bool ocPhotonMapRunPasses(OCPhotonMap m, OCPass p, OCRadiusDesc const* r, uint64_t count,
+                                 OCPhotonRangeFunction trace, OCPhotonRangeFunction use,
+                                 void* user) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check_build(m, p, r);
+        check(trace && use, "ocPhotonMapRunPasses: null function");
+        m->run(*p, *r, count, trace, use, user);
         return true;
     });
 }

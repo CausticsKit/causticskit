@@ -50,6 +50,8 @@ struct OCPassImpl : oc::detail::Object {
     OCPassDesc const desc;
     uint32_t const header_bytes; // sizeof(OCPhotonHeader) or sizeof(OCBeamHeader)
     int64_t const capacity;      // desc's, or derived from the budget (OCPassDesc)
+    // The host's photons per build in ocPhotonMapRunPasses, halved by its retries.
+    uint64_t run_photons = UINT64_MAX;
 
   private:
     struct Block {

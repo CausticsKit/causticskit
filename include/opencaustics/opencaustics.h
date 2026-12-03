@@ -255,8 +255,28 @@ OC_API void ocReleasePhotonMap(OCPhotonMap map) OC_NOEXCEPT;
    are taken. A standalone host retries a build that failed with OC_ERROR_CAPACITY or
    OC_ERROR_OUT_OF_MEMORY over half the photons where PLAN.md 7's n x capacity / needed
    does not apply (ocPassCount): after OC_ERROR_OUT_OF_MEMORY, or without a count of the
-   deposits offered. Halving needs neither. */
+   deposits offered. Halving needs neither; ocPhotonMapRunPasses does it. */
 OC_API bool ocPhotonMapBuild(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius) OC_NOEXCEPT;
+
+/* The host's work on photons [first, last) of a run. */
+typedef void (*OCPhotonRangeFunction)(void* user, uint64_t first, uint64_t last);
+
+/* Photons [0, count) in as many builds as the pass's capacity and the memory budget allow
+   (PLAN.md 7), each over a range [first, last) of them, in order: trace(user, first, last)
+   deposits the range's photons in the pass, from any threads, the map is built over them,
+   and use(user, first, last) reads it, e.g. adds its gathers to the host's sums; the next
+   range empties it first, and the last range's stays. A build that fails with
+   OC_ERROR_CAPACITY or OC_ERROR_OUT_OF_MEMORY is retried over the first half of its
+   range, traced again, while the range holds more than one photon; the pass keeps the
+   smaller range for later runs. A refused argument leaves the pass unchanged and calls
+   neither function; any other failure ends the run. Either returns false with the error
+   set and the map empty. A retried failure still reaches OCDeviceDesc.error, but is not
+   left as the calling thread's error. The functions run on the calling thread and must
+   not throw: if one does, the run ends as a failure. */
+OC_API bool ocPhotonMapRunPasses(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius,
+                                 uint64_t count, OCPhotonRangeFunction trace,
+                                 OCPhotonRangeFunction use, void* user) OC_NOEXCEPT;
+
 /* What the core's PhotonMapView reads, valid until the next build. */
 OC_API bool ocPhotonMapGetData(OCPhotonMap map, OCPhotonMapData* data) OC_NOEXCEPT;
 

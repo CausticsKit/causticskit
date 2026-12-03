@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <new>
 
 #include "fp_env.h"
 
@@ -244,14 +245,32 @@ void time_widths(OCDeviceImpl* d, PhotonNode* p, oc::PhotonTime* times, uint32_t
     });
 }
 
+// PLAN.md 3.3: v1 defines time widths for Knn only, so the pass is not taken.
+void refuse_timed(OCPassImpl const& pass, OCRadiusDesc const& radius) {
+    if (pass.desc.timed && radius.policy != OC_RADIUS_KNN)
+        throw oc::detail::Failure(OC_ERROR_UNSUPPORTED,
+                                  "ocPhotonMapBuild: timed deposits take the Knn policy only");
+}
+
+// In a handler: whether its exception is a lack of room, which a build over fewer
+// deposits may not run into.
+bool out_of_room() {
+    try {
+        throw;
+    } catch (oc::detail::Failure const& f) {
+        return f.code == OC_ERROR_CAPACITY || f.code == OC_ERROR_OUT_OF_MEMORY;
+    } catch (std::bad_alloc const&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 } // namespace
 
 void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
     try {
-        // PLAN.md 3.3: v1 defines time widths for Knn only, so the pass is not taken.
-        if (pass.desc.timed && radius.policy != OC_RADIUS_KNN)
-            throw oc::detail::Failure(OC_ERROR_UNSUPPORTED,
-                                      "ocPhotonMapBuild: timed deposits take the Knn policy only");
+        refuse_timed(pass, radius);
         auto const start = std::chrono::steady_clock::now();
         oc::detail::FtzScope const ftz; // the serial steps' mode, as every task's
         oc::detail::Joined j = pass.take();
@@ -327,6 +346,27 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
     } catch (...) {
         discard();
         throw;
+    }
+}
+
+void OCPhotonMapImpl::run(OCPassImpl& pass, OCRadiusDesc const& radius, uint64_t count,
+                          OCPhotonRangeFunction trace, OCPhotonRangeFunction use, void* user) {
+    refuse_timed(pass, radius);
+    for (uint64_t first = 0; first < count;) {
+        uint64_t const last = first + std::min(pass.run_photons, count - first);
+        clear(); // the last range's map, which use() is done with
+        trace(user, first, last);
+        try {
+            build(pass, radius);
+        } catch (...) {
+            if (last - first == 1 || !out_of_room())
+                throw;
+            device->take_error(nullptr); // a failed append's, if this thread's
+            pass.run_photons = (last - first) / 2;
+            continue;
+        }
+        use(user, first, last);
+        first = last;
     }
 }
 

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <thread>
 #include <utility>
@@ -972,4 +973,185 @@ TEST(PhotonPass, RecordsKeepTheirAlignment) {
     oc::PhotonMapView<Wide> const v = map.view<Wide>();
     ASSERT_EQ(v.n, 3000u);
     EXPECT_EQ(reinterpret_cast<std::uintptr_t>(v.records) % alignof(Wide), 0u);
+}
+
+// ---- runs: a host's photons in as many builds as its memory allows
+
+namespace {
+
+// Photon i deposits i % 3 times on the plane z = 0 (none, once, twice), its record i.
+std::vector<std::vector<oc::Vec3f>> run_photons(uint32_t n, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    std::vector<std::vector<oc::Vec3f>> photons(n);
+    for (uint32_t i = 0; i < n; ++i)
+        for (uint32_t k = 0; k < i % 3; ++k)
+            photons[i].push_back({u(rng), u(rng), 0.0f});
+    return photons;
+}
+
+// What a run did: the ranges traced and used, and per query the pairs it found and the sum
+// of their photons' indices.
+struct Ran {
+    bool ok = false;
+    std::vector<std::pair<uint64_t, uint64_t>> traced, used;
+    std::vector<uint64_t> m, sum;
+};
+
+std::vector<oc::Vec3f> const kQueries = [] {
+    std::vector<oc::Vec3f> q;
+    for (int j = 0; j < 10; ++j)
+        for (int i = 0; i < 10; ++i)
+            q.push_back({0.05f + 0.1f * float(i), 0.05f + 0.1f * float(j), 0.0f});
+    return q;
+}();
+float const kQueryRadius = 0.06f;
+
+// A host's run: chunks of 64 photons on four threads, each chunk a block keyed by its first
+// photon, and a per-query gather of every range's map.
+Ran run(oc::PhotonMap map, oc::PhotonPass<uint32_t> const& pass,
+        std::vector<std::vector<oc::Vec3f>> const& photons, oc::Radius const& r) {
+    Ran out;
+    out.m.assign(kQueries.size(), 0);
+    out.sum.assign(kQueries.size(), 0);
+    out.ok = map.run_passes(
+        pass, photons.size(), r,
+        [&](uint64_t first, uint64_t last) {
+            out.traced.emplace_back(first, last);
+            std::atomic<uint64_t> next{first};
+            std::vector<std::thread> ts;
+            for (int t = 0; t < 4; ++t)
+                ts.emplace_back([&] {
+                    for (uint64_t b; (b = next.fetch_add(64)) < last;) {
+                        auto block = pass.block(static_cast<uint32_t>(b));
+                        for (uint64_t i = b; i < std::min(last, b + 64); ++i)
+                            for (oc::Vec3f const& x : photons[i])
+                                block.push({x, r.desc.policy == OC_RADIUS_DEPOSITED ? kNan : 0.0f},
+                                           static_cast<uint32_t>(i));
+                    }
+                });
+            for (auto& t : ts)
+                t.join();
+        },
+        [&](uint64_t first, uint64_t last) {
+            out.used.emplace_back(first, last);
+            oc::PhotonMapView<uint32_t> const v = map.view<uint32_t>();
+            for (std::size_t q = 0; q < kQueries.size(); ++q)
+                oc::gather(v, oc::Query{kQueries[q], 0.0f, kQueryRadius}, oc::Kernel::Uniform,
+                           [&](uint32_t i, float) {
+                               ++out.m[q];
+                               out.sum[q] += v[i];
+                           });
+        });
+    return out;
+}
+
+// The ranges partition [0, n) in order, each built once.
+void expect_partition(Ran const& r, uint64_t n) {
+    uint64_t next = 0;
+    for (auto const& [first, last] : r.used) {
+        EXPECT_EQ(first, next);
+        EXPECT_LT(first, last);
+        next = last;
+    }
+    EXPECT_EQ(next, n);
+}
+
+} // namespace
+
+// Under a budget a few times too small, a run halves its range until the builds fit, finds
+// the pairs brute force finds, and starts its next run at the range that fit; out of
+// capacity (a capacity derived from the budget) or out of memory (an explicit one) alike.
+TEST(PhotonMapRun, SplitsToTheBudget) {
+    uint32_t const n = 3000;
+    auto const photons = run_photons(n, 31);
+    Ran want;
+    want.m.assign(kQueries.size(), 0);
+    want.sum.assign(kQueries.size(), 0);
+    for (uint32_t i = 0; i < n; ++i)
+        for (oc::Vec3f const& x : photons[i])
+            for (std::size_t q = 0; q < kQueries.size(); ++q)
+                if (length_squared(x - kQueries[q]) < kQueryRadius * kQueryRadius) {
+                    ++want.m[q];
+                    want.sum[q] += i;
+                }
+
+    for (int64_t const capacity : {int64_t{0}, std::numeric_limits<int64_t>::max()})
+        for (int64_t const budget : {int64_t{0}, int64_t{3 * 28 * 700}}) {
+            SCOPED_TRACE(testing::Message() << "capacity " << capacity << " budget " << budget);
+            struct {
+                std::mutex mutex;
+                std::vector<OCError> codes;
+            } retried;
+            oc::DeviceDesc dd;
+            dd.memory_budget = budget;
+            dd.error = [](void* u, OCError code, OCSeverity, char const*) {
+                auto& r = *static_cast<decltype(retried)*>(u);
+                std::lock_guard<std::mutex> lock(r.mutex);
+                r.codes.push_back(code);
+            };
+            dd.error_user = &retried;
+            oc::Device const dev(dd);
+            oc::PhotonPass<uint32_t> const pass(dev, capacity);
+            oc::PhotonMap const map(dev);
+            for (int k = 0; k < 2; ++k) {
+                Ran const r = run(map, pass, photons, oc::Radius::per_query());
+                ASSERT_TRUE(r.ok);
+                EXPECT_EQ(dev.error(), OC_ERROR_NONE);
+                expect_partition(r, n);
+                EXPECT_EQ(r.m, want.m);
+                EXPECT_EQ(r.sum, want.sum);
+                // Retried only in the first run, and only under the budget.
+                EXPECT_EQ(r.traced.size() > r.used.size(), budget && k == 0);
+                if (budget)
+                    EXPECT_GT(r.used.size(), 3u);
+                else
+                    EXPECT_EQ(r.used.size(), 1u);
+            }
+            EXPECT_EQ(dev.stat("memory.bytes") > 0.0, map.size() > 0); // the last range's map
+            EXPECT_EQ(retried.codes.empty(), !budget);
+            for (OCError e : retried.codes)
+                EXPECT_EQ(e, capacity ? OC_ERROR_OUT_OF_MEMORY : OC_ERROR_CAPACITY);
+        }
+    EXPECT_GT(*std::max_element(want.m.begin(), want.m.end()), 0u);
+}
+
+// A photon whose deposits alone do not fit fails the run, as does a failure that is not a
+// lack of room, which is not retried; refused arguments call neither function.
+TEST(PhotonMapRun, Failures) {
+    oc::Device const dev(oc::DeviceDesc::defaults());
+    oc::PhotonMap const map(dev);
+    auto const photons = run_photons(300, 32);
+    {
+        oc::PhotonPass<uint32_t> const pass(dev, 1); // photon 2 deposits twice
+        Ran const r = run(map, pass, photons, oc::Radius::per_query());
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(dev.error(), OC_ERROR_CAPACITY);
+        ASSERT_FALSE(r.traced.empty());
+        EXPECT_EQ(r.traced.back(), std::make_pair(uint64_t{2}, uint64_t{3}));
+        EXPECT_EQ(map.size(), 0u);
+    }
+    {
+        oc::PhotonPass<uint32_t> const pass(dev);
+        Ran const r = run(map, pass, photons, oc::Radius::deposited()); // NaN radii
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(r.traced.size(), 1u);
+        EXPECT_TRUE(r.used.empty());
+    }
+    {
+        Ran const r = run(map, oc::PhotonPass<uint32_t>(), photons, oc::Radius::per_query());
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
+        EXPECT_TRUE(r.traced.empty());
+    }
+    {
+        oc::PhotonPass<uint32_t> const timed(dev, 0, true);
+        Ran const r = run(map, timed, photons, oc::Radius::per_query());
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(dev.error(), OC_ERROR_UNSUPPORTED);
+        EXPECT_TRUE(r.traced.empty());
+    }
+    EXPECT_FALSE(ocPhotonMapRunPasses(map.get(), nullptr, nullptr, 1, nullptr, nullptr, nullptr));
+    EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
 }
