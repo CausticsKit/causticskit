@@ -345,29 +345,30 @@ TEST(PhotonMapParity, DroppedDeposits) {
 }
 
 TEST(PhotonMap, SameMapWhateverTheThreads) {
-    Input const in = random_input(40000, 3, true);
-    Input untimed = in;
-    untimed.times.clear();
-    for (OCRadiusDesc const& r : {knn(), policy(OC_RADIUS_DEPOSITED)}) {
-        Input const& input = r.policy == OC_RADIUS_KNN ? in : untimed;
-        std::vector<Built> maps;
-        for (int v = 0; v < 3; ++v) {
-            OCDeviceDesc dd = device_desc();
-            dd.threads = v == 0 ? 1 : 0; // the TBB arena's
-            dd.dispatch = v == 2 ? pool_dispatch : nullptr;
-            Device d = new_device(dd);
-            Map map = new_map(d.get());
-            Pass p = fill(d.get(), input);
-            ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
-            maps.emplace_back(map.get());
+    // 12000 splits in tasks (kTreeTask 2^11) and copies serially (kSerialRange 2^14).
+    for (uint32_t n : {12000u, 40000u})
+        for (OCRadiusDesc const& r : {knn(), policy(OC_RADIUS_DEPOSITED), policy(OC_RADIUS_GLOBAL),
+                                      policy(OC_RADIUS_PER_QUERY)}) {
+            Input input = random_input(n, 3, r.policy == OC_RADIUS_KNN);
+            std::vector<Built> maps;
+            for (int v = 0; v < 3; ++v) {
+                OCDeviceDesc dd = device_desc();
+                dd.threads = v == 0 ? 1 : 0; // the TBB arena's
+                dd.dispatch = v == 2 ? pool_dispatch : nullptr;
+                Device d = new_device(dd);
+                Map map = new_map(d.get());
+                Pass p = fill(d.get(), input);
+                ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+                maps.emplace_back(map.get());
+            }
+            EXPECT_TRUE(maps[0] == maps[1]) << n << " policy " << r.policy;
+            EXPECT_TRUE(maps[0] == maps[2]) << n << " policy " << r.policy;
         }
-        EXPECT_TRUE(maps[0] == maps[1]) << "policy " << r.policy;
-        EXPECT_TRUE(maps[0] == maps[2]) << "policy " << r.policy;
-    }
 }
 
-// A build below MRS kSerialRange (2^14) runs on the calling thread and hands the device's
-// tasks nothing, so it wakes no worker; "device.dispatches" counts the dispatcher's calls.
+// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^11) and MRS
+// kSerialRange (2^14) runs on the calling thread and hands the device's tasks nothing, so
+// it wakes no worker; "device.dispatches" counts the dispatcher's calls.
 TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
     struct Count {
         std::atomic<uint32_t> tasks{0}, calls{0};
@@ -382,13 +383,13 @@ TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
     dd.dispatch_user = &count;
     Device d = new_device(dd);
     Map map = new_map(d.get());
-    for (uint32_t n : {(1u << 14) - 1, 40000u})
+    for (uint32_t n : {(1u << 11) - 1, (1u << 14) - 1, 40000u})
         for (OCRadiusPolicy p : {OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED}) {
             count.tasks = 0;
             Pass pass = fill(d.get(), random_input(n, 7, false));
             OCRadiusDesc const r = policy(p);
             ASSERT_TRUE(ocPhotonMapBuild(map.get(), pass.get(), &r));
-            EXPECT_EQ(count.tasks > 0, n == 40000u) << n << " policy " << p;
+            EXPECT_EQ(count.tasks > 0, n >= 1u << 11) << n << " policy " << p;
             EXPECT_EQ(stat(d.get(), "device.dispatches"), count.calls) << n << " policy " << p;
         }
 }

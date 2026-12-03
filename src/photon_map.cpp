@@ -25,9 +25,9 @@ using oc::PhotonNode;
 using oc::detail::Buffer;
 using oc::detail::kLeaf;
 
-// MRS kSerialRange (unsourced, mr-sanders): smaller ranges are built serially, one task
-// each. Up to it the copies and fills run on the calling thread too, so a Global, PerQuery
-// or Deposited build below it wakes no worker: "The grainsize sets a minimum threshold for
+// MRS kSerialRange (unsourced, mr-sanders): the copies and fills of up to this many
+// deposits run on the calling thread, so a Global, PerQuery or Deposited build below it
+// and kTreeTask wakes no worker: "The grainsize sets a minimum threshold for
 // parallelization" [oneTBB Developer Guide, Controlling Chunking].
 constexpr uint32_t kSerialRange = 1u << 14;
 // Deposits per task (unsourced). Copies and fills in tasks halved from 100,000 instead
@@ -36,6 +36,13 @@ constexpr uint32_t kSerialRange = 1u << 14;
 // that is both the threshold and the tasks' size, whose tasks take "at least 100,000 clock
 // cycles".
 constexpr uint32_t kChunk = 1024;
+// The tree's task grain: the split levels leave subtrees of fewer deposits, and about half
+// as many at least, each built, given its payload and, but for Knn, reached in one task.
+// Tasks take "at least 100,000 clock cycles" [ibid.]: a subtree of 2^10 deposits takes
+// 99-122k (26-32 us at 3.8 GHz, bench build/sppm n:1024 threads:1), one of 2^9 a third of
+// that, so 2^11 is the least grain whose tasks all do; of 2^11 to 2^14 it built the bench's
+// SPPM builds fastest, through TBB and a pool.
+constexpr uint32_t kTreeTask = 1u << 11;
 
 // fn(lo, hi) over n deposits in tasks of kChunk, or, up to `grain` (at least kChunk)
 // deposits, in one task on the calling thread, which wakes no worker.
@@ -328,7 +335,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         lo_ = n ? box.lo : oc::Vec3f(oc::detail::kInfinity);
         hi_ = n ? box.hi : oc::Vec3f(-oc::detail::kInfinity);
         uint32_t levels = 0;
-        while (n >> levels >= kSerialRange)
+        while (n >> levels >= kTreeTask)
             ++levels;
         for (uint32_t l = 0; l < levels; ++l)
             for_level(device, n, l,

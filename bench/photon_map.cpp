@@ -762,6 +762,18 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
         register_build_sppm<kDeposited>("build/sppm/deposited/n:" + std::to_string(n), n, 0u);
         register_build_sppm<kPerQuery>("build/sppm/per_query/n:" + std::to_string(n), 0u, n);
     }
+    // One thread below the tree's task grain: the build is one serial fused tail, whose
+    // bottom_ms sets the grain's floor (photon_map.cpp kTreeTask).
+    for (uint32_t n = 512; n < 16384; n *= 2)
+        for (bool deposited : {true, false})
+            benchmark::RegisterBenchmark(std::string("build/sppm/") +
+                                             (deposited ? "deposited" : "per_query") +
+                                             "/n:" + std::to_string(n) + "/threads:1",
+                                         deposited ? build_sppm<kDeposited, uint32_t, uint32_t>
+                                                   : build_sppm<kPerQuery, uint32_t, uint32_t>,
+                                         1u, false, deposited ? n : 0u, deposited ? 0u : n)
+                ->UseManualTime()
+                ->Unit(benchmark::kMillisecond);
 
     // Real iterations: every <name>.vp in OC_BENCH_SPPM_DIR, beside its <name>.ph.
     if (char const* dir = std::getenv("OC_BENCH_SPPM_DIR")) {
