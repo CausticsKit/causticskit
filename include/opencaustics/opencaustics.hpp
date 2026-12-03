@@ -300,7 +300,10 @@ class Guide : public Handle<OCGuide, ocRetainGuide, ocReleaseGuide> {
     // Before photon pass k >= 1.
     bool update(uint32_t k) { return ocGuideUpdate(get(), k); }
     bool reset() { return ocGuideReset(get()); }
-    bool add_feedback(guide::Channel c, uint64_t const* fixed, uint32_t n) {
+    // A device's credits (ocGuideAddFeedback) as uint64_t or CUDA's unsigned long long,
+    // another type on LP64; any thread.
+    template <class U, class = std::enable_if_t<std::is_unsigned_v<U> && sizeof(U) == 8>>
+    bool add_feedback(guide::Channel c, U const* fixed, uint32_t n) const {
         return ocGuideAddFeedback(get(), static_cast<OCChannel>(c), fixed, n);
     }
 

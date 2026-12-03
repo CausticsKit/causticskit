@@ -249,15 +249,20 @@ void OCGuideImpl::reset() {
 }
 
 // mr-sanders add_visibility: a plain add, as credit()'s, so sums are exact mod 2^64 in any
-// order (PLAN.md 6).
-void OCGuideImpl::add_feedback(OCChannel channel, uint64_t const* fixed, uint32_t n) {
+// order (PLAN.md 6). Each word is copied out as bytes: a uint64_t (unsigned long on LP64)
+// glvalue may not read an unsigned long long ([basic.lval] p11), but unsigned char may.
+void OCGuideImpl::add_feedback(OCChannel channel, void const* fixed, uint32_t n) {
     if (s_->kind != OC_GUIDE_PAIRS)
         throw Failure(OC_ERROR_INVALID_OPERATION, "ocGuideAddFeedback: not a Pairs guide");
     auto& vis = channel == OC_CHANNEL_BEAM ? s_->vis_beam : s_->vis;
     check(n == vis.size(), "ocGuideAddFeedback: n is not OCGuideData.n_feedback");
-    for (size_t i = 0; i < n; ++i)
-        if (fixed[i])
-            oc::detail::atomic_add(&vis[i], fixed[i]);
+    auto const* bytes = static_cast<unsigned char const*>(fixed);
+    for (size_t i = 0; i < n; ++i) {
+        uint64_t f;
+        std::memcpy(&f, bytes + i * sizeof f, sizeof f);
+        if (f)
+            oc::detail::atomic_add(&vis[i], f);
+    }
 }
 
 OCGuideData OCGuideImpl::data() const {

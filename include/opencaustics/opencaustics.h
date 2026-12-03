@@ -366,9 +366,11 @@ OC_API bool ocGuideUpdate(OCGuide guide, uint32_t pass) OC_NOEXCEPT;
 /* Forgets what was learned. */
 OC_API bool ocGuideReset(OCGuide guide) OC_NOEXCEPT;
 /* Adds a device's credits, already in fixed point (oc::guide::quantize), one per cell:
-   n is OCGuideData.n_feedback (else OC_ERROR_INVALID_ARGUMENT), and the guide Pairs (else
-   OC_ERROR_INVALID_OPERATION); a refusal adds nothing. */
-OC_API bool ocGuideAddFeedback(OCGuide guide, OCChannel channel, const uint64_t* fixed,
+   fixed holds n unsigned 64-bit integers, uint64_t or the unsigned long long of CUDA's
+   atomics, read as bytes; n is OCGuideData.n_feedback (else OC_ERROR_INVALID_ARGUMENT),
+   and the guide Pairs (else OC_ERROR_INVALID_OPERATION); a refusal adds nothing. Any
+   thread, as credits. */
+OC_API bool ocGuideAddFeedback(OCGuide guide, OCChannel channel, const void* fixed,
                                uint32_t n) OC_NOEXCEPT;
 OC_API bool ocGuideGetData(OCGuide guide, OCGuideData* data) OC_NOEXCEPT;
 /* The learned state, to load into a guide built from the same desc (a load checks its

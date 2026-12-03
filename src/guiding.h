@@ -22,7 +22,7 @@ struct OCGuideImpl : oc::detail::Object {
     void build(OCGuideDesc const& desc);
     void update(uint32_t pass);
     void reset();
-    void add_feedback(OCChannel channel, uint64_t const* fixed, uint32_t n);
+    void add_feedback(OCChannel channel, void const* fixed, uint32_t n);
     OCGuideData data() const;
     std::size_t store(void* buffer, std::size_t size) const;
     void load(void const* buffer, std::size_t size);
