@@ -176,7 +176,12 @@ f8e3220a425e1cd3c2fcd7a68a5ee45f8a6c32ec1ac0bd2fae4fab9bd688c1a9  scenes/test_vd
 The bit-identity set's other checkout scenes are in `demo_scenes.sha256` or the caustic
 table above. `r.sh` writes each render's `scene.sha256` beside it, so a cached base
 records what it rendered, and removes the directory's old EXRs first, so a failed render
-leaves none for `cmp.py` to pass.
+leaves none for `cmp.py` to pass. It exits non-zero if the render failed or, on gpu or
+xpu, a device failed or fell back to the CPU; `bitid1.sh`, `extras.sh` and `bitid.sh`
+exit 1 if any of their renders did. `cmp.py` compares the files on either side, names any
+missing from one, and ends with `identical N/M`, exiting 1 unless all M are identical. A
+scene that failed in both leaves neither file, so a gate also asserts the count:
+`identical 58/58` for the bit-identity set, `8/8` for the extras.
 
 The caustic AOV gate is the unguided arm only, 24 seeds of 7 files (168):
 `aov_arms.sh BIN OUT gpu 8 25 48 U`.
@@ -210,19 +215,19 @@ The caustic AOV gate is the unguided arm only, 24 seeds of 7 files (168):
 f3c8a814f87146afab228d1dcd0f90c1069a0c226972f5be0607c8f9f8d209f7  aov_arms.sh
 3103b8b07c529ddc39c7fed92c239220fbdcd8b7742f28fc6b074cf906493e1f  arms.sh
 837bd62b42da46dcffe31c27b1b8d74a2d5637996c475c85593a01bc2c780469  bench_ab.py
-df94a841de95a3ca454bc15e73cba2426e39bdafa0d5d45127cbceab0562c300  bitid.sh
-6a6e52c545d2ec4734c0edf77ebeee54a8d2af542550eef0c0403e62fe653815  bitid1.sh
+a88457143b1eb5ca84dded9e82e68c056aec0bfbaf68fa33c843d6bff2bcf0b7  bitid.sh
+451802e37dc869bd399f7394c6bdafda00c00e4d9711361828412a5dcf1b344e  bitid1.sh
 05c19e8a05b7259f490e3aa815dc2fb5d448bd216efa09d8299c2bb9447a5136  build.sh
 5fac6ae0d8e2843083c263d4aa78a4fd4afd61c10e906f8d87ceb0a75ff4eb82  cfg.sh
 e44fb4565fb30876328b71beb8da6a179998ea8a200dda73a21c466dc4f5e42c  cg.sh
-d7ba8b6e7744f5e9bd77c1b4a2e9070225b0449b3236a240de88d0827a8ec2cb  cmp.py
+c9ed3eec83e57e3ea26cd848e6d4161f159732dd0e5a489857c69c5a04c13eba  cmp.py
 5b72ade5ef302a764e9644277d04b2f794f89531f4e840756ea01c33c120e8ea  demo_hash.sh
-c4320e3e9648597f1f650a0101d75ba26d35d6ea43b8e3d2f15ccb1fa39092d7  extras.sh
+ccd868a901b994e4768b9424d90f10a31a0f3aab5b21e40be0470956bb4faacd  extras.sh
 f6a32f0301cecc6a883e9477f00215c24e584d3171615d8614277afccad4b548  means.py
 626a70942b86593a7bd34a9733426378d31e3b64b7a1c69395a72e4621a7dd5f  measure_peak.py
 fa02e20ab6796b06451e9173cb1dcdd435ae05b4303d4fe918f1d6b14aacbc78  peak.py
 7bdde88894acb16bcc4ee280d4eb21a9c88f43f50bd37dc55e1a7e9f1328227b  pin.sh
-7b1b524a9f21ddd7a5e2f737d8835b837777e666d7727acb9d5eafd239d824ff  r.sh
+65af15958521b14557ea2a985a1cda52d7cb23a9cf79ab5a16b66037bb19917b  r.sh
 432d56400855078297c28150f5225b1b7a040c1e0a4932c7f40e26518161bd4b  regs.py
 37ff879bc79745d1324eae8ac92b1478fe0b06114bf904f6016792d427678f16  relmse.py
 fc61a15fce3cc178d0798c202ef2e477531b46ffdb20a3b738ad8cc13ea6b3ee  vart.py
