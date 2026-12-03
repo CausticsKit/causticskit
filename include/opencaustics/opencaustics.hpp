@@ -381,12 +381,14 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     }
     template <class R> BeamMapView<R> view() const {
         static_assert(detail::is_record<R>());
-        OCBeamMapData d{};
-        if (!ocBeamMapGetData(get(), &d) || (d.count && d.record_bytes != sizeof(R)))
+        OCBeamMapData const d = data();
+        if (d.count && d.record_bytes != sizeof(R))
             return {};
         return {reinterpret_cast<beam::Header const*>(d.headers), static_cast<R const*>(d.records),
                 reinterpret_cast<PhotonTime const*>(d.times), d.count};
     }
+    uint32_t size() const { return data().count; }
+    uint32_t generation() const { return data().generation; }
     // visit(i, hit, time weight) for every beam the window meets; any thread.
     template <class V> bool gather(beam::Query const& q, V&& visit) const {
         using F = std::remove_reference_t<V>;
@@ -398,6 +400,11 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     }
 
   private:
+    OCBeamMapData data() const {
+        OCBeamMapData d{};
+        ocBeamMapGetData(get(), &d);
+        return d;
+    }
     static OCBeamMap new_map(Device const& d, void* rtc_device, uint32_t np) {
         BeamMapDesc bd;
         bd.rtc_device = rtc_device;

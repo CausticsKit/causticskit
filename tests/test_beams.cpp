@@ -723,8 +723,30 @@ TEST(Beams, HostEmbreeThreadCap) {
 }
 #endif
 
+// The wrapper's size and generation, which every build bumps, refused or failed too.
+TEST(Beams, WrapperSizeAndGeneration) {
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_EQ(m.generation(), 0u);
+    Beams const b = random_beams(100, 0.05f, 1);
+    ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+    EXPECT_EQ(m.size(), b.h.size());
+    EXPECT_EQ(m.generation(), 1u);
+    EXPECT_FALSE(m.build(fill(d, b.h), 0.0f));
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_EQ(m.generation(), 2u);
+    ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+    EXPECT_FALSE(m.build(fill(d, b.h, nullptr, 1, 10), kInf));
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_EQ(m.generation(), 4u);
+    EXPECT_TRUE(m.build(oc::BeamPass<RgbBeam>(d, 0), kInf));
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_EQ(m.generation(), 5u);
+}
+
 // The wrapper's desc reaches Embree: LOW keeps a smaller BVH than HIGH, and the compact flag
-// one no larger; every map gathers as brute force does.
+// one no larger; every map, COMPACT at LOW too, gathers as brute force does.
 TEST(Beams, WrapperTakesTheDesc) {
     Beams const b = random_beams(20000, 0.01f, 13);
     double const records = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
@@ -745,6 +767,7 @@ TEST(Beams, WrapperTakesTheDesc) {
     EXPECT_LT(bvh(RTC_BUILD_QUALITY_LOW, 0), high);
     // Compact trades a BVH8 for a BVH4 only where Embree uses AVX (Scene::createUserGeometryAccel).
     EXPECT_LE(bvh(RTC_BUILD_QUALITY_HIGH, RTC_SCENE_FLAG_COMPACT), high);
+    bvh(RTC_BUILD_QUALITY_LOW, RTC_SCENE_FLAG_COMPACT);
 }
 
 // A desc's address does not pass for an RTCDevice.
