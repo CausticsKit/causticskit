@@ -1,6 +1,6 @@
 # OpenCaustics: plan for v1
 
-Revision 5, 2026-12-02. Revision 2 incorporated an independent review and the questions on motion blur, wavelengths and Metropolis; revision 3 is a second review against the mr-sanders code and the cited papers (changes listed in §13); revision 4 is a third review of the architecture and of the literature (changes in §14), and its three questions (Q17–Q19, §12) were decided the same day as recommended. Revision 5 records what M1 shipped (§15). Sources are in §1 and cited as `[key §section]`; "unsourced (MRS)" marks a heuristic taken from mr-sanders without external backing.
+Revision 6, 2026-12-03. Revision 2 incorporated an independent review and the questions on motion blur, wavelengths and Metropolis; revision 3 is a second review against the mr-sanders code and the cited papers (changes listed in §13); revision 4 is a third review of the architecture and of the literature (changes in §14), and its three questions (Q17–Q19, §12) were decided the same day as recommended. Revision 5 records what M1 shipped (§15), and revision 6 what M1b shipped (§16). Sources are in §1 and cited as `[key §section]`; "unsourced (MRS)" marks a heuristic taken from mr-sanders without external backing.
 
 ## 0. Decisions at a glance
 
@@ -52,7 +52,7 @@ Revision 5, 2026-12-02. Revision 2 incorporated an independent review and the qu
 | Evan21 / Zhu22 | Evangelou et al. *Fast Radius Search Exploiting Ray Tracing Frameworks*, JCGT 10(1) 2021 (inverse search; kNN with RT); Zhu, *RTNN*, PPoPP 2022 |
 | HJ10 / Mara13 / Dav14 | GPU photon hashing with one global radius: Hachisuka-Jensen 2010; Mara et al., I3D 2013; Davidovič et al., TOG 33(3) 2014 |
 | GeoTR / SmallVCM | Georgiev, *Implementing VCM*, 2012 (local); SmallVCM `vertexcm.hxx` (radius r₁·i^((α−1)/2)) |
-| pbrt3 / pbrt4 | `pbrt-v3/src/integrators/sppm.cpp` (γ = 2/3 per-pixel update); `pbrt-v4/src/pbrt/cpu/integrators.cpp` `SPPMIntegrator`, which shares one wavelength set and one time sample per pass (`passLambda`, `timeSample`); pbrt-v4 `SampleDiscrete` remapping |
+| pbrt3 / pbrt4 | `pbrt-v3/src/integrators/sppm.cpp` (γ = 2/3 per-pixel update) and its book, *Physically Based Rendering* 3rd ed. §16.2 (§16.2.5 the visible-point grid, §16.2.6 photons crediting it); `pbrt-v4/src/pbrt/cpu/integrators.cpp` `SPPMIntegrator`, which shares one wavelength set and one time sample per pass (`passLambda`, `timeSample`); pbrt-v4 `SampleDiscrete` remapping |
 | HJ11 / Kel02 | Hachisuka, Jensen. *Robust Adaptive Photon Tracing Using Photon Path Visibility*, TOG 2011 (visibility target, replica exchange with uniform samples, normalization from visible uniform samples, 23.4% acceptance after Roberts et al. 1997); Kelemen et al., primary-sample-space mutations, CGF 2002 |
 | JO20 | Jarzynski, Olano. *Hash Functions for GPU Rendering*. JCGT 9(3) 2020 |
 | Vit85 / Vea97 / Wald14 | Vitter, reservoir sampling, 1985; Veach thesis §3.7.6 (adjoint BSDF), §5.2 (refraction), §5.3 (shading normals); Wald et al., *Embree*, TOG 2014 (SoA leaf blocks; per-ISA namespaces with runtime dispatch) |
@@ -150,8 +150,11 @@ The moved code uses C++20 (bit-field default initialisers, `std::span`); the pub
 | Jensen caustic map [Jen96, Jen01 §7] | Power | PerQuery (query radius = search bound r_max) | GatherKnn(k) (CPU) | None; host suppresses PT caustic paths after a diffuse bounce (MRS `suppress_caustic`) |
 | Variable-kernel caustic map | Power | Knn | Gather | None, as above |
 | PPM, global radius [KZ11, Kern23] | Power | Global(α = 2/3) | Gather or `Gather<K>` | None |
-| SPPM like pbrt [HJ09, pbrt3] | Power | PerQuery (CPU) | Gather | None; NEE at the visible point, photons from bounce 1 on |
+| SPPM, classic [HJ09; pbrt-v3 §16.2.5] | Power | Deposited (pixel radius) | point Gather, q.r = 0 | None |
+| SPPM, photon storing [HJ09, pbrt3] | Power | PerQuery (CPU) | Gather | None; NEE at the visible point, photons from bounce 1 on |
 | SPPM without shrinking | Power | Global or PerQuery with α = 1 | Gather | None |
+
+The two SPPM rows put opposite sides in the map. Classic, pbrt's style, deposits the visible points at their pixels' radii, and each photon hit point-queries them during the walk; photon storing deposits the photons, and each visible point gathers them at its pixel's radius. Both accept exactly the pairs with d² < r², r the pixel's radius (`oc::gather`'s open ball), so their images differ only in summation order (M1b's cross-mode gate).
 | Metropolis (M9, §3.3) | host chain feeding Pairs or Power | Global, or query radius = footprint | Pick or Gather | ApproxMis or None |
 
 ### 3.3 Motion blur, wavelengths, Metropolis
@@ -208,7 +211,7 @@ The moved code uses C++20 (bit-field default initialisers, `std::span`); the pub
 
 ### 4.2 API sketch (C++17)
 
-The core and runtime as v0.1 ships them; `gather_ray` (M4) and `oc::gpu` (M3) are still plans.
+The core and runtime as v0.2 ships them (M1b); `gather_ray` (M4) and `oc::gpu` (M3) are still plans.
 
 ```cpp
 // ---- core: <opencaustics/core.h>, header-only, OC_HD, namespace oc { inline namespace vMAJ_MIN } (§7)
@@ -218,7 +221,7 @@ struct PhotonNode {                          // 24 B: a deposit as the library s
     uint16_t host_bits;                      // free for the host (MRS: refracted, chain, backfacing)
 };
 struct PhotonTime { float t, h; };                                       // [CJ02]
-template <class R> struct PhotonMapView { PhotonNode const* nodes; R const* records; PhotonTime const* times; uint32_t n; };  // records[i]: node i's payload
+template <class R> struct PhotonMapView { PhotonNode const* nodes; R const* records; PhotonTime const* times; uint32_t n; Vec3f lo, hi; uint16_t host_bits(uint32_t i) const; };  // records[i]: node i's payload; [lo, hi]: the deposits' box (§5)
 struct Query { Vec3f x; float u; float r; float time; };                 // r > 0 clips each photon's radius: footprint or pixel radius
 // every lookup below also takes an optional accept(i) candidate test last (§3.1)
 struct Picked { uint32_t index; float scale; };                          // estimate = records[index].flux * scale
@@ -246,8 +249,9 @@ struct Chain;     // pb, length, caster; through, receiver, scatter, lit
 }
 namespace radius {
 float global(float r0, float alpha, uint32_t pass, int dims = 2);              // [KZ11] recurrence, pass from 0
-template <class S> struct PixelState { float r, n; S tau; };
-template <class S> void sppm_update(PixelState<S>&, uint32_t m, S const& beta_phi, float alpha);  // pbrt3: beta_phi = vp.beta * sum(f * flux)
+template <class S, class F = float> struct PixelState { F r, n; S tau; };   // F: the host's float (pbrt's Float)
+template <class S, class F> void sppm_update(F& r, F& n, S& tau, uint32_t m, S const& phi, F alpha);  // pbrt's update in pbrt's order, on the host's own fields
+template <class S, class F> void sppm_update(PixelState<S, F>&, uint32_t m, S const& phi, F alpha);  // phi: the sum of vp.beta * f * flux
 }
 namespace beam {   // geometry and kernel only; the host's functor applies medium, phase and MIS
 struct Hit { Vec3f dir; float s, tc, d_cam, k, sin_theta; };
@@ -265,7 +269,9 @@ oc::PhotonPass<MyPhoton> pass(dev, capacity, timed);   // typed; capacity 0 (the
 pass.block(b).push({pos}, rec, time);         // a block per thread at a time, flushed when destroyed; joined by block; fails the pass if over capacity
 oc::PhotonMap map(dev);
 bool ok = map.build(pass, oc::Radius::knn(16));   // takes the deposits; on failure: error set, map empty
+map.run_passes(pass, n, oc::Radius::per_query(), trace, use);   // or: trace, build and use over as many ranges as memory allows (§7)
 oc::PhotonMapView<MyPhoton> v = map.view<MyPhoton>();
+oc::CullMask cull(dev, r_max);                // [Kern23 §3.7]: cull.view().mark(x, r) at each lookup point, then store a photon only if keeps(x) (§5)
 oc::BeamMap beams(dev);                       // library-owned RTCDevice by default; (dev, oc::BeamMapDesc) sets Embree's build quality and flags too
 beams.build(beam_pass, max_radius);
 beams.gather(query, visit);                   // CPU, any thread; visit(i, hit, kt) applies medium terms and credits
@@ -333,18 +339,30 @@ for (uint32_t k = 0; renderer.more(); ++k) {                      // k: photon p
 }
 ```
 
-SPPM as its own integrator (CPU, pbrt-v3 conventions):
+SPPM as its own integrator (CPU, pbrt's conventions; the pbrt-v4 fork's three lookups follow these shapes). Photon storing:
 
 ```cpp
-// per iteration: the host traces visible points (with NEE) and Power-guided photons, depositing from bounce 1
-map.build(photons, oc::Radius::per_query());
+// per iteration: the host traces visible points (with NEE), marking each one's ball in an oc::CullMask,
+// then Power-guided photons, depositing from bounce 1 those the mask keeps [Kern23 §3.7]
+map.build(photons, oc::Radius::per_query());   // run_passes splits an iteration memory can't hold (§7); sums then span its ranges
 auto const view = map.view<MyPhoton>();
 parallel_for(pixels, [&](int i) {
-    Rgb phi{};  uint32_t m = 0;
-    oc::gather(view, {vp[i].P, 0, px[i].r, -1}, oc::Kernel::Uniform,
-               [&](uint32_t j, float) { phi += host.bsdf(vp[i], view[j].dir_in) * view[j].flux; ++m; });
-    oc::radius::sppm_update(px[i], m, vp[i].beta * phi, alpha);   // alpha = 1: no shrinking
+    Rgb phi{};  uint32_t m = 0;   // a spectral host converts each photon to RGB in the sum (pbrt: ToOutputRGB)
+    oc::gather(view, {vp[i].P, 0, px[i].r}, oc::Kernel::Uniform, [&](uint32_t j, float) {
+        phi += to_rgb(vp[i].beta * host.bsdf(vp[i], view[j].dir_in) * view[j].flux);  ++m; });
+    oc::radius::sppm_update(px[i].r, px[i].n, px[i].tau, m, phi, alpha);   // the host's own fields; alpha = 1: no shrinking
 });
+```
+
+Classic, pbrt's own style: the visible points are the deposits.
+
+```cpp
+vps.block(tile).push({vp.P, px.r}, &px);                          // camera pass: each visible point at its pixel's radius
+vp_map.build(vps, oc::Radius::deposited());
+auto const vpv = vp_map.view<Pixel*>();
+oc::gather(vpv, {x}, oc::Kernel::Uniform, [&](uint32_t k, float) {   // photon walk, each hit x from bounce 1: a point query
+    Pixel& p = *vpv[k];  p.phi += to_rgb(p.vp.beta * host.bsdf(p.vp, wi) * beta);  ++p.m; });   // atomics, as pbrt's
+// after the walk: the same sppm_update on each pixel's sums, which it then resets
 ```
 
 ### 4.4 Artist-facing controls
@@ -361,7 +379,7 @@ The library has no artist-facing knobs: Np = 16 and α = 2/3 are fixed defaults,
 ### 4.5 Convenience defaults
 
 Generic doesn't have to mean more host code. Each extension point ships a default, so the simplest integration needs no custom types. A host overrides only what differs in its engine.
-- **Records:** `oc::RgbPhoton` (direction, RGB flux, guide id, MIS pdf), `oc::SpectralPhoton<N>` (N samples and their wavelengths), and `oc::RgbBeam`.
+- **Records:** `oc::RgbPhoton` (direction, RGB flux, guide id, MIS pdf), `oc::SpectralPhoton<N>` (N samples and their wavelengths), and `oc::RgbBeam`. A host with one wavelength set per pass (pbrt-v4's `passLambda`) defines its own record, since `SpectralPhoton<N>`'s per-photon wavelengths, guide id and pdf are redundant there: the pbrt-v4 fork stores a direction and a spectrum, 28 B in a float build, where `SpectralPhoton<4>` takes 52 B.
 - **Functors:**
   - `oc::Luminance{weights}` takes the host's RGB→Y weights, so the library still assumes no colour space.
   - `oc::HgMedium` covers beams in media with a constant HG phase.
@@ -390,8 +408,13 @@ A tier whose example needs a custom record, functor or allocator fails this test
 
 - **Photon map.** An MRS variant of Jensen's balanced kd-tree [Jen01 §6.3]: the median sits in the middle of an implicit range, leaves hold at most 8 photons, and per-node reach allows variable-radius inverse search. Revision 3 called reach unsourced; it is the scalar form of Jar08's Algorithm 1, which reuses the photon kd-tree as a bounding-box hierarchy over the photon discs. The 8-photon leaves remain unsourced (MRS). It also supports query-kNN by max-heap [Jen01c §2.3.4].
   - The walk is `OC_HD` (Q19): a bounded stack and no host-only code, as it was in MRS before 21a7dd4. A GPU host can then look photons up from any kernel with no ray-tracing pipeline, at the cost MRS measured when it moved to the GAS (§6).
-  - Hash grids are rejected because they need one global radius [HJ10, Mara13, Dav14, SmallVCM].
+  - **Root box (0.2).** A build keeps its deposits' bounding box, and every lookup starts its walk at the query's per-axis distance to it (Arya & Mount 1993; ANN 1.1.2 `annBoxDistance`; nanoflann `computeInitialDistances`). A query out of the root's reach ends at once, as pbrt rejects a photon outside its visible points' grid [pbrt-v3 §16.2.6]. `PhotonMap::view()` and the runtime's `ocPhotonMapGather` fill it, and a C host reads it with `ocPhotonMapGetBounds`. About 61% of the classic style's point queries in pbrt-v4's caustic-prism end there.
+  - **Walk cuts (0.2).** A node and its far side are pushed only if the node's plane is within its range's reach (nanoflann `searchLevel`), and the near side is walked next without a push (pbrt-v4 `aggregates.cpp:558-567`). The accepted photons and their order are unchanged; the bench's queries over pbrt-v4's dumped SPPM iterations took 0.44-0.56 of their time.
+  - **Build grain (0.2).** Split levels run until subtrees hold fewer than 2^10 deposits (`kTreeTask`), and one task builds each subtree, gathers its payload and, but for Knn, computes its reach. 2^10 is the least grain whose tasks meet oneTBB's minimum of 100k cycles, timed on new deposits every build (2^11 tied on the bench). Ranges of 2^17 deposits or more in the top two levels are split by all threads [Wald14 §5.2.2]: Floyd & Rivest's selection (CACM 1975, Algorithm 489) and a prefix-sum scatter (Blelloch 1990) over fixed chunks, so the map is bitwise the same for any thread count. Knn keeps MRS's serial splits, for M2's parity.
+  - Hash grids are rejected because a grid's cell size is one global radius [HJ10, Mara13, Dav14, SmallVCM]. pbrt-v4's SPPM grid shows the cost with per-pixel radii. It adds each visible point to every cell its ball overlaps and sizes the cells by the largest radius [pbrt3 §16.2.5, pbrt4], which pixels that see no photons keep at r0 while lit pixels' radii shrink to 0.28-0.58 r0. Over M1b's five configurations it checked 5.6-29 visible points per credited pair (`--stats`), where reach prunes by each range's own radii. The in-situ timings are in the fork's OPENCAUSTICS.md.
   - `gather_ray` (volume points) walks the same tree, pruning a range by its distance to the ray segment against reach instead of its distance to a point. Corona keeps volume photons in a separate kd-tree tuned for conical queries [Šik25 §4.2], and Jar08 §5 does the same thing this walk does: per-photon kNN radii, and the kd-tree reused as the hierarchy the ray traverses. So the walk is the sourced choice and no Embree BVH over photon spheres is planned. Jar08 stores a box per node where MRS stores a scalar reach; boxes prune a ray query more tightly, and M4 measures whether that is worth 24 B a node on the volume map only.
+  - **M6 candidates for the tree**, each adopted only on a measured win: the leaf size (8, unsourced MRS; nanoflann's default `leaf_max_size` is 10) as a per-map setting that defaults to 8, for MRS parity (gated in M1b, where its trigger did not fire); per-node boxes for point and ball queries too [Jar08 Alg. 1]; sliding-midpoint splits (nanoflann 1.4.2 `middleSplit_`; M1b's plan also cites Havran et al. 2005, not re-read), which need child links, since the implicit layout splits at the median.
+- **Photon culling (M1b)** [Kern23 §3.7]. `oc::CullMask` (`cull.h`, `OC_HD`) holds a bit per hash cell, 2^22 cells, marked around each point where photons will be collected, so a pass stores only the photons some lookup can reach. Collisions keep extra photons and never lose one. It is valid only where those points are known before the photons are stored (SPPM's visible points, not a path tracer's later vertices), never as a frustum cull, and only for radii the stored set does not set (not Knn). It is a hash grid, but a conservative filter, not a lookup. Its bits are in host memory until `oc::gpu` (M3).
 - **Radii.**
   - `Knn`: distance to the Np-th neighbour [Jar08 §5, BMP77, Sil86 §2.6], capped at the scene radius. Jar08's cheaper pilot (search m < Np photons, scale by ∛(Np/m) in a volume) is an M6 candidate for build time.
   - `Deposited`: nothing to compute; the build only reads radii to set reach.
@@ -399,7 +422,10 @@ A tier whose example needs a custom record, functor or allocator fails this test
   - `Global`: r_i from the KZ11 recurrence. (SmallVCM's closed form r₁·i^((α−1)/2) has the same rate but a different constant: the recurrence tends to r₁·i^((α−1)/2)/√Γ(1+α), about 1.05× at α = 2/3.)
 - **Beams.** An Embree 4 user-geometry BVH. `rtcIntersect1` runs the library callback, which calls `beam::hit` and then the host's `visit_fn`; `rtcPointQuery` finds time neighbours [Emb, MRS].
   - The RTCDevice is library-owned by default, so its memory monitor enforces the budget (Embree allows one monitor per device). A host may pass its own device if its monitor accounts for the library's allocations.
-- **SIMD (M6, measured).** Per-ISA leaf kernels (8 distances and kernel weights), reusing MRS `simd.h`.
+- **SIMD (M6, measured).** Per-ISA leaf kernels (8 distances and kernel weights) on Embree's SIMD library (`vfloat<N>`, `Vec3<vfloat<N>>`; Q23), vendored from a pinned Embree release (CI's Windows job takes 4.4.1) as Open PGL vendors it in `third-party/embreeSrc/common/{simd,sys,math}`: only the files the kernel needs, Intel's Apache-2.0 headers unmodified, with Embree's LICENSE.txt and a third-party notice like Open PGL's `third-party-programs-Embree.txt` [PGL, Emb]. The kernel follows Open PGL's `openpgl/spatial/KNN.h`: a `Vec3<vfloat<8>>` block of points, `dot(d, d)` distances, and `select` masking invalid ids to +∞. Not MRS `simd.h`.
+  - CPU only and internal: `OC_HD` code and the public `math.h` stay as they are, as Open PGL's public API keeps its own POD types and `embree::` internal.
+  - Embree's inline code lives in `namespace embree`, so a host that compiles its own Embree `common/` (mr-sanders will) must not get a second copy in its translation units: the vendored headers stay out of host-visible headers, or a host with Embree's source tree supplies `common/`. Installed Embree packages don't ship `common/`, so the vendored copy is the default.
+  - M1b measured the trigger in pbrt-v4: leaf distance tests took at most 0.8% of an SPPM iteration (cornell-glossy 512²: 1.5 of about 180 ms), so the SIMD item did not run.
   - Builds use a fixed reduction order and `-ffp-contract=off`; the reservoir update stays scalar, so results are ISA-independent.
   - Dispatch must work on every supported platform. MRS `IsaDispatch.cmake` relies on `IsaPrivatize`, which renames ELF symbols with objcopy and so exists on Linux only; a library shipped on Windows and macOS can't depend on it. If SIMD wins in M6, the kernels are compiled once per ISA into per-ISA namespaces and selected at device creation, as Embree and Open PGL do (Open PGL: SSE4, AVX2, AVX-512, NEON, NEON2X) [Wald14, PGL]. Lookups inlined into the host from the core headers use the host's own compile flags.
   - SoA leaf blocks of 8 [Wald14] are a separate M6 experiment.
@@ -416,6 +442,9 @@ A tier whose example needs a custom record, functor or allocator fails this test
   - Inverse radius search [Evan21, Kern23, MRS `shade.cu`], with box radius = photon radius (`Knn` or `Global`). The build sets `REQUIRE_SINGLE_ANYHIT_CALL`.
   - A lookup traces a ray of length `FLT_MIN`. The intersection program tests the kernel and reports kernel × host weight; the any-hit program updates the pick reservoir and ignores the hit.
   - `PerQuery` isn't offered: Kern23 §3.2 notes the boxes would need the global maximum of the per-pixel radii. Our reasoning, not Kern's, for why that is too costly: the maximum never shrinks, because pixels that see no photons keep their initial radius.
+- **SPPM's two styles (M7): recommended, PENDING THE USER, not decided.** Both can use ray-tracing hardware, so M7 would offer both, as M1b does on the CPU.
+  - Classic: a GAS over the visible points' AABBs at their exact per-pixel radii, which each photon hit queries with a zero-length ray (inverse search [Evan21]). No global radius is needed.
+  - Photon storing: a photon's box must cover every pixel radius that may gather it, so it needs a global or maximum radius [Kern23 §3.2]. That is why `PerQuery` stays CPU-only (above).
 - **`Gather<K>`** follows Kern23 §3.8. Each insert's randomness is a counter-based hash [JO20] of a host seed and the insert count. It is deterministic, and it is the library's only random source.
 - **Beams** are gathered on the GPU, traced on the CPU in v1. The library body (`beam::hit`) takes the query and accumulator by argument. The host keeps its programs (MRS has three: uniform windows from its own storage, the same with the refracted-AOV split, and varying windows by pointer, which call its medium sampler) and applies medium, phase and MIS in its functor, as MRS does.
 - **Builds.**
@@ -476,6 +505,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
     - After `OC_ERROR_OUT_OF_MEMORY` the budget, not the capacity, stopped the pass, so that factor doesn't shrink it to fit (it is ≥ 1 when needed ≤ capacity): the host doesn't count the pass.
     - A retry in a reused pass keeps its capacity; a new pass derives its own from the headroom at its creation. A derived capacity of 0 means there was no headroom, so a retry is pointless.
     - A photon pass with a derived capacity sets its build's room aside, so it fails on capacity before the budget refuses it, unless the device took memory after the pass's creation, the budget was lowered, or Knn's scratch passes the knn above. A beam pass's derived capacity leaves its BVH and time widths out (above).
+    - The fallback needs no count: halve. `run_passes` (`ocPhotonMapRunPasses`, M1b) traces, builds and uses an iteration's photons in as many ranges as memory allows, retrying a range whose build fails on capacity or memory over its first half, which the pass keeps for later runs, so a host writes no retry loop. A Knn run is one build, never split, since its radii depend on the stored set. A failure the run recovers from reaches the error callback as a warning.
 - An over-budget guide is refused and the host falls back to `Power` (Q4).
 
 **Errors.**
@@ -486,6 +516,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 
 **API and ABI.**
 - SemVer, staying at 0.x until M7.
+- M1 shipped 0.1. M1b made 0.2, a minor bump under the rules below, because `PhotonMapView` gained its box and so changed its layout: `oc::v0_2`, `libopencaustics.so.0.2`, and `find_package(OpenCaustics 0.2)`, which accepts 0.2.x only (SameMinorVersion). Hosts rebuild against it. `OCPhotonMapData` and `OC_VIEW_VERSION` are unchanged: the box comes through the additive `ocPhotonMapGetBounds`.
 - The C ABI is stable within a major version, with `abidiff` in CI from 1.0.
 - Version rules as OpenImageIO states them [OIIO `oiioversion.h`]: a major version may break source, a minor version keeps source but may break ABI, a patch keeps both.
 - Core headers live in `oc::vMAJ_MIN`, an inline namespace named after the minor version, as OIIO (`v3_2`) and MaterialX (`MaterialX_v1_39_5`) do. The core is inline code, so two versions linked into one binary would otherwise have their functions silently merged by the linker; `inline namespace v1` for a whole major version was too coarse. `static_assert`s on the headers and the view-version check stay.
@@ -507,7 +538,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 - **Targets.** `OpenCaustics::core` (INTERFACE), `::runtime` (shared or static) and `::gpu`. Install exports a CMake package config with a version file; FetchContent and `add_subdirectory` also work.
 - **CI.**
   - GitHub Actions for correctness only: Linux with GCC and Clang, Windows with MSVC, macOS arm64, a CUDA compile job for both compilers, and ASan, UBSan and TSan.
-  - Performance and GPU tests run on fixed machines: the local RTX 4070 laptop, and logti (A6000 + i7-13700) when it is free.
+  - Performance and GPU tests run on fixed local machines: the RTX 4070 laptop and, for multi-GPU, a second local GPU.
 - **License.** Dual Apache-2.0 OR MIT (Q1), with DCO sign-off; contributions come in under both. OptiX headers are fetched, never redistributed.
 - **Closed-source use is a requirement:**
   - **Obligations.** Under either license, a closed renderer can embed, modify and ship the library without releasing its own source. It keeps the copyright and license text, plus the NOTICE file if it chooses Apache.
@@ -578,13 +609,13 @@ A tier whose example needs a custom record, functor or allocator fails this test
 |---|---|
 | M0 | Skeleton: CMake, CI, LICENSE-APACHE, LICENSE-MIT, NOTICE, CONTRIBUTING (DCO, contributions under both licenses), package config, a consumer test that links statically and dynamically and one that loads two namespaced copies. Snapshot of the MRS gate scripts and scene list |
 | M1 | CPU core and runtime from moved code, with the generic records (tree fields reserved; the first microbench decides the hot/cold split, Q17), E interface, functors, the candidate test (§3.1; the disc query was dropped, Q20), `Deposited` radii, the adjoint helpers (§4.5), math substrate copies, error/memory/thread APIs and failure contract, plus repaired tests and a microbench baseline. Also the first non-MRS consumer: `ocref` at tiers 1–2 (§4.6: `Power`, `Global`, `Uniform`, `Gather`) passing C1, so the API is exercised by a second, minimal host before mr-sanders migrates onto it. Tag v0.1 |
-| M1b | pbrt-v4 CPU SPPM on the library (Q18), in the private fork github.com/OpenCaustics/pbrt-v4 (setup below the table): its `SPPMIntegrator` keeps its camera pass and photon walk, and its grid, gather and per-pixel update become `oc::` calls (`PerQuery`, `Gather`, `sppm_update`, a spectral payload). It must pass C4 against the unmodified integrator. API fixes go back into the library before M2 starts. Deliverable: fork branch plus report |
+| M1b | pbrt-v4 CPU SPPM on the library (Q18), in the private fork github.com/OpenCaustics/pbrt-v4 (setup below the table). Its `SPPMIntegrator` keeps its camera pass and photon walk. Part 1 made its grid, gather and per-pixel update `oc::` calls (`PerQuery`, `Gather`, `sppm_update`, a spectral payload). Part 2 makes the lookup a parameter with three values (§3.2, §4.3, Q21): `grid`, pbrt's own code kept verbatim; `visiblepoints`, the classic style on the library (a `Deposited` map of the visible points, point-queried during the walk); and `photons`, photon storing with Kern23's cull mask. The library work they need comes first: the SPPM API fixes, `run_passes`, the cull mask, build statistics, the root box, walk cuts and the build grain (§5, §7). Gates: C4 against the unmodified integrator for each library style; `grid` bitwise with upstream at one thread; the two library styles within 1e-5 per pixel of each other, since they accept the same pairs. API fixes go back into the library before M2 starts. Deliverable: fork branch plus report (the styles, their timings against `grid`, the code each replaces). The library ends M1b at 0.2 (§7) |
 | M2 | mr-sanders CPU on the library, passing every §10 gate. Deliverable: branch plus report |
-| M3 | `oc::gpu` and the OptiX bodies, with mr-sanders gpu, xpu and multi-GPU on them. The device-only build for `Global` and `Deposited` (§6), tested against the CPU map on the same photons. The `OC_HD` kd walk run on the device and tested against the GAS lookups (Q19). Deliverable: v0.2 plus report (4070, A6000) |
-| M4 | Remaining standalone flavours: PerQuery (CPU), GatherKnn, `Gather<K>`. Volume points (`gather_ray`, CPU) with a test against brute force and an `ocref` fog scene that must match its beam render and path tracing. `ocref` at tiers 3–5 with examples (hybrid, SPPM) and C2, C3, C5. Deliverable: v0.3 plus validation report |
+| M3 | `oc::gpu` and the OptiX bodies, with mr-sanders gpu, xpu and multi-GPU on them. The device-only build for `Global` and `Deposited` (§6), tested against the CPU map on the same photons. The `OC_HD` kd walk run on the device and tested against the GAS lookups (Q19). Deliverable: v0.3 plus report (the 4070 and a second local GPU) |
+| M4 | Remaining standalone flavours: PerQuery (CPU), GatherKnn, `Gather<K>`. Volume points (`gather_ray`, CPU) with a test against brute force and an `ocref` fog scene that must match its beam render and path tracing. `ocref` at tiers 3–5 with examples (hybrid, SPPM) and C2, C3, C5. Deliverable: v0.4 plus validation report |
 | M5 | Hardening: fault injection, fuzzing, sanitizers, determinism suite, budget and failure-contract tests |
-| M6 | Measured improvements, each gated, only winners landing: SIMD leaves, SoA leaves, guide atlas (Q4), CK20 departures (Q5), MRS's side tests before the pick (§3.1), record compression (Q8), device kNN radii and GPU query-kNN, photon culling for the RTPM flavour [Kern23 §3.7] |
-| M7 | The rest of the pbrt-v4 fork (M1b did CPU SPPM): the CK20 hybrid on the CPU, and SPPM and the hybrid on its wavefront GPU path by both lookup routes of §6. API fixes go back into the library. Deliverable: fork plus report |
+| M6 | Measured improvements, each gated, only winners landing: SIMD leaves on Embree's SIMD (§5, Q23), SoA leaves, the tree's candidates (§5: leaf size, per-node boxes, sliding midpoint), guide atlas (Q4), CK20 departures (Q5), MRS's side tests before the pick (§3.1), record compression (Q8), device kNN radii and GPU query-kNN, and the cull mask on the GPU for the RTPM flavour [Kern23 §3.7] (on the CPU since M1b) |
+| M7 | The rest of the pbrt-v4 fork (M1b did CPU SPPM): the CK20 hybrid on the CPU, and SPPM (in both styles: recommended, pending the user, §6) and the hybrid on its wavefront GPU path by both lookup routes of §6. API fixes go back into the library. Deliverable: fork plus report |
 | M8 | v1.0: API and ABI freeze, integration guide (PG25 ch. 1-style checklist), release, public repository |
 | M9 | After 1.0: Metropolis helpers and visibility map (§3.3), spectral wavelength kernel (Q11), Šik25 emission tree and photon count, LWPM weights |
 
@@ -627,6 +658,14 @@ Q20 was decided during M1, to confirm with the user.
 | # | Question | Decision |
 |---|---|---|
 | Q20 | Jensen's disc query (§3.1, M1) | Dropped from v1. Jen01c §2.3.1 describes the disc only as the sphere compressed along the surface normal, gives no thickness and defers to Jensen's 1996 dissertation, which was not obtained, so a thickness would be invented. Hosts reject photons across corners and thin geometry in the `accept` candidate test instead, e.g. by face normal [Kern23 §3.6]. The alternative: obtain the dissertation and source a thickness |
+
+Q21–Q23 come from M1b. Q21 and Q23 were decided by the user; Q22 is settled by a rule declared before M1b's final timing, and SPPM on the GPU waits for the user (§6).
+
+| # | Question | Decision |
+|---|---|---|
+| Q21 | SPPM's styles in the pbrt-v4 fork (M1b) | Both on the CPU, beside pbrt's grid kept verbatim: classic (`visiblepoints`) and photon storing (`photons`), on one kd-tree, with no hash grid in the library (§5). The docs give the user's advice for the hybrid case, a path tracer's caustics solver that deposits photons on surfaces only after specular events: store photons rather than camera positions, since photons land on only a few surfaces. On the GPU (M7): both styles recommended, pending the user (§6) |
+| Q22 | The fork's default lookup | `grid` stays the default unless `visiblepoints` is faster than or equal to it in every configuration of M1b's final timing. The fork's OPENCAUSTICS.md records the outcome, and the user confirms it |
+| Q23 | The SIMD library for leaf kernels (M6) | Embree's, vendored as Open PGL vendors it, not MRS `simd.h` (§5); mr-sanders moves onto it too. Decided on 2026-12-02 |
 
 ## 13. Revision 3 changes
 
@@ -708,3 +747,11 @@ What M1 shipped, recorded:
 - The §4.2 sketch, the §4.3 loops and the C ABI rules follow the shipped API.
 - Jensen's disc query is dropped (§3.1, Q20).
 - Citations from re-reading Jen01c and Kern23: the cone filter is Jen01c §2.3.2, roulette Jen01c §2.1.2, and the corners and thin geometry the candidate test handles come from Kern23 §3.6 (§3.1, §4.1).
+
+## 16. Revision 6 changes
+
+What M1b shipped, recorded:
+- The pbrt-v4 fork has both SPPM styles on the library beside pbrt's grid; §3.2 has the classic row, §4.3 sketches both, and M1b's row in §11 its scope and gates (Q21, Q22).
+- The SPPM API's fixes from the fork's report: `PixelState<S, F>` and `sppm_update` on the host's own fields, `PhotonMapView::host_bits(i)`, records for hosts with one wavelength set per pass (§4.2, §4.3, §4.5), and the halving fallback as `run_passes` (§7).
+- The kd-tree's root box, walk cuts and build grain, the cull mask, and the measured case against hash grids (§5). SIMD leaves take Embree's SIMD library, and pbrt did not trigger them (§5, Q23).
+- Version 0.2 and the later milestones' labels (§7, §11); GPU work is tested on the local 4070 and a second local GPU (§8, M3).
