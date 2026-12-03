@@ -136,12 +136,13 @@ The 53 `scenes/demo_*.sand` listed with their sha256 in `demo_scenes.sha256`, re
 on one GPU by the pre-migration and migrated builds at 320×240 and 8 spp with
 `-dw -dp -v 0 --set options.device gpu`, compared by `iinfo --hash`.
 `scripts/demo_hash.sh BIN OUT [LIST]`, run from the checkout root, checks the list,
-renders them and writes `OUT/hashes.txt`, failing if a scene gave no image or its device
-failed or fell back to the CPU (its line ends `fallback`; mr-sanders only warns, even at
-`-v 0`, and exits 0), so a GPU lost mid-run cannot pass for a hash change; two runs
-compare by `diff`. LIST defaults to the `demo_scenes.sha256` beside the snapshot's `scripts/`; a
-copy in a checkout passes it. M2's commits must keep these hashes (PLAN §10.3; §0.3: the
-host and device photon structs change together).
+renders them and writes `OUT/hashes.txt`, failing if a scene gave no image, its device
+failed or fell back to the CPU, or it was interrupted (its line ends `fallback`;
+mr-sanders only warns, even at `-v 0`, and exits 0), so a GPU lost mid-run or a killed
+render cannot pass for a hash change; two runs compare by `diff`. LIST defaults to the
+`demo_scenes.sha256` beside the snapshot's `scripts/`; a copy in a checkout passes it.
+M2's commits must keep these hashes (PLAN §10.3; §0.3: the host and device photon
+structs change together).
 
 ## Bit-identity set and caustic extras
 
@@ -183,16 +184,26 @@ f8e3220a425e1cd3c2fcd7a68a5ee45f8a6c32ec1ac0bd2fae4fab9bd688c1a9  scenes/test_vd
 
 The bit-identity set's other checkout scenes are in `demo_scenes.sha256` or the caustic
 table above. `r.sh` writes each render's `scene.sha256` beside it, so a cached base
-records what it rendered, and removes the directory's old EXRs first, so a failed render
-leaves none for `cmp.py` to pass. It exits non-zero if the render failed or, on gpu or
-xpu, a device failed or fell back to the CPU; `bitid1.sh`, `extras.sh` and `bitid.sh`
-exit 1 if any of their renders did. `cmp.py` compares the files on either side, names any
-missing from one, and ends with `identical N/M`, exiting 1 unless all M are identical. A
-scene that failed in both leaves neither file, so a gate also asserts the count:
-`identical 58/58` for the bit-identity set, `8/8` for the extras.
+records what it rendered, and removes the directory's old EXRs first. It fails if the
+render failed, was interrupted (on SIGINT or SIGTERM mr-sanders logs
+`interrupted - writing partial render`, saves the partial image and exits 0) or never
+logged `render done in` (it renders at `-v 3`), or, on gpu or xpu, a device failed or
+fell back to the CPU; it then deletes the render's EXRs, so a failed render leaves none
+for `cmp.py` to pass. `bitid1.sh`, `extras.sh` and `bitid.sh` exit 1 if any of their
+renders failed. `cmp.py` compares the files on either side, names any missing from one,
+and ends with `identical N/M`, exiting 1 unless all M are identical. A scene that failed
+in both leaves neither file, so a gate also asserts the count: `identical 58/58` for the
+bit-identity set, `8/8` for the extras.
 
 The caustic AOV gate is the unguided arm only, 24 seeds of 7 files (168):
-`aov_arms.sh BIN OUT gpu 8 25 48 U`.
+`aov_arms.sh BIN OUT gpu 8 25 48 U`, then `cmp.py BASE/gpu_U OUT/gpu_U`, which must end
+`identical 168/168`. `aov_arms.sh` exits 0 only if every seed finished on its device (a
+guided arm's from the frozen field); a seed that failed, fell back or was interrupted
+moves whole to `OUT/<DEV>_<ARM>.failed/s<k>`, where `cmp.py` does not look, and a rerun
+renders it again. The statistical gates' `arms.sh` exits 0 unless a run failed, fell back
+or was interrupted (`r.sh`'s tests); that run's image is renamed `s<k>.exr.flagged`, which
+`means.py` does not read and a rerun renders again. Other warnings (a scene's unknown
+parameter, a volume march's step cap) are printed, and their images kept.
 
 ## Usage and sha256
 
@@ -220,8 +231,8 @@ The caustic AOV gate is the unguided arm only, 24 seeds of 7 files (168):
 `cd scripts && sha256sum -c`:
 
 ```
-f3c8a814f87146afab228d1dcd0f90c1069a0c226972f5be0607c8f9f8d209f7  aov_arms.sh
-3103b8b07c529ddc39c7fed92c239220fbdcd8b7742f28fc6b074cf906493e1f  arms.sh
+b08819fa22e099baf04aa27f9ec43f62877bcad094b8e579c1794d08f97428e5  aov_arms.sh
+4e9eef5488367036efc07d347c9d5b2ae09b4746f70fdcab888508cdd10f326a  arms.sh
 4c2a4540a85525531393139b75469510c20e03c4f5c5b89c5d9ebf65ffdc92d3  bench_ab.py
 a88457143b1eb5ca84dded9e82e68c056aec0bfbaf68fa33c843d6bff2bcf0b7  bitid.sh
 451802e37dc869bd399f7394c6bdafda00c00e4d9711361828412a5dcf1b344e  bitid1.sh
@@ -229,13 +240,13 @@ a88457143b1eb5ca84dded9e82e68c056aec0bfbaf68fa33c843d6bff2bcf0b7  bitid.sh
 5fac6ae0d8e2843083c263d4aa78a4fd4afd61c10e906f8d87ceb0a75ff4eb82  cfg.sh
 e44fb4565fb30876328b71beb8da6a179998ea8a200dda73a21c466dc4f5e42c  cg.sh
 c9ed3eec83e57e3ea26cd848e6d4161f159732dd0e5a489857c69c5a04c13eba  cmp.py
-76faaab147ff4c02e77771214db3d2a5b06838a7248d70ced9e551d5733a1e45  demo_hash.sh
+28c7bc088ce43e0ccd8f613e832edb8f57015526227460168d204a6664132307  demo_hash.sh
 3329179bef5ef99a2a100feddedb1dc987ea890ff15a37d19687da04660d48f3  extras.sh
 f6a32f0301cecc6a883e9477f00215c24e584d3171615d8614277afccad4b548  means.py
 626a70942b86593a7bd34a9733426378d31e3b64b7a1c69395a72e4621a7dd5f  measure_peak.py
 fa02e20ab6796b06451e9173cb1dcdd435ae05b4303d4fe918f1d6b14aacbc78  peak.py
 7bdde88894acb16bcc4ee280d4eb21a9c88f43f50bd37dc55e1a7e9f1328227b  pin.sh
-65af15958521b14557ea2a985a1cda52d7cb23a9cf79ab5a16b66037bb19917b  r.sh
+952917c3a77eabc0f7b717332b9c958c5ea18a1c3c80f91b3922c9cac973ae3d  r.sh
 432d56400855078297c28150f5225b1b7a040c1e0a4932c7f40e26518161bd4b  regs.py
 37ff879bc79745d1324eae8ac92b1478fe0b06114bf904f6016792d427678f16  relmse.py
 fc61a15fce3cc178d0798c202ef2e477531b46ffdb20a3b738ad8cc13ea6b3ee  vart.py
