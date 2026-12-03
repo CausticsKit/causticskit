@@ -79,7 +79,10 @@ template <class R> struct PhotonMapView {
     R const* records = nullptr;
     PhotonTime const* times = nullptr; // a timed pass's, one a deposit
     uint32_t n = 0;
-    // The deposits' bounding box, where a lookup starts; the default box rejects nothing.
+    // The box of the deposits' positions, not their balls (reach covers those): a lookup
+    // starts at its query's distance to it. It must hold every deposit, or a lookup misses
+    // those outside, so a view filled by hand takes it from ocPhotonMapGetBounds or keeps
+    // this default, which rejects nothing (0.1's walk).
     Vec3f lo{-detail::kInfinity}, hi{detail::kInfinity};
 
     OC_HD R const& operator[](uint32_t i) const { return records[i]; }
@@ -150,9 +153,10 @@ OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& re
 
 } // namespace detail
 
-// One photon chosen in proportion to kernel x weight(i) x time kernel, and the scale
-// that turns its flux into the gather's estimate: flux * scale (Conty & Kulla 2020 sec.
-// 6.1; weight per mr-sanders 2bdc5f3, e.g. the luminance a camera path sees).
+// One photon chosen in proportion to kernel x weight(i) x time kernel, among those within
+// gather's open ball, and the scale that turns its flux into the gather's estimate: flux *
+// scale (Conty & Kulla 2020 sec. 6.1; weight per mr-sanders 2bdc5f3, e.g. the luminance a
+// camera path sees).
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;
@@ -192,7 +196,8 @@ OC_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&
 // where pbrt-v3 and v4 take d^2 <= r^2: a photon exactly at r has probability 0. A point
 // query (q.r = 0) over a Deposited map finds every deposit whose own ball holds q.x: with
 // SPPM's visible points deposited at their pixels' radii, the pixels a photon at q.x
-// credits, the classic style's lookup [HJ09; pbrt-v3 16.2].
+// credits, the classic style's lookup [HJ09; pbrt-v3 16.2]. There a deposited radius of 0
+// holds nothing and one of +inf weighs 0, so neither is visited.
 template <class R, class V, class A = AcceptAll>
 OC_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
                          A&& accept = {}) {

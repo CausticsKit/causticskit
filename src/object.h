@@ -85,7 +85,9 @@ template <class T, class Alloc = std::allocator<T>> class Buffer {
         charge(n, what);
         v_.resize(n, T{});
     }
-    // resize without writing the new elements, which the caller writes before any read.
+    // resize without writing the new elements: their values are indeterminate, so the
+    // caller writes every one before any read (the build writes all nodes, records and
+    // times). Elements below the old size keep theirs. Charges first, as resize.
     void resize_for_overwrite(std::size_t n, char const* what) {
         static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>,
                       "elements that exist once their storage does");

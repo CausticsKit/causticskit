@@ -36,7 +36,8 @@ template <class S, class F = float> struct PixelState {
 // contributions (beta x f x flux) sum to phi, on the host's own fields: pbrt's update in
 // pbrt's order (pbrt-v3 sppm.cpp, and pbrt-v4 integrators.cpp 3197-3213 at 20e41fd), alpha
 // = 2/3 there, so a host gets its own bits for any S and F. pbrt-v3 sums f x flux and
-// passes beta x that; pbrt-v4's sum already holds beta.
+// passes beta x that; pbrt-v4's sum already holds beta. F comes from the fields, not
+// alpha, which converts to it, so 2.0 / 3.0 compiles for a float host too.
 template <class S, class F>
 OC_HD inline void sppm_update(F& r, F& n, S& tau, uint32_t m, S const& phi,
                               detail::identity_t<F> alpha) {
