@@ -1217,6 +1217,38 @@ TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
     EXPECT_TRUE(v.lo == (oc::Vec3f{-1.0f, -2.0f, 0.5f}) && v.hi == (oc::Vec3f{1.0f, 2.0f, 3.0f}));
 }
 
+// ocPhotonMapGather starts from the stored box, which the results alone cannot show since
+// the box is exact: with every node moved out of reach of the box, a walk from the box
+// finds nothing, while one from no box finds every deposit.
+TEST(PhotonMap, AbiGatherStartsFromTheBox) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Input const in = random_input(300, 21, false); // radii 0.005-0.035
+    Pass p = fill(d.get(), in);
+    OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    oc::PhotonMapView<Payload> v = bounded_view(map.get());
+    oc::Vec3f const x = v.hi + oc::Vec3f(0.1f);
+    auto* nodes = const_cast<oc::PhotonNode*>(v.nodes);
+    for (uint32_t i = 0; i < v.n; ++i)
+        nodes[i].pos = x;
+
+    OCQuery const cq{{x.x, x.y, x.z}, 0.5f, 0.0f, -1.0f};
+    uint32_t found = 0;
+    ASSERT_TRUE(ocPhotonMapGather(
+        map.get(), &cq, OC_KERNEL_UNIFORM,
+        [](void* u, uint32_t, float) { ++*static_cast<uint32_t*>(u); }, &found));
+    EXPECT_EQ(found, 0u);
+
+    v.lo = oc::Vec3f(-kInf);
+    v.hi = oc::Vec3f(kInf);
+    oc::Query q;
+    q.x = x;
+    uint32_t all = 0;
+    oc::gather(v, q, oc::Kernel::Uniform, [&](uint32_t, float) { ++all; });
+    EXPECT_EQ(all, v.n);
+}
+
 // What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
 // the same accepted nodes in the same order, of raw visits that are a subsequence of its,
 // for gather, pick and gather_knn from the root box, and knn_radii from no box.
