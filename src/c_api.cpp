@@ -259,6 +259,13 @@ OC_API bool ocPhotonMapGetData(OCPhotonMap m, OCPhotonMapData* data) OC_NOEXCEPT
     return true;
 }
 
+OC_API bool ocPhotonMapGetBounds(OCPhotonMap m, float lo[3], float hi[3]) OC_NOEXCEPT {
+    if (!m || !lo || !hi)
+        return false;
+    m->bounds(lo, hi);
+    return true;
+}
+
 OC_API bool ocPhotonMapGather(OCPhotonMap m, OCQuery const* q, OCKernel k, OCGatherFunction visit,
                               void* user) OC_NOEXCEPT {
     if (!m)

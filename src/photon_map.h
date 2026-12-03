@@ -25,6 +25,8 @@ struct OCPhotonMapImpl : oc::detail::Object {
     void run(OCPassImpl& pass, OCRadiusDesc const& radius, uint64_t count,
              OCPhotonRangeFunction trace, OCPhotonRangeFunction use, void* user);
     OCPhotonMapData data() const;
+    // The deposits' bounding box, lo > hi when empty (ocPhotonMapGetBounds).
+    void bounds(float lo[3], float hi[3]) const;
     // The core's gather over the nodes, for ocPhotonMapGather.
     void gather(OCQuery const& q, OCKernel k, OCGatherFunction visit, void* user) const;
 
@@ -34,6 +36,7 @@ struct OCPhotonMapImpl : oc::detail::Object {
     oc::detail::Buffer<oc::PhotonNode> nodes_;
     oc::detail::Buffer<uint8_t> records_;
     oc::detail::Buffer<oc::PhotonTime> times_;
+    oc::Vec3f lo_{oc::detail::kInfinity}, hi_{-oc::detail::kInfinity};
     uint32_t record_bytes_ = 0;
     uint32_t generation_ = 0;
 };

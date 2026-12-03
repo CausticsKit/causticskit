@@ -989,6 +989,316 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
     }
 }
 
+// ---- where a lookup starts and what it visits
+
+namespace {
+
+// The walk at 0.1 (include/opencaustics/photon.h at abdd854), mr-sanders' walk_photons.
+template <class Reach2, class Visit>
+void walk_v0_1(oc::PhotonNode const* nodes, uint32_t n, oc::Vec3f x, Reach2&& reach2,
+               Visit&& visit) {
+    struct Range {
+        uint32_t lo, hi;
+        oc::Vec3f off;
+    };
+    Range todo[2 * 32 + 2];
+    int top = 0;
+    if (n)
+        todo[top++] = {0u, n, oc::Vec3f{0.0f, 0.0f, 0.0f}};
+    while (top > 0) {
+        Range const r = todo[--top];
+        uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
+        if (!(length_squared(r.off) < reach2(mid)))
+            continue;
+        if (r.hi - r.lo <= oc::detail::kLeaf) {
+            for (uint32_t i = r.lo; i < r.hi; ++i)
+                visit(i, length_squared(nodes[i].pos - x));
+            continue;
+        }
+        oc::PhotonNode const& p = nodes[mid];
+        oc::Vec3f plane = r.off;
+        plane[p.oc_axis] = x[p.oc_axis] - p.pos[p.oc_axis];
+        Range const below{r.lo, mid, r.off}, above{mid + 1, r.hi, r.off};
+        Range const closer = plane[p.oc_axis] < 0.0f ? below : above;
+        Range further = plane[p.oc_axis] < 0.0f ? above : below;
+        further.off = plane;
+        if (further.lo < further.hi)
+            todo[top++] = further;
+        todo[top++] = {mid, mid + 1, plane};
+        if (closer.lo < closer.hi)
+            todo[top++] = closer;
+    }
+}
+
+// A lookup's nodes over a walk(x, reach2, visit): raw, each one distance-tested;
+// accepted, those inside the kernel (k = 0: gather and pick, whose radii q.r clips) or
+// entering the k-nearest heap within r_max (gather_knn and knn_radii).
+struct Visits {
+    std::vector<uint32_t> raw, accepted;
+};
+template <class Walk>
+Visits visits(Walk const& walk, oc::PhotonNode const* nodes, float qr, uint32_t k, float r_max) {
+    Visits v;
+    if (k == 0) {
+        walk(
+            [&](uint32_t i) {
+                float const r = oc::kernel_radius(nodes[i].oc_reach, qr);
+                return r * r;
+            },
+            [&](uint32_t i, float d2) {
+                v.raw.push_back(i);
+                float const r = oc::kernel_radius(nodes[i].radius, qr);
+                if (d2 < r * r)
+                    v.accepted.push_back(i);
+            });
+        return v;
+    }
+    std::vector<float> heap;
+    float r2 = r_max * r_max;
+    walk([&](uint32_t) { return r2; },
+         [&](uint32_t i, float d2) {
+             v.raw.push_back(i);
+             if (!(d2 < r2))
+                 return;
+             v.accepted.push_back(i);
+             if (heap.size() == k) {
+                 std::pop_heap(heap.begin(), heap.end());
+                 heap.pop_back();
+             }
+             heap.push_back(d2);
+             std::push_heap(heap.begin(), heap.end());
+             if (heap.size() == k)
+                 r2 = heap.front();
+         });
+    return v;
+}
+
+bool is_subsequence(std::vector<uint32_t> const& a, std::vector<uint32_t> const& b) {
+    auto j = b.begin();
+    for (uint32_t x : a)
+        if ((j = std::find(j, b.end(), x)) == b.end())
+            return false;
+        else
+            ++j;
+    return true;
+}
+
+// Deposits whose radii include 0 (never found) and inf (found by queries with a radius).
+Input deposited_input(uint32_t n, uint32_t seed) {
+    Input in = random_input(n, seed, false);
+    for (uint32_t i = 0; i < n; ++i)
+        in.headers[i].radius = i % 7 == 0 ? 0.0f : i % 7 == 1 ? kInf : in.headers[i].radius;
+    return in;
+}
+
+// Queries inside the deposits' box, at deposits and anywhere, and outside it: just past a
+// face, anywhere around it, and far.
+std::vector<oc::Vec3f> queries(Input const& in, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f), around(-1.f, 2.f);
+    std::vector<oc::Vec3f> qs;
+    for (int q = 0; q < 160; ++q) {
+        oc::Vec3f x{u(rng), u(rng), u(rng)};
+        if (q % 4 == 0 && in.size())
+            x = pos(in.headers[rng() % in.size()]);
+        else if (q % 4 == 1)
+            x = {around(rng), around(rng), around(rng)};
+        else if (q % 4 == 2)
+            x[q % 3] = q % 8 < 4 ? -0.01f : 1.01f;
+        if (q % 40 == 3)
+            x = {1e30f, -1e30f, 0.5f};
+        qs.push_back(x);
+    }
+    return qs;
+}
+
+oc::PhotonMapView<Payload> bounded_view(OCPhotonMap m) {
+    oc::PhotonMapView<Payload> v = view(data(m));
+    EXPECT_TRUE(ocPhotonMapGetBounds(m, &v.lo.x, &v.hi.x));
+    return v;
+}
+
+} // namespace
+
+// The root box is the deposits' (lo > hi when empty), C++ views carry it, and gather, pick
+// and gather_knn from it find brute force's photons inside the box and outside it (ANN
+// annBoxDistance; nanoflann computeInitialDistances): ocPhotonMapGather's too.
+TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    for (uint32_t n : {0u, 1u, 2u, 5u, 8u, 9u, 17u, 300u, 40000u}) {
+        SCOPED_TRACE(testing::Message() << "n " << n);
+        Input const in = deposited_input(n, n + 1);
+        Pass p = fill(d.get(), in);
+        OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+        oc::PhotonMapView<Payload> const v = bounded_view(map.get());
+        oc::Vec3f lo{kInf}, hi{-kInf};
+        for (OCPhotonHeader const& h : in.headers) {
+            lo = (oc::min)(lo, pos(h));
+            hi = (oc::max)(hi, pos(h));
+        }
+        for (int a = 0; a < 3; ++a) {
+            ASSERT_EQ(bits(v.lo[a]), bits(lo[a])) << a;
+            ASSERT_EQ(bits(v.hi[a]), bits(hi[a])) << a;
+        }
+        oc::PhotonMapView<Payload> unbounded = v;
+        unbounded.lo = oc::Vec3f(-kInf);
+        unbounded.hi = oc::Vec3f(kInf);
+
+        uint32_t q = 0;
+        for (oc::Vec3f const& x : queries(in, n)) {
+            SCOPED_TRACE(testing::Message() << "query " << q);
+            oc::Query query;
+            query.x = x;
+            query.u = 0.37f;
+            float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
+            query.r = radii[q++ % 4];
+            std::vector<std::pair<uint32_t, float>> got, abi, want;
+            oc::gather(v, query, oc::Kernel::Uniform,
+                       [&](uint32_t i, float w) { got.push_back({i, w}); });
+            OCQuery cq{{x.x, x.y, x.z}, query.u, query.r, -1.0f};
+            ASSERT_TRUE(ocPhotonMapGather(
+                map.get(), &cq, OC_KERNEL_UNIFORM,
+                [](void* u, uint32_t i, float w) {
+                    static_cast<std::vector<std::pair<uint32_t, float>>*>(u)->push_back({i, w});
+                },
+                &abi));
+            ASSERT_EQ(abi, got);
+            for (uint32_t i = 0; i < n; ++i) {
+                float const rr = oc::kernel_radius(v.nodes[i].radius, query.r);
+                float const d2 = length_squared(v.nodes[i].pos - x);
+                float const w = oc::kernel(oc::Kernel::Uniform, 1.0f, d2, rr);
+                if (d2 < rr * rr && w > 0.0f)
+                    want.push_back({i, w});
+            }
+            std::sort(got.begin(), got.end());
+            ASSERT_EQ(got, want);
+
+            auto const weight = [&](uint32_t i) { return v[i].flux.x; };
+            oc::Picked const pk = oc::pick(v, query, oc::Kernel::Uniform, weight);
+            oc::Picked const pk0 = oc::pick(unbounded, query, oc::Kernel::Uniform, weight);
+            ASSERT_EQ(pk.index, pk0.index);
+            ASSERT_EQ(bits(pk.scale), bits(pk0.scale));
+            ASSERT_EQ(bool(pk), !want.empty());
+
+            for (uint32_t k : {1u, 8u})
+                for (float r_max : {kMax, 0.05f}) {
+                    std::vector<float> expect;
+                    for (uint32_t i = 0; i < n; ++i) {
+                        float const d2 = length_squared(v.nodes[i].pos - x);
+                        if (d2 < r_max * r_max)
+                            expect.push_back(d2);
+                    }
+                    std::sort(expect.begin(), expect.end());
+                    bool const full = expect.size() >= k;
+                    expect.resize(std::min<size_t>(expect.size(), k));
+                    std::vector<oc::HeapEntry> heap(k);
+                    std::vector<float> found;
+                    float const r2 =
+                        oc::gather_knn(v, query, k, r_max, heap.data(),
+                                       [&](uint32_t, float d2) { found.push_back(d2); });
+                    std::sort(found.begin(), found.end());
+                    ASSERT_EQ(found, expect) << k << " " << r_max;
+                    ASSERT_EQ(bits(r2), bits(full ? expect.back() : r_max * r_max));
+                }
+        }
+    }
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonPass<uint32_t> pass(dev);
+    auto block = pass.block(0);
+    block.push({oc::Vec3f{1.0f, -2.0f, 3.0f}, 0.1f}, 0);
+    block.push({oc::Vec3f{-1.0f, 2.0f, 0.5f}, 0.1f}, 1);
+    block.flush();
+    oc::PhotonMap m(dev);
+    ASSERT_TRUE(m.build(pass, oc::Radius::deposited()));
+    auto const v = m.view<uint32_t>();
+    EXPECT_TRUE(v.lo == (oc::Vec3f{-1.0f, -2.0f, 0.5f}) && v.hi == (oc::Vec3f{1.0f, 2.0f, 3.0f}));
+}
+
+// What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
+// the same accepted nodes in the same order, of raw visits that are a subsequence of its,
+// for gather, pick and gather_knn from the root box, and knn_radii from no box.
+TEST(PhotonMap, WalkVisitsTheSameInOrder) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    for (OCRadiusPolicy pol : {OC_RADIUS_KNN, OC_RADIUS_DEPOSITED, OC_RADIUS_PER_QUERY})
+        for (uint32_t n : {9u, 300u, 40000u}) {
+            SCOPED_TRACE(testing::Message() << "policy " << pol << " n " << n);
+            Input const in = deposited_input(n, 3 * n + static_cast<uint32_t>(pol));
+            Pass p = fill(d.get(), in);
+            OCRadiusDesc const r = policy(pol);
+            ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+            oc::PhotonMapView<Payload> const v = bounded_view(map.get());
+            mrs::PhotonMap const ref =
+                pol == OC_RADIUS_KNN ? reference(in, kMax) : mrs::PhotonMap{};
+            mrs::PhotonMapView const mv = ref.view();
+            if (pol == OC_RADIUS_KNN)
+                expect_parity(Built(map.get()), ref);
+            uint32_t q = 0;
+            std::size_t raw_new = 0, raw_old = 0;
+            for (oc::Vec3f const& x : queries(in, n + 7)) {
+                SCOPED_TRACE(testing::Message() << "query " << q);
+                float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
+                float const qr = radii[q % 4];
+                uint32_t const k = q % 3 == 0 ? 0u : q % 3 == 1 ? 1u : 8u;
+                float const r_max = q++ % 2 ? kMax : 0.05f;
+                for (bool knn_radii : {false, true}) {
+                    if (knn_radii && k == 0)
+                        continue;
+                    oc::Vec3f const at = knn_radii ? v.nodes[q % n].pos : x;
+                    oc::Vec3f const off0 =
+                        knn_radii ? oc::Vec3f(0.0f) : oc::detail::box_offset(at, v.lo, v.hi);
+                    auto const now = [&](auto&& reach2, auto&& visit) {
+                        oc::detail::walk(v.nodes, n, at, reach2, visit, off0);
+                    };
+                    auto const old = [&](auto&& reach2, auto&& visit) {
+                        walk_v0_1(v.nodes, n, at, reach2, visit);
+                    };
+                    auto const mrs_walk = [&](auto&& reach2, auto&& visit) {
+                        mrs::walk_photons(mv, at, reach2, visit);
+                    };
+                    Visits const a = visits(now, v.nodes, qr, k, r_max);
+                    Visits const b = visits(old, v.nodes, qr, k, r_max);
+                    ASSERT_EQ(a.accepted, b.accepted);
+                    ASSERT_TRUE(is_subsequence(a.raw, b.raw));
+                    raw_new += a.raw.size();
+                    raw_old += b.raw.size();
+                    if (pol == OC_RADIUS_KNN) {
+                        Visits const c = visits(mrs_walk, v.nodes, qr, k, r_max);
+                        ASSERT_EQ(c.raw, b.raw);
+                        ASSERT_EQ(c.accepted, b.accepted);
+                    }
+                    if (knn_radii)
+                        continue;
+                    // The lookups' accept tests see the walk's accepted nodes, in its order.
+                    oc::Query query;
+                    query.x = x;
+                    query.u = 0.61f;
+                    query.r = qr;
+                    std::vector<uint32_t> seen;
+                    auto const record = [&](uint32_t i) {
+                        seen.push_back(i);
+                        return true;
+                    };
+                    if (k == 0) {
+                        oc::gather(v, query, oc::Kernel::Cone, [](uint32_t, float) {}, record);
+                        ASSERT_EQ(seen, a.accepted);
+                        seen.clear();
+                        oc::pick(v, query, oc::Kernel::Cone, [](uint32_t) { return 1.0f; }, record);
+                        ASSERT_EQ(seen, a.accepted);
+                    } else {
+                        std::vector<oc::HeapEntry> heap(k);
+                        oc::gather_knn(
+                            v, query, k, r_max, heap.data(), [](uint32_t, float) {}, record);
+                        ASSERT_EQ(seen, a.accepted);
+                    }
+                }
+            }
+            EXPECT_LE(raw_new, raw_old);
+        }
+}
+
 // ---- the C++ wrapper
 
 // A block takes its own kind's deposit, braced too, and not the other kind's.

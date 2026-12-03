@@ -599,7 +599,7 @@ WalkCounts walk_counts(oc::PhotonMapView<R> const& m, std::vector<oc::Query> con
                 float const r = oc::kernel_radius(m.nodes[i].oc_reach, q.r);
                 return r * r;
             },
-            [&](uint32_t, float) { ++visits; });
+            [&](uint32_t, float) { ++visits; }, oc::detail::box_offset(q.x, m.lo, m.hi));
         oc::gather(m, q, oc::Kernel::Uniform, [&](uint32_t, float) { ++c.pairs; });
     }
     double const n = static_cast<double>(std::max<std::size_t>(qs.size(), 1));

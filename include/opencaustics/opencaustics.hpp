@@ -267,8 +267,11 @@ class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonM
         OCPhotonMapData const d = data();
         if (d.count && d.record_bytes != sizeof(R))
             return {};
-        return {reinterpret_cast<PhotonNode const*>(d.nodes), static_cast<R const*>(d.records),
-                reinterpret_cast<PhotonTime const*>(d.times), d.count};
+        PhotonMapView<R> v{reinterpret_cast<PhotonNode const*>(d.nodes),
+                           static_cast<R const*>(d.records),
+                           reinterpret_cast<PhotonTime const*>(d.times), d.count};
+        ocPhotonMapGetBounds(get(), &v.lo.x, &v.hi.x);
+        return v;
     }
     uint32_t size() const { return data().count; }
     uint32_t generation() const { return data().generation; }

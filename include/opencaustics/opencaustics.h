@@ -289,6 +289,9 @@ OC_API bool ocPhotonMapRunPasses(OCPhotonMap map, OCPass pass, const OCRadiusDes
 
 /* What the core's PhotonMapView reads, valid until the next build. */
 OC_API bool ocPhotonMapGetData(OCPhotonMap map, OCPhotonMapData* data) OC_NOEXCEPT;
+/* The deposits' bounding box, PhotonMapView's lo and hi, where a lookup starts; lo > hi
+   for an empty map. */
+OC_API bool ocPhotonMapGetBounds(OCPhotonMap map, float lo[3], float hi[3]) OC_NOEXCEPT;
 
 typedef enum OCKernel { OC_KERNEL_CONE = 0, OC_KERNEL_UNIFORM } OCKernel;
 

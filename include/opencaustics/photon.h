@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 
 OC_NAMESPACE_BEGIN
 
@@ -68,12 +69,18 @@ struct Query {
     float time = -1.0f; // camera time, a fraction of the shutter; < 0 for none
 };
 
+namespace detail {
+inline constexpr float kInfinity = std::numeric_limits<float>::infinity();
+}
+
 // A built map: nodes in kd order, the host's records beside them.
 template <class R> struct PhotonMapView {
     PhotonNode const* nodes = nullptr;
     R const* records = nullptr;
     PhotonTime const* times = nullptr; // a timed pass's, one a deposit
     uint32_t n = 0;
+    // The deposits' bounding box, where a lookup starts; the default box rejects nothing.
+    Vec3f lo{-detail::kInfinity}, hi{detail::kInfinity};
 
     OC_HD R const& operator[](uint32_t i) const { return records[i]; }
     // The bits the host gave deposit i (Deposit::host_bits); the node's other fields are
@@ -92,12 +99,19 @@ namespace detail {
 // kLeaf or fewer are leaves (8: unsourced, mr-sanders).
 inline constexpr uint32_t kLeaf = 8;
 
+// x's per-axis distance to the box [lo, hi], 0 inside it (ANN 1.1.2 kd_search.cpp
+// annBoxDistance; nanoflann computeInitialDistances).
+OC_HD inline Vec3f box_offset(Vec3f x, Vec3f lo, Vec3f hi) {
+    return (oc::max)(Vec3f(0.0f), (oc::max)(lo - x, x - hi));
+}
+
 // Visits the nodes near x, nearer side first [Jen01c 2.3.4], skipping a range whose
 // distance from x is not below reach2(its middle); `off` is x's per-axis distance to the
-// range (Arya & Mount 1993). No tree is deeper than 32, so two a level fit.
+// range (Arya & Mount 1993), starting from the root's, off0. No tree is deeper than 32,
+// so two a level fit.
 template <class Reach2, class Visit>
-OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& reach2,
-                       Visit&& visit) {
+OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& reach2, Visit&& visit,
+                       Vec3f off0 = Vec3f(0.0f)) {
     struct Range {
         uint32_t lo, hi;
         Vec3f off;
@@ -105,7 +119,7 @@ OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& re
     Range todo[2 * 32 + 2];
     int top = 0;
     if (n)
-        todo[top++] = {0u, n, Vec3f{0.0f, 0.0f, 0.0f}};
+        todo[top++] = {0u, n, off0};
     while (top > 0) {
         Range const r = todo[--top];
         uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
@@ -165,7 +179,8 @@ OC_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&
                 chosen = i;
                 chosen_w = hw;
             }
-        });
+        },
+        detail::box_offset(q.x, m.lo, m.hi));
     return chosen == kNone ? Picked{} : Picked{chosen, sp.sum / chosen_w};
 }
 
@@ -192,7 +207,8 @@ OC_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&
                 kernel(k, 1.0f, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
             if (w > 0.0f)
                 visit(i, w);
-        });
+        },
+        detail::box_offset(q.x, m.lo, m.hi));
 }
 
 // The k accepted photons nearest x within r_max, by max-heap, the search shrinking to the
@@ -224,7 +240,8 @@ inline float gather_knn(PhotonMapView<R> const& m, Query const& q, uint32_t k, f
             std::push_heap(heap, heap + size, less);
             if (size == k)
                 r2 = heap[0].d2;
-        });
+        },
+        detail::box_offset(q.x, m.lo, m.hi));
     for (uint32_t j = 0; j < size; ++j)
         visit(heap[j].i, heap[j].d2);
     return r2;

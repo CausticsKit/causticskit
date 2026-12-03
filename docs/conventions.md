@@ -1,6 +1,6 @@
 # Conventions
 
-What the library's numbers mean and what a host must supply, for OpenCaustics 0.1.
+What the library's numbers mean and what a host must supply, for OpenCaustics 0.2.
 These are the places an integration goes wrong without a crash. Sources are cited as in
 PLAN.md 1; Jen01c is Jensen, Christensen and Suykens, *A Practical Guide to Global
 Illumination using Photon Mapping*, SIGGRAPH 2001 Course 38.

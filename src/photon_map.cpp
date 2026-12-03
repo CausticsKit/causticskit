@@ -70,15 +70,19 @@ template <class F> void for_level(OCDeviceImpl* d, uint32_t n, uint32_t level, F
     });
 }
 
-// MRS build_range's step [Jen01c 2.2.2]: a range's median along its widest axis is its
-// node; false for a leaf.
-bool split(PhotonNode* e, uint32_t lo, uint32_t hi) {
-    if (hi - lo <= kLeaf)
-        return false;
+oc::detail::Bounds3f range_bounds(PhotonNode const* e, uint32_t lo, uint32_t hi) {
     oc::detail::Bounds3f b;
     for (uint32_t i = lo; i < hi; ++i)
         b = oc::detail::expand(b, e[i].pos);
-    int const axis = b.max_extent();
+    return b;
+}
+
+// MRS build_range's step [Jen01c 2.2.2]: a range's median along its widest axis is its
+// node; false for a leaf. `box`, if given, is the range's bounds.
+bool split(PhotonNode* e, uint32_t lo, uint32_t hi, oc::detail::Bounds3f const* box = nullptr) {
+    if (hi - lo <= kLeaf)
+        return false;
+    int const axis = (box ? *box : range_bounds(e, lo, hi)).max_extent();
     uint32_t const mid = lo + (hi - lo) / 2;
     std::nth_element(e + lo, e + mid, e + hi, [axis](PhotonNode const& a, PhotonNode const& c) {
         return a.pos[axis] < c.pos[axis];
@@ -87,8 +91,9 @@ bool split(PhotonNode* e, uint32_t lo, uint32_t hi) {
     return true;
 }
 
-void build_range(PhotonNode* e, uint32_t lo, uint32_t hi) {
-    if (!split(e, lo, hi))
+void build_range(PhotonNode* e, uint32_t lo, uint32_t hi,
+                 oc::detail::Bounds3f const* box = nullptr) {
+    if (!split(e, lo, hi, box))
         return;
     uint32_t const mid = lo + (hi - lo) / 2;
     build_range(e, lo, mid);
@@ -312,13 +317,20 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         record_bytes_ = pass.desc.record_bytes;
         lap();
 
+        // The root's box, on the calling thread: its split's, and the walk's start.
+        oc::detail::Bounds3f const box = range_bounds(p, 0, n);
+        lo_ = n ? box.lo : oc::Vec3f(oc::detail::kInfinity);
+        hi_ = n ? box.hi : oc::Vec3f(-oc::detail::kInfinity);
         uint32_t levels = 0;
         while (n >> levels >= kSerialRange)
             ++levels;
         for (uint32_t l = 0; l < levels; ++l)
-            for_level(device, n, l, [p](uint32_t lo, uint32_t hi) { split(p, lo, hi); });
+            for_level(device, n, l,
+                      [&](uint32_t lo, uint32_t hi) { split(p, lo, hi, l ? nullptr : &box); });
         lap();
-        for_level(device, n, levels, [p](uint32_t lo, uint32_t hi) { build_range(p, lo, hi); });
+        for_level(device, n, levels, [&](uint32_t lo, uint32_t hi) {
+            build_range(p, lo, hi, levels ? nullptr : &box);
+        });
         lap();
         gather_payload(device, p, n, records_, record_bytes_, times_);
         lap();
@@ -421,9 +433,12 @@ OCPhotonMapData OCPhotonMapImpl::data() const {
 
 void OCPhotonMapImpl::gather(OCQuery const& q, OCKernel k, OCGatherFunction visit,
                              void* user) const {
-    oc::PhotonMapView<uint8_t> const m{nodes_.data(), records_.data(),
+    oc::PhotonMapView<uint8_t> const m{nodes_.data(),
+                                       records_.data(),
                                        times_.empty() ? nullptr : times_.data(),
-                                       static_cast<uint32_t>(nodes_.size())};
+                                       static_cast<uint32_t>(nodes_.size()),
+                                       lo_,
+                                       hi_};
     oc::Query query;
     query.x = {q.x[0], q.x[1], q.x[2]};
     query.u = q.u;
@@ -438,7 +453,16 @@ void OCPhotonMapImpl::clear() noexcept {
     discard();
 }
 
+void OCPhotonMapImpl::bounds(float lo[3], float hi[3]) const {
+    for (int a = 0; a < 3; ++a) {
+        lo[a] = lo_[a];
+        hi[a] = hi_[a];
+    }
+}
+
 void OCPhotonMapImpl::discard() noexcept {
+    lo_ = oc::Vec3f(oc::detail::kInfinity);
+    hi_ = oc::Vec3f(-oc::detail::kInfinity);
     nodes_.reset();
     records_.reset();
     times_.reset();
