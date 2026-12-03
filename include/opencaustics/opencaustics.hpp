@@ -280,6 +280,24 @@ class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonM
     }
 };
 
+// Photon culling (cull.h): a mask whose cells suit lookups of radius up to `radius`.
+class CullMask : public Handle<OCCullMask, ocRetainCullMask, ocReleaseCullMask> {
+  public:
+    CullMask() = default;
+    CullMask(Device const& d, float radius) : Handle(ocNewCullMask(d.get(), radius)) {}
+
+    // Unmarks every cell, between passes.
+    bool clear() { return ocCullMaskClear(get()); }
+    // Marks and tests, valid while the mask lives; without a mask, the default view, which
+    // keeps every photon.
+    CullMaskView view() const {
+        OCCullMaskData d{};
+        if (!ocCullMaskGetData(get(), &d))
+            return {};
+        return {d.bits, d.inv_cell};
+    }
+};
+
 struct GuideDesc : OCGuideDesc {
     GuideDesc() { ocGuideDescInit(this); }
     // Pairs [CK20 4.1-4.3]: priors[e * n_casters + c] for emitter e and caster c.

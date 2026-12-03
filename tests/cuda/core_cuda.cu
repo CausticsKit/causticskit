@@ -8,7 +8,7 @@ using namespace oc;
 
 __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* beams,
                                RgbBeam const* beam_records, uint32_t n_beams, guide::GuideView g,
-                               guide::FeedbackView f, float* out) {
+                               guide::FeedbackView f, CullMaskView cull, float* out) {
     float s = 0.0f;
 
     // Lookups and kernels.
@@ -23,6 +23,8 @@ __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* b
                           [](uint32_t i) { return i % 2 == 0; });
     if (p)
         s += p.scale + static_cast<float>(m.host_bits(p.index));
+    cull.mark(q.x, q.r);
+    s += cull.keeps(q.x) ? 1.0f : 0.0f;
     PhotonTime const t{0.5f, 0.1f};
     s += time_kernel(&t, 0.45f) + kernel(Kernel::Cone, 1.0f, 0.01f, kernel_radius(0.2f, 0.1f));
 

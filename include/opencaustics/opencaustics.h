@@ -296,6 +296,34 @@ typedef void (*OCGatherFunction)(void* user, uint32_t index, float weight);
 OC_API bool ocPhotonMapGather(OCPhotonMap map, const OCQuery* query, OCKernel kernel,
                               OCGatherFunction visit, void* user) OC_NOEXCEPT;
 
+/* -------------------------------------------------------------- cull masks */
+
+/* Photon culling [Kern et al. 2023 sec. 3.7]: 2^22 hash cells, a bit each, marked around
+   the points where photons will be collected, before the photons are stored, so a pass
+   keeps only those a lookup can find; cull.h says where that is valid. The bits are 512
+   KiB against the budget. */
+typedef struct OCCullMaskImpl* OCCullMask;
+
+/* What the core's oc::CullMaskView reads. */
+typedef struct OCCullMaskData {
+    uint32_t* bits; /* 2^22, set by relaxed atomic ORs */
+    float inv_cell; /* 1 / the cells' edge */
+} OCCullMaskData;
+
+/* Cells of edge 2 x radius, Kern's for lookups of radius up to `radius`, which is finite
+   and > 0 (a wider ball marks more cells); none marked. */
+OC_API OCCullMask ocNewCullMask(OCDevice device, float radius) OC_NOEXCEPT;
+OC_API void ocRetainCullMask(OCCullMask mask) OC_NOEXCEPT;
+OC_API void ocReleaseCullMask(OCCullMask mask) OC_NOEXCEPT;
+/* Unmarks every cell; between passes, as builds run. */
+OC_API bool ocCullMaskClear(OCCullMask mask) OC_NOEXCEPT;
+/* Valid while the mask lives. */
+OC_API bool ocCullMaskGetData(OCCullMask mask, OCCullMaskData* data) OC_NOEXCEPT;
+/* oc::CullMaskView's mark, from any thread, and keeps, not inlined: for bindings and tests.
+   Without a mask, keeps is true, as the default view's. */
+OC_API bool ocCullMaskMark(OCCullMask mask, const float x[3], float r) OC_NOEXCEPT;
+OC_API bool ocCullMaskKeeps(OCCullMask mask, const float x[3]) OC_NOEXCEPT;
+
 /* ------------------------------------------------------------------ guides */
 
 typedef enum OCGuideKind { OC_GUIDE_POWER = 0, OC_GUIDE_PAIRS } OCGuideKind;

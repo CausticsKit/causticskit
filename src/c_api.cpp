@@ -4,6 +4,7 @@
 #include <new>
 #include <utility>
 
+#include "cull_mask.h"
 #include "device.h"
 #include "guiding.h"
 #include "object.h"
@@ -267,6 +268,58 @@ OC_API bool ocPhotonMapGather(OCPhotonMap m, OCQuery const* q, OCKernel k, OCGat
         check(k == OC_KERNEL_CONE || k == OC_KERNEL_UNIFORM, "ocPhotonMapGather: unknown kernel");
         m->gather(*q, k, visit, user);
         return true;
+    });
+}
+
+/* -------------------------------------------------------------- cull masks */
+
+OC_API OCCullMask ocNewCullMask(OCDevice d, float radius) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCCullMask{}, [&] {
+        check(radius > 0.0f && radius < 3.40282347e38f && 0.5f / radius < 3.40282347e38f,
+              "ocNewCullMask: radius not finite and > 0, or too small to invert");
+        return new OCCullMaskImpl(d, radius);
+    });
+}
+
+OC_API void ocRetainCullMask(OCCullMask m) OC_NOEXCEPT {
+    retain(m);
+}
+OC_API void ocReleaseCullMask(OCCullMask m) OC_NOEXCEPT {
+    oc::detail::release_object(m);
+}
+
+OC_API bool ocCullMaskClear(OCCullMask m) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    m->clear();
+    return true;
+}
+
+OC_API bool ocCullMaskGetData(OCCullMask m, OCCullMaskData* data) OC_NOEXCEPT {
+    if (!m || !data)
+        return false;
+    *data = {m->bits.data(), m->inv_cell};
+    return true;
+}
+
+OC_API bool ocCullMaskMark(OCCullMask m, float const x[3], float r) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(x != nullptr, "ocCullMaskMark: null point");
+        oc::CullMaskView{m->bits.data(), m->inv_cell}.mark({x[0], x[1], x[2]}, r);
+        return true;
+    });
+}
+
+OC_API bool ocCullMaskKeeps(OCCullMask m, float const x[3]) OC_NOEXCEPT {
+    if (!m)
+        return true;
+    return guarded(m->device, true, [&] {
+        check(x != nullptr, "ocCullMaskKeeps: null point");
+        return oc::CullMaskView{m->bits.data(), m->inv_cell}.keeps({x[0], x[1], x[2]});
     });
 }
 
