@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -39,9 +41,27 @@ template <class T> void release_object(T* o) noexcept {
         delete o;
 }
 
+// std::allocator whose construct() without arguments writes nothing: allocating storage
+// creates objects of an implicit-lifetime type [P0593R6; C++20 intro.object], and an
+// allocator may customise construct [C++20 allocator.requirements]. Only for buffers
+// that are not appended to: libstdc++ copies by memmove only under std::allocator
+// (stl_uninitialized.h, "For nondefault allocators we do not use any of the POD
+// optimizations"), and GCC -O2 does not vectorise the per-element copy.
+template <class T> struct NoFill : std::allocator<T> {
+    template <class U> struct rebind {
+        using other = NoFill<U>;
+    };
+    NoFill() = default;
+    template <class U> NoFill(NoFill<U> const&) noexcept {}
+    template <class U> void construct(U*) noexcept {}
+    template <class U, class A, class... B> void construct(U* p, A&& a, B&&... b) {
+        ::new (static_cast<void*>(p)) U(std::forward<A>(a), std::forward<B>(b)...);
+    }
+};
+
 // An array whose capacity the device accounts for: bytes are reserved before they are
 // allocated, so a refusal throws a Failure and leaves the buffer as it was.
-template <class T> class Buffer {
+template <class T, class Alloc = std::allocator<T>> class Buffer {
   public:
     Buffer() = default;
     explicit Buffer(OCDeviceImpl* d) : d_(d) {}
@@ -63,11 +83,22 @@ template <class T> class Buffer {
 
     void resize(std::size_t n, char const* what) {
         charge(n, what);
+        v_.resize(n, T{});
+    }
+    // resize without writing the new elements: their values are indeterminate, so the
+    // caller writes every one before any read (the build writes all nodes, records and
+    // times). Elements below the old size keep theirs. Charges first, as resize.
+    void resize_for_overwrite(std::size_t n, char const* what) {
+        static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>,
+                      "elements that exist once their storage does");
+        static_assert(std::is_same_v<Alloc, NoFill<T>>, "std::allocator would write them");
+        charge(n, what);
         v_.resize(n);
     }
     // Appends n elements, growing the capacity by doubling where the budget allows and
     // to the exact size where it does not.
     void append(T const* p, std::size_t n, char const* what) {
+        static_assert(!std::is_same_v<Alloc, NoFill<T>>, "NoFill copies element by element");
         std::size_t const size = v_.size() + n;
         if (size > v_.capacity()) {
             std::size_t const doubled = std::max(size, 2 * v_.capacity());
@@ -88,7 +119,7 @@ template <class T> class Buffer {
     void reserve_uncharged(std::size_t n) { v_.reserve(n); }
     // Frees everything and returns the bytes.
     void reset() noexcept {
-        std::vector<T>().swap(v_);
+        decltype(v_)().swap(v_);
         if (d_ && charged_)
             d_->release(charged_);
         charged_ = 0;
@@ -115,9 +146,12 @@ template <class T> class Buffer {
     }
 
     OCDeviceImpl* d_ = nullptr;
-    std::vector<T> v_;
+    std::vector<T, Alloc> v_;
     int64_t charged_ = 0;
 };
+
+// A Buffer whose resize_for_overwrite writes nothing.
+template <class T> using OverwriteBuffer = Buffer<T, NoFill<T>>;
 
 } // namespace detail
 OC_NAMESPACE_END

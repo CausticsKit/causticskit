@@ -3,6 +3,7 @@
 #pragma once
 
 #include <opencaustics/beam.h>
+#include <opencaustics/cull.h>
 #include <opencaustics/guide.h>
 #include <opencaustics/math.h>
 #include <opencaustics/mis.h>

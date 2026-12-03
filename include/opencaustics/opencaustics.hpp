@@ -243,14 +243,35 @@ class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonM
     template <class R> bool build(PhotonPass<R> const& pass, Radius const& r) {
         return ocPhotonMapBuild(get(), pass.get(), &r.desc);
     }
+    // Photons [0, count) in as many builds as the device's memory allows, each over a range
+    // of them in order: trace(first, last) deposits the range's photons in the pass's
+    // blocks, the map is built over them, and use(first, last) reads it, e.g. view() and
+    // gathers. A build out of room is retried over half its range, which the pass keeps,
+    // unless r is Knn: a Knn run is one build (ocPhotonMapRunPasses). Both run on the
+    // calling thread and must not throw.
+    template <class R, class T, class U>
+    bool run_passes(PhotonPass<R> const& pass, uint64_t count, Radius const& r, T&& trace,
+                    U&& use) {
+        struct F {
+            T& trace;
+            U& use;
+        } f{trace, use};
+        return ocPhotonMapRunPasses(
+            get(), pass.get(), &r.desc, count,
+            [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->trace(a, b); },
+            [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->use(a, b); }, &f);
+    }
     // Valid until the next build; R must be the pass's record.
     template <class R> PhotonMapView<R> view() const {
         static_assert(detail::is_record<R>());
         OCPhotonMapData const d = data();
         if (d.count && d.record_bytes != sizeof(R))
             return {};
-        return {reinterpret_cast<PhotonNode const*>(d.nodes), static_cast<R const*>(d.records),
-                reinterpret_cast<PhotonTime const*>(d.times), d.count};
+        PhotonMapView<R> v{reinterpret_cast<PhotonNode const*>(d.nodes),
+                           static_cast<R const*>(d.records),
+                           reinterpret_cast<PhotonTime const*>(d.times), d.count};
+        ocPhotonMapGetBounds(get(), &v.lo.x, &v.hi.x);
+        return v;
     }
     uint32_t size() const { return data().count; }
     uint32_t generation() const { return data().generation; }
@@ -260,6 +281,24 @@ class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonM
         OCPhotonMapData d{};
         ocPhotonMapGetData(get(), &d);
         return d;
+    }
+};
+
+// Photon culling (cull.h): a mask whose cells suit lookups of radius up to `radius`.
+class CullMask : public Handle<OCCullMask, ocRetainCullMask, ocReleaseCullMask> {
+  public:
+    CullMask() = default;
+    CullMask(Device const& d, float radius) : Handle(ocNewCullMask(d.get(), radius)) {}
+
+    // Unmarks every cell, between passes.
+    bool clear() { return ocCullMaskClear(get()); }
+    // Marks and tests, valid while the mask lives; without a mask, the default view, which
+    // keeps every photon.
+    CullMaskView view() const {
+        OCCullMaskData d{};
+        if (!ocCullMaskGetData(get(), &d))
+            return {};
+        return {d.bits, d.inv_cell};
     }
 };
 

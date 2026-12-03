@@ -34,8 +34,9 @@ struct OCPassImpl : oc::detail::Object {
     // Appends to `block`, dropping deposits with a non-finite position (beams: either
     // end) or, in a timed pass, a non-finite t or h. Past the capacity or the budget the
     // pass fails as a whole: the append that fails it keeps and throws the failure, and
-    // every later one returns false without an error. A failed pass keeps its deposits
-    // until take(), since other blocks may still be appending.
+    // every later one returns false without an error; while `retrying`, the failing one
+    // too. A failed pass keeps its deposits until take(), since other blocks may still be
+    // appending.
     bool append(uint32_t block, void const* headers, void const* records, OCPhotonTime const* times,
                 uint32_t n);
     // The deposits held: neither dropped nor in a failing append.
@@ -50,6 +51,11 @@ struct OCPassImpl : oc::detail::Object {
     OCPassDesc const desc;
     uint32_t const header_bytes; // sizeof(OCPhotonHeader) or sizeof(OCBeamHeader)
     int64_t const capacity;      // desc's, or derived from the budget (OCPassDesc)
+    // The host's photons per build in ocPhotonMapRunPasses, halved by its retries.
+    uint64_t run_photons = UINT64_MAX;
+    // Set by ocPhotonMapRunPasses while it traces a range whose failure it would retry, so
+    // that failure is the run's to report.
+    std::atomic<bool> retrying{false};
 
   private:
     struct Block {
@@ -57,7 +63,7 @@ struct OCPassImpl : oc::detail::Object {
         oc::detail::Buffer<uint8_t> headers, records;
         oc::detail::Buffer<oc::PhotonTime> times;
     };
-    // Keeps and throws f if the pass has not failed yet; false if it has.
+    // Keeps f if the pass has not failed yet and throws it unless retrying; else false.
     bool fail(oc::detail::Failure const& f);
 
     std::mutex mutex_; // guards blocks_' structure and failure_

@@ -144,6 +144,8 @@ bool OCPassImpl::fail(oc::detail::Failure const& f) {
         }
     }
     device->add_stat("pass.failed", 1.0);
+    if (retrying.load(std::memory_order_relaxed))
+        return false;
     throw f;
 }
 

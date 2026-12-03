@@ -9,6 +9,7 @@ include(GoogleTest)
 
 add_executable(oc_tests
     test_core.cpp
+    test_cull.cpp
     test_device.cpp
     test_guide.cpp
     test_pass.cpp

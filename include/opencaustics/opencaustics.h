@@ -107,9 +107,15 @@ OC_API bool ocDeviceSetMemoryBudget(OCDevice device, int64_t bytes) OC_NOEXCEPT;
 
 /* A counter or timing by name (OSL's stat: attributes): "memory.bytes", the bytes held
    against the budget now, and "memory.budget", the budget in bytes (0: unlimited); summed
-   over the device's life, "pass.failed" (passes that failed), "photon_map.deposits" and
-   "photon_map.build_seconds", "beam_map.beams" and "beam_map.build_seconds", and
-   "guide.build_seconds", the builds that succeeded. False for another name. */
+   over the device's life, "device.dispatches" (parallel loops run on the dispatcher or the
+   default backend), "pass.failed" (passes that failed), and of the builds that succeeded,
+   "photon_map.deposits", "beam_map.beams", "beam_map.build_seconds",
+   "guide.build_seconds" and "photon_map.build_seconds", the sum of its phases'
+   "photon_map.<phase>_seconds": take (joining the pass's blocks), copy (deposits into
+   nodes, with a Global or PerQuery radius), top (the parallel split levels), bottom (the
+   subtrees below them, with their records and times in node order and, but for Knn,
+   their reach), payload (the top levels' records and times), radius (Knn's) and reach
+   (the rest of it). False for another name. */
 OC_API bool ocDeviceGetStat(OCDevice device, const char* name, double* value) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------------ passes */
@@ -179,9 +185,10 @@ OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
    block; a build joins the blocks in increasing index order, so the result does not
    depend on threads. Deposits with a non-finite position (a beam: either end) or, in a
    timed pass, a non-finite t or h are dropped. Past the capacity or the memory budget
-   the pass fails as a whole (PLAN.md 7): false, the error set, and every later append
-   does nothing but return false. A build takes the deposits, failed or not, unless it
-   refuses its arguments (see ocPhotonMapBuild). */
+   the pass fails as a whole (PLAN.md 7): false, the error set unless
+   ocPhotonMapRunPasses will retry, and every later append does nothing but return
+   false. A build takes the deposits, failed or not, unless it refuses its arguments
+   (see ocPhotonMapBuild). */
 OC_API bool ocPassAppend(OCPass pass, uint32_t block, const void* headers, const void* records,
                          const OCPhotonTime* times, uint32_t n) OC_NOEXCEPT;
 /* The deposits the pass holds: neither dropped nor in a failing append, nor in any append
@@ -252,10 +259,41 @@ OC_API void ocReleasePhotonMap(OCPhotonMap map) OC_NOEXCEPT;
    pass, another device's or a beam pass, an invalid desc, and timed deposits with any
    policy but Knn (v1 defines no other; OC_ERROR_UNSUPPORTED). A failed pass, a refused
    deposit (OCRadiusPolicy) or a refused allocation fails the build after the deposits
-   are taken. */
+   are taken. A standalone host retries a build that failed with OC_ERROR_CAPACITY or
+   OC_ERROR_OUT_OF_MEMORY over half the photons where PLAN.md 7's n x capacity / needed
+   does not apply (ocPassCount): after OC_ERROR_OUT_OF_MEMORY, or without a count of the
+   deposits offered. Halving needs neither; ocPhotonMapRunPasses does it. */
 OC_API bool ocPhotonMapBuild(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius) OC_NOEXCEPT;
-/* What the core's PhotonMapView reads, valid until the next build. */
+
+/* The host's work on photons [first, last) of a run. */
+typedef void (*OCPhotonRangeFunction)(void* user, uint64_t first, uint64_t last);
+
+/* Photons [0, count) in as many builds as the pass's capacity and the memory budget allow
+   (PLAN.md 7), each over a range [first, last) of them, in order: trace(user, first, last)
+   deposits the range's photons in the pass, from any threads, the map is built over them,
+   and use(user, first, last) reads it, e.g. adds its gathers to the host's sums; the next
+   range empties it first, and the last range's stays. A build that fails with
+   OC_ERROR_CAPACITY or OC_ERROR_OUT_OF_MEMORY is retried over the first half of its
+   range, traced again, while the range holds more than one photon; the pass keeps the
+   smaller range for later runs. Only radii the stored set does not set are split so
+   (PerQuery, Global, Deposited): a Knn radius grows as fewer photons are stored, so a Knn
+   run, timed ones included, is one build over [0, count) that fails as a whole. A
+   refused argument leaves the pass unchanged and calls neither function; any other
+   failure ends the run. Either returns false with the error set and the map empty. A
+   failure the run retries is no thread's error: it reaches OCDeviceDesc.error once, as
+   OC_SEVERITY_WARNING, and the append that met it returns false without an error. The
+   functions run on the calling thread and must not throw: if one does, the run ends as a
+   failure. */
+OC_API bool ocPhotonMapRunPasses(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius,
+                                 uint64_t count, OCPhotonRangeFunction trace,
+                                 OCPhotonRangeFunction use, void* user) OC_NOEXCEPT;
+
+/* What the core's PhotonMapView reads, valid until the next build; its box comes from
+   ocPhotonMapGetBounds. */
 OC_API bool ocPhotonMapGetData(OCPhotonMap map, OCPhotonMapData* data) OC_NOEXCEPT;
+/* The box of the deposits' positions, PhotonMapView's lo and hi, where a lookup starts;
+   lo > hi for an empty map. */
+OC_API bool ocPhotonMapGetBounds(OCPhotonMap map, float lo[3], float hi[3]) OC_NOEXCEPT;
 
 typedef enum OCKernel { OC_KERNEL_CONE = 0, OC_KERNEL_UNIFORM } OCKernel;
 
@@ -272,6 +310,35 @@ typedef void (*OCGatherFunction)(void* user, uint32_t index, float weight);
 /* oc::gather, not inlined: for bindings and tests. */
 OC_API bool ocPhotonMapGather(OCPhotonMap map, const OCQuery* query, OCKernel kernel,
                               OCGatherFunction visit, void* user) OC_NOEXCEPT;
+
+/* -------------------------------------------------------------- cull masks */
+
+/* Photon culling [Kern et al. 2023 sec. 3.7]: 2^22 hash cells, a bit each, marked around
+   the points where photons will be collected, before the photons are stored, so a pass
+   keeps only those a lookup can find; cull.h says where that is valid. It leaves the
+   estimate unchanged only for radii the stored set does not set (PerQuery, Global,
+   Deposited), never for Knn. The bits are 512 KiB against the budget. */
+typedef struct OCCullMaskImpl* OCCullMask;
+
+/* What the core's oc::CullMaskView reads. */
+typedef struct OCCullMaskData {
+    uint32_t* bits; /* 2^22, set by relaxed atomic ORs */
+    float inv_cell; /* 1 / the cells' edge */
+} OCCullMaskData;
+
+/* Cells of edge 2 x radius, Kern's for lookups of radius up to `radius`, which is finite
+   and > 0 (a wider ball marks more cells); none marked. */
+OC_API OCCullMask ocNewCullMask(OCDevice device, float radius) OC_NOEXCEPT;
+OC_API void ocRetainCullMask(OCCullMask mask) OC_NOEXCEPT;
+OC_API void ocReleaseCullMask(OCCullMask mask) OC_NOEXCEPT;
+/* Unmarks every cell; between passes, as builds run. */
+OC_API bool ocCullMaskClear(OCCullMask mask) OC_NOEXCEPT;
+/* Valid while the mask lives. */
+OC_API bool ocCullMaskGetData(OCCullMask mask, OCCullMaskData* data) OC_NOEXCEPT;
+/* oc::CullMaskView's mark, from any thread, and keeps, not inlined: for bindings and tests.
+   Without a mask, keeps is true, as the default view's. */
+OC_API bool ocCullMaskMark(OCCullMask mask, const float x[3], float r) OC_NOEXCEPT;
+OC_API bool ocCullMaskKeeps(OCCullMask mask, const float x[3]) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------------ guides */
 
