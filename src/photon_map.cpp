@@ -123,6 +123,9 @@ bool split(PhotonNode* e, uint32_t lo, uint32_t hi, oc::detail::Bounds3f const* 
 // 2^16 and 2^17, 2^17 built the bench's SPPM builds fastest on twelve threads, through TBB
 // and a pool; below it, a range's passes over memory cost more than its nth_element.
 constexpr uint32_t kWide = 1u << 17;
+// Only the tree's top levels do, the only ones measured (maps of up to 2^18); deeper levels
+// split their ranges in parallel, a range a task, and a fixed count keeps bits thread-free.
+constexpr uint32_t kWideLevels = 2;
 
 // range_bounds over the device's tasks: min and max do not round, and the chunks' boxes
 // join in order, so the box is the serial one.
@@ -440,7 +443,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         bool const knn = policy == OC_RADIUS_KNN;
         for (uint32_t l = 0; l < levels; ++l) {
             oc::detail::Bounds3f const* const b = l ? nullptr : &box;
-            if (!knn && n >> l >= kWide)
+            if (!knn && l < kWideLevels && n >> l >= kWide)
                 for (uint32_t r = 0; r < 1u << l; ++r) {
                     auto const [lo, hi] = level_range(n, l, r);
                     split_wide(device, p, j.headers.data(), lo, hi, b);

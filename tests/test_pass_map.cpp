@@ -436,6 +436,24 @@ TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
         }
 }
 
+// The wide split (photon_map.cpp kWideLevels) stays at the tree's top two levels: below
+// them a level is one dispatch, however many wide ranges it has, so a map twice the size,
+// a level deeper, dispatches once more, give or take the top's rounds, which depend on the
+// deposits (here fewer). Unbounded, 2^20 split 8 ranges more than 2^19 by all threads.
+TEST(PhotonMap, WideSplitsStayAtTheTopLevels) {
+    double made[2];
+    for (uint32_t k = 0; k < 2; ++k) {
+        Device d = new_device();
+        Map map = new_map(d.get());
+        Pass p = fill(d.get(), random_input((1u << 19) << k, 43, false));
+        OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+        double const before = stat(d.get(), "device.dispatches");
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+        made[k] = stat(d.get(), "device.dispatches") - before;
+    }
+    EXPECT_LE(made[1], made[0] + 1);
+}
+
 // mr-sanders' RadiusIsTheNpthNeighbour: the knn + 1 nearest count the deposit itself.
 TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
     Device d = new_device();
