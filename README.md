@@ -64,8 +64,11 @@ deterministic.
 Requirements: CMake 3.25, a C++20 compiler (GCC 11, Clang 14, MSVC 2022), oneTBB
 (or `-DOPENCAUSTICS_TASKING=HOST`), and Embree 4 for photon beams
 (`-DOPENCAUSTICS_ENABLE_BEAMS=OFF` to build without). Embedded with `add_subdirectory` or
-`FetchContent`, the runtime links the host's own `TBB::tbb` and `embree` targets where they
-exist, unchecked for version, and looks up only the packages it has no target for.
+`FetchContent`, the runtime links the host's own `TBB::tbb` and `embree` targets if they are
+defined before the library is added (with `FetchContent_MakeAvailable`, the host's Embree
+listed first), unchecked for version, and looks up only the packages it has no target for. A
+target defined later is not seen: the runtime then links the system's package, a second Embree
+beside the host's.
 
 ```sh
 cmake -S . -B build -G Ninja

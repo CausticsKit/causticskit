@@ -46,8 +46,9 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(GNUInstallDirs)
 include(OpenCausticsOptions)
 
-# ---- dependencies: an embedding host's own targets where it has them (mr-sanders' static
-# Embree at instance level 4, say, not the system's), their versions unchecked
+# ---- dependencies: an embedding host's own targets where it has defined them by now
+# (mr-sanders' static Embree at instance level 4, say, not the system's), their versions
+# unchecked; one defined later is shadowed by this lookup's imported target
 if(OPENCAUSTICS_TASKING STREQUAL "TBB" AND NOT TARGET TBB::tbb)
     find_package(TBB REQUIRED COMPONENTS tbb)
 endif()
