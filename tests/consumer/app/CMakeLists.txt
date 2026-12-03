@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.25)
 project(oc_consumer LANGUAGES C CXX)
 
 find_package(OpenCaustics 0.1 REQUIRED CONFIG)
+# The public headers' standards: C++17 here, C99 below.
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_executable(consumer consumer.cpp)
 target_link_libraries(consumer PRIVATE OpenCaustics::runtime)

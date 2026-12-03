@@ -1,6 +1,7 @@
 # ocref, the reference host: a C++17 consumer of the public API only.
 add_executable(ocref ocref.cpp)
 target_link_libraries(ocref PRIVATE OpenCaustics::runtime oc_options)
+set_target_properties(ocref PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF) # the public headers' standard
 
 if(OPENCAUSTICS_BUILD_TESTS)
     add_test(NAME ocref_tier1 COMMAND ocref tier1 tier1.pfm
