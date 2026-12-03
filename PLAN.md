@@ -125,8 +125,9 @@ The moved code uses C++20 (bit-field default initialisers, `std::span`); the pub
 
 **Why `Deposited` is in v1.** It is the radius CK20 itself uses: a photon's footprint comes from its emission cell's density (eq. 5), and the lookup clips it to the pixel footprint (§6.1). MRS replaced it with `Knn`, which stays the migration's policy. `Deposited` is also the cheapest policy, since the build writes nothing, and with `Global` it is one of the two that need no neighbour search, so device-traced photons can stay on the device (§6).
 
-**Candidate test (every estimator).** A lookup takes an optional host predicate `accept(rec)` that runs before a photon enters the pick, the sum, the heap or the K-list, and an optional surface normal that flattens the search sphere into a disc.
-- Both are Jensen's remedy for photons leaking across corners and thin walls [Jen01c §2.3.1, Fig. 2.9]; Kern23 §3.8 rejects by face normal in the intersection program for the same reason, before the reservoir.
+**Candidate test (every estimator).** A lookup takes an optional host predicate `accept(i)` that runs before photon i enters the pick, the sum, the heap or the K-list.
+- A host rejects photons collected across corners and thin geometry there, e.g. by comparing a stored photon face normal with the receiver's, as Kern23 does in its any-hit program (§3.6) and, before the reservoir, in its intersection program (§3.8).
+- Jensen's disc, the search sphere compressed along the surface normal [Jen01c §2.3.1, Fig. 2.9], is not in v1 (Q20).
 - It can't be left to the visitor: `GatherKnn` takes its area from the k-th accepted photon, and `Gather<K>` weights by the accepted count n, so a rejection after selection biases both.
 - MRS applies its side tests to the picked photon only: `backfacing` zeroes it at a bounding dielectric, and `caustic_admits` rescales its lobes per bucket, which is no yes/no test. Moving them into the predicate, or into the weight as a zero, changes the pick's sum and which photon is picked, so M2 keeps them after the pick, passes no `accept`, and weighs by `seen_luminance` alone (§10 gates). Moving them before the pick is a later, gated change (M6).
 
@@ -216,7 +217,7 @@ struct PhotonHeader {                        // 24 B, offset 0 of every record
 };
 struct PhotonTime { float t, h; };                                       // [CJ02]
 template <class R> struct PhotonMapView { R const* rec; uint32_t n; PhotonTime const* time; };
-struct Query { float3 x; float u; float r; float time; float3 n; };      // r: footprint, pixel radius or inf; n: zero = sphere, else disc [Jen01c §2.3.1]
+struct Query { float3 x; float u; float r; float time; };                // r: footprint, pixel radius or inf
 // every lookup below also takes an optional accept(rec) predicate after the weight or visitor (§3.1)
 template <class R> struct Picked { R const* rec; float scale; };         // estimate = payload flux * scale
 template <class R, class W> Picked<R> pick(PhotonMapView<R>, Query const&, Kernel, W&& weight);  // w(rec) >= 0
@@ -569,7 +570,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 | # | Deliverable |
 |---|---|
 | M0 | Skeleton: CMake, CI, LICENSE-APACHE, LICENSE-MIT, NOTICE, CONTRIBUTING (DCO, contributions under both licenses), package config, a consumer test that links statically and dynamically and one that loads two namespaced copies. Snapshot of the MRS gate scripts and scene list |
-| M1 | CPU core and runtime from moved code, with the generic records (tree fields reserved; the first microbench decides the hot/cold split, Q17), E interface, functors, the candidate test and disc query (§3.1), `Deposited` radii, the adjoint helpers (§4.5), math substrate copies, error/memory/thread APIs and failure contract, plus repaired tests and a microbench baseline. Also the first non-MRS consumer: `ocref` at tiers 1–2 (§4.6: `Power`, `Global`, `Uniform`, `Gather`) passing C1, so the API is exercised by a second, minimal host before mr-sanders migrates onto it. Tag v0.1 |
+| M1 | CPU core and runtime from moved code, with the generic records (tree fields reserved; the first microbench decides the hot/cold split, Q17), E interface, functors, the candidate test (§3.1; the disc query was dropped, Q20), `Deposited` radii, the adjoint helpers (§4.5), math substrate copies, error/memory/thread APIs and failure contract, plus repaired tests and a microbench baseline. Also the first non-MRS consumer: `ocref` at tiers 1–2 (§4.6: `Power`, `Global`, `Uniform`, `Gather`) passing C1, so the API is exercised by a second, minimal host before mr-sanders migrates onto it. Tag v0.1 |
 | M1b | pbrt-v4 CPU SPPM on the library (Q18), in the private fork github.com/OpenCaustics/pbrt-v4 (setup below the table): its `SPPMIntegrator` keeps its camera pass and photon walk, and its grid, gather and per-pixel update become `oc::` calls (`PerQuery`, `Gather`, `sppm_update`, a spectral payload). It must pass C4 against the unmodified integrator. API fixes go back into the library before M2 starts. Deliverable: fork branch plus report |
 | M2 | mr-sanders CPU on the library, passing every §10 gate. Deliverable: branch plus report |
 | M3 | `oc::gpu` and the OptiX bodies, with mr-sanders gpu, xpu and multi-GPU on them. The device-only build for `Global` and `Deposited` (§6), tested against the CPU map on the same photons. The `OC_HD` kd walk run on the device and tested against the GAS lookups (Q19). Deliverable: v0.2 plus report (4070, A6000) |
@@ -611,6 +612,12 @@ Q17–Q19, raised by revision 4, were decided on 2026-12-01 as recommended.
 | Q17 | What of the record is public (Q3's 56 B record, §0 item 3) | Two steps. **Now:** the header keeps its 24 B and its layout, but only `pos`, `radius` and `host_bits` are public; the tree's fields are reserved. No cost, bitwise as before, and the structure can change after 1.0. **Measured in M1:** a hot/cold split, where the library owns a private node array (position, radius, tree fields) and the host's record is payload only, passed as `push(pos, payload)`. The host then embeds no library struct, the walk touches 24 B a node where it touches 56 B today, and Kern23 §3.5 stores photons this way (boxes, flux and direction in separate buffers). Layout doesn't change results, so the bitwise gate holds either way; the risk is one more memory fetch per accepted photon on the GPU. The split is adopted if the M1 microbench shows the CPU walk no slower, and it is reverted if M3's ABBA shows a GPU loss outside noise |
 | Q18 | When pbrt-v4 first uses the library (Q9, Q15) | pbrt-v4 CPU SPPM and C4 move from M7 to a new M1b, before the mr-sanders migration, in a private fork under the OpenCaustics organization. It is the argument that moved `ocref` into M1, with a stronger oracle: pbrt's own `SPPMIntegrator` on its own scenes, spectral, with `passLambda` and its per-pass time. It tests `PerQuery`, `Gather`, `sppm_update` and host-defined spectral payloads on a codebase that isn't ours before two bit-exact migrations fix the shapes. The hybrid and the GPU half stay in M7 |
 | Q19 | A lookup on the GPU without a ray-tracing pipeline (§5, §6) | The kd walk is `OC_HD` and is tested on the device in M3; OptiX stays the documented fast path. The walk costs a 66-entry stack in local memory, and MRS measured the GAS 1.00–1.17× better in RMSE²·t over its five caustic scenes (21a7dd4), so MRS doesn't use it on the device. It gives wavefront hosts lookups with no pipeline change, and the same to any backend the core headers compile for (HIP, SYCL, Metal with a C++ kernel language), long before a DXR or Vulkan port |
+
+Q20 was decided during M1, to confirm with the user.
+
+| # | Question | Decision |
+|---|---|---|
+| Q20 | Jensen's disc query (§3.1, M1) | Dropped from v1. Jen01c §2.3.1 describes the disc only as the sphere compressed along the surface normal, gives no thickness and defers to Jensen's 1996 dissertation, which was not obtained, so a thickness would be invented. Hosts reject photons across corners and thin geometry in the `accept` candidate test instead, e.g. by face normal [Kern23 §3.6]. The alternative: obtain the dissertation and source a thickness |
 
 ## 13. Revision 3 changes
 
