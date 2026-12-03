@@ -13,6 +13,7 @@
 #include <iterator>
 #include <limits>
 #include <new>
+#include <utility>
 
 #include "fp_env.h"
 
@@ -49,6 +50,19 @@ template <class F> void for_chunks(OCDeviceImpl* d, uint32_t n, uint32_t grain, 
     });
 }
 
+// The j-th range at depth `level` of the implicit tree over n nodes.
+std::pair<uint32_t, uint32_t> level_range(uint32_t n, uint32_t level, uint32_t j) {
+    uint32_t lo = 0, hi = n;
+    for (uint32_t b = level; b-- > 0;) {
+        uint32_t const mid = lo + (hi - lo) / 2;
+        if (j >> b & 1u)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return {lo, hi};
+}
+
 // fn(lo, hi) for each range at depth `level` of the implicit tree over n nodes, one task
 // each, the root's on the calling thread. A depth's ranges differ in size by at most 1, so
 // every range above the serial depth is internal.
@@ -58,16 +72,18 @@ template <class F> void for_level(OCDeviceImpl* d, uint32_t n, uint32_t level, F
         return;
     }
     d->parallel_for(1u << level, [&](uint32_t j) {
-        uint32_t lo = 0, hi = n;
-        for (uint32_t b = level; b-- > 0;) {
-            uint32_t const mid = lo + (hi - lo) / 2;
-            if (j >> b & 1u)
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
+        auto const [lo, hi] = level_range(n, level, j);
         fn(lo, hi);
     });
+}
+
+// fn(lo, hi) for each range above depth `levels`, deepest first, on the calling thread.
+template <class F> void for_top(uint32_t n, uint32_t levels, F const& fn) {
+    for (uint32_t l = levels; l-- > 0;)
+        for (uint32_t j = 0; j < 1u << l; ++j) {
+            auto const [lo, hi] = level_range(n, l, j);
+            fn(lo, hi);
+        }
 }
 
 oc::detail::Bounds3f range_bounds(PhotonNode const* e, uint32_t lo, uint32_t hi) {
@@ -129,28 +145,6 @@ uint32_t source(PhotonNode const& p) {
 }
 void set_source(PhotonNode& p, uint32_t s) {
     std::memcpy(&p.oc_reach, &s, sizeof(s));
-}
-
-// Gathers the records (rb bytes each) and times into their nodes' order, out of place so
-// the loads are independent, and zeroes oc_reach, which MRS leaves 0 off a range's middle.
-void gather_payload(OCDeviceImpl* d, PhotonNode* p, uint32_t n, Buffer<uint8_t>& rec,
-                    std::size_t rb, Buffer<oc::PhotonTime>& t) {
-    Buffer<uint8_t> r(d);
-    Buffer<oc::PhotonTime> u(d);
-    r.resize(rec.size(), "photon map: records");
-    u.resize(t.size(), "photon map: times");
-    for_chunks(d, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
-        for (uint32_t i = lo; i < hi; ++i) {
-            uint32_t const s = source(p[i]);
-            if (rb)
-                std::memcpy(r.data() + i * rb, rec.data() + s * rb, rb);
-            if (!u.empty())
-                u[i] = t[s];
-            p[i].oc_reach = 0.0f;
-        }
-    });
-    rec = std::move(r);
-    t = std::move(u);
 }
 
 // MRS build: the distance to the Np-th neighbour, capped [Jar08 5, BMP77], by Jensen's
@@ -300,8 +294,14 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         oc::detail::Joined j = pass.take();
         lap();
         uint32_t const n = j.n;
-        nodes_.resize(n, "photon map: nodes");
+        nodes_.resize_for_overwrite(n, "photon map: nodes");
         PhotonNode* const p = nodes_.data();
+        OCRadiusPolicy const policy = radius.policy;
+        // PerQuery: kernel_radius then clips every photon's to the query's.
+        float const constant = policy == OC_RADIUS_GLOBAL
+                                   ? oc::radius::global(radius.r0, radius.alpha, radius.pass,
+                                                        static_cast<int>(radius.dims))
+                                   : std::numeric_limits<float>::infinity();
         // A node holds its deposit's index in oc_reach until the payload follows it.
         for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
             for (uint32_t i = lo; i < hi; ++i) {
@@ -309,11 +309,17 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
                             sizeof(PhotonNode));
                 set_source(p[i], i);
                 p[i].oc_axis = 0;
+                if (policy == OC_RADIUS_GLOBAL || policy == OC_RADIUS_PER_QUERY)
+                    p[i].radius = constant;
+                // 0 is never found and inf takes the query's; NaN would hide its whole range
+                // from the walk, and a negative radius squares to a positive one.
+                else if (policy == OC_RADIUS_DEPOSITED && !(p[i].radius >= 0.0f))
+                    throw oc::detail::Failure(OC_ERROR_INVALID_ARGUMENT,
+                                              "ocPhotonMapBuild: a Deposited radius is NaN or "
+                                              "negative");
             }
         });
         j.headers.reset();
-        records_ = std::move(j.records);
-        times_ = std::move(j.times);
         record_bytes_ = pass.desc.record_bytes;
         lap();
 
@@ -328,54 +334,55 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
             for_level(device, n, l,
                       [&](uint32_t lo, uint32_t hi) { split(p, lo, hi, l ? nullptr : &box); });
         lap();
+
+        // Records (rb bytes each) and times into their nodes' order, out of place so the
+        // loads are independent; oc_reach, which MRS leaves 0 off a range's middle, zeroed.
+        std::size_t const rb = record_bytes_;
+        Buffer<uint8_t> records(device);
+        Buffer<oc::PhotonTime> times(device);
+        records.resize_for_overwrite(j.records.size(), "photon map: records");
+        times.resize_for_overwrite(j.times.size(), "photon map: times");
+        auto const payload = [&](uint32_t i) {
+            uint32_t const s = source(p[i]);
+            if (rb)
+                std::memcpy(records.data() + i * rb, j.records.data() + s * rb, rb);
+            if (!times.empty())
+                times[i] = j.times[s];
+            p[i].oc_reach = 0.0f;
+        };
+        // One task a subtree: its tree, its payload and, unless its radii need the whole
+        // tree (Knn), its reach.
+        bool const knn = policy == OC_RADIUS_KNN;
         for_level(device, n, levels, [&](uint32_t lo, uint32_t hi) {
             build_range(p, lo, hi, levels ? nullptr : &box);
+            for (uint32_t i = lo; i < hi; ++i)
+                payload(i);
+            if (!knn)
+                reach_range(p, lo, hi);
         });
         lap();
-        gather_payload(device, p, n, records_, record_bytes_, times_);
+        for_top(n, levels, [&](uint32_t lo, uint32_t hi) { payload(lo + (hi - lo) / 2); });
+        records_ = std::move(records);
+        times_ = std::move(times);
+        j.records.reset();
+        j.times.reset();
         lap();
 
-        float const cap2 = radius.max_radius * radius.max_radius;
-        switch (radius.policy) {
-        case OC_RADIUS_KNN:
+        if (knn) {
+            float const cap2 = radius.max_radius * radius.max_radius;
             knn_radii(device, p, n, radius.knn, cap2);
             if (!times_.empty())
                 time_widths(device, p, times_.data(), n, radius.knn, cap2);
-            break;
-        case OC_RADIUS_GLOBAL:
-        case OC_RADIUS_PER_QUERY: {
-            // PerQuery: kernel_radius then clips every photon's to the query's.
-            float const r = radius.policy == OC_RADIUS_GLOBAL
-                                ? oc::radius::global(radius.r0, radius.alpha, radius.pass,
-                                                     static_cast<int>(radius.dims))
-                                : std::numeric_limits<float>::infinity();
-            for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
-                for (uint32_t i = lo; i < hi; ++i)
-                    p[i].radius = r;
-            });
-            break;
-        }
-        case OC_RADIUS_DEPOSITED:
-            // 0 is never found and inf takes the query's; NaN would hide its whole range
-            // from the walk, and a negative radius squares to a positive one.
-            for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
-                for (uint32_t i = lo; i < hi; ++i)
-                    if (!(p[i].radius >= 0.0f))
-                        throw oc::detail::Failure(OC_ERROR_INVALID_ARGUMENT,
-                                                  "ocPhotonMapBuild: a Deposited radius is NaN "
-                                                  "or negative");
-            });
-            break;
         }
         lap();
 
-        for_level(device, n, levels, [p](uint32_t lo, uint32_t hi) { reach_range(p, lo, hi); });
-        for (uint32_t l = levels; l-- > 0;)
-            for_level(device, n, l, [p](uint32_t lo, uint32_t hi) {
-                uint32_t const mid = lo + (hi - lo) / 2;
-                p[mid].oc_reach =
-                    std::max({p[mid].radius, reach_of(p, lo, mid), reach_of(p, mid + 1, hi)});
-            });
+        if (knn)
+            for_level(device, n, levels, [p](uint32_t lo, uint32_t hi) { reach_range(p, lo, hi); });
+        for_top(n, levels, [p](uint32_t lo, uint32_t hi) {
+            uint32_t const mid = lo + (hi - lo) / 2;
+            p[mid].oc_reach =
+                std::max({p[mid].radius, reach_of(p, lo, mid), reach_of(p, mid + 1, hi)});
+        });
         lap();
 
         device->add_stat("photon_map.build_seconds",

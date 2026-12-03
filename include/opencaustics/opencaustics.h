@@ -112,9 +112,10 @@ OC_API bool ocDeviceSetMemoryBudget(OCDevice device, int64_t bytes) OC_NOEXCEPT;
    "photon_map.deposits", "beam_map.beams", "beam_map.build_seconds",
    "guide.build_seconds" and "photon_map.build_seconds", the sum of its phases'
    "photon_map.<phase>_seconds": take (joining the pass's blocks), copy (deposits into
-   nodes), top (the parallel split levels), bottom (the subtrees below them), payload
-   (records and times into node order), radius (the radius policy) and reach. False for
-   another name. */
+   nodes, with a Global or PerQuery radius), top (the parallel split levels), bottom (the
+   subtrees below them, with their records and times in node order and, but for Knn,
+   their reach), payload (the top levels' records and times), radius (Knn's) and reach
+   (the rest of it). False for another name. */
 OC_API bool ocDeviceGetStat(OCDevice device, const char* name, double* value) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------------ passes */
