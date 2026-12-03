@@ -18,9 +18,8 @@ current directory.
 | `measure_peak.py` | peak RSS, polled (M2 gates on `peak.py`'s exact peak) |
 | `relmse.py`, `vart.py` | paired-seed error and Var·t for the statistical gates (xpu, multi-GPU) |
 
-sha256: `verify.py` d771caec…0e9e23, `verify_manifest.json` b5cd6200…aea4c,
-`bench_ab.py` 837bd62b…0469 (M0 took 472bb3e2…4ba8), `measure_peak.py` 626a7094…5f, `relmse.py` 37ff879b…16,
-`vart.py` fc61a15f…ee (`sha256sum scripts/*`).
+M0 took `bench_ab.py` at 472bb3e2…4ba8; every script's current sha256 and usage are
+at the end.
 
 M2 adds the scripts mr-sanders' GPU guiding and ADRR commits (5bc66a9, 230e2ac) were
 gated with, copied on 2026-12-02 from `~/Documents/pg-work` (these are the originals'
@@ -132,7 +131,8 @@ The 53 `scenes/demo_*.sand` listed with their sha256 in `demo_scenes.sha256`, re
 on one GPU by the pre-migration and migrated builds at 320×240 and 8 spp with
 `-dw -dp -v 0 --set options.device gpu`, compared by `iinfo --hash`.
 `scripts/demo_hash.sh BIN OUT [LIST]`, run from the checkout root, checks the list, renders
-them and writes `OUT/hashes.txt`; two runs compare by `diff`. M2's commits must keep these
+them and writes `OUT/hashes.txt`, failing if a scene gave no image; two runs compare by `diff`. LIST defaults to the
+`demo_scenes.sha256` beside the snapshot's `scripts/`; a copy in a checkout passes it. M2's commits must keep these
 hashes (PLAN §10.3; §0.3: the host and device photon structs change together).
 
 ## Bit-identity set and caustic extras
@@ -180,6 +180,55 @@ leaves none for `cmp.py` to pass.
 
 The caustic AOV gate is the unguided arm only, 24 seeds of 7 files (168):
 `aov_arms.sh BIN OUT gpu 8 25 48 U`.
+
+## Usage and sha256
+
+| Script | Usage |
+|---|---|
+| `verify.py` | `verify.py {t0,t1,furnace,all} [--bin BIN] [--vs BIN] [--update] [--scenes S]` |
+| `bench_ab.py` | `bench_ab.py --arm NAME=BIN[::ARGS][@@ENV=V,...]... [--reps N] [--scenes LIST\|caustic] [--spp S=N,...] [--res S=WxH,...] [--verbosity N] [--metric NAME=REGEX]... [--extra ARGS] [--keep]` |
+| `measure_peak.py`, `peak.py` | `peak.py <command...>` |
+| `relmse.py`, `vart.py` | `--scene S --spp N --config NAME:ENV=V...` (their docstrings) |
+| `r.sh` | `r.sh BIN DEV SCENE OUT [args...]` |
+| `bitid1.sh` | `bitid1.sh DEV OUT BIN [args...]` |
+| `bitid.sh` | `bitid.sh DEV OUT BIN_A BIN_B [args...]` |
+| `cmp.py` | `cmp.py A B [GLOB]` |
+| `extras.sh` | `extras.sh DEV OUT BIN [args...]` |
+| `demo_hash.sh` | `demo_hash.sh BIN OUT [LIST]` |
+| `aov_arms.sh` | `aov_arms.sh BIN OUT DEV SPP K0 K1 [ARMS]` |
+| `arms.sh` | `arms.sh OUT SCENE W H SPP SEEDS ARM=BIN:DEVICE:GUIDING[:ARGS]...` |
+| `means.py` | `means.py A B [BLOCK]` |
+| `regs.py` | `regs.py LOG...` |
+| `cg.sh` | `cg.sh OUT SCENE W H SPP NAME=BIN...` |
+| `cfg.sh` | `cfg.sh SRC BUILD OPENPGL_SRC [cmake args...]` |
+| `build.sh` | `build.sh BUILD [JOBS]` |
+| `pin.sh` | `pin.sh SRC [PIN]` |
+
+`cd scripts && sha256sum -c`:
+
+```
+f3c8a814f87146afab228d1dcd0f90c1069a0c226972f5be0607c8f9f8d209f7  aov_arms.sh
+3103b8b07c529ddc39c7fed92c239220fbdcd8b7742f28fc6b074cf906493e1f  arms.sh
+837bd62b42da46dcffe31c27b1b8d74a2d5637996c475c85593a01bc2c780469  bench_ab.py
+df94a841de95a3ca454bc15e73cba2426e39bdafa0d5d45127cbceab0562c300  bitid.sh
+6a6e52c545d2ec4734c0edf77ebeee54a8d2af542550eef0c0403e62fe653815  bitid1.sh
+05c19e8a05b7259f490e3aa815dc2fb5d448bd216efa09d8299c2bb9447a5136  build.sh
+5fac6ae0d8e2843083c263d4aa78a4fd4afd61c10e906f8d87ceb0a75ff4eb82  cfg.sh
+e44fb4565fb30876328b71beb8da6a179998ea8a200dda73a21c466dc4f5e42c  cg.sh
+d7ba8b6e7744f5e9bd77c1b4a2e9070225b0449b3236a240de88d0827a8ec2cb  cmp.py
+5b72ade5ef302a764e9644277d04b2f794f89531f4e840756ea01c33c120e8ea  demo_hash.sh
+c4320e3e9648597f1f650a0101d75ba26d35d6ea43b8e3d2f15ccb1fa39092d7  extras.sh
+f6a32f0301cecc6a883e9477f00215c24e584d3171615d8614277afccad4b548  means.py
+626a70942b86593a7bd34a9733426378d31e3b64b7a1c69395a72e4621a7dd5f  measure_peak.py
+fa02e20ab6796b06451e9173cb1dcdd435ae05b4303d4fe918f1d6b14aacbc78  peak.py
+7bdde88894acb16bcc4ee280d4eb21a9c88f43f50bd37dc55e1a7e9f1328227b  pin.sh
+7b1b524a9f21ddd7a5e2f737d8835b837777e666d7727acb9d5eafd239d824ff  r.sh
+432d56400855078297c28150f5225b1b7a040c1e0a4932c7f40e26518161bd4b  regs.py
+37ff879bc79745d1324eae8ac92b1478fe0b06114bf904f6016792d427678f16  relmse.py
+fc61a15fce3cc178d0798c202ef2e477531b46ffdb20a3b738ad8cc13ea6b3ee  vart.py
+d771caec4b068a92527f029e93f6d2f17a09236c40c26e96af5fe1dfbd0e9e23  verify.py
+b5cd620063843dabf5610f034f785ed06132d6cf95783cb0412cc1727c1aea4c  verify_manifest.json
+```
 
 ## Tests
 
