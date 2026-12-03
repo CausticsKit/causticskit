@@ -189,7 +189,8 @@ void split_wide(OCDeviceImpl* d, PhotonNode* e, uint8_t* s, uint32_t lo, uint32_
         }
         start[kParts] = b;
         d->parallel_for(chunks, [&](uint32_t c) {
-            uint32_t* const slot = &at[kParts * c];
+            uint32_t slot[kParts]; // a copy: the tasks' slots share cache lines
+            std::copy(&at[kParts * c], &at[kParts * c] + kParts, slot);
             for (uint32_t i = a + c * kChunk, end = std::min(b, i + kChunk); i < end; ++i)
                 std::memcpy(s + std::size_t{slot[part(e[i])]++} * sizeof(PhotonNode), &e[i],
                             sizeof(PhotonNode));
