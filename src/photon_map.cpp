@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -116,6 +117,99 @@ bool split(PhotonNode* e, uint32_t lo, uint32_t hi, oc::detail::Bounds3f const* 
     });
     e[mid].oc_axis = static_cast<uint16_t>(axis);
     return true;
+}
+
+// Ranges of at least this many deposits split by all threads at once (unsourced). Of 2^15,
+// 2^16 and 2^17, 2^17 built the bench's SPPM builds fastest on twelve threads, through TBB
+// and a pool; below it, a range's passes over memory cost more than its nth_element.
+constexpr uint32_t kWide = 1u << 17;
+
+// range_bounds over the device's tasks: min and max do not round, and the chunks' boxes
+// join in order, so the box is the serial one.
+oc::detail::Bounds3f range_bounds(OCDeviceImpl* d, PhotonNode const* e, uint32_t lo, uint32_t hi) {
+    uint32_t const n = hi - lo;
+    Buffer<oc::detail::Bounds3f> part(d);
+    part.resize(n / kChunk + 1, "photon map: bounds"); // the last may be left empty
+    for_chunks(d, n, kSerialRange,
+               [&](uint32_t a, uint32_t b) { part[a / kChunk] = range_bounds(e, lo + a, lo + b); });
+    oc::detail::Bounds3f box;
+    for (oc::detail::Bounds3f const& b : part)
+        box = {(oc::min)(box.lo, b.lo), (oc::max)(box.hi, b.hi)};
+    return box;
+}
+
+// split for a wide range, by all threads: they cooperate on the top levels until there
+// are subtrees enough [Wald et al. 2014, Embree, sec. 5.2.2]. A Floyd & Rivest [1975,
+// Algorithm 489] sample's keys p <= q bracket the median; per-chunk counts, a prefix sum
+// [Blelloch 1990] and a scatter through s (hi - lo nodes) part the range into the keys
+// below p, equal to p, between, equal to q and above q. A median among the equal keys is
+// found; else rounds narrow to its part, which excludes p's and q's, until nth_element
+// can finish it. The chunks do not depend on the threads, nor does the order.
+void split_wide(OCDeviceImpl* d, PhotonNode* e, uint8_t* s, uint32_t lo, uint32_t hi,
+                oc::detail::Bounds3f const* box = nullptr) {
+    int const axis = (box ? *box : range_bounds(d, e, lo, hi)).max_extent();
+    uint32_t const mid = lo + (hi - lo) / 2;
+    uint32_t a = lo, b = hi;
+    bool found = false;
+    while (!found && b - a > kSerialRange) {
+        uint32_t const n = b - a, chunks = n / kChunk + (n % kChunk != 0);
+        // Algorithm 489's sample size and deviation; its sample ranks t +- sd bound the key.
+        double const z = std::log(static_cast<double>(n));
+        auto const m = static_cast<uint32_t>(0.5 * std::exp(2.0 * z / 3.0));
+        double const sd = 0.5 * std::sqrt(z * m * (n - m) / n);
+        Buffer<float> keys(d);
+        keys.resize(m, "photon map: selection sample");
+        for (uint32_t i = 0; i < m; ++i)
+            keys[i] = e[a + static_cast<uint64_t>(i) * n / m].pos[axis];
+        std::sort(keys.begin(), keys.end());
+        double const t = static_cast<double>(mid - a) * m / n;
+        float const p = keys[static_cast<uint32_t>(std::max(t - sd, 0.0))];
+        float const q = keys[static_cast<uint32_t>(std::min(t + sd, m - 1.0))];
+        auto const part = [&](PhotonNode const& x) {
+            float const k = x.pos[axis];
+            return k < p ? 0 : k == p ? 1 : k < q ? 2 : k == q ? 3 : 4;
+        };
+        constexpr uint32_t kParts = 5;
+        Buffer<uint32_t> at(d); // per chunk, its first slot in each part
+        at.resize(kParts * std::size_t{chunks}, "photon map: selection counts");
+        d->parallel_for(chunks, [&](uint32_t c) {
+            uint32_t count[kParts] = {};
+            for (uint32_t i = a + c * kChunk, end = std::min(b, i + kChunk); i < end; ++i)
+                ++count[part(e[i])];
+            std::copy(count, count + kParts, &at[kParts * c]);
+        });
+        uint32_t first = a, start[kParts + 1];
+        for (uint32_t k = 0; k < kParts; ++k) {
+            start[k] = first;
+            for (uint32_t c = 0; c < chunks; ++c) {
+                uint32_t const count = at[kParts * c + k];
+                at[kParts * c + k] = first;
+                first += count;
+            }
+        }
+        start[kParts] = b;
+        d->parallel_for(chunks, [&](uint32_t c) {
+            uint32_t* const slot = &at[kParts * c];
+            for (uint32_t i = a + c * kChunk, end = std::min(b, i + kChunk); i < end; ++i)
+                std::memcpy(s + std::size_t{slot[part(e[i])]++} * sizeof(PhotonNode), &e[i],
+                            sizeof(PhotonNode));
+        });
+        for_chunks(d, n, kChunk, [&](uint32_t i, uint32_t end) {
+            std::memcpy(&e[a + i], s + (std::size_t{a} + i) * sizeof(PhotonNode),
+                        (end - i) * sizeof(PhotonNode));
+        });
+        uint32_t k = 0;
+        while (mid >= start[k + 1])
+            ++k;
+        a = start[k];
+        b = start[k + 1];
+        found = k == 1 || k == 3; // every key there is the median's
+    }
+    if (!found)
+        std::nth_element(e + a, e + mid, e + b, [axis](PhotonNode const& x, PhotonNode const& y) {
+            return x.pos[axis] < y.pos[axis];
+        });
+    e[mid].oc_axis = static_cast<uint16_t>(axis);
 }
 
 void build_range(PhotonNode* e, uint32_t lo, uint32_t hi,
@@ -330,20 +424,30 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
                                               "negative");
             }
         });
-        j.headers.reset();
         record_bytes_ = pass.desc.record_bytes;
         lap();
 
-        // The root's box, on the calling thread: its split's, and the walk's start.
-        oc::detail::Bounds3f const box = range_bounds(p, 0, n);
+        // The root's box: its split's, and the walk's start.
+        oc::detail::Bounds3f const box =
+            n >= kWide ? range_bounds(device, p, 0, n) : range_bounds(p, 0, n);
         lo_ = n ? box.lo : oc::Vec3f(oc::detail::kInfinity);
         hi_ = n ? box.hi : oc::Vec3f(-oc::detail::kInfinity);
         uint32_t levels = 0;
         while (n >> levels >= kTreeTask)
             ++levels;
-        for (uint32_t l = 0; l < levels; ++l)
-            for_level(device, n, l,
-                      [&](uint32_t lo, uint32_t hi) { split(p, lo, hi, l ? nullptr : &box); });
+        // Knn keeps MRS's splits, and so its bits. The headers, copied, are the scratch.
+        bool const knn = policy == OC_RADIUS_KNN;
+        for (uint32_t l = 0; l < levels; ++l) {
+            oc::detail::Bounds3f const* const b = l ? nullptr : &box;
+            if (!knn && n >> l >= kWide)
+                for (uint32_t r = 0; r < 1u << l; ++r) {
+                    auto const [lo, hi] = level_range(n, l, r);
+                    split_wide(device, p, j.headers.data(), lo, hi, b);
+                }
+            else
+                for_level(device, n, l, [&](uint32_t lo, uint32_t hi) { split(p, lo, hi, b); });
+        }
+        j.headers.reset();
         lap();
 
         // Records (rb bytes each) and times into their nodes' order, out of place so the
@@ -363,7 +467,6 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         };
         // One task a subtree: its tree, its payload and, unless its radii need the whole
         // tree (Knn), its reach.
-        bool const knn = policy == OC_RADIUS_KNN;
         for_level(device, n, levels, [&](uint32_t lo, uint32_t hi) {
             build_range(p, lo, hi, levels ? nullptr : &box);
             for (uint32_t i = lo; i < hi; ++i)

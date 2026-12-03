@@ -345,10 +345,13 @@ TEST(PhotonMapParity, DroppedDeposits) {
 }
 
 TEST(PhotonMap, SameMapWhateverTheThreads) {
-    // 12000 splits in tasks (kTreeTask 2^11) and copies serially (kSerialRange 2^14).
-    for (uint32_t n : {12000u, 40000u})
+    // 12000 splits in tasks (kTreeTask 2^11) and copies serially (kSerialRange 2^14);
+    // 300000 splits its root and level 1 by all threads (kWide 2^17), but for Knn.
+    for (uint32_t n : {12000u, 40000u, 300000u})
         for (OCRadiusDesc const& r : {knn(), policy(OC_RADIUS_DEPOSITED), policy(OC_RADIUS_GLOBAL),
                                       policy(OC_RADIUS_PER_QUERY)}) {
+            if (n > 40000 && r.policy == OC_RADIUS_KNN)
+                continue;
             Input input = random_input(n, 3, r.policy == OC_RADIUS_KNN);
             std::vector<Built> maps;
             for (int v = 0; v < 3; ++v) {
@@ -364,6 +367,45 @@ TEST(PhotonMap, SameMapWhateverTheThreads) {
             EXPECT_TRUE(maps[0] == maps[1]) << n << " policy " << r.policy;
             EXPECT_TRUE(maps[0] == maps[2]) << n << " policy " << r.policy;
         }
+}
+
+// Every node splits its range at its axis's median, the wide ranges' (photon_map.cpp kWide,
+// 2^17) too, whose split scatters the nodes: each deposit is still there once, with its
+// record. One point repeated leaves no key between the sample's two to narrow to.
+TEST(PhotonMap, WideSplitsAreMedians) {
+    Input same;
+    for (uint32_t i = 0; i < 140000; ++i)
+        same.add({0.5f, 0.5f, 0.5f}, 0.01f, 1.0f, nullptr);
+    Input const inputs[] = {random_input(300000, 41, false), same};
+    Device d = new_device();
+    Map map = new_map(d.get());
+    for (Input const& in : inputs) {
+        Pass p = fill(d.get(), in);
+        OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+        Built const b(map.get());
+        ASSERT_EQ(b.nodes.size(), in.size());
+        std::vector<bool> seen(in.size());
+        for (uint32_t k = 0; k < in.size(); ++k) {
+            uint32_t const i = b.records[k].index;
+            ASSERT_FALSE(seen[i]) << k;
+            seen[i] = true;
+            ASSERT_EQ(std::memcmp(b.nodes[k].pos, in.headers[i].pos, sizeof(float[3])), 0) << k;
+        }
+        auto const check = [&](auto const& self, uint32_t lo, uint32_t hi) -> void {
+            if (hi - lo <= oc::detail::kLeaf)
+                return;
+            uint32_t const mid = lo + (hi - lo) / 2, axis = b.nodes[mid].oc_reserved2;
+            float const key = b.nodes[mid].pos[axis];
+            for (uint32_t i = lo; i < hi; ++i)
+                ASSERT_TRUE(i < mid ? b.nodes[i].pos[axis] <= key : b.nodes[i].pos[axis] >= key)
+                    << lo << " " << hi << " " << i;
+            self(self, lo, mid);
+            self(self, mid + 1, hi);
+        };
+        check(check, 0, in.size());
+        expect_reach(b.nodes, 0, in.size());
+    }
 }
 
 // A build below the tree's task grain (photon_map.cpp kTreeTask, 2^11) and MRS
