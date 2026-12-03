@@ -24,6 +24,7 @@ namespace {
 using oc::PhotonNode;
 using oc::detail::Buffer;
 using oc::detail::kLeaf;
+using oc::detail::OverwriteBuffer;
 
 // MRS kSerialRange (unsourced, mr-sanders): the copies and fills of up to this many
 // deposits run on the calling thread, so a Global, PerQuery or Deposited build below it
@@ -345,8 +346,8 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         // Records (rb bytes each) and times into their nodes' order, out of place so the
         // loads are independent; oc_reach, which MRS leaves 0 off a range's middle, zeroed.
         std::size_t const rb = record_bytes_;
-        Buffer<uint8_t> records(device);
-        Buffer<oc::PhotonTime> times(device);
+        OverwriteBuffer<uint8_t> records(device);
+        OverwriteBuffer<oc::PhotonTime> times(device);
         records.resize_for_overwrite(j.records.size(), "photon map: records");
         times.resize_for_overwrite(j.times.size(), "photon map: times");
         auto const payload = [&](uint32_t i) {

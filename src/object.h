@@ -43,7 +43,10 @@ template <class T> void release_object(T* o) noexcept {
 
 // std::allocator whose construct() without arguments writes nothing: allocating storage
 // creates objects of an implicit-lifetime type [P0593R6; C++20 intro.object], and an
-// allocator may customise construct [C++20 allocator.requirements].
+// allocator may customise construct [C++20 allocator.requirements]. Only for buffers
+// that are not appended to: libstdc++ copies by memmove only under std::allocator
+// (stl_uninitialized.h, "For nondefault allocators we do not use any of the POD
+// optimizations"), and GCC -O2 does not vectorise the per-element copy.
 template <class T> struct NoFill : std::allocator<T> {
     template <class U> struct rebind {
         using other = NoFill<U>;
@@ -58,7 +61,7 @@ template <class T> struct NoFill : std::allocator<T> {
 
 // An array whose capacity the device accounts for: bytes are reserved before they are
 // allocated, so a refusal throws a Failure and leaves the buffer as it was.
-template <class T> class Buffer {
+template <class T, class Alloc = std::allocator<T>> class Buffer {
   public:
     Buffer() = default;
     explicit Buffer(OCDeviceImpl* d) : d_(d) {}
@@ -86,12 +89,14 @@ template <class T> class Buffer {
     void resize_for_overwrite(std::size_t n, char const* what) {
         static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>,
                       "elements that exist once their storage does");
+        static_assert(std::is_same_v<Alloc, NoFill<T>>, "std::allocator would write them");
         charge(n, what);
         v_.resize(n);
     }
     // Appends n elements, growing the capacity by doubling where the budget allows and
     // to the exact size where it does not.
     void append(T const* p, std::size_t n, char const* what) {
+        static_assert(!std::is_same_v<Alloc, NoFill<T>>, "NoFill copies element by element");
         std::size_t const size = v_.size() + n;
         if (size > v_.capacity()) {
             std::size_t const doubled = std::max(size, 2 * v_.capacity());
@@ -139,9 +144,12 @@ template <class T> class Buffer {
     }
 
     OCDeviceImpl* d_ = nullptr;
-    std::vector<T, NoFill<T>> v_;
+    std::vector<T, Alloc> v_;
     int64_t charged_ = 0;
 };
+
+// A Buffer whose resize_for_overwrite writes nothing.
+template <class T> using OverwriteBuffer = Buffer<T, NoFill<T>>;
 
 } // namespace detail
 OC_NAMESPACE_END

@@ -33,9 +33,9 @@ struct OCPhotonMapImpl : oc::detail::Object {
   private:
     void discard() noexcept; // clear() without the generation
 
-    oc::detail::Buffer<oc::PhotonNode> nodes_;
-    oc::detail::Buffer<uint8_t> records_;
-    oc::detail::Buffer<oc::PhotonTime> times_;
+    oc::detail::OverwriteBuffer<oc::PhotonNode> nodes_;
+    oc::detail::OverwriteBuffer<uint8_t> records_;
+    oc::detail::OverwriteBuffer<oc::PhotonTime> times_;
     oc::Vec3f lo_{oc::detail::kInfinity}, hi_{-oc::detail::kInfinity};
     uint32_t record_bytes_ = 0;
     uint32_t generation_ = 0;
