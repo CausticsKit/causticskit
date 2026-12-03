@@ -15,6 +15,7 @@
 #include <mutex>
 #include <random>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -486,6 +487,61 @@ TEST(PhotonMap, GatherIsBruteForce) {
             ASSERT_EQ(got, want) << q;
         }
     }
+}
+
+// SPPM's two styles find brute force's pairs: classic, each photon's point query (q.r = 0)
+// over the visible points, Deposited at their pixels' radii [HJ09; pbrt-v3 16.2]; photon
+// storing, each visible point's ball query (q.r, its radius) over the photons, PerQuery
+// [HOJ08 3.1]. One side is built and the other queries it [Havran et al. 2005 sec. 4];
+// both test d^2 < r^2, d's sign aside, and weigh by the same r.
+TEST(PhotonMap, StylesFindTheSamePairs) {
+    Input const vps = random_input(3000, 31, false), photons = random_input(5000, 32, false);
+    auto const radius = [&](uint32_t v) { // 0.005 to 0.35
+        return vps.headers[v].radius * (v % 7 ? 1.0f : 10.0f);
+    };
+    oc::Device dev(oc::DeviceDesc::defaults());
+    auto const build = [&](Input const& in, bool deposited) {
+        oc::PhotonPass<uint32_t> pass(dev);
+        auto block = pass.block(0);
+        for (uint32_t i = 0; i < in.size(); ++i)
+            block.push({pos(in.headers[i]), deposited ? radius(i) : 0.0f}, i);
+        block.flush();
+        oc::PhotonMap map(dev);
+        EXPECT_TRUE(map.build(pass, deposited ? oc::Radius::deposited() : oc::Radius::per_query()));
+        return map;
+    };
+    oc::PhotonMap const vp_map = build(vps, true), photon_map = build(photons, false);
+    auto const vp_view = vp_map.view<uint32_t>();
+    auto const photon_view = photon_map.view<uint32_t>();
+    ASSERT_EQ(vp_view.n, vps.size());
+    ASSERT_EQ(photon_view.n, photons.size());
+
+    using Pair = std::tuple<uint32_t, uint32_t, float>; // visible point, photon, weight
+    std::vector<Pair> brute, classic, storing;
+    for (uint32_t v = 0; v < vps.size(); ++v)
+        for (uint32_t p = 0; p < photons.size(); ++p) {
+            float const r = radius(v);
+            if (length_squared(pos(photons.headers[p]) - pos(vps.headers[v])) < r * r)
+                brute.push_back({v, p, oc::kernel(oc::Kernel::Uniform, 1.0f, 0.0f, r)});
+        }
+    for (uint32_t p = 0; p < photons.size(); ++p) {
+        oc::Query q;
+        q.x = pos(photons.headers[p]);
+        oc::gather(vp_view, q, oc::Kernel::Uniform,
+                   [&](uint32_t i, float w) { classic.push_back({vp_view[i], p, w}); });
+    }
+    for (uint32_t v = 0; v < vps.size(); ++v) {
+        oc::Query q;
+        q.x = pos(vps.headers[v]);
+        q.r = radius(v);
+        oc::gather(photon_view, q, oc::Kernel::Uniform,
+                   [&](uint32_t i, float w) { storing.push_back({v, photon_view[i], w}); });
+    }
+    std::sort(classic.begin(), classic.end());
+    std::sort(storing.begin(), storing.end());
+    EXPECT_GT(brute.size(), 10000u);
+    EXPECT_EQ(classic, brute);
+    EXPECT_EQ(storing, brute);
 }
 
 // The nodes split above the serial depth hold the widest radii, so their reach is their own.
