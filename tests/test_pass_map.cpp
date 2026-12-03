@@ -1189,6 +1189,33 @@ TEST(PhotonMapRun, SplitsToTheBudget) {
     EXPECT_GT(*std::max_element(want.m.begin(), want.m.end()), 0u);
 }
 
+// A Knn radius depends on the photons stored, so a Knn run is one build over [0, n), even
+// on a pass whose PerQuery runs were split: out of room it fails as a whole, with room it
+// finds what one build finds.
+TEST(PhotonMapRun, KnnIsOneBuild) {
+    uint32_t const n = 3000;
+    auto const photons = run_photons(n, 33);
+    oc::DeviceDesc dd;
+    dd.memory_budget = 3 * 28 * 700;
+    oc::Device dev(dd);
+    oc::PhotonPass<uint32_t> const pass(dev, std::numeric_limits<int64_t>::max());
+    oc::PhotonMap const map(dev);
+    ASSERT_GT(run(map, pass, photons, oc::Radius::per_query()).used.size(), 1u);
+    std::vector<std::pair<uint64_t, uint64_t>> const all{{0, n}};
+    Ran r = run(map, pass, photons, oc::Radius());
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(dev.error(), OC_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(r.traced, all);
+    EXPECT_TRUE(r.used.empty());
+    EXPECT_EQ(map.size(), 0u);
+
+    ASSERT_TRUE(dev.set_memory_budget(0));
+    r = run(map, pass, photons, oc::Radius());
+    ASSERT_TRUE(r.ok);
+    EXPECT_EQ(r.traced, all);
+    EXPECT_EQ(r.used, all);
+}
+
 // A photon whose deposits alone do not fit fails the run, as does a failure that is not a
 // lack of room, which is not retried; refused arguments call neither function.
 TEST(PhotonMapRun, Failures) {

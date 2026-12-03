@@ -377,14 +377,17 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
 void OCPhotonMapImpl::run(OCPassImpl& pass, OCRadiusDesc const& radius, uint64_t count,
                           OCPhotonRangeFunction trace, OCPhotonRangeFunction use, void* user) {
     refuse_timed(pass, radius);
+    // A Knn radius depends on the other deposits stored, so a range's map would give a
+    // different estimate: such a run fails as a whole (PLAN.md 7).
+    bool const split = radius.policy != OC_RADIUS_KNN;
     for (uint64_t first = 0; first < count;) {
-        uint64_t const last = first + std::min(pass.run_photons, count - first);
+        uint64_t const last = first + std::min(split ? pass.run_photons : count, count - first);
         clear(); // the last range's map, which use() is done with
         trace(user, first, last);
         try {
             build(pass, radius);
         } catch (...) {
-            if (last - first == 1 || !out_of_room())
+            if (!split || last - first == 1 || !out_of_room())
                 throw;
             device->take_error(nullptr); // a failed append's, if this thread's
             pass.run_photons = (last - first) / 2;

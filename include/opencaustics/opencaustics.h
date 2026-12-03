@@ -273,7 +273,10 @@ typedef void (*OCPhotonRangeFunction)(void* user, uint64_t first, uint64_t last)
    range empties it first, and the last range's stays. A build that fails with
    OC_ERROR_CAPACITY or OC_ERROR_OUT_OF_MEMORY is retried over the first half of its
    range, traced again, while the range holds more than one photon; the pass keeps the
-   smaller range for later runs. A refused argument leaves the pass unchanged and calls
+   smaller range for later runs. Only radii the stored set does not set are split so
+   (PerQuery, Global, Deposited): a Knn radius grows as fewer photons are stored, so a Knn
+   run, timed ones included, is one build over [0, count) that fails as a whole. A
+   refused argument leaves the pass unchanged and calls
    neither function; any other failure ends the run. Either returns false with the error
    set and the map empty. A retried failure still reaches OCDeviceDesc.error, but is not
    left as the calling thread's error. The functions run on the calling thread and must

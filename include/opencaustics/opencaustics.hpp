@@ -246,8 +246,9 @@ class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonM
     // Photons [0, count) in as many builds as the device's memory allows, each over a range
     // of them in order: trace(first, last) deposits the range's photons in the pass's
     // blocks, the map is built over them, and use(first, last) reads it, e.g. view() and
-    // gathers. A build out of room is retried over half its range, which the pass keeps
-    // (ocPhotonMapRunPasses). Both run on the calling thread and must not throw.
+    // gathers. A build out of room is retried over half its range, which the pass keeps,
+    // unless r is Knn: a Knn run is one build (ocPhotonMapRunPasses). Both run on the
+    // calling thread and must not throw.
     template <class R, class T, class U>
     bool run_passes(PhotonPass<R> const& pass, uint64_t count, Radius const& r, T&& trace,
                     U&& use) {
