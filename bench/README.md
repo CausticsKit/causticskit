@@ -14,10 +14,14 @@ build-bench/bin/oc_bench --benchmark_filter='^lookup/pick/' --benchmark_min_time
 | Name | Measures |
 |---|---|
 | `build/lib/<policy>/<dist>/n:<N>/threads:<1\|all>` | `PhotonMap::build` of a pass already filled, by policy: `knn` (16), `global`, `deposited`, `timed_knn` |
+| `build/sppm/<deposited\|per_query>/n:<N>/threads:<1\|all>[/pbrt_pool]` | SPPM's visible points (Deposited, an 8 B record) or deposits (PerQuery, 28 B), on the default backend or the pbrt-like pool |
 | `build/mrs/<knn\|timed_knn>/...` | mr-sanders' build (`tests/mrs/photon_map_ref.h`) of the same deposits |
 | `lookup/<pick\|gather\|gather_knn>/lib/<dist>/n:<N>/density:<K>` | one lookup; `found` is the mean number of photons in a query's kernel |
 | `lookup/pick/mrs/...` | mr-sanders' `photon_query` on the same tree |
 | `q17/<pick\|gather>/<split\|interleaved>/...[/threads:<T>]` | Q17's two layouts, on one thread or every CPU the process may use |
+| `lookup/point/deposited/vps:<V>/photons:<P>` | SPPM's classic style: one deposit's point query over the V visible points |
+| `lookup/ball/per_query/vps:<V>/photons:<P>` | SPPM's photon-storing style: one visible point's ball query over the P deposits |
+| `sppm/<dump>/<point/deposited\|ball/per_query\|build/...>` | the same lookups and builds on an iteration pbrt-v4 dumped, with `OC_BENCH_SPPM_DIR` |
 | `guide/<build\|update\|sample>/lights:<L>/casters:<C>` | a Pairs guide with 256 cells a pair |
 | `beams/build/n:<N>/threads:<1\|all>`, `beams/gather/n:<N>` | a beam pass's BVH build, and one camera ray's gather through `oc::HgMedium` |
 
@@ -34,6 +38,44 @@ order. The interleaved layout is mr-sanders' 56 B `SurfacePhoton`, with the tree
 inside the record. Both layouts hold the same tree, run the same queries, and share one
 pick and one gather, which read the payload only for photons inside the kernel. Each layout
 walks the tree with its own copy of the same walk, so the layout is the only difference.
+
+A build's counters are its phases in ms, `<phase>_ms` for take, copy, top, bottom,
+payload, radius and reach (the `photon_map.<phase>_seconds` stats, `opencaustics.h`), and
+the parallel loops it dispatched (`device.dispatches`).
+
+**SPPM** (the pbrt-v4 fork's two library styles) has two sides per iteration: visible
+points, each with its pixel's radius, and photon deposits. The classic style builds the
+visible points with the Deposited policy and point-queries them from each deposit
+(`q.r = 0`); the visitor reads the pixel, pbrt's `SPPMPixel*`. The photon-storing style
+builds the deposits with the PerQuery policy and ball-queries them from each visible point
+at its radius; the visitor reads pbrt's 28 B `SPPMPhoton`. Both use the Uniform kernel.
+Queries run in their host's order: deposits in trace order, visible points in scanline
+order. Each benchmark iteration is one query, and all of a style's queries run before any
+repeats. Counters, per query: `found` (pairs), `pops` (ranges the walk pops, i.e. calls
+to reach2) and `visits` (nodes it distance-tests). `pairs` is the total over all queries.
+It must be the same in both styles, or both styles' benchmarks are skipped with an error
+(`PhotonMap.StylesFindTheSamePairs` is the exact test).
+
+The synthetic iterations model 128^2 and 512^2 pixels, each with as many photons as pixels
+(pbrt's default): 40960 and 262144 deposits. Their shapes are unsourced. One visible point
+per pixel is jittered over the receiver (z = 0, the unit square). Their radius r0 is 1.5
+pixels at 128^2, near caustic-glass's 0.08 over its floor's pixels. A quarter of them, a
+band no photon reached, keep r0; the rest have shrunk to 0.33 r0. Half of the deposits lie
+on the receiver, as `caustic`'s do. The other half lie on a sphere above it, a caster where
+no visible point lies, so those queries find nothing.
+
+`OC_BENCH_SPPM_DIR=<dir>` adds the `sppm/*` family. Every `<name>.vp` in `<dir>` needs a
+`<name>.ph` beside it. The `.vp` file holds one iteration's visible points as raw
+native-endian float32 (x, y, z, r); the `.ph` file holds that iteration's deposits as
+(x, y, z). A visible point whose r is not finite and > 0 is dropped.
+
+The **pbrt-like pool** (`pbrt_pool`) schedules as pbrt-v4's `ParallelFor`
+(`src/pbrt/util/parallel.cpp:66-102` and `291-305` at 20e41fd). It has T - 1 workers, and
+the calling thread helps. Each thread takes chunks of max(1, n / 8T) indices under one
+mutex. One condition variable, notified (all) when a loop is enqueued and when one
+finishes, wakes them. T is the number of CPUs the process may use. pbrt-v4 is Apache-2.0
+only, so the pool is written from that behaviour and contains none of pbrt's code. It
+only approximates pbrt's dispatch: timers inside pbrt remain the authority.
 
 **Library against mr-sanders:** `build/lib/<knn|timed_knn>/*/threads:1` against
 `build/mrs/*`, and `lookup/pick/lib/*` against `lookup/pick/mrs/*`. The reference build
@@ -76,7 +118,14 @@ run "$ONE" '^lookup/gather' gather
 run "$ONE" '^guide/' guide
 run "$ONE" '^beams/(build/.*/threads:1/|gather/)' beams-1
 run "$ALL" '^beams/build/.*/threads:all/' beams-all
+run "$ONE" '^lookup/(point|ball)/' sppm-lookup
+run "$ONE" '^build/sppm/.*/threads:1/' sppm-build-1
+export OC_BENCH_SPPM_DIR=<dumps>  # optional
+run "$ONE" '^sppm/.*/(point|ball|build/.*/threads:1)/' sppm-dumps-1
+run "$ALL" '^sppm/.*/build/.*/threads:all/' sppm-dumps-all
 ```
+
+`build-all` includes `build/sppm/*`, on both backends.
 
 Under `$ONE` the Q17 benchmarks have no threaded variant. A lookup map is built once and
 reused for every benchmark that reads it, which relies on the benchmarks running in
