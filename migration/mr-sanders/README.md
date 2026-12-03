@@ -15,7 +15,7 @@ current directory.
 |---|---|
 | `verify.py`, `verify_manifest.json` | t0 bitwise battery (22 scenes) and t1 bands |
 | `bench_ab.py` | ABBA render-time medians (M2 added the caustic preset and metrics) |
-| `measure_peak.py` | peak RSS |
+| `measure_peak.py` | peak RSS, polled (M2 gates on `peak.py`'s exact peak) |
 | `relmse.py`, `vart.py` | paired-seed error and Var·t for the statistical gates (xpu, multi-GPU) |
 
 sha256: `verify.py` d771caec…0e9e23, `verify_manifest.json` b5cd6200…aea4c,
@@ -81,6 +81,20 @@ least 9 spp so two photon passes run. Each run reports `bucket rendering`,
 `--metric name=regex` adds another sum (the library's build seconds, once the log has
 them), and each later arm gets its per-rep ratios to the first (the ABBA pairs).
 `--verbosity 3` arms mr-sanders' stage profiler (two rdtsc a scope) in both arms.
+
+Renders without caustics change only by code layout and inlining, below ABBA's ~1%.
+`cg.sh OUT SCENE W H SPP A=BIN_A B=BIN_B` compares their instructions instead, as
+mr-sanders 230e2ac did: callgrind Ir inclusive of `RenderEngine::worker_loop_` (the main
+thread's clock polling varies with wall time), one CPU thread, seed 5, plus whether the
+images are identical. On 230e2ac's door_fog profiles its parse gives the commit's
+numbers. Run it on a surface scene (`demo_fast_gi`) and a volume scene
+(`test_vdb_volume`, or door_fog) at a tiny resolution.
+
+`peak.py <command...>` runs `measure_peak.py` and adds `MAXRSS_KB`, the exact high-water
+RSS of the process tree (wait4's `ru_maxrss`), which the 50 ms poll can miss: a 400 MB
+spike freed within the poll reads 9.7 MB polled and 409 MB exact. The RSS gate reads
+`MAXRSS_KB` (the poller's own ~12 MB is below any render's). A lock wrapper goes outside
+it, `heavy peak.py BIN ...`, since the poll reads its direct child.
 
 ## Caustic scenes, bitwise against the pre-migration build
 
