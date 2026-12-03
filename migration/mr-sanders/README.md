@@ -9,7 +9,8 @@ them later would leave them in history, so M8 publishes a history filtered of
 Taken from mr-sanders at 230e2acd9eb4641835e9e07990481e8f2d140881 on 2026-12-02.
 Copy `scripts/*` into the checkout's `scripts/` and run them from the checkout root:
 `verify.py` and `bench_ab.py` find the tree from their own path, the others from the
-current directory.
+current directory. Once t1 is re-recorded in a checkout (below), copy only changed
+scripts there, never `verify_manifest.json`.
 
 | Script | Gate |
 |---|---|
@@ -52,6 +53,7 @@ so no run edits a script:
 |---|---|---|
 | `SCENES` | `scenes` (the checkout's) | `bitid.sh` |
 | `CW` | `~/Documents/caustics-work` (volc and the review scenes) | `bitid.sh` |
+| `CLASSROOM` | `~/blend-corpus/exp/classroom_night/classroom_night.sand` | `extras.sh`, `bench_ab.py` |
 | `VOL` | `~/Documents/pg-work/gprobe-runs/vol` (the AOV scene and frozen field) | `aov_arms.sh` |
 | `DEPS`, `OSL` | the probe build's `_deps`, the OSL toolchain | `cfg.sh` |
 | `GPUS` | the RTX 4070 Laptop's UUID (`aov_arms.sh` named the 3090's, now gone) | GPU renders |
@@ -115,12 +117,14 @@ it, `heavy peak.py BIN ...`, since the poll reads its direct child.
 | `scenes/teapot-full.sand` | e79e75ddc10d0224e1dfd1ed634676aad436bbd20689a3481644288bba4ec81e | `--set options.surface_caustics true` |
 | `scenes/test_dispersion.sand` | dc98221a46d29728abcb8f51058bf7b4a2509188ba7c85aeeee8edf977f234ef | `--set options.surface_caustics true` |
 | `scenes/test_transp_split.sand` | 8e9db5f13a44fff7502694879191df246656c92ee570a97f5879dcd388e42812 | `--set options.surface_caustics true` |
-| `~/blend-corpus/b7/classroom/classroom.sand` | 386b4bcc3da27653af6e7319a84a0df232b5cc81c51b027dba7ad2cd4eb35184 | `--set options.surface_caustics true` |
+| `~/blend-corpus/exp/classroom_night/classroom_night.sand` | 456a4cc79a8c846b2a830149dd160e7b397cef2934369fa67cd116ecbe252249 | `--set options.surface_caustics true` |
 
 The three mr-sanders scenes in the bottom rows ship with photon caustics off. Classroom
-is outside the mr-sanders tree; of its exports, `b7` is the unmodified one with caustic
-settings (`exp/classroom_night` is a relit variant). It sets Cycles'
-`caustics_reflective`/`caustics_refractive` but not the photon solver.
+is outside the mr-sanders tree. The gates use `exp/classroom_night`, a relit export of
+2026-12-01: the unmodified `b7/classroom` (sha256 386b4bcc…35184) fails at 230e2ac, its
+exported OSL older than `sanders_openpbr`'s signature (`render failed: 75 error(s) in the
+scene`). Both set Cycles' `caustics_reflective`/`caustics_refractive` but not the photon
+solver.
 
 The pre-migration build runs with the FTZ/DAZ mode of the library's tasks (PLAN.md §5);
 mr-sanders already sets it on every TBB worker (`FpEnvObserver`).
@@ -155,7 +159,7 @@ the guide's update and per-pass maps) and seed 5:
 |---|---|---|
 | `scenes/teapot-full.sand` | e79e75ddc10d0224e1dfd1ed634676aad436bbd20689a3481644288bba4ec81e | 192×108, surface caustics |
 | `scenes/test_transp_split.sand` | 8e9db5f13a44fff7502694879191df246656c92ee570a97f5879dcd388e42812 | 192×108, surface caustics |
-| `~/blend-corpus/b7/classroom/classroom.sand` | 386b4bcc3da27653af6e7319a84a0df232b5cc81c51b027dba7ad2cd4eb35184 | 480×270, surface caustics |
+| `~/blend-corpus/exp/classroom_night/classroom_night.sand` | 456a4cc79a8c846b2a830149dd160e7b397cef2934369fa67cd116ecbe252249 | 480×270, surface caustics |
 | `scenes/water-caustic.sand` | 01f563e70cf9f1ecd6ccc379766745c5fb5e561d09ce74e54a413f2d1c7f50a6 | 256×256, 4 photons a sample |
 | `solver/review/scenes/mb_sphere.sand` | 39d9563ba46911299ade3e7ad3bc4788d75c8226ce863663eea8c6c0695febba | timed photons |
 | `solver/review/scenes/mb_track.sand` | 8bb59959bf1b7501c0784fbc9b7c2310b78cdeb21def5a9632956ee0041c3b6e | timed photons |
@@ -217,7 +221,7 @@ The caustic AOV gate is the unguided arm only, 24 seeds of 7 files (168):
 ```
 f3c8a814f87146afab228d1dcd0f90c1069a0c226972f5be0607c8f9f8d209f7  aov_arms.sh
 3103b8b07c529ddc39c7fed92c239220fbdcd8b7742f28fc6b074cf906493e1f  arms.sh
-837bd62b42da46dcffe31c27b1b8d74a2d5637996c475c85593a01bc2c780469  bench_ab.py
+4c2a4540a85525531393139b75469510c20e03c4f5c5b89c5d9ebf65ffdc92d3  bench_ab.py
 a88457143b1eb5ca84dded9e82e68c056aec0bfbaf68fa33c843d6bff2bcf0b7  bitid.sh
 451802e37dc869bd399f7394c6bdafda00c00e4d9711361828412a5dcf1b344e  bitid1.sh
 05c19e8a05b7259f490e3aa815dc2fb5d448bd216efa09d8299c2bb9447a5136  build.sh
@@ -225,7 +229,7 @@ a88457143b1eb5ca84dded9e82e68c056aec0bfbaf68fa33c843d6bff2bcf0b7  bitid.sh
 e44fb4565fb30876328b71beb8da6a179998ea8a200dda73a21c466dc4f5e42c  cg.sh
 c9ed3eec83e57e3ea26cd848e6d4161f159732dd0e5a489857c69c5a04c13eba  cmp.py
 76faaab147ff4c02e77771214db3d2a5b06838a7248d70ced9e551d5733a1e45  demo_hash.sh
-ccd868a901b994e4768b9424d90f10a31a0f3aab5b21e40be0470956bb4faacd  extras.sh
+3329179bef5ef99a2a100feddedb1dc987ea890ff15a37d19687da04660d48f3  extras.sh
 f6a32f0301cecc6a883e9477f00215c24e584d3171615d8614277afccad4b548  means.py
 626a70942b86593a7bd34a9733426378d31e3b64b7a1c69395a72e4621a7dd5f  measure_peak.py
 fa02e20ab6796b06451e9173cb1dcdd435ae05b4303d4fe918f1d6b14aacbc78  peak.py

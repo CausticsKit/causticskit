@@ -57,8 +57,8 @@ SCENES = {
     "beam":  ("scenes/caustic-beam-test.sand", 64, "384x384", P4),
     "volc":  ("scenes/volumetric-caustic.sand", 32, "320x240", P4),
     "wc5m":  ("scenes/water-caustic.sand", 64, "512x512", P4),
-    "class": (os.environ.get("CLASSROOM", "~/blend-corpus/b7/classroom/classroom.sand"), 16,
-              "960x540", P4 + " --set options.surface_caustics true"),
+    "class": (os.environ.get("CLASSROOM", "~/blend-corpus/exp/classroom_night/classroom_night.sand"),
+              16, "960x540", P4 + " --set options.surface_caustics true"),
 }
 ORDER = ["pav", "city", "mtlx", "teapot", "hair", "nmap", "vdb"]
 PRESETS = {"caustic": "wc,misc,beam,volc,wc5m,class"}
