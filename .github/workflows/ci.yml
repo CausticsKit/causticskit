@@ -65,9 +65,12 @@ jobs:
         env:
           CUDAHOSTCXX: g++-12
       - run: cmake --build build-nvcc --target oc_cuda_core
+      # Clang 18 cannot compile libstdc++ 14's numeric_limits<__float128> for the device, so
+      # it gets GCC 12's, as nvcc does.
       - run: >
           cmake -S . -B build-clang -G Ninja -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF
           -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_COMPILER=clang++
+          -DCMAKE_CUDA_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/12
       - run: cmake --build build-clang --target oc_cuda_core
 
   windows:
