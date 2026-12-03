@@ -69,6 +69,15 @@ no visible point lies, so those queries find nothing.
 native-endian float32 (x, y, z, r); the `.ph` file holds that iteration's deposits as
 (x, y, z). A visible point whose r is not finite and > 0 is dropped.
 
+The pbrt-v4 fork's profiling build writes them (`SPPM_DUMP`, `oc/prof/regions.patch`).
+`<film>-it<k>.ph` holds every photon hit past the first bounce: the classic style's
+queries, so its `point/deposited` and `build/deposited` cases model `visiblepoints`. Its
+`ball/per_query` and `build/per_query` cases model `photons` without the cull
+(`SPPM_PROF_NOCULL`). Under the `photons` lookup the dump also writes
+`<film>-it<k>-kept.ph`, the hits the cull stores, beside a copy of the `.vp`; that
+`<name>-kept` dataset's `ball/per_query` and `build/per_query` model the map `photons`
+builds.
+
 The **pbrt-like pool** (`pbrt_pool`) schedules as pbrt-v4's `ParallelFor`
 (`src/pbrt/util/parallel.cpp:66-102` and `291-305` at 20e41fd). It has T - 1 workers, and
 the calling thread helps. Each thread takes chunks of max(1, n / 8T) indices under one
