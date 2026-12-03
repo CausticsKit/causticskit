@@ -252,7 +252,10 @@ OC_API void ocReleasePhotonMap(OCPhotonMap map) OC_NOEXCEPT;
    pass, another device's or a beam pass, an invalid desc, and timed deposits with any
    policy but Knn (v1 defines no other; OC_ERROR_UNSUPPORTED). A failed pass, a refused
    deposit (OCRadiusPolicy) or a refused allocation fails the build after the deposits
-   are taken. */
+   are taken. A standalone host retries a build that failed with OC_ERROR_CAPACITY or
+   OC_ERROR_OUT_OF_MEMORY over half the photons where PLAN.md 7's n x capacity / needed
+   does not apply (ocPassCount): after OC_ERROR_OUT_OF_MEMORY, or without a count of the
+   deposits offered. Halving needs neither. */
 OC_API bool ocPhotonMapBuild(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius) OC_NOEXCEPT;
 /* What the core's PhotonMapView reads, valid until the next build. */
 OC_API bool ocPhotonMapGetData(OCPhotonMap map, OCPhotonMapData* data) OC_NOEXCEPT;

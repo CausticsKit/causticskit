@@ -76,6 +76,9 @@ template <class R> struct PhotonMapView {
     uint32_t n = 0;
 
     OC_HD R const& operator[](uint32_t i) const { return records[i]; }
+    // The bits the host gave deposit i (Deposit::host_bits); the node's other fields are
+    // the library's (Q17).
+    OC_HD uint16_t host_bits(uint32_t i) const { return nodes[i].host_bits; }
 };
 
 // The host's candidate test, run before a photon enters any estimate (PLAN.md 3.1).
@@ -167,7 +170,11 @@ OC_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&
 }
 
 // Every photon within its kernel radius of q.x: visit(i, kernel x time kernel), the
-// estimate being the sum of flux times that [Jen01c 2.3.1].
+// estimate being the sum of flux times that [Jen01c 2.3.1]. The ball is open, d^2 < r^2,
+// where pbrt-v3 and v4 take d^2 <= r^2: a photon exactly at r has probability 0. A point
+// query (q.r = 0) over a Deposited map finds every deposit whose own ball holds q.x: with
+// SPPM's visible points deposited at their pixels' radii, the pixels a photon at q.x
+// credits, the classic style's lookup [HJ09; pbrt-v3 16.2].
 template <class R, class V, class A = AcceptAll>
 OC_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
                          A&& accept = {}) {

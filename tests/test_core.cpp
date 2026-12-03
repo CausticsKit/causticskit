@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -519,6 +520,72 @@ TEST(Radius, SppmUpdateMatchesPbrtV3) {
                 << px << ' ' << it;
         }
     }
+}
+
+namespace {
+
+// pbrt3::update's expressions with Float a parameter, as PBRT_FLOAT_AS_DOUBLE makes it, any
+// gamma, and the sum already holding beta, as pbrt-v4's (integrators.cpp 3197-3213 at
+// 20e41fd, the same expressions in the same order).
+template <class Float, class Spectrum>
+void pbrt_update(Float& radius, Float& N, Spectrum& tau, int M, Spectrum const& Phi, Float gamma) {
+    if (M > 0) {
+        Float Nnew = N + gamma * static_cast<Float>(M);
+        Float Rnew = radius * std::sqrt(Nnew / (N + static_cast<Float>(M)));
+        tau = (tau + Phi) * (Rnew * Rnew) / (radius * radius);
+        N = Nnew;
+        radius = Rnew;
+    }
+}
+
+template <class T> bool same_bits(T const& a, T const& b) {
+    return std::memcmp(&a, &b, sizeof(T)) == 0;
+}
+
+template <class F> void expect_sppm_update_is_pbrts(uint64_t seed) {
+    Rng rng{seed};
+    using S = Vec3<F>;
+    auto const spectrum = [&](float hi) {
+        return S{F(rng.in(0.0f, hi)), F(rng.in(0.0f, hi)), F(rng.in(0.0f, hi))};
+    };
+    for (int px = 0; px < 1000; ++px) {
+        F const alpha = px % 3 ? F(rng.in(0.05f, 1.0f)) : F(2) / F(3);
+        F r = px % 2 ? F(1) : F(rng.log_in(-10.0f, 4.0f)), n = 0;
+        S tau{};
+        radius::PixelState<S, F> s{r, n, tau};
+        F fr = r, fn = n;
+        S ftau = tau;
+        for (int it = 0; it < 64; ++it) {
+            int const m = rng.next() % 4 ? static_cast<int>(rng.next() % 200) : 0;
+            S const phi = spectrum(10.0f);
+            radius::sppm_update(s, static_cast<uint32_t>(m), phi, alpha);
+            radius::sppm_update(fr, fn, ftau, static_cast<uint32_t>(m), phi, alpha);
+            pbrt_update(r, n, tau, m, phi, alpha);
+            ASSERT_TRUE(same_bits(s.r, r) && same_bits(s.n, n) && same_bits(s.tau, tau))
+                << px << ' ' << it;
+            ASSERT_TRUE(same_bits(fr, r) && same_bits(fn, n) && same_bits(ftau, tau))
+                << px << ' ' << it;
+        }
+    }
+}
+
+} // namespace
+
+// Both overloads, the host's fields' and PixelState's, are pbrt's bits for F = float and
+// double; F need not be the spectrum's.
+TEST(Radius, SppmUpdateIsPbrtsForFloatAndDouble) {
+    expect_sppm_update_is_pbrts<float>(11);
+    expect_sppm_update_is_pbrts<double>(12);
+    static_assert(std::is_same_v<decltype(radius::PixelState<Vec3f, double>{}.r), double>);
+}
+
+TEST(PhotonMapView, HostBitsAreTheNodes) {
+    PhotonNode nodes[3];
+    for (uint16_t i = 0; i < 3; ++i)
+        nodes[i].host_bits = static_cast<uint16_t>(0x8001u * i + 7u);
+    PhotonMapView<int> const v{nodes, nullptr, nullptr, 3};
+    for (uint32_t i = 0; i < 3; ++i)
+        EXPECT_EQ(v.host_bits(i), nodes[i].host_bits);
 }
 
 // ---- photon walk

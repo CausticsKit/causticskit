@@ -22,25 +22,35 @@ OC_HD inline float global(float r0, float alpha, uint32_t pass, int dims = 2) {
 }
 
 // A pixel's SPPM state (Hachisuka & Jensen 2009, as pbrt-v3 sppm.cpp): its radius, its
-// photon count and its accumulated flux; S is the host's spectrum.
-template <class S> struct PixelState {
-    float r = 0.0f;
-    float n = 0.0f;
+// photon count and its accumulated flux; S is the host's spectrum and F its float (pbrt's
+// Float, double under PBRT_FLOAT_AS_DOUBLE). A host that keeps its own pixel struct passes
+// its fields to sppm_update instead.
+template <class S, class F = float> struct PixelState {
+    F r = 0;
+    F n = 0;
     S tau{};
 };
 
 // After an iteration in which the pixel's visible point found m photons whose
-// contributions (beta x f x flux) sum to phi: pbrt-v3's update, alpha = 2/3 there.
-// pbrt-v3 sums f x flux and passes beta x that; pbrt-v4's sum already holds beta.
-template <class S>
-OC_HD inline void sppm_update(PixelState<S>& p, uint32_t m, S const& phi, float alpha) {
+// contributions (beta x f x flux) sum to phi, on the host's own fields: pbrt's update in
+// pbrt's order (pbrt-v3 sppm.cpp, and pbrt-v4 integrators.cpp 3197-3213 at 20e41fd), alpha
+// = 2/3 there, so a host gets its own bits for any S and F. pbrt-v3 sums f x flux and
+// passes beta x that; pbrt-v4's sum already holds beta.
+template <class S, class F>
+OC_HD inline void sppm_update(F& r, F& n, S& tau, uint32_t m, S const& phi,
+                              detail::identity_t<F> alpha) {
     if (m == 0)
         return;
-    float const n_new = p.n + alpha * static_cast<float>(m);
-    float const r_new = p.r * std::sqrt(n_new / (p.n + static_cast<float>(m)));
-    p.tau = (p.tau + phi) * (r_new * r_new) / (p.r * p.r);
-    p.n = n_new;
-    p.r = r_new;
+    F const n_new = n + alpha * static_cast<F>(m);
+    F const r_new = r * std::sqrt(n_new / (n + static_cast<F>(m)));
+    tau = (tau + phi) * (r_new * r_new) / (r * r);
+    n = n_new;
+    r = r_new;
+}
+template <class S, class F>
+OC_HD inline void sppm_update(PixelState<S, F>& p, uint32_t m, S const& phi,
+                              detail::identity_t<F> alpha) {
+    sppm_update(p.r, p.n, p.tau, m, phi, alpha);
 }
 
 } // namespace radius

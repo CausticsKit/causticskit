@@ -22,7 +22,7 @@ __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* b
     Picked const p = pick(m, q, Kernel::Uniform, FluxLuminance<RgbPhoton>{m, lum},
                           [](uint32_t i) { return i % 2 == 0; });
     if (p)
-        s += p.scale;
+        s += p.scale + static_cast<float>(m.host_bits(p.index));
     PhotonTime const t{0.5f, 0.1f};
     s += time_kernel(&t, 0.45f) + kernel(Kernel::Cone, 1.0f, 0.01f, kernel_radius(0.2f, 0.1f));
 
@@ -62,6 +62,7 @@ __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* b
     s += mis::scatter(0.25f).pb;
     radius::PixelState<Vec3f> px{0.1f, 0.0f, {}};
     radius::sppm_update(px, 12u, Vec3f{1.0f, 2.0f, 3.0f}, 2.0f / 3.0f);
+    radius::sppm_update(px.r, px.n, px.tau, 3u, Vec3f{1.0f, 0.0f, 0.0f}, 0.5f);
     s += px.r + radius::global(0.1f, 2.0f / 3.0f, 5u) + radius::global(0.1f, 0.5f, 5u, 3);
     s += roulette_survival(1.0f, 0.5f) + adjoint_refraction_scale(1.5f) +
          adjoint_shading_factor({0.0f, 0.0f, 1.0f}, {0.6f, 0.0f, 0.8f}, {0.0f, 0.0f, 1.0f},
