@@ -1,8 +1,15 @@
-# M1 microbenchmark baseline
+# Microbenchmark baseline
 
 The first measurement of the CPU runtime and core (PLAN.md 9 and 11), and the data for
 Q17 (PLAN.md 12). Measured on 2026-12-02 at m1-bench d9e86c2: m1 at 1748eb7 plus the
 microbench at 329b9a0.
+
+**Every section but the last measured M1's code and has not been rerun at 0.2.** 0.2
+changed the walk (the root box and walk cuts) and the build (the build grain, and all
+threads splitting the top two levels; PLAN.md 5), so the `build/lib`, `lookup/pick`,
+`lookup/gather` and `q17/*/split` numbers predate them. `src/guiding.cpp` and
+`src/beam_map.cpp` have not changed since. The last section,
+[SPPM at 0.2](#sppm-at-02), measured the SPPM cases on 2026-12-03.
 
 - **Q17: the split layout is faster in every case measured.** On one thread a lookup
   takes 0.81-0.91 of the interleaved layout's time (geomean 0.87): 9-12% less at 100K
@@ -17,12 +24,16 @@ microbench at 329b9a0.
   1.025 (uniform) of the reference's time, 29 and 40 ms more.** The likely cause is the
   serial payload permute that the split layout adds to the build, measured below at
   95 ms.
-- **Before v0.1** (the last section) replaced the permute with a parallel gather. That
+- **Before v0.1** (below) replaced the permute with a parallel gather. That
   closed the regression (0.982 and 0.984 at 1M) and made the builds up to 2.7 times
   faster on twelve threads, with one 10K case 1% slower. At the default thread count,
   `ocref c1` no longer uses 2.6 times the CPU time of one thread. A rerun found Q17's
   one-thread margin at 1M varying between processes by several points; the split still
   won every run.
+- **SPPM at 0.2** (the last section) times the library's side of the pbrt-v4 fork's two
+  library styles, on synthetic iterations and on iterations the fork dumped. All threads
+  build 2.6-5.5 times faster than one, a pbrt-like pool takes 0.96-1.16 of the default
+  backend's time, and a one-thread build task of 512 deposits takes 32-35 µs.
 
 ## Method
 
@@ -412,3 +423,118 @@ so Q17's answer stands, but its one-thread margin at 1M is known only to about �
 points. At 100K the lookups agree with M1 within 2%. The likely cause is where each
 process's 24-56 MB arrays land in memory (transparent huge pages `always`, defrag
 `madvise`); this was not tested.
+
+## SPPM at 0.2
+
+Measured on 2026-12-03 from 07:03 to 07:20 EST at m1b2 a55d6fe, whose code under
+`include/` and `src/` differs from 8cb20ff's only in comments. These are README's
+`sppm-lookup`, `sppm-build-1` and `sppm-dumps-1` runs, and the SPPM half of `build-all`
+(`^build/sppm/.*/threads:all/`, both backends). `sppm-dumps-all` and the runs of the
+sections above did not fit in the session.
+
+### Method
+
+- Built as M1's bench (Method, above), with tests and examples on and warnings as errors.
+- README's `run()`, with its pinning: 10 repetitions of at least 0.5 s after 0.2 s of
+  warm-up, each run its own process. Each run was made once, so there is no A/B pair: a
+  cell is a median, and a ratio between two cells comes from one process.
+- The machine as above, on AC with the `balanced` profile and the `powersave` governor.
+  The runs followed 53 minutes of the pbrt-v4 fork's timing renders on 20 threads. The
+  package was at 45 °C before those renders and 56 °C after the bench; the bench's own
+  temperatures and clocks were not recorded, and no check for other processes' CPU ran
+  around it. The JSON's one-minute load averages, 2.0-15.0, trail the session's own work.
+- Spread: the CV of single repetitions is 0.10-1.66% in the synthetic lookups and at
+  most 0.97% (median 0.12%) on the dumps. In the one-thread builds it is at most 0.79%,
+  but 5.86% for the 8192 Deposited build; on all threads it is 0.27-4.95%. A CV within
+  one process does not show variation between processes, which reached 7.8% in M1's 1M
+  lookups (Before v0.1).
+
+The raw JSON is not kept in the repository.
+
+### Synthetic iterations
+
+README's synthetic iterations model 128^2 and 512^2 pixels. A query is one deposit's
+point query over the visible points (`point/deposited`, the classic style) or one
+visible point's ball query over the deposits (`ball/per_query`, photon storing). Found,
+pops and visits are per query; pairs are over all queries, the same in both styles.
+
+| Case | Visible points | Deposits | A query | Found | Pops | Visits | Pairs |
+|---|---|---|---|---|---|---|---|
+| `lookup/point/deposited` | 16384 | 40960 | 123.4 ns | 0.648 | 8.86 | 7.63 | 26.54K |
+| `lookup/ball/per_query` | 16384 | 40960 | 254.2 ns | 1.62 | 26.3 | 14.2 | 26.54K |
+| `lookup/point/deposited` | 262144 | 262144 | 366.8 ns | 10.3 | 20.1 | 27.6 | 2.692M |
+| `lookup/ball/per_query` | 262144 | 262144 | 410.8 ns | 10.3 | 36.6 | 39.0 | 2.692M |
+
+Builds in ms, of n visible points (Deposited) or n deposits (PerQuery). All threads are
+CPUs 0-11, on the default backend or the pbrt-like pool; the speedup is the default's
+over one thread:
+
+| Policy | n | 1 thread | All threads | `pbrt_pool` | `pbrt_pool`/default | Speedup | Dispatches |
+|---|---|---|---|---|---|---|---|
+| `deposited` | 16384 | 1.533 | 0.4143 | 0.4786 | 1.155 | 3.7× | 5 |
+| `deposited` | 32768 | 3.417 | 0.9982 | 0.9569 | 0.959 | 3.4× | 7 |
+| `deposited` | 262144 | 32.89 | 5.976 | 6.381 | 1.068 | 5.5× | 24 |
+| `per_query` | 16384 | 1.982 | 0.7557 | 0.7914 | 1.047 | 2.6× | 5 |
+| `per_query` | 32768 | 4.070 | 1.269 | 1.261 | 0.994 | 3.2× | 7 |
+| `per_query` | 262144 | 46.89 | 8.935 | 9.517 | 1.065 | 5.2× | 24 |
+
+The task grain's one-thread builds, each on new deposits. From 1024 on, a build splits
+until its subtrees hold 512 deposits and runs their n/512 tasks one after another, so a
+task takes `bottom_ms` / (n/512); at 512 the build is one serial task. A task of 512
+deposits takes 32-35 µs at either policy and every n:
+
+| n | Deposited | A task | PerQuery | A task | Dispatches |
+|---|---|---|---|---|---|
+| 512 | 0.03431 ms | 32.01 µs | 0.03740 ms | 34.94 µs | 0 |
+| 1024 | 0.07436 ms | 33.41 µs | 0.08443 ms | 35.45 µs | 1 |
+| 2048 | 0.1639 ms | 34.43 µs | 0.1843 ms | 34.49 µs | 2 |
+| 4096 | 0.3453 ms | 34.07 µs | 0.4015 ms | 34.32 µs | 3 |
+| 8192 | 0.7499 ms | 34.67 µs | 0.8669 ms | 34.78 µs | 4 |
+
+### Dumped iterations
+
+The fork's profiling build dumped iterations 1, 32 and 64 of its `photons` lookup at
+seed 0 (README): caustic-glass and cornell-glossy at 512^2, caustic-prism at 128^2, and
+killeroo-gold-sppm at 256x192 (iteration 1 only). Every case is one thread.
+
+The classic style (`visiblepoints`): a Deposited build of the visible points, then one
+point query a deposit.
+
+| Dump | Visible points | Deposits | Build | Point query | Found | Pairs |
+|---|---|---|---|---|---|---|
+| caustic-glass it1 | 252225 | 22799 | 29.53 ms | 923.9 ns | 32.4 | 738.9K |
+| caustic-glass it32 | 252336 | 23002 | 30.02 ms | 546.1 ns | 8.12 | 186.8K |
+| caustic-glass it64 | 252221 | 23089 | 30.12 ms | 509.1 ns | 6.50 | 150.1K |
+| caustic-prism it1 | 10729 | 35369 | 1.100 ms | 125.4 ns | 2.18 | 77.08K |
+| caustic-prism it32 | 10518 | 35282 | 1.069 ms | 118.9 ns | 0.943 | 33.28K |
+| caustic-prism it64 | 10586 | 35272 | 1.096 ms | 102.7 ns | 0.767 | 27.07K |
+| cornell-glossy it1 | 229318 | 175017 | 28.11 ms | 832.0 ns | 23.3 | 4.079M |
+| cornell-glossy it32 | 229287 | 199645 | 28.67 ms | 485.9 ns | 5.40 | 1.079M |
+| cornell-glossy it64 | 229316 | 191164 | 28.16 ms | 445.6 ns | 4.26 | 814.3K |
+| killeroo-gold-sppm it1 | 43449 | 5474 | 5.017 ms | 232.4 ns | 0.632 | 3462 |
+
+Photon storing (`photons`): a PerQuery build of the deposits, then one ball query a
+visible point. Without the cull it stores every deposit; with it, those kept.
+
+| Dump | Deposits | Kept | Build: all | Build: kept | Ball query: all | Ball query: kept | Found |
+|---|---|---|---|---|---|---|---|
+| caustic-glass it1 | 22799 | 13018 | 2.857 ms | 1.484 ms | 221.7 ns | 205.5 ns | 2.93 |
+| caustic-glass it32 | 23002 | 12464 | 2.917 ms | 1.421 ms | 175.9 ns | 175.5 ns | 0.740 |
+| caustic-glass it64 | 23089 | 12417 | 2.881 ms | 1.406 ms | 173.0 ns | 178.7 ns | 0.595 |
+| caustic-prism it1 | 35369 | 13073 | 4.149 ms | 1.435 ms | 276.6 ns | 323.3 ns | 7.18 |
+| caustic-prism it32 | 35282 | 13190 | 4.141 ms | 1.482 ms | 253.7 ns | 188.2 ns | 3.16 |
+| caustic-prism it64 | 35272 | 13105 | 4.141 ms | 1.428 ms | 220.9 ns | 252.8 ns | 2.56 |
+| cornell-glossy it1 | 175017 | 141503 | 28.66 ms | 21.59 ms | 581.4 ns | 558.5 ns | 17.8 |
+| cornell-glossy it32 | 199645 | 160025 | 32.66 ms | 25.98 ms | 339.7 ns | 353.1 ns | 4.70 |
+| cornell-glossy it64 | 191164 | 151838 | 34.31 ms | 23.79 ms | 309.2 ns | 307.5 ns | 3.55 |
+| killeroo-gold-sppm it1 | 5474 | 1713 | 0.5872 ms | 0.1283 ms | 123.4 ns | 104.4 ns | 0.0797 |
+
+- The kept deposits find the same pairs as all of them in every dump, so the cull lost
+  none.
+- On caustic-prism the kept map's ball query is slower than all deposits' at it1 and
+  it64 and faster at it32. Its walk pops more ranges at it1 and it64 (33.6 against 24.0,
+  and 27.7 against 21.4) and fewer at it32 (17.1 against 23.8).
+- Each kept dataset also builds its copy of the visible points: those Deposited builds
+  took 0.986-1.006 of the table's.
+- These time the library alone, one query at a time on one thread, without pbrt's work
+  per pair or its threads. The in-situ timings are in the fork's OPENCAUSTICS.md.

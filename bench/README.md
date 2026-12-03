@@ -170,4 +170,4 @@ T = 12, for at least 0.5 s a repetition. The discarded `q17-all-soak` run heats 
 package first. An A1 that starts cooler than the runs after it (44-65 °C at M1, against
 100 °C) runs its first minute at a higher clock, a step that ABBA does not cancel.
 
-M1's results are in [BASELINE.md](BASELINE.md).
+M1's results, and the SPPM cases' at 0.2, are in [BASELINE.md](BASELINE.md).
