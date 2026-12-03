@@ -8,9 +8,9 @@ them later would leave them in history, so M8 publishes a history filtered of
 
 Taken from mr-sanders at 230e2acd9eb4641835e9e07990481e8f2d140881 on 2026-12-02.
 Copy `scripts/*` into the checkout's `scripts/` and run them from the checkout root:
-`verify.py` and `bench_ab.py` find the tree from their own path, the others from the
-current directory. Once t1 is re-recorded in a checkout (below), copy only changed
-scripts there, never `verify_manifest.json`.
+`verify.py`, `bench_ab.py`, `modules.sh` and `gc.sh` find the tree from their own path,
+the others from the current directory. Once t1 is re-recorded in a checkout (below), copy
+only changed scripts there, never `verify_manifest.json`.
 
 | Script | Gate |
 |---|---|
@@ -58,7 +58,10 @@ so no run edits a script:
 | `DEPS`, `OSL` | the probe build's `_deps`, the OSL toolchain | `cfg.sh` |
 | `GPUS` | the RTX 4070 Laptop's UUID (`aov_arms.sh` named the 3090's, now gone) | GPU renders |
 | `CPUJ` | 4 | `r.sh`'s CPU threads |
-| `WRAP` | none | a prefix for every render, e.g. a lock on a shared machine |
+| `WRAP` | none | a prefix for every render, e.g. a lock on a shared machine; `gc.sh` ignores it and sets it to `HEAVY` and `tw` |
+| `OW` | `~/Documents/oc-work` (the builds, `base-out` and its `tools/tw`, `verify-home`, `out/`, `ir/`) | `gc.sh`, `modules.sh --ir` |
+| `OPENPGL_SRC` | `~/Documents/pg-work/openpgl-fluence-snap` | `modules.sh --ir`'s `cfg.sh` |
+| `HEAVY` | none | a lock for `gc.sh`'s renders and `modules.sh --ir`'s builds |
 
 `cfg.sh SRC BUILD OPENPGL_SRC` configures a checkout offline. Where the checkout pins
 OpenCaustics, it builds it from `OC_PIN` (default `~/Documents/oc-work/oc-pin`) only once
@@ -69,6 +72,29 @@ build, so an edited or moved pin cannot be built. Every M2 build uses these two,
 gmerge's originals, which check nothing, and passes no
 `-DFETCHCONTENT_SOURCE_DIR_OPENCAUSTICS` itself: `cfg.sh` adds it. Any other configure
 with it (the LTO preset, say) runs `pin.sh` first. Each gate log keeps the `pin:` line.
+
+`build.sh` builds the OptiX modules, if any, then `TARGETS` (default `sanders-render`;
+empty, the modules alone). It deletes `BUILD/source.tree` as it starts and, once a build
+that includes `sanders-render` succeeds, writes there the git tree it built, tracked edits
+included (`git stash create`, which writes no ref but may write the index; if it fails, as
+when another git process holds the index lock, `build.sh` warns and writes none).
+
+`gc.sh NAME [STEPS]` runs G-C's steps 2-5 on the CPU for `OW/build-m2` (or `BIN`) into
+`OW/out/NAME`: t0 against `build-base`, the bit-identity set and extras against
+`base-out`, and `modules.sh` against `out/230e2ac/modules`; it ends with one line per step
+and exits 1 if any failed. `modules.sh BUILD OUT [REF]` hashes the device code a build
+embeds (every OptiX module, the device gate's PTX, the OSL bitcode and the CUDA kernels'
+PTX) and exits 1 unless it equals REF's. W4 moves header lines, which the PTX's `.loc`
+lines and OptiX-IR built with `-lineinfo` record, so from W4 on `NOLOC=1` compares the
+PTX without them and the bitcode, and adds `gc.sh`'s step `ir`, `modules.sh --ir HEAD`:
+HEAD exported to `OW/ir/src`, one path for every arm, `-lineinfo` dropped, and its OptiX
+modules built there by `cfg.sh` and `build.sh` and compared with `out/230e2ac/ir`.
+`--ir REV` refuses unless the checkout has no uncommitted tracked change and
+`BUILD/source.tree` (default `OW/build-m2`; `gc.sh` passes the candidate's) is REV's tree
+and newer than `BUILD/apps/sanders-render`, which a relink after `build.sh` is not, so the
+IR it certifies is the commit the other steps rendered. From W4 on, a gate run commits,
+runs `build.sh` on the build dir (a no-op build suffices), then `NOLOC=1 gc.sh NAME`;
+uncommitted tracked edits make `--ir` refuse by design.
 
 The manifest's t0 hashes and t1 bands predate the scene files at 230e2ac, so:
 
@@ -225,7 +251,9 @@ parameter, a volume march's step cap) are printed, and their images kept.
 | `regs.py` | `regs.py LOG...` |
 | `cg.sh` | `cg.sh OUT SCENE W H SPP NAME=BIN...` |
 | `cfg.sh` | `cfg.sh SRC BUILD OPENPGL_SRC [cmake args...]` |
-| `build.sh` | `build.sh BUILD [JOBS]` |
+| `build.sh` | `[TARGETS=...] build.sh BUILD [JOBS]` |
+| `modules.sh` | `[NOLOC=1] modules.sh BUILD OUT [REF]`, `[BUILD=...] modules.sh --ir REV OUT [REF]` |
+| `gc.sh` | `[NOLOC=1] gc.sh NAME [STEPS]` (STEPS from `t0 bitid extras modules ir`) |
 | `pin.sh` | `pin.sh SRC [PIN]` |
 
 `cd scripts && sha256sum -c`:
@@ -236,14 +264,16 @@ b08819fa22e099baf04aa27f9ec43f62877bcad094b8e579c1794d08f97428e5  aov_arms.sh
 4c2a4540a85525531393139b75469510c20e03c4f5c5b89c5d9ebf65ffdc92d3  bench_ab.py
 a88457143b1eb5ca84dded9e82e68c056aec0bfbaf68fa33c843d6bff2bcf0b7  bitid.sh
 451802e37dc869bd399f7394c6bdafda00c00e4d9711361828412a5dcf1b344e  bitid1.sh
-05c19e8a05b7259f490e3aa815dc2fb5d448bd216efa09d8299c2bb9447a5136  build.sh
+05094c28b02bd81c965213ecfe29dbf0887023320b63481f8437fe6350f17243  build.sh
 5fac6ae0d8e2843083c263d4aa78a4fd4afd61c10e906f8d87ceb0a75ff4eb82  cfg.sh
 e44fb4565fb30876328b71beb8da6a179998ea8a200dda73a21c466dc4f5e42c  cg.sh
 c9ed3eec83e57e3ea26cd848e6d4161f159732dd0e5a489857c69c5a04c13eba  cmp.py
 28c7bc088ce43e0ccd8f613e832edb8f57015526227460168d204a6664132307  demo_hash.sh
 3329179bef5ef99a2a100feddedb1dc987ea890ff15a37d19687da04660d48f3  extras.sh
+c196e949039b52fc3c1e1ea2325c76f5d610bf5b696318ce7fcfe68a6fb013cb  gc.sh
 f6a32f0301cecc6a883e9477f00215c24e584d3171615d8614277afccad4b548  means.py
 626a70942b86593a7bd34a9733426378d31e3b64b7a1c69395a72e4621a7dd5f  measure_peak.py
+86fba1e02809edb698ad7749be33aded81c6e5be72fe8964683c085a7684340b  modules.sh
 fa02e20ab6796b06451e9173cb1dcdd435ae05b4303d4fe918f1d6b14aacbc78  peak.py
 7bdde88894acb16bcc4ee280d4eb21a9c88f43f50bd37dc55e1a7e9f1328227b  pin.sh
 952917c3a77eabc0f7b717332b9c958c5ea18a1c3c80f91b3922c9cac973ae3d  r.sh
