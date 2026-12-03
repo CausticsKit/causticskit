@@ -370,6 +370,10 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     // capacity that failed at HIGH built at LOW (PLAN.md 7).
     explicit BeamMap(Device const& d, BeamMapDesc const& bd)
         : Handle(ocNewBeamMap(d.get(), &bd)) {}
+    // A desc's address would pass for rtc_device: the desc goes by reference.
+    template <class T,
+              class = std::enable_if_t<std::is_convertible_v<T const*, OCBeamMapDesc const*>>>
+    BeamMap(Device const&, T const*, uint32_t = 16) = delete;
 
     // As PhotonMap::build (ocBeamMapBuild).
     template <class R> bool build(BeamPass<R> const& pass, float max_radius) {

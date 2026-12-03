@@ -747,6 +747,11 @@ TEST(Beams, WrapperTakesTheDesc) {
     EXPECT_LE(bvh(RTC_BUILD_QUALITY_HIGH, RTC_SCENE_FLAG_COMPACT), high);
 }
 
+// A desc's address does not pass for an RTCDevice.
+static_assert(!std::is_constructible_v<oc::BeamMap, oc::Device const&, oc::BeamMapDesc*> &&
+              !std::is_constructible_v<oc::BeamMap, oc::Device const&, OCBeamMapDesc*> &&
+              std::is_constructible_v<oc::BeamMap, oc::Device const&, RTCDevice>);
+
 TEST(Beams, DescIsValidated) {
     oc::Device d{oc::DeviceDesc()};
     OCBeamMapDesc bd;
