@@ -3,8 +3,12 @@ add_library(oc_options INTERFACE)
 
 set(_oc_gnu_warnings
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wdouble-promotion
-    -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wnull-dereference
-    -Wformat=2 -Wimplicit-fallthrough)
+    -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wformat=2
+    -Wimplicit-fallthrough)
+# GCC 12 to 14 warn falsely inside std::vector::resize at -O2 and above (GCC PR 108860).
+if(NOT (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15))
+    list(APPEND _oc_gnu_warnings -Wnull-dereference)
+endif()
 if(OPENCAUSTICS_WARNINGS_AS_ERRORS)
     list(APPEND _oc_gnu_warnings -Werror)
 endif()
