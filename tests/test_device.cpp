@@ -1,12 +1,31 @@
 #include <opencaustics/opencaustics.hpp>
 
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 OC_NAMESPACE_USE
+
+namespace {
+
+// mr-sanders' max(RAM / 4, 1 GiB), RAM read by sysconf here; 1 GiB where the library does not
+// read it.
+int64_t automatic_budget() {
+    int64_t mb = 0;
+#if defined(__linux__)
+    mb = int64_t(sysconf(_SC_PHYS_PAGES)) * int64_t(sysconf(_SC_PAGESIZE)) / (1 << 20);
+#endif
+    return std::max((mb / 4) << 20, int64_t{1} << 30);
+}
+
+} // namespace
 
 TEST(Device, Version) {
     EXPECT_EQ(ocGetVersion(), uint32_t(OC_VERSION));
@@ -55,7 +74,7 @@ TEST(Device, CreationErrorWithoutCallback) {
     EXPECT_EQ(d.error(), OC_ERROR_NONE); // cleared
 
     oc::DeviceDesc neg;
-    neg.memory_budget = -1;
+    neg.memory_budget = -2;
     EXPECT_FALSE(oc::Device(neg));
     EXPECT_EQ(ocGetDeviceError(nullptr, nullptr), OC_ERROR_INVALID_ARGUMENT);
 }
@@ -66,4 +85,53 @@ TEST(Device, RetainRelease) {
     a = oc::Device();
     EXPECT_TRUE(b);
     EXPECT_EQ(b.error(), OC_ERROR_NONE);
+}
+
+TEST(Device, MemoryBudget) {
+    EXPECT_EQ(oc::DeviceDesc().memory_budget, OC_MEMORY_BUDGET_AUTO);
+    int64_t const values[] = {OC_MEMORY_BUDGET_AUTO, 0, 12345};
+    for (int64_t created : values) {
+        oc::DeviceDesc dd;
+        dd.memory_budget = created;
+        oc::Device d(dd);
+        ASSERT_TRUE(d);
+        EXPECT_EQ(d.stat("memory.budget"), double(created < 0 ? automatic_budget() : created));
+        for (int64_t set : values) {
+            EXPECT_TRUE(d.set_memory_budget(set));
+            EXPECT_EQ(d.stat("memory.budget"), double(set < 0 ? automatic_budget() : set));
+        }
+        EXPECT_FALSE(d.set_memory_budget(-2));
+        EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(d.stat("memory.budget"), 12345.0); // unchanged
+    }
+    EXPECT_FALSE(ocDeviceSetMemoryBudget(nullptr, 0));
+}
+
+// A budget applies to later reservations: what is held stays, and above the budget nothing
+// more is taken until it is raised.
+TEST(Device, MemoryBudgetAppliesToLaterReservations) {
+    oc::DeviceDesc dd;
+    dd.memory_budget = 0;
+    oc::Device d(dd);
+    auto const push = [](oc::PhotonPass<uint32_t> const& p) {
+        auto b = p.block(0);
+        b.push(oc::Deposit{}, 1u);
+        return b.flush();
+    };
+    oc::PhotonPass<uint32_t> const held(d, 10);
+    ASSERT_TRUE(push(held));
+    double const bytes = d.stat("memory.bytes");
+    ASSERT_GT(bytes, 0.0);
+
+    EXPECT_TRUE(d.set_memory_budget(int64_t(bytes) / 2));
+    EXPECT_EQ(d.stat("memory.bytes"), bytes);
+    oc::PhotonPass<uint32_t> const refused(d, 10);
+    EXPECT_FALSE(push(refused));
+    EXPECT_EQ(d.error(), OC_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(oc::PhotonPass<uint32_t>(d).capacity(), 0); // no headroom
+
+    EXPECT_TRUE(d.set_memory_budget(2 * int64_t(bytes)));
+    EXPECT_TRUE(push(oc::PhotonPass<uint32_t>(d, 10)));
+    EXPECT_TRUE(push(held));
+    EXPECT_EQ(d.stat("memory.bytes"), 2 * bytes);
 }

@@ -364,6 +364,28 @@ TEST(PhotonMap, SameMapWhateverTheThreads) {
     }
 }
 
+// A build below MRS kSerialRange (2^14) runs on the calling thread and hands the device's
+// tasks nothing, so it wakes no worker.
+TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
+    std::atomic<uint32_t> tasks{0};
+    OCDeviceDesc dd = device_desc();
+    dd.dispatch = [](void* u, uint32_t count, OCTaskFunction task, void* task_user) {
+        *static_cast<std::atomic<uint32_t>*>(u) += count;
+        pool_dispatch(nullptr, count, task, task_user);
+    };
+    dd.dispatch_user = &tasks;
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    for (uint32_t n : {(1u << 14) - 1, 40000u})
+        for (OCRadiusPolicy p : {OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED}) {
+            tasks = 0;
+            Pass pass = fill(d.get(), random_input(n, 7, false));
+            OCRadiusDesc const r = policy(p);
+            ASSERT_TRUE(ocPhotonMapBuild(map.get(), pass.get(), &r));
+            EXPECT_EQ(tasks > 0, n == 40000u) << n << " policy " << p;
+        }
+}
+
 // mr-sanders' RadiusIsTheNpthNeighbour: the knn + 1 nearest count the deposit itself.
 TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
     Device d = new_device();
@@ -621,12 +643,142 @@ TEST(PhotonMapFailure, BudgetRefusesTheNodes) {
     Pass small = fill(d.get(), random_input(100, 1, false));
     OCRadiusDesc const r = knn();
     ASSERT_TRUE(ocPhotonMapBuild(map.get(), small.get(), &r));
-    Pass p = fill(d.get(), in);
+    Pass p = fill(d.get(), in, in.size()); // a derived capacity would leave room for the build
     EXPECT_FALSE(ocPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_OUT_OF_MEMORY);
     EXPECT_EQ(data(map.get()).generation, 2u);
     expect_empty(map.get());
     EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
+}
+
+// A budget for a build must count its searches' scratch: on one thread, with room for every
+// timed deposit, the time widths' 32 B a neighbour outweigh the copy and the gather.
+TEST(PhotonMapFailure, TimeWidthScratchCanSetTheBuildPeak) {
+    struct Track {
+        int64_t bytes = 0, peak = 0;
+    } track;
+    OCDeviceDesc dd = device_desc();
+    dd.threads = 1;
+    dd.memory_user = &track;
+    dd.memory = [](void* u, int64_t bytes, bool) {
+        auto& t = *static_cast<Track*>(u);
+        t.peak = std::max(t.peak, t.bytes += bytes);
+        return true;
+    };
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    uint32_t const n = 2048;
+    Input in = random_input(n, 13, true);
+    for (OCPhotonTime& time : in.times)
+        time.h = 0.5f;
+    Pass p = fill(d.get(), in);
+    track.peak = track.bytes;
+    OCRadiusDesc const r = knn(n / 2); // room: min(2 knn + 1, n) = n neighbours
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    int64_t const node = sizeof(OCPhotonHeader), rb = sizeof(Payload), t = sizeof(OCPhotonTime);
+    // The map, the timed flags and one task's neighbours.
+    EXPECT_EQ(track.peak, (node + rb + t + 1 + 32) * n);
+    EXPECT_GT(track.peak, (2 * node + rb + t) * n);     // the copy
+    EXPECT_GT(track.peak, (node + 2 * rb + 2 * t) * n); // the gather
+}
+
+// The device's bytes and their peak, as its memory callback sees them: a task's release may
+// reach it after another's reservation, so the peak may exceed the device's.
+struct Track {
+    std::atomic<int64_t> bytes{0}, peak{0};
+    static bool monitor(void* u, int64_t b, bool) {
+        auto& t = *static_cast<Track*>(u);
+        int64_t const now = t.bytes += b;
+        for (int64_t p = t.peak; now > p && !t.peak.compare_exchange_weak(p, now);) {
+        }
+        return true;
+    }
+};
+
+// The input with rb-byte records, one deposit an append into block 0, whose arrays then grow
+// by doubling to up to twice their size, or 1000 an append into blocks of their own.
+bool fill_records(OCPass p, Input const& in, uint32_t rb, bool one_block) {
+    std::vector<uint8_t> const records(std::size_t{in.size()} * rb, 0x5a);
+    uint32_t const batch = one_block ? 1 : 1000;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < in.size(); i += batch)
+        ok = ocPassAppend(p, one_block ? 0 : i / batch, &in.headers[i],
+                          records.data() + std::size_t{i} * rb, in.timed() ? &in.times[i] : nullptr,
+                          std::min(batch, in.size() - i));
+    return ok;
+}
+
+// PLAN.md 7: a pass whose capacity the budget derives, filled to it, builds within the budget
+// whatever its policy, record and blocks; refilled beside the map it built, it fails on its
+// capacity, not on the budget.
+TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
+    uint32_t const n = (1u << 13) + 1; // one past a doubling: a block's arrays hold near 2n
+    for (uint32_t rb : {0u, 4u, 32u, 64u})
+        for (bool timed : {false, true})
+            for (OCRadiusPolicy rp :
+                 {OC_RADIUS_KNN, OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED})
+                for (bool one_block : {true, false}) {
+                    if (timed && rp != OC_RADIUS_KNN)
+                        continue;
+                    SCOPED_TRACE(testing::Message()
+                                 << "rb " << rb << " timed " << timed << " policy " << rp
+                                 << " one block " << one_block);
+                    Track track;
+                    OCDeviceDesc dd = device_desc();
+                    dd.memory_budget = 3 * (24 + int64_t{rb} + (timed ? 8 : 0)) * n;
+                    dd.memory = Track::monitor;
+                    dd.memory_user = &track;
+                    Device d = new_device(dd);
+                    Map map = new_map(d.get());
+                    OCPassDesc pd;
+                    ocPassDescInit(&pd);
+                    pd.record_bytes = rb;
+                    pd.timed = timed;
+                    Pass p(ocNewPass(d.get(), &pd), ocReleasePass);
+                    ASSERT_EQ(ocPassCapacity(p.get()), n);
+                    Input const in = random_input(n, rb, timed);
+                    ASSERT_TRUE(fill_records(p.get(), in, rb, one_block));
+                    OCRadiusDesc const r = policy(rp);
+                    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+                    EXPECT_EQ(data(map.get()).count, n);
+                    if (one_block) { // the serial join: the doubled block and its copy
+                        EXPECT_GT(track.peak, dd.memory_budget - dd.memory_budget / 1000);
+                    }
+
+                    ASSERT_TRUE(fill_records(p.get(), in, rb, one_block));
+                    std::vector<uint8_t> const record(rb + 1);
+                    EXPECT_FALSE(ocPassAppend(p.get(), n, in.headers.data(), record.data(),
+                                              in.times.data(), 1));
+                    EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_CAPACITY);
+                }
+}
+
+// Knn's scratch fits in what the join leaves up to knn 500, however many tasks run at once:
+// at 1025 timed deposits, two tasks hold 2 knn + 1 neighbours of 32 B each.
+TEST(PhotonMapBudget, KnnScratchFitsUpToKnn500) {
+    uint32_t const n = 1025;
+    OCDeviceDesc dd = device_desc();
+    dd.memory_budget = 3 * 32 * n;
+    dd.dispatch = [](void*, uint32_t count, OCTaskFunction task, void* task_user) {
+        std::vector<std::thread> ts;
+        for (uint32_t i = 0; i < count; ++i)
+            ts.emplace_back(task, task_user, i);
+        for (auto& t : ts)
+            t.join();
+    };
+    Device d = new_device(dd);
+    Map map = new_map(d.get());
+    Input in = random_input(n, 14, true);
+    for (OCPhotonTime& time : in.times)
+        time.h = 0.5f;
+    OCPassDesc pd;
+    ocPassDescInit(&pd);
+    pd.timed = true;
+    Pass p(ocNewPass(d.get(), &pd), ocReleasePass);
+    ASSERT_EQ(ocPassCapacity(p.get()), n);
+    ASSERT_TRUE(fill_records(p.get(), in, 0, false));
+    OCRadiusDesc const r = knn(500);
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
 }
 
 // A failed pass's failure is the build's; the pass is emptied for reuse.
@@ -764,6 +916,16 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
 }
 
 // ---- the C++ wrapper
+
+// A block takes its own kind's deposit, braced too, and not the other kind's.
+template <class B, class D> constexpr bool kTakes = requires(B& b, D const& d) { b.push(d, {}); };
+template <class B> constexpr bool kTakesBraced = requires(B& b, oc::Vec3f p) { b.push({p}, {}); };
+using PhotonBlock = oc::PhotonPass<oc::RgbPhoton>::Block;
+using BeamBlock = oc::BeamPass<oc::RgbBeam>::Block;
+static_assert(kTakes<PhotonBlock, oc::Deposit> && kTakesBraced<PhotonBlock> &&
+              !kTakes<PhotonBlock, oc::beam::Header>);
+static_assert(kTakes<BeamBlock, oc::beam::Header> && kTakesBraced<BeamBlock> &&
+              !kTakes<BeamBlock, oc::Deposit>);
 
 // A block keeps its pass alive, so one that outlives the pass's handle appends to it and
 // frees it last.

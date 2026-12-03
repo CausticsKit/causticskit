@@ -1,5 +1,6 @@
 #include "pass.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -8,9 +9,27 @@
 
 OC_API_NAMESPACE_BEGIN
 
+namespace {
+
+// PLAN.md 7: the headroom over a deposit's peak, 3 deposits' bytes: its blocks hold under
+// twice its bytes (Buffer::append's doubling), and the join adds a block's copy. At most the
+// 2^32 - 1 deposits take() joins, so a pass filled to it can build.
+int64_t derived_capacity(OCDeviceImpl const& d, OCPassDesc const& desc, uint32_t header_bytes) {
+    int64_t const budget = d.budget();
+    if (budget == 0)
+        return std::numeric_limits<int64_t>::max();
+    int64_t const deposit = int64_t{header_bytes} + desc.record_bytes +
+                            (desc.timed ? int64_t{sizeof(OCPhotonTime)} : 0);
+    return std::min<int64_t>(std::max(budget - d.bytes(), int64_t{0}) / (3 * deposit),
+                             std::numeric_limits<uint32_t>::max());
+}
+
+} // namespace
+
 OCPassImpl::OCPassImpl(OCDeviceImpl* d, OCPassDesc const& dd)
     : Object(d), desc(dd),
-      header_bytes(dd.kind == OC_PASS_BEAMS ? sizeof(OCBeamHeader) : sizeof(OCPhotonHeader)) {}
+      header_bytes(dd.kind == OC_PASS_BEAMS ? sizeof(OCBeamHeader) : sizeof(OCPhotonHeader)),
+      capacity(dd.capacity > 0 ? dd.capacity : derived_capacity(*d, dd, header_bytes)) {}
 
 bool OCPassImpl::append(uint32_t block, void const* headers, void const* records,
                         OCPhotonTime const* times, uint32_t n) {
@@ -38,10 +57,10 @@ bool OCPassImpl::append(uint32_t block, void const* headers, void const* records
         // Claim the deposits under the capacity before storing them.
         int64_t c = count_.load(std::memory_order_relaxed);
         do {
-            if (desc.capacity > 0 && c + kept > desc.capacity)
+            if (c + kept > capacity)
                 throw oc::detail::Failure(OC_ERROR_CAPACITY,
                                           "ocPassAppend: the pass outgrew its capacity of " +
-                                              std::to_string(desc.capacity) + " deposits");
+                                              std::to_string(capacity) + " deposits");
         } while (!count_.compare_exchange_weak(c, c + kept, std::memory_order_relaxed));
         try {
             Block* b;

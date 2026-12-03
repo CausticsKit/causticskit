@@ -66,6 +66,7 @@ double memory_bytes(OCDevice d) {
 
 float const kNan = std::numeric_limits<float>::quiet_NaN();
 float const kInf = std::numeric_limits<float>::infinity();
+int64_t const kNoCapacity = std::numeric_limits<int64_t>::max(); // only the budget refuses
 
 OCPhotonHeader photon(float x, float y, float z) {
     OCPhotonHeader h{};
@@ -166,7 +167,7 @@ TEST(Pass, BudgetFailsThePass) {
     int64_t const budget = 1 << 16;
     Device d = new_device(budget, &e);
     {
-        Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 40, true);
+        Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 40, true, kNoCapacity);
         std::vector<OCPhotonHeader> h(100);
         std::vector<uint8_t> r(100 * 40);
         std::vector<OCPhotonTime> t(100);
@@ -207,6 +208,68 @@ TEST(Pass, ConcurrentAppends) {
         th.join();
     EXPECT_EQ(ocPassCount(p.get()), int64_t(kBlocks * kCalls * kN));
     EXPECT_FALSE(ocPassFailed(p.get()));
+}
+
+// Capacity 0: the budget's headroom at ocNewPass over 3 deposits' bytes (OCPassDesc), at most
+// the 2^32 - 1 deposits a build takes, kept when the budget changes; unlimited under an
+// unlimited budget.
+TEST(Pass, DerivedCapacity) {
+    int64_t const budget = 1 << 20;
+    Device d = new_device(budget);
+    EXPECT_EQ(ocPassCapacity(new_pass(d.get(), OC_PASS_PHOTONS, 4, false, 10).get()), 10);
+    for (OCPassKind kind : {OC_PASS_PHOTONS, OC_PASS_BEAMS})
+        for (uint32_t rb : {0u, 4u, 100u})
+            for (bool timed : {false, true}) {
+                int64_t const deposit =
+                    (kind == OC_PASS_BEAMS ? 28 : 24) + int64_t{rb} + (timed ? 8 : 0);
+                EXPECT_EQ(ocPassCapacity(new_pass(d.get(), kind, rb, timed).get()),
+                          budget / (3 * deposit));
+            }
+
+    Pass held = new_pass(d.get(), OC_PASS_PHOTONS, 0, false, 1000);
+    std::vector<OCPhotonHeader> h(1000);
+    ASSERT_TRUE(ocPassAppend(held.get(), 0, h.data(), nullptr, nullptr, 1000));
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 0, false);
+    int64_t const capacity = (budget - 24000) / 72;
+    EXPECT_EQ(ocPassCapacity(p.get()), capacity);
+    EXPECT_TRUE(ocDeviceSetMemoryBudget(d.get(), 0));
+    EXPECT_EQ(ocPassCapacity(p.get()), capacity);
+    EXPECT_EQ(ocPassCapacity(new_pass(d.get(), OC_PASS_BEAMS, 0, false).get()),
+              std::numeric_limits<int64_t>::max());
+    EXPECT_TRUE(ocDeviceSetMemoryBudget(d.get(), int64_t{1} << 40)); // room for 1.5e10
+    EXPECT_EQ(ocPassCapacity(new_pass(d.get(), OC_PASS_PHOTONS, 0, false).get()),
+              int64_t{std::numeric_limits<uint32_t>::max()});
+    EXPECT_EQ(ocPassCapacity(nullptr), 0);
+}
+
+// The budget changes from any thread while others append (TSan).
+TEST(Pass, BudgetSetDuringAppends) {
+    Errors e;
+    Device d = new_device(0, &e);
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 4, false, kNoCapacity);
+    std::atomic<bool> done{false};
+    std::thread setter([&] {
+        int64_t const budgets[] = {OC_MEMORY_BUDGET_AUTO, 0, 1 << 16};
+        for (uint32_t i = 0; !done; ++i)
+            EXPECT_TRUE(ocDeviceSetMemoryBudget(d.get(), budgets[i % 3]));
+    });
+    std::vector<OCPhotonHeader> h(50);
+    std::vector<uint32_t> r(50);
+    std::vector<std::thread> ts;
+    for (uint32_t i = 0; i < 4; ++i)
+        ts.emplace_back([&, i] {
+            for (int c = 0; c < 200 && ocPassAppend(p.get(), i, h.data(), r.data(), nullptr, 50);)
+                ++c;
+        });
+    for (auto& t : ts)
+        t.join();
+    done = true;
+    setter.join();
+    EXPECT_EQ(e.n.load(), int(ocPassFailed(p.get())));
+    EXPECT_EQ(e.last.load(), ocPassFailed(p.get()) ? OC_ERROR_OUT_OF_MEMORY : OC_ERROR_NONE);
+    EXPECT_GT(memory_bytes(d.get()), 0.0);
+    p.reset();
+    EXPECT_EQ(memory_bytes(d.get()), 0.0);
 }
 
 // Threads that outgrow the capacity together: one failure, reported once.
@@ -418,7 +481,7 @@ TEST(PassJoin, ReuseAfterTake) {
 TEST(PassJoin, FailedPassThrowsAfterEmptying) {
     for (bool budget : {false, true}) {
         Device d = new_device(budget ? 4096 : 0);
-        Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 0, false, budget ? 0 : 100);
+        Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 0, false, budget ? kNoCapacity : 100);
         std::vector<OCPhotonHeader> h(60);
         bool ok = true;
         for (uint32_t b = 0; b < 10 && ok; ++b)
@@ -449,7 +512,7 @@ TEST(PassJoin, PeakNearOneCopy) {
     constexpr uint32_t kBlocks = 100, kN = 100, kRecord = 40;
     int64_t const held = int64_t(kBlocks) * kN * (sizeof(OCPhotonHeader) + kRecord);
     Device d = new_device(held + held / 10);
-    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, kRecord, false);
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, kRecord, false, kNoCapacity);
     std::vector<OCPhotonHeader> h(kN);
     std::vector<uint8_t> r(kN * kRecord);
     for (uint32_t b = 0; b < kBlocks; ++b) // one call each, so each holds exactly its bytes

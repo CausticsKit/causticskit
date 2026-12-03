@@ -1,6 +1,8 @@
 # Two builds of the library, each in its own API namespace, in one process.
 cmake_minimum_required(VERSION 3.25)
 project(oc_two LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17) # the public headers'
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_subdirectory(a)
 add_subdirectory(b)

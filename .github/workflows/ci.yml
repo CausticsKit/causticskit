@@ -1,12 +1,26 @@
 # Correctness only; performance and GPU tests run on fixed machines (PLAN.md §8).
+# CI minutes cost money (GitHub Free: macOS minutes count 10x, Windows 2x): Linux and CUDA
+# run on pushes and pull requests to main; Windows and macOS only on a manual run with
+# all_platforms, which a release passes before it is tagged.
 name: ci
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE-*', 'NOTICE']
   pull_request:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE-*', 'NOTICE']
+  workflow_dispatch:
+    inputs:
+      all_platforms:
+        description: Also run Windows and macOS
+        type: boolean
+        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The event keeps a push from cancelling a manual release check on the same branch.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: gcc,   cc: gcc,   cxx: g++,     flags: "" }
+          # Release with the microbench, as bench/README.md builds it: -O3 warns where -O2 does not.
+          - { name: gcc,   cc: gcc,   cxx: g++,     flags: "", type: Release }
           - { name: clang, cc: clang, cxx: clang++, flags: "" }
           - { name: asan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_SANITIZERS=ON" }
           # libtbb and libembree are not instrumented, so TSan runs without them: the
@@ -23,11 +38,13 @@ jobs:
           - { name: tsan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_TSAN=ON -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF" }
     name: linux-${{ matrix.name }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libtbb-dev libembree-dev libgtest-dev
       - run: >
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type || 'RelWithDebInfo' }}
+          -DOPENCAUSTICS_BUILD_BENCHMARKS=${{ matrix.type == 'Release' }}
           -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
           -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON ${{ matrix.flags }}
       - run: cmake --build build
@@ -37,6 +54,7 @@ jobs:
   # one job, as CI minutes cost money.
   cuda:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y ninja-build nvidia-cuda-toolkit g++-12 libgtest-dev
@@ -53,19 +71,39 @@ jobs:
       - run: cmake --build build-clang --target oc_cuda_core
 
   windows:
+    if: github.event_name == 'workflow_dispatch' && inputs.all_platforms
     runs-on: windows-2022
+    timeout-minutes: 120
+    # vcpkg builds Embree from source; release-only packages halve that, and the binary cache
+    # skips it while the ports' ABI hashes are unchanged.
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
     steps:
       - uses: actions/checkout@v4
-      - run: vcpkg install tbb embree gtest --triplet x64-windows
+      - uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-x64-windows-release-${{ github.run_id }}
+          restore-keys: vcpkg-x64-windows-release-
+      - run: New-Item -ItemType Directory -Force -Path vcpkg-cache | Out-Null
+      - run: vcpkg install tbb embree gtest --triplet x64-windows-release
+      # Saved here, not after the job, so a failing build or test keeps the packages.
+      - uses: actions/cache/save@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-x64-windows-release-${{ github.run_id }}
       - run: >
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64
           -DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake
+          -DVCPKG_TARGET_TRIPLET=x64-windows-release
           -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON
       - run: cmake --build build --config RelWithDebInfo
       - run: ctest --test-dir build -C RelWithDebInfo --output-on-failure
 
   macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.all_platforms
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: brew install ninja tbb embree googletest

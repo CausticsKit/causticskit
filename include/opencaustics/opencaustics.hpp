@@ -57,6 +57,8 @@ class Device : public Handle<OCDevice, ocRetainDevice, ocReleaseDevice> {
         return e;
     }
     bool supports(char const* feature) const { return ocDeviceSupports(get(), feature); }
+    // OC_MEMORY_BUDGET_AUTO, 0 (unlimited) or bytes, for later reservations.
+    bool set_memory_budget(int64_t bytes) { return ocDeviceSetMemoryBudget(get(), bytes); }
     double stat(char const* name) const {
         double v = 0.0;
         return ocDeviceGetStat(get(), name, &v) ? v : 0.0;
@@ -165,29 +167,31 @@ template <class R, OCPassKind Kind, class H> class Pass : public detail::PassHan
 
   public:
     Pass() = default;
-    // capacity: deposits (beams: segments); 0: as many as the memory budget allows.
-    Pass(Device const& d, int64_t capacity, bool timed = false)
+    // capacity: deposits (beams: segments); 0: derived from the memory budget (OCPassDesc).
+    explicit Pass(Device const& d, int64_t capacity = 0, bool timed = false)
         : Handle(detail::new_pass(d, Kind, sizeof(R), capacity, timed)), timed_(timed) {}
 
     class Block : public detail::PassBlock<H, R> {
       public:
         using detail::PassBlock<H, R>::PassBlock;
-        void push(Deposit const& d, R const& rec, PhotonTime t = {}) {
-            static_assert(Kind == OC_PASS_PHOTONS, "a photon pass's");
-            PhotonNode n;
-            n.pos = d.pos;
-            n.radius = d.radius;
-            n.host_bits = d.host_bits;
-            this->add(n, rec, t);
-        }
-        void push(beam::Header const& h, R const& rec, PhotonTime t = {}) {
-            static_assert(Kind == OC_PASS_BEAMS, "a beam pass's");
-            this->add(h, rec, t);
+        // Only the pass's own kind is taken, so a braced deposit is unambiguous.
+        void push(std::conditional_t<Kind == OC_PASS_PHOTONS, Deposit, beam::Header> const& d,
+                  R const& rec, PhotonTime t = {}) {
+            if constexpr (Kind == OC_PASS_PHOTONS) {
+                PhotonNode n;
+                n.pos = d.pos;
+                n.radius = d.radius;
+                n.host_bits = d.host_bits;
+                this->add(n, rec, t);
+            } else {
+                this->add(d, rec, t);
+            }
         }
     };
     Block block(uint32_t b) const { return Block(*this, b, timed_); }
     int64_t count() const { return ocPassCount(get()); }
     bool failed() const { return ocPassFailed(get()); }
+    int64_t capacity() const { return ocPassCapacity(get()); }
 
   private:
     bool timed_ = false;
@@ -350,6 +354,10 @@ template <class R> struct BeamMapView {
     OC_HD R const& operator[](uint32_t i) const { return records[i]; }
 };
 
+struct BeamMapDesc : OCBeamMapDesc {
+    BeamMapDesc() { ocBeamMapDescInit(this); }
+};
+
 class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
   public:
     BeamMap() = default;
@@ -358,6 +366,14 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     // (OCBeamMapDesc).
     explicit BeamMap(Device const& d, void* rtc_device = nullptr, uint32_t np = 16)
         : Handle(new_map(d, rtc_device, np)) {}
+    // With Embree's build quality and scene flags too: passes filled to their derived
+    // capacity that failed at HIGH built at LOW (PLAN.md 7).
+    explicit BeamMap(Device const& d, BeamMapDesc const& bd)
+        : Handle(ocNewBeamMap(d.get(), &bd)) {}
+    // A desc's address would pass for rtc_device: the desc goes by reference.
+    template <class T,
+              class = std::enable_if_t<std::is_convertible_v<T const*, OCBeamMapDesc const*>>>
+    BeamMap(Device const&, T const*, uint32_t = 16) = delete;
 
     // As PhotonMap::build (ocBeamMapBuild).
     template <class R> bool build(BeamPass<R> const& pass, float max_radius) {
@@ -383,8 +399,7 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
 
   private:
     static OCBeamMap new_map(Device const& d, void* rtc_device, uint32_t np) {
-        OCBeamMapDesc bd;
-        ocBeamMapDescInit(&bd);
+        BeamMapDesc bd;
         bd.rtc_device = rtc_device;
         bd.np = np;
         return ocNewBeamMap(d.get(), &bd);

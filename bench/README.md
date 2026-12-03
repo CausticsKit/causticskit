@@ -53,19 +53,23 @@ medians of A1+A2 are compared with those of B1+B2.
 B=build-bench/bin/oc_bench
 ONE='taskset -c 4'
 ALL='taskset -c 0-11'
-run() {  # pinning, filter, output
-  $1 $B --benchmark_filter="$2" --benchmark_repetitions=10 --benchmark_min_time=0.5s \
-        --benchmark_min_warmup_time=0.2 --benchmark_display_aggregates_only=true \
+run() {  # pinning, filter, output, [min_time, warm-up]
+  $1 $B --benchmark_filter="$2" --benchmark_repetitions=10 \
+        --benchmark_min_time="${4:-0.5s}" --benchmark_min_warmup_time="${5:-0.2}" \
+        --benchmark_display_aggregates_only=true \
         --benchmark_out_format=json --benchmark_out="$3.json"
 }
-abba() {  # pinning, filter A, filter B, output
-  run "$1" "$2" "$4-A1"; run "$1" "$3" "$4-B1"; run "$1" "$3" "$4-B2"; run "$1" "$2" "$4-A2"
+abba() {  # pinning, filter A, filter B, output, [min_time, warm-up]
+  run "$1" "$2" "$4-A1" "$5" "$6"; run "$1" "$3" "$4-B1" "$5" "$6"
+  run "$1" "$3" "$4-B2" "$5" "$6"; run "$1" "$2" "$4-A2" "$5" "$6"
 }
+SPLIT12='^q17/[a-z]+/split/.*/threads:'
 
 abba "$ONE" '^build/lib/(knn|timed_knn)/.*/threads:1/' '^build/mrs/' build
 abba "$ONE" '^lookup/pick/lib/' '^lookup/pick/mrs/' pick
 abba "$ONE" '^q17/[a-z]+/split/' '^q17/[a-z]+/interleaved/' q17
-abba "$ALL" '^q17/[a-z]+/split/.*/threads:' '^q17/[a-z]+/interleaved/.*/threads:' q17-all
+run "$ALL" "$SPLIT12" q17-all-soak 6s 2.4  # discarded
+abba "$ALL" "$SPLIT12" '^q17/[a-z]+/interleaved/.*/threads:' q17-all 6s 2.4
 run "$ONE" '^build/lib/(global|deposited)/.*/threads:1/' build-1
 run "$ALL" '^build/.*/threads:all/' build-all
 run "$ONE" '^lookup/gather' gather
@@ -78,6 +82,10 @@ Under `$ONE` the Q17 benchmarks have no threaded variant. A lookup map is built 
 reused for every benchmark that reads it, which relies on the benchmarks running in
 registration order, so do not pass `--benchmark_enable_random_interleaving`.
 google-benchmark holds a threaded benchmark's minimum time against its threads' times
-summed (1.10 `benchmark_runner.cc`), so a `q17-all` repetition lasts about 0.5 s / T.
+summed and aims at 1.4 times it (1.10 `benchmark_runner.cc`), so a repetition lasts at
+least min_time / T, about 1.4 min_time / T. `q17-all` therefore scales both times by
+T = 12, for at least 0.5 s a repetition. The discarded `q17-all-soak` run heats the
+package first. An A1 that starts cooler than the runs after it (44-65 °C at M1, against
+100 °C) runs its first minute at a higher clock, a step that ABBA does not cancel.
 
 M1's results are in [BASELINE.md](BASELINE.md).

@@ -569,7 +569,7 @@ TEST(Beams, BudgetRefusesTheBuild) {
     dd.error_user = &errors;
     oc::Device d(dd);
     oc::BeamMap m(d);
-    EXPECT_FALSE(m.build(fill(d, b.h, nullptr, blocks), kInf));
+    EXPECT_FALSE(m.build(fill(d, b.h, nullptr, blocks, int64_t(b.h.size())), kInf));
     std::string message;
     EXPECT_EQ(d.error(&message), OC_ERROR_OUT_OF_MEMORY);
     EXPECT_NE(message.find("memory budget"), std::string::npos) << message;
@@ -722,6 +722,35 @@ TEST(Beams, HostEmbreeThreadCap) {
     EXPECT_EQ(cap(), all);
 }
 #endif
+
+// The wrapper's desc reaches Embree: LOW keeps a smaller BVH than HIGH, and the compact flag
+// one no larger; every map gathers as brute force does.
+TEST(Beams, WrapperTakesTheDesc) {
+    Beams const b = random_beams(20000, 0.01f, 13);
+    double const records = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
+    auto const q = query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
+    auto const bvh = [&](uint32_t quality, uint32_t flags) {
+        oc::Device d{oc::DeviceDesc()};
+        oc::BeamMapDesc bd;
+        bd.rtc_build_quality = quality;
+        bd.rtc_scene_flags = flags;
+        oc::BeamMap m(d, bd);
+        EXPECT_TRUE(m.build(fill(d, b.h), kInf));
+        auto const v = gather(m, q);
+        EXPECT_FALSE(v.empty());
+        expect_same(v, brute_force(m.view<RgbBeam>(), q));
+        return d.stat("memory.bytes") - records;
+    };
+    double const high = bvh(RTC_BUILD_QUALITY_HIGH, 0);
+    EXPECT_LT(bvh(RTC_BUILD_QUALITY_LOW, 0), high);
+    // Compact trades a BVH8 for a BVH4 only where Embree uses AVX (Scene::createUserGeometryAccel).
+    EXPECT_LE(bvh(RTC_BUILD_QUALITY_HIGH, RTC_SCENE_FLAG_COMPACT), high);
+}
+
+// A desc's address does not pass for an RTCDevice.
+static_assert(!std::is_constructible_v<oc::BeamMap, oc::Device const&, oc::BeamMapDesc*> &&
+              !std::is_constructible_v<oc::BeamMap, oc::Device const&, OCBeamMapDesc*> &&
+              std::is_constructible_v<oc::BeamMap, oc::Device const&, RTCDevice>);
 
 TEST(Beams, DescIsValidated) {
     oc::Device d{oc::DeviceDesc()};

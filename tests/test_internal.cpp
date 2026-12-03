@@ -89,7 +89,12 @@ TEST(Device, Budget) {
     EXPECT_EQ(d.bytes(), 60);
     EXPECT_THROW(d.reserve(std::numeric_limits<int64_t>::max(), "c"), oc::detail::Failure);
     EXPECT_EQ(d.bytes(), 60);
-    d.release(60);
+    d.set_budget(50); // below what is held: nothing more
+    EXPECT_THROW(d.reserve(1, "d"), oc::detail::Failure);
+    d.set_budget(0);
+    d.reserve(60, "e");
+    EXPECT_EQ(d.bytes(), 120);
+    d.release(120);
     EXPECT_EQ(d.bytes(), 0);
 }
 
@@ -103,7 +108,9 @@ TEST(Device, MonitorRefuses) {
 }
 
 TEST(Device, OverflowWithoutBudget) {
-    OCDeviceImpl d(desc(false));
+    OCDeviceDesc dd = desc(false);
+    dd.memory_budget = 0;
+    OCDeviceImpl d(dd);
     d.reserve(10, "a");
     EXPECT_THROW(d.reserve(std::numeric_limits<int64_t>::max(), "b"), oc::detail::Failure);
     EXPECT_EQ(d.bytes(), 10);

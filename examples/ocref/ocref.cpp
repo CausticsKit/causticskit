@@ -58,7 +58,7 @@ void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, Pass::B
             return;
         if (h.surface == Surface::Floor) { // diffuse
             if (bounce > 0)
-                out.push(oc::Deposit{p}, oc::RgbPhoton{-d, beta});
+                out.push({p}, {-d, beta});
             return;
         }
         // The mirror: wi is d reflected about the shading normal ns, as BSDFs sample in the
@@ -94,7 +94,7 @@ oc::Guide power_guide(oc::Device const& dev, Scene const& s) {
 // carries the light's power over its chance and n (eq. 2.1).
 Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, Scene const& s, uint32_t n,
            uint32_t seed, uint32_t k) {
-    Pass pass(dev, n); // a caustic photon is stored once at most
+    Pass pass(dev);
     uint32_t const block = 4096;
     for (uint32_t b = 0; b * block < n; ++b) { // blocks may be filled on any threads
         Pass::Block out = pass.block(b);

@@ -1,6 +1,6 @@
 # OpenCaustics: plan for v1
 
-Revision 4, 2026-12-01. Revision 2 incorporated an independent review and the questions on motion blur, wavelengths and Metropolis; revision 3 is a second review against the mr-sanders code and the cited papers (changes listed in §13); revision 4 is a third review of the architecture and of the literature (changes in §14), and its three questions (Q17–Q19, §12) were decided the same day as recommended. Planning only: no code yet. Sources are in §1 and cited as `[key §section]`; "unsourced (MRS)" marks a heuristic taken from mr-sanders without external backing.
+Revision 5, 2026-12-02. Revision 2 incorporated an independent review and the questions on motion blur, wavelengths and Metropolis; revision 3 is a second review against the mr-sanders code and the cited papers (changes listed in §13); revision 4 is a third review of the architecture and of the literature (changes in §14), and its three questions (Q17–Q19, §12) were decided the same day as recommended. Revision 5 records what M1 shipped (§15). Sources are in §1 and cited as `[key §section]`; "unsourced (MRS)" marks a heuristic taken from mr-sanders without external backing.
 
 ## 0. Decisions at a glance
 
@@ -18,10 +18,10 @@ Revision 4, 2026-12-01. Revision 2 incorporated an independent review and the qu
    - The **runtime** is a compiled library with a C ABI and a header-only C++ RAII wrapper. It owns builds, learning, memory, errors and threads.
    - Precedent: NanoVDB [NVDB] and the user's Open PGL `flat` export [PGLfork].
 3. **Records are generic.**
-   - The library builds over a fixed 24 B header (position, radius, subtree reach, split axis, 16 host bits). The rest of the record belongs to the host: flux in any representation (RGB or N spectral samples), direction, guide id, MIS pdf.
+   - The library stores each deposit as a 24 B node (position, radius, subtree reach, split axis, 16 host bits), with the host's record beside it as payload, in the same order. The payload belongs to the host: flux in any representation (RGB or N spectral samples), direction, guide id, MIS pdf.
    - Whatever the library needs from that payload (pick weight, phase, medium terms) comes through host functors. So the library imposes no colour space, spectral model or phase function.
-   - The header is not a prefix of today's `SurfacePhoton` (pos, dir, flux, radius, reach, pair, cell, bits, pdf): the migration reorders the fields and merges guide pair and cell into one u32 id. The size stays 56 B and results stay bitwise; the host and device structs change together.
-   - **Public fields (Q17, decided).** Only `pos`, `radius` and `host_bits` are public; `reach` and `axis` are reserved for the library. They belong to the kd-tree and are unused on the GPU, and as public fields they would fix the structure at 1.0. M1's first microbench then decides whether the library goes further and owns a private node array, leaving the host's record as payload only (§12).
+   - Today's `SurfacePhoton` (pos, dir, flux, radius, reach, pair, cell, bits, pdf) splits at the migration into the node and a payload, and guide pair and cell merge into one u32 id. A deposit stays 56 B and results stay bitwise; the host and device structs change together.
+   - **Public fields (Q17, decided).** Only `pos`, `radius` and `host_bits` are public; `reach` and `axis` are reserved for the library. They belong to the kd-tree and are unused on the GPU, and as public fields they would fix the structure at 1.0. M1 measured the library owning a private node array, the host's record payload only, faster on the CPU in every case and adopted it; M3's GPU ABBA decides whether it stays (§12).
 4. **Flavours come from composition, not flags.**
    - There are five choice points: emission guide E, radius policy R, kernel K, estimator X and combination M. Beams, time, wavelength and feedback are features the host opts into with data.
    - A lookup's kernel radius is always min(photon radius, query radius) (MRS `photon_kernel_radius`), so every estimator works with every radius policy on the CPU. The three combinations v1 doesn't support are refused at build with an error, never run wrongly: timed deposits with `Global` (§3.3), and `PerQuery` and `GatherKnn` on the GPU (§6).
@@ -69,7 +69,7 @@ mr-sanders implements CK20 with beams, motion blur, dispersion, CPU and OptiX pa
 
 | File | Content | Destination |
 |---|---|---|
-| `render/caustics/photon_tree.h` | `SurfacePhoton`, `walk_photons`, cone-kernel pick, `photon_query`/`photon_picked`, `seen_luminance` | core: walk, kernel, pick. The record becomes the library header plus the MRS payload (dir, flux, one u32 guide id replacing pair + cell, `light_pdf`, refracted/chain/backfacing in the 16 host bits): reordered, still 56 B. `seen_luminance` becomes the MRS weight functor. The walk is host-only today (not `SANDERS_HD`); the library's copy is `OC_HD` again (Q19), and MRS keeps calling it on the CPU only |
+| `render/caustics/photon_tree.h` | `SurfacePhoton`, `walk_photons`, cone-kernel pick, `photon_query`/`photon_picked`, `seen_luminance` | core: walk, kernel, pick. The record becomes the library's 24 B node (refracted/chain/backfacing in its 16 host bits) and the MRS payload beside it (dir, flux, one u32 guide id replacing pair + cell, `light_pdf`): still 56 B a deposit. `seen_luminance` becomes the MRS weight functor. The walk is host-only today (not `SANDERS_HD`); the library's copy is `OC_HD` again (Q19), and MRS keeps calling it on the CPU only |
 | `render/caustics/photon_map.*` | parallel kd build, Np-nearest radii, time widths, reach | runtime (CPU) |
 | `render/caustics/photon_time.h` | `PhotonTime`, `time_kernel` | core. `PhotonShutter`, `MotionBounds` stay in the host |
 | `render/caustics/caustic_guiding.*`, `caustic_tags.h` | pairs, priors, table, fixed-point feedback, update, tags | runtime and core. The host supplies one prior weight per pair (§4.1); MRS keeps its own prior code (power, 7-point mean pdf, floors) and calls the library's eq. 1 helper. `caustic_nee_weight`, `background_*_weight` and the light and bounce includes of `caustic_tags.h` stay in the host |
@@ -119,14 +119,15 @@ The moved code uses C++20 (bit-field default initialisers, `std::span`); the pub
 |---|---|---|
 | **E. Emission guide.** `sample(path, u_point, u_dir)` returns {light, id, u′_point, u′_dir, density, target}; plus `credit(id, w)` and `update(k)` | `Power`: light ∝ host power, chosen with u_point.x remapped as in pbrt-v4 `SampleDiscrete`; direction samples pass through. `Pairs`: CK20 pair and cell table, cone toward the caster sphere, first-hit rejection; u_point passes through | Jen96, pbrt4; CK20 §4.1–4.3, §5 |
 | **R. Radius policy** (what the build writes into each photon's radius) | `Knn(Np)`; `Global(r0, α)`, where α = 1 means fixed; `PerQuery`, with the radius supplied per query (CPU only, §6); `Deposited`: the build keeps the radius the host wrote at the deposit, e.g. CK20's emission footprint (`Aim::cone_radius + cone_spread × distance`) or a photon ray differential | Jar08 §5, BMP77, Sil86 §2.6; KZ11, KD13; HOJ08, HJ09, pbrt3; CK20 §4.3 eq. 5 and §6.1 |
-| **K. Kernel** | `Cone`, `Uniform` | Jen01 §7.4; HJ09 |
+| **K. Kernel** | `Cone`, `Uniform` | Jen01c §2.3.2; HJ09 |
 | **X. Estimator** | `Pick`: one photon ∝ kernel × host weight. `Gather`: radius-bounded visitor. `GatherKnn(k)`: query-centred k nearest by max-heap (CPU). GPU `Gather<K>`: K-photon reservoir weighted n/K | CK20 §6.1 (weight per MRS 2bdc5f3); Jen01 §7; Jen01 §6.4, §7.3; Kern23 §3.8, Vit85 |
 | **M. Combination** | `None`: standalone, the host stops at the first non-specular vertex or suppresses caustic paths. `ApproxMis`: eqs. 8–9 with chain state | pbrt3; CK20 §7 |
 
 **Why `Deposited` is in v1.** It is the radius CK20 itself uses: a photon's footprint comes from its emission cell's density (eq. 5), and the lookup clips it to the pixel footprint (§6.1). MRS replaced it with `Knn`, which stays the migration's policy. `Deposited` is also the cheapest policy, since the build writes nothing, and with `Global` it is one of the two that need no neighbour search, so device-traced photons can stay on the device (§6).
 
-**Candidate test (every estimator).** A lookup takes an optional host predicate `accept(rec)` that runs before a photon enters the pick, the sum, the heap or the K-list, and an optional surface normal that flattens the search sphere into a disc.
-- Both are Jensen's remedy for photons leaking across corners and thin walls [Jen01c §2.3.1, Fig. 2.9]; Kern23 §3.8 rejects by face normal in the intersection program for the same reason, before the reservoir.
+**Candidate test (every estimator).** A lookup takes an optional host predicate `accept(i)` that runs before photon i enters the pick, the sum, the heap or the K-list.
+- A host rejects photons collected across corners and thin geometry there, e.g. by comparing a stored photon face normal with the receiver's, as Kern23 does in its any-hit program (§3.6) and, before the reservoir, in its intersection program (§3.8).
+- Jensen's disc, the search sphere compressed along the surface normal [Jen01c §2.3.1, Fig. 2.9], is not in v1 (Q20).
 - It can't be left to the visitor: `GatherKnn` takes its area from the k-th accepted photon, and `Gather<K>` weights by the accepted count n, so a rejection after selection biases both.
 - MRS applies its side tests to the picked photon only: `backfacing` zeroes it at a bounding dielectric, and `caustic_admits` rescales its lobes per bucket, which is no yes/no test. Moving them into the predicate, or into the weight as a zero, changes the pick's sum and which photon is picked, so M2 keeps them after the pick, passes no `accept`, and weighs by `seen_luminance` alone (§10 gates). Moving them before the pick is a later, gated change (M6).
 
@@ -196,8 +197,8 @@ The moved code uses C++20 (bit-field default initialisers, `std::span`); the pub
 | Scene, rays, BSDF and phase, media, colour space, film, AOVs, loop, pass schedule | all of it | nothing |
 | Random numbers | all of them | none (`Gather<K>` hashes a host seed, §6) |
 | Emission | light points and directions, intensity, light powers | guide sampling and warp, cone aim, power scale and spread [CK20 §4.3] |
-| Photon walk | tracing, adjoint scattering [Vea97], the first-hit test against `target`, deposits | constant-power roulette helper [Jen01 §5.2] |
-| Records | payload layout and its validity (MRS already drops non-finite contributions where they form); weight, phase and medium functors | header; storage; deterministic block join; dropping records with non-finite positions |
+| Photon walk | tracing, adjoint scattering [Vea97], the first-hit test against `target`, deposits | constant-power roulette helper [Jen01c §2.1.2] |
+| Records | payload layout and its validity (MRS already drops non-finite contributions where they form); weight, phase and medium functors | node; storage; deterministic block join; dropping records with non-finite positions |
 | Lookup structures | optional `RTCDevice`; CUDA context, stream, OptiX context, allocator, SBT offset | kd-tree, radii, time widths, Embree beam BVH, OptiX GASs |
 | Density estimation | BSDF for the picked or visited photon; query radius (footprint, pixel radius or ∞) | traversal, kernels, pick, gathers, beam geometry |
 | Radius and iteration state | pass index; per-pixel SPPM state storage | schedules and update rules |
@@ -207,63 +208,67 @@ The moved code uses C++20 (bit-field default initialisers, `std::span`); the pub
 
 ### 4.2 API sketch (C++17)
 
+The core and runtime as v0.1 ships them; `gather_ray` (M4) and `oc::gpu` (M3) are still plans.
+
 ```cpp
 // ---- core: <opencaustics/core.h>, header-only, OC_HD, namespace oc { inline namespace vMAJ_MIN } (§7)
-struct PhotonHeader {                        // 24 B, offset 0 of every record
-    float3 pos; float radius;                // public; radius from the policy
-    uint32_t oc_reserved; uint16_t oc_reserved2;   // the library's (kd reach and axis today, Q17); a host never reads or writes them
+struct PhotonNode {                          // 24 B: a deposit as the library stores it, and a kd node (Q17)
+    Vec3f pos; float radius;                 // public; radius from the policy
+    float oc_reach; uint16_t oc_axis;        // the library's; a host never reads or writes them
     uint16_t host_bits;                      // free for the host (MRS: refracted, chain, backfacing)
 };
 struct PhotonTime { float t, h; };                                       // [CJ02]
-template <class R> struct PhotonMapView { R const* rec; uint32_t n; PhotonTime const* time; };
-struct Query { float3 x; float u; float r; float time; float3 n; };      // r: footprint, pixel radius or inf; n: zero = sphere, else disc [Jen01c §2.3.1]
-// every lookup below also takes an optional accept(rec) predicate after the weight or visitor (§3.1)
-template <class R> struct Picked { R const* rec; float scale; };         // estimate = payload flux * scale
-template <class R, class W> Picked<R> pick(PhotonMapView<R>, Query const&, Kernel, W&& weight);  // w(rec) >= 0
-template <class R, class V> void gather(PhotonMapView<R>, Query const&, Kernel, V&& visit);      // visit(rec, k)
-template <class R, class V> float gather_knn(PhotonMapView<R>, float3 x, uint32_t k, float r_max, V&& visit);
-struct RayQuery { float3 o, d; float t0, t1; float r0, dr; float time; };  // query radius r0 + dr * t; inf: photon radius only
-template <class R, class V> void gather_ray(PhotonMapView<R>, RayQuery const&, Kernel, V&& visit);  // visit(rec, t, k2d) [Jar08]
+template <class R> struct PhotonMapView { PhotonNode const* nodes; R const* records; PhotonTime const* times; uint32_t n; };  // records[i]: node i's payload
+struct Query { Vec3f x; float u; float r; float time; };                 // r > 0 clips each photon's radius: footprint or pixel radius
+// every lookup below also takes an optional accept(i) candidate test last (§3.1)
+struct Picked { uint32_t index; float scale; };                          // estimate = records[index].flux * scale
+template <class R, class W> Picked pick(PhotonMapView<R> const&, Query const&, Kernel, W&& weight);  // weight(i) >= 0
+template <class R, class V> void gather(PhotonMapView<R> const&, Query const&, Kernel, V&& visit);   // visit(i, kernel weight)
+template <class R, class V> float gather_knn(PhotonMapView<R> const&, Query const&, uint32_t k, float r_max, HeapEntry* heap, V&& visit);  // visit(i, d2); returns r^2
+struct RayQuery { Vec3f o, d; float t0, t1; float r0, dr; float time; };  // M4: query radius r0 + dr * t; inf: photon radius only
+template <class R, class V> void gather_ray(PhotonMapView<R> const&, RayQuery const&, Kernel, V&& visit);  // M4: visit(i, t, k2d) [Jar08]
+// walk.h (§4.5): roulette_survival [Jen01c §2.1.2], adjoint_shading_factor [Vea97 §5.3], adjoint_refraction_scale [Vea97 §5.2]
 
 namespace guide {
-struct Sample { uint32_t light, id, target; bool infinite; float2 u_point, u_dir; float density; };
-Sample sample(GuideView const&, uint32_t path, float2 u_point, float2 u_dir);
-struct Aim { float3 origin, dir; float power_scale, cone_radius, cone_spread; };
-Aim aim(GuideView const&, Sample const&, float3 light_point);                  // Pairs, local light
-Aim aim_infinite(GuideView const&, Sample const&, float3 dir, SceneSphere);    // disk over the caster
-void credit(FeedbackView, Channel, uint32_t id, float w);                      // 2^24 fixed point, clamped per credit; sums wrap (§6)
+struct Sample { uint32_t light, id, target; bool infinite; Vec2f u_point, u_dir; float density; };
+Sample sample(GuideView const&, uint32_t path, Vec2f u_point, Vec2f u_dir);
+struct Aim { Vec3f origin, dir; float power_scale, cone_radius, cone_spread; };
+Aim aim(GuideView const&, Sample const&, Vec3f light_point);                   // Pairs, local light
+Aim aim_infinite(GuideView const&, Sample const&, Vec3f dir, Vec3f scene_center, float scene_radius);  // disk over the caster
+float ck20_prior(float omega, float p, float w);                               // [CK20 eqs. 1-2]
+void credit(FeedbackView const&, Channel, uint32_t id, float w);               // 2^24 fixed point, clamped per credit; sums wrap (§6)
 }
 namespace mis {   // [CK20 eqs. 8-9]
 float light_weight(float pb, float pl, int np = 16);
 float photon_weight(float pb, float pl, int np = 16);
-float pl(float light_pdf, float bsdf_pdf, bool delta);
-struct Chain;     // pb, length, flags + step functions
+float pl(float light_pdf, float bsdf_pdf, bool bsdf_delta);
+struct Chain;     // pb, length, caster; through, receiver, scatter, lit
 }
 namespace radius {
-float global(float r0, float alpha, uint32_t pass);                            // [KZ11] recurrence
-struct PixelState { float r, n; float3 tau; };
-void sppm_update(PixelState&, uint32_t m, float3 beta_phi, float alpha);       // pbrt3: beta_phi = vp.beta * sum(f * flux)
+float global(float r0, float alpha, uint32_t pass, int dims = 2);              // [KZ11] recurrence, pass from 0
+template <class S> struct PixelState { float r, n; S tau; };
+template <class S> void sppm_update(PixelState<S>&, uint32_t m, S const& beta_phi, float alpha);  // pbrt3: beta_phi = vp.beta * sum(f * flux)
 }
 namespace beam {   // geometry and kernel only; the host's functor applies medium, phase and MIS
-struct Hit { float s, tc, d_cam, k, sin_theta; };
-bool hit(BeamHeader const&, BeamQuery const&, Hit&);                           // [Jar11 §7.3, CK20 §6.2.1]
+struct Hit { Vec3f dir; float s, tc, d_cam, k, sin_theta; };
+bool hit(Header const&, Query const&, Hit&);                                   // [Jar11 §7.3, CK20 §6.2.1]
 float cull_distance(float sigma_cull, float u);                                // [CK20 §6.2.2]
 }
 
 // ---- runtime: <opencaustics/opencaustics.hpp>, RAII over the C ABI
 oc::DeviceDesc dd = oc::DeviceDesc::defaults();
-dd.threads = 0;  dd.memory_budget = budget;  dd.error = on_error;
+dd.threads = 0;  dd.memory_budget = budget;  dd.error = on_error;   // budget: OC_MEMORY_BUDGET_AUTO by default (§7)
 oc::Device dev(dd);
 oc::Guide guide(dev);
-guide.build(oc::GuideDesc::pairs(emitters, casters, prior));   // prior: L*C weights, e.g. oc::guide::ck20_prior(...); or ::power(light_powers)
-oc::PhotonPass<MyPhoton> pass(dev, capacity_records, timed);   // typed wrapper; the C ABI takes a stride
-pass.block(b).push(rec, time);                // any thread; joined by block; fails the pass if over capacity
+guide.build(oc::GuideDesc::pairs(emitters, n_e, casters, n_c, priors));   // L*C weights, e.g. from oc::guide::ck20_prior; or GuideDesc::power(emitters, n_e, powers)
+oc::PhotonPass<MyPhoton> pass(dev, capacity, timed);   // typed; capacity 0 (the default): from the budget (§7)
+pass.block(b).push({pos}, rec, time);         // a block per thread at a time, flushed when destroyed; joined by block; fails the pass if over capacity
 oc::PhotonMap map(dev);
-bool ok = map.build(std::move(pass), oc::Radius::knn(16));   // on failure: error set, map empty
+bool ok = map.build(pass, oc::Radius::knn(16));   // takes the deposits; on failure: error set, map empty
 oc::PhotonMapView<MyPhoton> v = map.view<MyPhoton>();
-oc::BeamMap beams(dev);                       // library-owned RTCDevice by default
-beams.build(std::move(beam_pass));
-beams.gather(query, visit_fn, user);          // CPU; visit_fn(rec, hit, kt) applies medium terms and credits
+oc::BeamMap beams(dev);                       // library-owned RTCDevice by default; (dev, oc::BeamMapDesc) sets Embree's build quality and flags too
+beams.build(beam_pass, max_radius);
+beams.gather(query, visit);                   // CPU, any thread; visit(i, hit, kt) applies medium terms and credits
 guide.update(k);                              // before photon pass k >= 1; t = 1/(k+1)
 
 // ---- oc::gpu (optional)
@@ -279,20 +284,20 @@ gmap.build(dep, oc::Radius::global(r0, alpha, k), kPhotonHitGroup);   // Global 
 // ---- in the host's .cu module
 extern "C" __global__ void __intersection__oc_photon() { oc::optix::photon_intersection(params.oc_photons, MyWeight{}); }
 extern "C" __global__ void __anyhit__oc_photon()       { oc::optix::photon_anyhit(); }
-// raygen or closest-hit: oc::Picked<MyPhoton> p = oc::optix::pick(params.oc_gas, kPhotonHitGroup, kMiss, params.oc_photons, q);
+// raygen or closest-hit: oc::Picked p = oc::optix::pick(params.oc_gas, kPhotonHitGroup, kMiss, params.oc_photons, q);
 ```
 
 C ABI rules:
-- Opaque handles; `ocXxxDescInit()`; per-type `ocRelease*`.
-- Records cross as bytes with a stride, with the header at offset 0.
-- The C ABI covers the runtime only: builds, guides, memory, errors. Lookups, warps and MIS are C++17 templates in the core headers, so a host in C or another language can't query through the ABI. That is deliberate (the hot path must inline, on the CPU and in device code), and the plan no longer implies otherwise. Bindings get one non-inlined entry, `ocPhotonMapGather(map, query, callback, user)`, which is also what the fuzzers and the ABI tests call (M5).
+- Opaque, reference-counted handles (`ocRetain*`, `ocRelease*`); `ocXxxDescInit()`.
+- Deposits cross `ocPassAppend` as arrays: headers (`OCPhotonHeader` or `OCBeamHeader`), the host's records as bytes of `record_bytes` each, and times.
+- The C ABI covers the runtime only: builds, guides, memory, errors, and beam gathers, which run on the runtime's Embree BVH. Photon lookups, warps and MIS are C++17 templates in the core headers, so a host in C or another language can't query photons through the ABI. That is deliberate (the hot path must inline, on the CPU and in device code), and the plan no longer implies otherwise. Bindings get one non-inlined entry, `ocPhotonMapGather(map, query, kernel, visit, user)`, which is also what the fuzzers and the ABI tests call (M5).
 - Calls return `bool` or a handle and set the device error; nothing throws across the boundary.
-- `ocDeviceSupports("beams" | "gpu" | ...)` reports what this build has, so one host source works against builds with features off; OSL's `RendererServices::supports` does this [OSL].
+- `ocDeviceSupports(device, "beams" | "gpu" | "tbb")` reports what this build has, so one host source works against builds with features off; OSL's `RendererServices::supports` does this [OSL].
 - Counters and timings (records, bytes against the budget, build seconds, failed passes) are read by name through one `ocDeviceGetStat`, as OSL exposes `stat:` attributes, so adding one never changes the ABI [OSL].
 - Desc structs start with their own size, written by `ocXxxDescInit()`, so fields can be appended within a major version. This is a common C convention, not taken from the three projects, which use string-keyed attributes instead; those cost the host type safety for inputs it always sets.
 - `OC_VIEW_VERSION` is compiled into the host and checked at device creation.
 - Two copies must coexist in one process (a renderer plugin inside a DCC that loads another renderer with another version). So symbols are hidden by default, and `OPENCAUSTICS_API_NAMESPACE` renames the C symbols and wraps the C++ namespace, as `EMBREE_API_NAMESPACE` and `OIDN_API_NAMESPACE` do [Emb, OIDN].
-- Threading contract: credits and lookups may come from any thread during rendering. `build`, `update`, `reset`, `upload` and `collect` run between passes only.
+- Threading contract: appends, credits and lookups may come from any thread during rendering. Builds, updates, resets, stores and loads (and M3's `upload` and `collect`) run between passes only.
 
 ### 4.3 Example integration loop: CK20 hybrid on the CPU (MRS arithmetic order)
 
@@ -307,21 +312,23 @@ for (uint32_t k = 0; renderer.more(); ++k) {                      // k: photon p
             Sampler s(k, i);                                       // host numbers (QMC, or a Metropolis chain)
             oc::guide::Sample g = oc::guide::sample(guide.view(), uint32_t(i), s.u2(), s.u2());
             oc::guide::Aim a = g.infinite
-                ? oc::guide::aim_infinite(guide.view(), g, host.light_dir(g.light, g.u_point), sphere)
+                ? oc::guide::aim_infinite(guide.view(), g, host.light_dir(g.light, g.u_point), scene_center, scene_radius)
                 : oc::guide::aim(guide.view(), g, host.light_point(g.light, g.u_point));
             Rgb beta = (host.intensity(g.light, a) * a.power_scale) * (1.0f / n);
             host.walk_photon(a.origin, a.dir, beta, g, out);      // local lights: host offsets a.origin; rejects a first hit != g.target
         }
     });
-    map.build(std::move(photons), oc::Radius::knn(16));            // failed pass: map empty, PT weight 1
+    map.build(photons, oc::Radius::knn(16));                       // failed pass: map empty, PT weight 1
+    auto const v = map.view<MyPhoton>();
     host.render_pass([&](Vertex const& vx, Rgb& L) {
-        auto p = oc::pick(map.view<MyPhoton>(), {vx.P, vx.u_pick, vx.footprint, vx.time},
-                          oc::Kernel::Cone, SeenLuminance{vx.hero});
-        if (!p.rec) return;
-        float pb; Rgb f = host.bsdf_over_cos(vx, p.rec->dir_in, pb);
-        Rgb lc = p.rec->flux * p.scale * f;
-        L += vx.beta * oc::mis::photon_weight(pb, p.rec->light_pdf) * lc;
-        oc::guide::credit(guide.feedback(), oc::Surface, p.rec->guide, max(vx.beta) * lum(lc));
+        oc::Picked p = oc::pick(v, {vx.P, vx.u_pick, vx.footprint, vx.time},
+                                oc::Kernel::Cone, SeenLuminance{v, vx.hero});
+        if (!p) return;
+        MyPhoton const& r = v[p.index];
+        float pb; Rgb f = host.bsdf_over_cos(vx, r.dir_in, pb);
+        Rgb lc = r.flux * p.scale * f;
+        L += vx.beta * oc::mis::photon_weight(pb, r.light_pdf) * lc;
+        oc::guide::credit(guide.feedback(), oc::guide::Channel::Surface, r.guide, max(vx.beta) * lum(lc));
     });   // NEE and BSDF hits through casters: mis::light_weight(chain.pb, mis::pl(...))
 }
 ```
@@ -330,11 +337,12 @@ SPPM as its own integrator (CPU, pbrt-v3 conventions):
 
 ```cpp
 // per iteration: the host traces visible points (with NEE) and Power-guided photons, depositing from bounce 1
-map.build(std::move(photons), oc::Radius::per_query());
+map.build(photons, oc::Radius::per_query());
+auto const view = map.view<MyPhoton>();
 parallel_for(pixels, [&](int i) {
-    float3 phi{};  uint32_t m = 0;
+    Rgb phi{};  uint32_t m = 0;
     oc::gather(view, {vp[i].P, 0, px[i].r, -1}, oc::Kernel::Uniform,
-               [&](MyPhoton const& p, float) { phi += host.bsdf(vp[i], p.dir_in) * p.flux; ++m; });
+               [&](uint32_t j, float) { phi += host.bsdf(vp[i], view[j].dir_in) * view[j].flux; ++m; });
     oc::radius::sppm_update(px[i], m, vp[i].beta * phi, alpha);   // alpha = 1: no shrinking
 });
 ```
@@ -358,6 +366,7 @@ Generic doesn't have to mean more host code. Each extension point ships a defaul
   - `oc::Luminance{weights}` takes the host's RGB→Y weights, so the library still assumes no colour space.
   - `oc::HgMedium` covers beams in media with a constant HG phase.
   - Time weighting is built in.
+- **Memory:** the budget is automatic: on the CPU max(RAM / 4, 1 GiB) on Linux and 1 GiB where this version doesn't read the RAM; a GPU device (M3) takes its free memory less 256 MiB (§7). A pass created without a capacity, as `oc::PhotonPass` and `oc::BeamPass` are by default, derives one. A photon pass's leaves room for its build; a beam pass's leaves out Embree's BVH, so its build can fail with `OC_ERROR_OUT_OF_MEMORY` (§7).
 - **GPU:** ready-made intersection and any-hit bodies (§6), so an OptiX host adds a few one-line programs and an SBT record.
 - **Examples:** `ocref` (CPU hybrid and SPPM), and pbrt-v4 (CPU and GPU) as a template for wavefront hosts.
 - **Photon walk helpers.** The walk is where a path tracer that has never traced from lights spends most of its integration effort, and where it goes wrong without a crash. The library still traces nothing, but the core carries the two adjoint corrections as small functions, next to the roulette helper: the shading-normal factor [Vea97 §5.3; pbrt-v3 `bdpt.cpp` `CorrectShadingNormal`, from memory; pbrt-v4 no longer has it] and the radiance-only 1/η² scaling on refraction, which a photon must not apply [Vea97 §5.2; pbrt-v4 `bxdfs.cpp`, `if (mode == TransportMode::Radiance) ft /= Sqr(etap)`]. `ocref`'s walk is written to be copied: one function, about a page.
@@ -432,11 +441,15 @@ A tier whose example needs a custom record, functor or allocator fails this test
   - CUB kernels built for the host's architecture list.
   - Optional bound value for "no photons" (MRS 4cf0b4c).
 - **Multi-GPU and xpu.** Each pass builds one CPU map and one `gpu::PhotonMap` per device, tagged with a generation.
-- **Shared between CPU and GPU:** record header, kernels, pick and K-list updates, MIS, emission and aim, credit quantization, beam geometry, time kernel and radius rules. **Specific to each device:** traversal, builds, memory and compaction.
+- **Shared between CPU and GPU:** photon node, kernels, pick and K-list updates, MIS, emission and aim, credit quantization, beam geometry, time kernel and radius rules. **Specific to each device:** traversal, builds, memory and compaction.
 
 ## 7. Memory, threads, errors, ABI, determinism
 
 **Memory: bounded and degrading, never truncating.**
+- The budget, `OCDeviceDesc.memory_budget` in bytes, is automatic by default (`OC_MEMORY_BUDGET_AUTO`, OIDN's `maxMemoryMB` −1 [OIDN]); 0 is unlimited.
+  - CPU: max(physical RAM / 4, 1 GiB), MRS's budget for a lens-effects transform (`post/lens_effects.cpp` `transform_budget_bytes`), with RAM read by MRS `core/sys_info.cpp`. That reads Linux's `/proc/meminfo` only, so other platforms get 1 GiB until they have a reader.
+  - GPU devices (M3): the free memory `cudaMemGetInfo` reports, less 256 MiB (MRS `gpu/device.h` `kMemoryReserve`).
+  - The host may change it from any thread at any time, as OIIO's `max_memory_MB` attribute [OIIO]: `ocDeviceSetMemoryBudget` applies to later reservations. Bytes already held stay held, and above the budget every reservation is refused until releases bring them under. The stat `memory.budget` reports it.
 - The budget counts:
   - records and times;
   - build peaks (CPU measured; GPU via `optixAccelComputeMemoryUsage`);
@@ -445,9 +458,24 @@ A tier whose example needs a custom record, functor or allocator fails this test
   - guide cells: L·C·256 × ~45 B on the host, plus the table and feedback copies on each GPU.
 - Capacity is expressed in deposit records, because SPPM and global maps deposit at every bounce.
 - Beams: capacity is counted in segments, and a pass over it fails (contract below). v1 keeps MRS's p_beam rule, so M2 stays bitwise. Choosing p_beam from the previous pass's segments per beam photon, so the expected count fits, is an M6 change.
+- **Capacity from the budget.** A pass created with capacity 0 gets one at `ocNewPass`, once: the budget's headroom then (budget − `memory.bytes`) over 3d bytes, where d = h + r + 8t is a deposit's bytes (header h = 24 B, a beam's 28 B; record r; t = 1 when timed). It is at most 2^32 − 1, the most deposits a build takes (`OCPassImpl::take`), so a pass filled to it can build. `ocPassCapacity` reports it, and `INT64_MAX` under an unlimited budget; a later budget change leaves it as it is. 3d is the most a deposit holds from its append to the end of a photon build of n deposits:
+  - the pass: its blocks' arrays grow by doubling (`Buffer::append`), so they hold under 2d;
+  - the join: the pass plus a copy of the block being moved, which may be all of it, so under 3d;
+  - the build's copy (d + 24), gather (2d − 24) and finished map (d) peak lower;
+  - Knn's per-task scratch comes on top of the map: 4·min(knn + 1, n) B, and for timed deposits 32·min(max(2knn, ∛n) + 1, n) B and a flag byte per deposit. A build runs at most ⌈n/1024⌉ tasks, so the scratch fits in what the join leaves while knn ≤ 6143 untimed and knn ≤ 503 timed (below 10^9 timed deposits). The tightest case is 1025 timed deposits with no record, on two tasks.
+  - The pass refilled beside the map it built fits too: the map holds d and the pass under 2d a deposit.
+  - Measured with the device's memory callback (tests `PhotonMapBudget.*`): a single block filled one deposit past a doubling peaks at 0.9999 of the budget, at its join; blocks of 1000 deposits peak at 0.52–0.67 (the copy or the gather); timed Knn with knn 500 at 1025 deposits on two concurrent tasks peaks at 0.995, and knn 504 fails there.
+  - Not set aside: memory the device takes after `ocNewPass`, Knn's scratch past those knn, and a beam map's BVH and time widths. A timed beam build's time widths take a flag byte a beam and 20M + 12 B a task of 1024 beams (M = max(2·np, ∛(timed beams)) neighbours).
+  - So the derived capacity does not cover beam builds, at any record size. Embree's monitor charges the BVH while it builds, and its bytes aren't known in advance: they depend on the beams' geometry and count and on the build quality. After the join the map holds d a beam and leaves 2d to the BVH, so a beam pass filled to its derived capacity can fail its build with `OC_ERROR_OUT_OF_MEMORY`, `oc::RgbBeam`'s included. Single geometries, as examples and not bounds (the device's memory callback; 20 threads and 1 measured alike):
+    - 2·10^4 to 1.5·10^6 `RgbBeam`s (d = 60 B) at random in a unit cube, of lengths 0.01–1 and radii 0.001–0.05: the BVH kept 25–37 B a beam and peaked at 57–69 B at `RTC_BUILD_QUALITY_LOW`, and kept 72–101 B and peaked at 104–133 B at `HIGH` (MRS's, the default).
+    - Passes of these beams filled to their derived capacity, at budgets of 2, 16, 64 and 256 MiB, built at `LOW` (at 0.65–0.72 of the budget). At `MEDIUM` and `HIGH` those of length 1 built at 0.94–0.95, and those of length 0.01 failed at 2–64 MiB and built at 256 MiB. With no record (d = 28 B), passes of either length failed at every quality and budget.
+  - Open, for the user: whether a beam pass's derivation adds a BVH term for its build quality, or takes a larger factor than 3.
 - **Failure contract.** A pass that would exceed capacity or memory fails as a whole; truncating would bias the image and depend on the schedule. The library reports the error, and the host then:
   - in the hybrid, renders the pass without photons or beams (MIS gives PT weight 1 through MRS `caustic_held`);
-  - in a standalone flavour, doesn't count the pass (N_p, pass index and SPPM iteration stay put), or retries with n × capacity/needed.
+  - in a standalone flavour, doesn't count the pass (N_p, pass index and SPPM iteration stay put), or, after `OC_ERROR_CAPACITY`, retries with n × capacity/needed. Capacity is min(`ocPassCapacity`, 2^32 − 1), since a build takes at most 2^32 − 1 deposits, and needed counts the deposits the host offered.
+    - After `OC_ERROR_OUT_OF_MEMORY` the budget, not the capacity, stopped the pass, so that factor doesn't shrink it to fit (it is ≥ 1 when needed ≤ capacity): the host doesn't count the pass.
+    - A retry in a reused pass keeps its capacity; a new pass derives its own from the headroom at its creation. A derived capacity of 0 means there was no headroom, so a retry is pointless.
+    - A photon pass with a derived capacity sets its build's room aside, so it fails on capacity before the budget refuses it, unless the device took memory after the pass's creation, the budget was lowered, or Knn's scratch passes the knn above. A beam pass's derived capacity leaves its BVH and time widths out (above).
 - An over-budget guide is refused and the host falls back to `Power` (Q4).
 
 **Errors.**
@@ -529,7 +557,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 ## 10. Migrating mr-sanders
 
 1. mr-sanders takes a pinned OpenCaustics (FetchContent or a submodule) as its only path.
-   - The §2 rows are replaced by `oc::` calls, and the moved files are deleted. Its record becomes `{oc::PhotonHeader; payload}`, still 56 B.
+   - The §2 rows are replaced by `oc::` calls, and the moved files are deleted. Its record becomes payload beside the library's 24 B node, still 56 B a deposit (§0).
    - `seen_luminance` and the time handling become its weight functor; `beam_estimate`'s medium, phase and MIS terms become its beam functor.
    - Arithmetic order is preserved, and the math substrate copies match.
 2. On the GPU, the `shade.cu`, `trace.cu` and `march.cu` programs call `oc::optix` and `oc::beam` bodies. `path_pool` uses `oc::gpu` for uploads, GASs, feedback and compaction. `BoxAccel` is deleted, and `Accel` stays for scene geometry.
@@ -549,7 +577,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 | # | Deliverable |
 |---|---|
 | M0 | Skeleton: CMake, CI, LICENSE-APACHE, LICENSE-MIT, NOTICE, CONTRIBUTING (DCO, contributions under both licenses), package config, a consumer test that links statically and dynamically and one that loads two namespaced copies. Snapshot of the MRS gate scripts and scene list |
-| M1 | CPU core and runtime from moved code, with the generic records (tree fields reserved; the first microbench decides the hot/cold split, Q17), E interface, functors, the candidate test and disc query (§3.1), `Deposited` radii, the adjoint helpers (§4.5), math substrate copies, error/memory/thread APIs and failure contract, plus repaired tests and a microbench baseline. Also the first non-MRS consumer: `ocref` at tiers 1–2 (§4.6: `Power`, `Global`, `Uniform`, `Gather`) passing C1, so the API is exercised by a second, minimal host before mr-sanders migrates onto it. Tag v0.1 |
+| M1 | CPU core and runtime from moved code, with the generic records (tree fields reserved; the first microbench decides the hot/cold split, Q17), E interface, functors, the candidate test (§3.1; the disc query was dropped, Q20), `Deposited` radii, the adjoint helpers (§4.5), math substrate copies, error/memory/thread APIs and failure contract, plus repaired tests and a microbench baseline. Also the first non-MRS consumer: `ocref` at tiers 1–2 (§4.6: `Power`, `Global`, `Uniform`, `Gather`) passing C1, so the API is exercised by a second, minimal host before mr-sanders migrates onto it. Tag v0.1 |
 | M1b | pbrt-v4 CPU SPPM on the library (Q18), in the private fork github.com/OpenCaustics/pbrt-v4 (setup below the table): its `SPPMIntegrator` keeps its camera pass and photon walk, and its grid, gather and per-pixel update become `oc::` calls (`PerQuery`, `Gather`, `sppm_update`, a spectral payload). It must pass C4 against the unmodified integrator. API fixes go back into the library before M2 starts. Deliverable: fork branch plus report |
 | M2 | mr-sanders CPU on the library, passing every §10 gate. Deliverable: branch plus report |
 | M3 | `oc::gpu` and the OptiX bodies, with mr-sanders gpu, xpu and multi-GPU on them. The device-only build for `Global` and `Deposited` (§6), tested against the CPU map on the same photons. The `OC_HD` kd walk run on the device and tested against the GAS lookups (Q19). Deliverable: v0.2 plus report (4070, A6000) |
@@ -591,6 +619,14 @@ Q17–Q19, raised by revision 4, were decided on 2026-12-01 as recommended.
 | Q17 | What of the record is public (Q3's 56 B record, §0 item 3) | Two steps. **Now:** the header keeps its 24 B and its layout, but only `pos`, `radius` and `host_bits` are public; the tree's fields are reserved. No cost, bitwise as before, and the structure can change after 1.0. **Measured in M1:** a hot/cold split, where the library owns a private node array (position, radius, tree fields) and the host's record is payload only, passed as `push(pos, payload)`. The host then embeds no library struct, the walk touches 24 B a node where it touches 56 B today, and Kern23 §3.5 stores photons this way (boxes, flux and direction in separate buffers). Layout doesn't change results, so the bitwise gate holds either way; the risk is one more memory fetch per accepted photon on the GPU. The split is adopted if the M1 microbench shows the CPU walk no slower, and it is reverted if M3's ABBA shows a GPU loss outside noise |
 | Q18 | When pbrt-v4 first uses the library (Q9, Q15) | pbrt-v4 CPU SPPM and C4 move from M7 to a new M1b, before the mr-sanders migration, in a private fork under the OpenCaustics organization. It is the argument that moved `ocref` into M1, with a stronger oracle: pbrt's own `SPPMIntegrator` on its own scenes, spectral, with `passLambda` and its per-pass time. It tests `PerQuery`, `Gather`, `sppm_update` and host-defined spectral payloads on a codebase that isn't ours before two bit-exact migrations fix the shapes. The hybrid and the GPU half stay in M7 |
 | Q19 | A lookup on the GPU without a ray-tracing pipeline (§5, §6) | The kd walk is `OC_HD` and is tested on the device in M3; OptiX stays the documented fast path. The walk costs a 66-entry stack in local memory, and MRS measured the GAS 1.00–1.17× better in RMSE²·t over its five caustic scenes (21a7dd4), so MRS doesn't use it on the device. It gives wavefront hosts lookups with no pipeline change, and the same to any backend the core headers compile for (HIP, SYCL, Metal with a C++ kernel language), long before a DXR or Vulkan port |
+
+Q17's measurement (M1, bench/BASELINE.md): the split layout's lookups were faster than the interleaved layout's in every case measured on the CPU, so M1 adopted it. M3's GPU ABBA is still to come.
+
+Q20 was decided during M1, to confirm with the user.
+
+| # | Question | Decision |
+|---|---|---|
+| Q20 | Jensen's disc query (§3.1, M1) | Dropped from v1. Jen01c §2.3.1 describes the disc only as the sphere compressed along the surface normal, gives no thickness and defers to Jensen's 1996 dissertation, which was not obtained, so a thickness would be invented. Hosts reject photons across corners and thin geometry in the `accept` candidate test instead, e.g. by face normal [Kern23 §3.6]. The alternative: obtain the dissertation and source a thickness |
 
 ## 13. Revision 3 changes
 
@@ -664,3 +700,11 @@ A review of the architecture against the goal (simple and flexible for any engin
 **Not changed, but worth knowing**
 - The code this plan generalizes is 2,384 lines (`render/caustics/` at 230e2ac). Seven flavours, two volume methods, two devices, a C ABI and two hosts are a large surface to freeze from that base, and only one flavour has production-style testing behind it. The tiers (§4.6) are the right guard; M4's flavours should be cut, not rushed, if M2–M3 run long.
 - Silverman's section numbers (§2.6, §2.10, §5.3) match my memory of the book's contents, and the MRS code's "sec. 5.4" for the Np-nearest radius does not (5.2 is the nearest-neighbour method). I did not have the book; cite Jar08 §5 in code instead.
+
+## 15. Revision 5 changes
+
+What M1 shipped, recorded:
+- Q17's split is adopted on the CPU: the library keeps a 24 B node per deposit and the host's record is payload beside it (§0, §2, §10, §12; bench/BASELINE.md).
+- The §4.2 sketch, the §4.3 loops and the C ABI rules follow the shipped API.
+- Jensen's disc query is dropped (§3.1, Q20).
+- Citations from re-reading Jen01c and Kern23: the cone filter is Jen01c §2.3.2, roulette Jen01c §2.1.2, and the corners and thin geometry the candidate test handles come from Kern23 §3.6 (§3.1, §4.1).
