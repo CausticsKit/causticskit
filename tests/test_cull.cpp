@@ -138,7 +138,8 @@ TEST(CullMask, KeepsEveryPhotonALookupFinds) {
 }
 
 // A photon map built from the kept photons finds exactly the pairs one built from them all
-// finds: the cull is equivalent for the estimate.
+// finds, for a radius the stored set does not set: the cull is equivalent for the estimate.
+// Not for Knn, whose kept photons' radii grow as their culled neighbours go.
 TEST(CullMask, StoredPhotonsFindTheSamePairs) {
     oc::Device const dev(oc::DeviceDesc::defaults());
     oc::CullMask const mask(dev, kR0);
@@ -146,18 +147,6 @@ TEST(CullMask, StoredPhotonsFindTheSamePairs) {
     std::vector<Ball> const balls = visible_points(1500, 43);
     mark(v, balls, 4);
     std::vector<oc::Vec3f> const ps = photons(balls, 60000, 44);
-    oc::PhotonMap all(dev), culled(dev);
-    for (bool cull : {false, true}) {
-        oc::PhotonPass<uint32_t> pass(dev);
-        {
-            auto block = pass.block(0);
-            for (uint32_t i = 0; i < ps.size(); ++i)
-                if (!cull || v.keeps(ps[i]))
-                    block.push({ps[i]}, i);
-        }
-        ASSERT_TRUE((cull ? culled : all).build(pass, oc::Radius::per_query()));
-    }
-    EXPECT_LT(culled.size(), all.size() * 3 / 4);
     auto const found = [](oc::PhotonMap const& m, Ball const& b) {
         oc::PhotonMapView<uint32_t> const view = m.view<uint32_t>();
         std::vector<uint32_t> f;
@@ -166,13 +155,33 @@ TEST(CullMask, StoredPhotonsFindTheSamePairs) {
         std::sort(f.begin(), f.end());
         return f;
     };
-    uint64_t pairs = 0;
-    for (Ball const& b : balls) {
-        std::vector<uint32_t> const want = found(all, b);
-        ASSERT_EQ(found(culled, b), want);
-        pairs += want.size();
+    for (oc::Radius const& radius : {oc::Radius::per_query(), oc::Radius()}) {
+        bool const knn = radius.desc.policy == OC_RADIUS_KNN;
+        SCOPED_TRACE(knn ? "knn" : "per_query");
+        oc::PhotonMap all(dev), culled(dev);
+        for (bool cull : {false, true}) {
+            oc::PhotonPass<uint32_t> pass(dev);
+            {
+                auto block = pass.block(0);
+                for (uint32_t i = 0; i < ps.size(); ++i)
+                    if (!cull || v.keeps(ps[i]))
+                        block.push({ps[i]}, i);
+            }
+            ASSERT_TRUE((cull ? culled : all).build(pass, radius));
+        }
+        EXPECT_LT(culled.size(), all.size() * 3 / 4);
+        uint64_t pairs = 0, differ = 0;
+        for (Ball const& b : balls) {
+            std::vector<uint32_t> const want = found(all, b);
+            if (knn)
+                differ += found(culled, b) != want;
+            else
+                ASSERT_EQ(found(culled, b), want);
+            pairs += want.size();
+        }
+        EXPECT_GT(pairs, 0u);
+        EXPECT_EQ(differ > 0, knn);
     }
-    EXPECT_GT(pairs, 0u);
 }
 
 // Marks set bits only, so marking twice, in another order or from many threads at once

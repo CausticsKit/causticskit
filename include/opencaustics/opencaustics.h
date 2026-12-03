@@ -310,8 +310,9 @@ OC_API bool ocPhotonMapGather(OCPhotonMap map, const OCQuery* query, OCKernel ke
 
 /* Photon culling [Kern et al. 2023 sec. 3.7]: 2^22 hash cells, a bit each, marked around
    the points where photons will be collected, before the photons are stored, so a pass
-   keeps only those a lookup can find; cull.h says where that is valid. The bits are 512
-   KiB against the budget. */
+   keeps only those a lookup can find; cull.h says where that is valid. It leaves the
+   estimate unchanged only for radii the stored set does not set (PerQuery, Global,
+   Deposited), never for Knn. The bits are 512 KiB against the budget. */
 typedef struct OCCullMaskImpl* OCCullMask;
 
 /* What the core's oc::CullMaskView reads. */

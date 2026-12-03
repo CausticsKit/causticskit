@@ -3,6 +3,9 @@
 // lookup can find. Valid only where those points are known before the photons are stored:
 // SPPM's visible points, or Kern's first diffuse camera hits. Not where they are found after,
 // as a path tracer's caustic lookups at the vertices its paths reach (mr-sanders' order).
+// The estimate is unchanged only for radii the stored set does not set (PerQuery, Global,
+// Deposited); never with Knn, timed or not, whose kept photons' radii grow as their culled
+// neighbours go.
 // Never a frustum cull: a point seen through a mirror or glass is marked where it is, and
 // "naive frustum culling cannot be used" there (Kern p. 11). Kern measured it 6% slower on
 // Caustic Glass, where few photons are culled, and 10-20% faster on larger scenes (sec. 4.5,
