@@ -756,7 +756,7 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
 
     // SPPM at 128^2 and 512^2 pixels, with the deposits of as many photons (pbrt's
     // default photonsperiteration).
-    for (auto const [n_vp, n_ph] : {std::pair{16384u, 40960u}, std::pair{262144u, 262144u}}) {
+    for (auto const& [n_vp, n_ph] : {std::pair{16384u, 40960u}, std::pair{262144u, 262144u}}) {
         std::string const at = "/vps:" + std::to_string(n_vp) + "/photons:" + std::to_string(n_ph);
         benchmark::RegisterBenchmark("lookup/point/deposited" + at,
                                      sppm_lookup<true, uint32_t, uint32_t>, n_vp, n_ph)
