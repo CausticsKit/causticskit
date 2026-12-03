@@ -516,9 +516,9 @@ A tier whose example needs a custom record, functor or allocator fails this test
 
 **API and ABI.**
 - SemVer, staying at 0.x until M7.
-- M1 shipped 0.1. M1b made 0.2, a minor bump under the rules below, because `PhotonMapView` gained its box and so changed its layout: `oc::v0_2`, `libopencaustics.so.0.2`, and `find_package(OpenCaustics 0.2)`, which accepts 0.2.x only (SameMinorVersion). Hosts rebuild against it. `OCPhotonMapData` and `OC_VIEW_VERSION` are unchanged: the box comes through the additive `ocPhotonMapGetBounds`.
+- M1 shipped 0.1. M1b made 0.2, a minor bump under the rules below, because `PhotonMapView` gained its box and so changed its layout: `oc::v0_2`, `libopencaustics.so.0.2`, and `find_package(OpenCaustics 0.2)`, which accepts 0.2.x only (SameMinorVersion). Hosts rebuild against it. `OCPhotonMapData` is unchanged: the box comes through the additive `ocPhotonMapGetBounds`. 0.2 has no tag (M3 tags v0.3), so M2 changes it again without a bump: the beam header (`beam::Header`, `OCBeamHeader`) gains 16 host bits (28 to 32 B), and `OC_VIEW_VERSION` goes from 1 to 2, so a host built against M1b's 0.2 is refused at device creation.
 - The C ABI is stable within a major version, with `abidiff` in CI from 1.0.
-- Version rules as OpenImageIO states them [OIIO `oiioversion.h`]: a major version may break source, a minor version keeps source but may break ABI, a patch keeps both.
+- Version rules as OpenImageIO states them [OIIO `oiioversion.h`]: a major version may break source, a minor version keeps source but may break ABI, a patch keeps both. As OIIO's, they bind released versions only: the development branch between tags guarantees nothing, and `OC_VIEW_VERSION` tells its view layouts apart.
 - Core headers live in `oc::vMAJ_MIN`, an inline namespace named after the minor version, as OIIO (`v3_2`) and MaterialX (`MaterialX_v1_39_5`) do. The core is inline code, so two versions linked into one binary would otherwise have their functions silently merged by the linker; `inline namespace v1` for a whole major version was too coarse. `static_assert`s on the headers and the view-version check stay.
 - `OC_VERSION_GREATER_EQUAL(maj, min, patch)` for host code that spans versions; `OC_DEPRECATED("...")` on anything being retired, kept for one minor version, with `OC_DISABLE_DEPRECATED` to compile without it [OIIO].
 
