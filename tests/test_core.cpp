@@ -9,7 +9,6 @@
 #include <cstring>
 #include <limits>
 #include <thread>
-#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -572,11 +571,10 @@ template <class F> void expect_sppm_update_is_pbrts(uint64_t seed) {
 } // namespace
 
 // Both overloads, the host's fields' and PixelState's, are pbrt's bits for F = float and
-// double; F need not be the spectrum's.
+// double.
 TEST(Radius, SppmUpdateIsPbrtsForFloatAndDouble) {
     expect_sppm_update_is_pbrts<float>(11);
     expect_sppm_update_is_pbrts<double>(12);
-    static_assert(std::is_same_v<decltype(radius::PixelState<Vec3f, double>{}.r), double>);
 }
 
 TEST(PhotonMapView, HostBitsAreTheNodes) {

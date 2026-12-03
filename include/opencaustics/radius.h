@@ -23,8 +23,9 @@ OC_HD inline float global(float r0, float alpha, uint32_t pass, int dims = 2) {
 
 // A pixel's SPPM state (Hachisuka & Jensen 2009, as pbrt-v3 sppm.cpp): its radius, its
 // photon count and its accumulated flux; S is the host's spectrum and F its float (pbrt's
-// Float, double under PBRT_FLOAT_AS_DOUBLE). A host that keeps its own pixel struct passes
-// its fields to sppm_update instead.
+// Float, double under PBRT_FLOAT_AS_DOUBLE), and sppm_update takes S + S, S * F and S / F,
+// as pbrt's RGB with Float. A host that keeps its own pixel struct passes its fields to
+// sppm_update instead.
 template <class S, class F = float> struct PixelState {
     F r = 0;
     F n = 0;
