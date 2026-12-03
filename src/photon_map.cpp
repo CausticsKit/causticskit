@@ -40,14 +40,13 @@ constexpr uint32_t kSerialRange = 1u << 14;
 constexpr uint32_t kChunk = 1024;
 // The tree's task grain: the split levels leave subtrees of fewer deposits, and about half
 // as many at least, each built, given its payload and, but for Knn, reached in one task.
-// Tasks take "at least 100,000 clock cycles" [ibid.]. Timed in the least builds that split
-// (bench build/sppm threads:1, a build's tasks one after another, 3.8 GHz), a 2^11 grain's
-// tasks of 1023-1024 deposits take 244-246k (n 2048) and a 2^10 grain's of 511-512 take
-// 48-57k (n 1024), so 2^11 is the least grain whose tasks all do. A whole build of as many
-// deposits is faster (2^10: 99-121k), its 24 KB of nodes within the 48 KB L1d. Of 2^11 to
-// 2^14, 2^11 built the bench's SPPM builds fastest measured, through TBB and a pool (2^12
-// by 2.3%, a margin layout alone can make).
-constexpr uint32_t kTreeTask = 1u << 11;
+// Tasks take "at least 100,000 clock cycles" [ibid.]. Timed with new deposits every build,
+// as SPPM's are (repeated input lets the branch predictor learn a small build), on one
+// thread at 3.8 GHz (bench build/sppm threads:1), a 2^10 grain's tasks of 511-512 deposits
+// take 127-138k, so every grain from 2^10 does. Of 2^10 to 2^14, 2^10 built the bench's SPPM
+// builds fastest, through TBB and a pool (against 2^11, 0.982 beyond its layout arms; 2^12
+// to 2^14 were slower than 2^11, without such arms).
+constexpr uint32_t kTreeTask = 1u << 10;
 
 // fn(lo, hi) over n deposits in tasks of kChunk, or, up to `grain` (at least kChunk)
 // deposits, in one task on the calling thread, which wakes no worker.

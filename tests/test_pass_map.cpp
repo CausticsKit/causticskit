@@ -345,7 +345,7 @@ TEST(PhotonMapParity, DroppedDeposits) {
 }
 
 TEST(PhotonMap, SameMapWhateverTheThreads) {
-    // 12000 splits in tasks (kTreeTask 2^11) and copies serially (kSerialRange 2^14);
+    // 12000 splits in tasks (kTreeTask 2^10) and copies serially (kSerialRange 2^14);
     // 300000 splits its root and level 1 by all threads (kWide 2^17), but for Knn.
     for (uint32_t n : {12000u, 40000u, 300000u})
         for (OCRadiusDesc const& r : {knn(), policy(OC_RADIUS_DEPOSITED), policy(OC_RADIUS_GLOBAL),
@@ -408,7 +408,7 @@ TEST(PhotonMap, WideSplitsAreMedians) {
     }
 }
 
-// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^11) and MRS
+// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^10) and MRS
 // kSerialRange (2^14) runs on the calling thread and hands the device's tasks nothing, so
 // it wakes no worker; "device.dispatches" counts the dispatcher's calls.
 TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
@@ -425,13 +425,13 @@ TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
     dd.dispatch_user = &count;
     Device d = new_device(dd);
     Map map = new_map(d.get());
-    for (uint32_t n : {(1u << 11) - 1, (1u << 14) - 1, 40000u})
+    for (uint32_t n : {(1u << 10) - 1, (1u << 14) - 1, 40000u})
         for (OCRadiusPolicy p : {OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED}) {
             count.tasks = 0;
             Pass pass = fill(d.get(), random_input(n, 7, false));
             OCRadiusDesc const r = policy(p);
             ASSERT_TRUE(ocPhotonMapBuild(map.get(), pass.get(), &r));
-            EXPECT_EQ(count.tasks > 0, n >= 1u << 11) << n << " policy " << p;
+            EXPECT_EQ(count.tasks > 0, n >= 1u << 10) << n << " policy " << p;
             EXPECT_EQ(stat(d.get(), "device.dispatches"), count.calls) << n << " policy " << p;
         }
 }
