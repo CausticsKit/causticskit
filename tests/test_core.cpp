@@ -521,6 +521,71 @@ TEST(Radius, SppmUpdateMatchesPbrtV3) {
     }
 }
 
+namespace {
+
+// pbrt3::update's expressions with Float a parameter, as PBRT_FLOAT_AS_DOUBLE makes it, any
+// gamma, and the sum already holding beta, as pbrt-v4's (integrators.cpp 3197-3213 at
+// 20e41fd, the same expressions in the same order).
+template <class Float, class Spectrum>
+void pbrt_update(Float& radius, Float& N, Spectrum& tau, int M, Spectrum const& Phi, Float gamma) {
+    if (M > 0) {
+        Float Nnew = N + gamma * static_cast<Float>(M);
+        Float Rnew = radius * std::sqrt(Nnew / (N + static_cast<Float>(M)));
+        tau = (tau + Phi) * (Rnew * Rnew) / (radius * radius);
+        N = Nnew;
+        radius = Rnew;
+    }
+}
+
+template <class T> bool same_bits(T const& a, T const& b) {
+    return std::memcmp(&a, &b, sizeof(T)) == 0;
+}
+
+template <class F> void expect_sppm_update_is_pbrts(uint64_t seed) {
+    Rng rng{seed};
+    using S = Vec3<F>;
+    auto const spectrum = [&](float hi) {
+        return S{F(rng.in(0.0f, hi)), F(rng.in(0.0f, hi)), F(rng.in(0.0f, hi))};
+    };
+    for (int px = 0; px < 1000; ++px) {
+        F const alpha = px % 3 ? F(rng.in(0.05f, 1.0f)) : F(2) / F(3);
+        F r = px % 2 ? F(1) : F(rng.log_in(-10.0f, 4.0f)), n = 0;
+        S tau{};
+        radius::PixelState<S, F> s{r, n, tau};
+        F fr = r, fn = n;
+        S ftau = tau;
+        for (int it = 0; it < 64; ++it) {
+            int const m = rng.next() % 4 ? static_cast<int>(rng.next() % 200) : 0;
+            S const phi = spectrum(10.0f);
+            radius::sppm_update(s, static_cast<uint32_t>(m), phi, alpha);
+            radius::sppm_update(fr, fn, ftau, static_cast<uint32_t>(m), phi, alpha);
+            pbrt_update(r, n, tau, m, phi, alpha);
+            ASSERT_TRUE(same_bits(s.r, r) && same_bits(s.n, n) && same_bits(s.tau, tau))
+                << px << ' ' << it;
+            ASSERT_TRUE(same_bits(fr, r) && same_bits(fn, n) && same_bits(ftau, tau))
+                << px << ' ' << it;
+        }
+    }
+}
+
+} // namespace
+
+// Both overloads, the host's fields' and PixelState's, are pbrt's bits for F = float and
+// double.
+TEST(Radius, SppmUpdateIsPbrtsForFloatAndDouble) {
+    expect_sppm_update_is_pbrts<float>(11);
+    expect_sppm_update_is_pbrts<double>(12);
+}
+
+TEST(PhotonMapView, HostBitsAreTheNodes) {
+    PhotonNode nodes[3];
+    for (uint16_t i = 0; i < 3; ++i)
+        nodes[i].host_bits = static_cast<uint16_t>(0x8001u * i + 7u);
+    PhotonMapView<int> const v{nodes, nullptr, nullptr, 3};
+    for (uint32_t i = 0; i < 3; ++i)
+        EXPECT_EQ(v.host_bits(i), nodes[i].host_bits);
+}
+
 // ---- photon walk
 
 TEST(Walk, AdjointShadingFactorMatchesPbrtV3) {
@@ -689,6 +754,25 @@ TEST(Beam, HgMediumAndCullMatchMrs) {
 
 // ---- records and lookups
 
+namespace {
+
+// oc_reach as a build sets it: each range's middle holds the range's widest radius, which
+// bounds its subranges' [Jar08 Alg. 1], as the walk's cuts require.
+float set_reach(std::vector<PhotonNode>& nodes, uint32_t lo, uint32_t hi) {
+    if (lo >= hi)
+        return 0.0f;
+    uint32_t const mid = lo + (hi - lo) / 2;
+    float r = nodes[mid].radius;
+    if (hi - lo <= detail::kLeaf)
+        for (uint32_t i = lo; i < hi; ++i)
+            r = std::max(r, nodes[i].radius);
+    else
+        r = std::max({r, set_reach(nodes, lo, mid), set_reach(nodes, mid + 1, hi)});
+    return nodes[mid].oc_reach = r;
+}
+
+} // namespace
+
 TEST(Records, PickMatchesMrs) {
     // The same nodes, in an order no build made: both walks visit them alike.
     Rng rng{14};
@@ -701,7 +785,6 @@ TEST(Records, PickMatchesMrs) {
     for (uint32_t i = 0; i < n; ++i) {
         nodes[i].pos = rng.box(0.0f, 1.0f);
         nodes[i].radius = rng.in(0.02f, 0.3f);
-        nodes[i].oc_reach = rng.next() % 4 ? 0.3f : 0.1f;
         nodes[i].oc_axis = static_cast<uint16_t>(rng.next() % 3);
         recs[i].dir = rng.unit();
         recs[i].flux = rng.next() % 8 ? rng.box(0.0f, 1.0f) : Vec3f{0.0f, 0.0f, rng.u()};
@@ -711,10 +794,12 @@ TEST(Records, PickMatchesMrs) {
         m.dir_in = M(recs[i].dir);
         m.flux = {recs[i].flux.x, recs[i].flux.y, recs[i].flux.z};
         m.radius = nodes[i].radius;
-        m.reach = nodes[i].oc_reach;
         m.axis = static_cast<uint16_t>(nodes[i].oc_axis & 3u);
         mt[i] = {times[i].t, times[i].h};
     }
+    set_reach(nodes, 0, n);
+    for (uint32_t i = 0; i < n; ++i)
+        mp[i].reach = nodes[i].oc_reach;
     Luminance const lum{{mrs::render_space_y.x, mrs::render_space_y.y, mrs::render_space_y.z}};
     int found = 0;
     for (int k = 0; k < 20000; ++k) {

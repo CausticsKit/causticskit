@@ -4,6 +4,7 @@
 #include <new>
 #include <utility>
 
+#include "cull_mask.h"
 #include "device.h"
 #include "guiding.h"
 #include "object.h"
@@ -55,6 +56,22 @@ void check_device(oc::detail::Object const* a, oc::detail::Object const* b) {
 template <class T> void retain(T* o) noexcept {
     if (o)
         o->refs.fetch_add(1, std::memory_order_relaxed);
+}
+
+// A photon map build's arguments, after emptying the map.
+void check_build(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) {
+    m->clear();
+    check(p != nullptr, "ocPhotonMapBuild: null pass");
+    check_device(m, p);
+    check(p->desc.kind == OC_PASS_PHOTONS, "ocPhotonMapBuild: not a photon pass");
+    check_desc(r, "OCRadiusDesc: not initialized by ocRadiusDescInit");
+    check(r->policy >= OC_RADIUS_KNN && r->policy <= OC_RADIUS_DEPOSITED,
+          "OCRadiusDesc: unknown policy");
+    check(r->knn >= 1 && r->max_radius > 0.0f, "OCRadiusDesc: knn < 1 or max_radius <= 0");
+    if (r->policy == OC_RADIUS_GLOBAL)
+        check(r->r0 > 0.0f && r->r0 < 3.40282347e38f && r->alpha > 0.0f && r->alpha <= 1.0f &&
+                  (r->dims == 2 || r->dims == 3),
+              "OCRadiusDesc: Global needs 0 < r0 < inf, 0 < alpha <= 1, dims 2 or 3");
 }
 
 // The calling thread's last failed ocNewDevice, for ocGetDeviceError(NULL).
@@ -216,19 +233,21 @@ OC_API bool ocPhotonMapBuild(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) OC_
     if (!m)
         return false;
     return guarded(m->device, false, [&] {
-        m->clear();
-        check(p != nullptr, "ocPhotonMapBuild: null pass");
-        check_device(m, p);
-        check(p->desc.kind == OC_PASS_PHOTONS, "ocPhotonMapBuild: not a photon pass");
-        check_desc(r, "OCRadiusDesc: not initialized by ocRadiusDescInit");
-        check(r->policy >= OC_RADIUS_KNN && r->policy <= OC_RADIUS_DEPOSITED,
-              "OCRadiusDesc: unknown policy");
-        check(r->knn >= 1 && r->max_radius > 0.0f, "OCRadiusDesc: knn < 1 or max_radius <= 0");
-        if (r->policy == OC_RADIUS_GLOBAL)
-            check(r->r0 > 0.0f && r->r0 < 3.40282347e38f && r->alpha > 0.0f && r->alpha <= 1.0f &&
-                      (r->dims == 2 || r->dims == 3),
-                  "OCRadiusDesc: Global needs 0 < r0 < inf, 0 < alpha <= 1, dims 2 or 3");
+        check_build(m, p, r);
         m->build(*p, *r);
+        return true;
+    });
+}
+
+OC_API bool ocPhotonMapRunPasses(OCPhotonMap m, OCPass p, OCRadiusDesc const* r, uint64_t count,
+                                 OCPhotonRangeFunction trace, OCPhotonRangeFunction use,
+                                 void* user) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check_build(m, p, r);
+        check(trace && use, "ocPhotonMapRunPasses: null function");
+        m->run(*p, *r, count, trace, use, user);
         return true;
     });
 }
@@ -237,6 +256,13 @@ OC_API bool ocPhotonMapGetData(OCPhotonMap m, OCPhotonMapData* data) OC_NOEXCEPT
     if (!m || !data)
         return false;
     *data = m->data();
+    return true;
+}
+
+OC_API bool ocPhotonMapGetBounds(OCPhotonMap m, float lo[3], float hi[3]) OC_NOEXCEPT {
+    if (!m || !lo || !hi)
+        return false;
+    m->bounds(lo, hi);
     return true;
 }
 
@@ -249,6 +275,58 @@ OC_API bool ocPhotonMapGather(OCPhotonMap m, OCQuery const* q, OCKernel k, OCGat
         check(k == OC_KERNEL_CONE || k == OC_KERNEL_UNIFORM, "ocPhotonMapGather: unknown kernel");
         m->gather(*q, k, visit, user);
         return true;
+    });
+}
+
+/* -------------------------------------------------------------- cull masks */
+
+OC_API OCCullMask ocNewCullMask(OCDevice d, float radius) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCCullMask{}, [&] {
+        check(radius > 0.0f && radius < 3.40282347e38f && 0.5f / radius < 3.40282347e38f,
+              "ocNewCullMask: radius not finite and > 0, or too small to invert");
+        return new OCCullMaskImpl(d, radius);
+    });
+}
+
+OC_API void ocRetainCullMask(OCCullMask m) OC_NOEXCEPT {
+    retain(m);
+}
+OC_API void ocReleaseCullMask(OCCullMask m) OC_NOEXCEPT {
+    oc::detail::release_object(m);
+}
+
+OC_API bool ocCullMaskClear(OCCullMask m) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    m->clear();
+    return true;
+}
+
+OC_API bool ocCullMaskGetData(OCCullMask m, OCCullMaskData* data) OC_NOEXCEPT {
+    if (!m || !data)
+        return false;
+    *data = {m->bits.data(), m->inv_cell};
+    return true;
+}
+
+OC_API bool ocCullMaskMark(OCCullMask m, float const x[3], float r) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(x != nullptr, "ocCullMaskMark: null point");
+        oc::CullMaskView{m->bits.data(), m->inv_cell}.mark({x[0], x[1], x[2]}, r);
+        return true;
+    });
+}
+
+OC_API bool ocCullMaskKeeps(OCCullMask m, float const x[3]) OC_NOEXCEPT {
+    if (!m)
+        return true;
+    return guarded(m->device, true, [&] {
+        check(x != nullptr, "ocCullMaskKeeps: null point");
+        return oc::CullMaskView{m->bits.data(), m->inv_cell}.keeps({x[0], x[1], x[2]});
     });
 }
 

@@ -39,6 +39,11 @@ struct OCDeviceImpl {
     // every error to the host's callback.
     void record(OCError code, char const* message) noexcept;
     OCError take_error(char const** message) noexcept;
+    // A failure the library recovers from: to the host's callback as a warning, kept nowhere.
+    void warn(OCError code, char const* message) const noexcept {
+        if (desc.error)
+            desc.error(desc.error_user, code, OC_SEVERITY_WARNING, message);
+    }
 
     // Accounts `bytes` against the budget and the host's monitor, throwing a Failure
     // if either refuses.
@@ -51,7 +56,8 @@ struct OCDeviceImpl {
 
     // fn(i) for every i < n, on the host's dispatcher or the device's arena, each task
     // with flush-to-zero and denormals-are-zero set; returns when all have run, then
-    // rethrows the first exception a task threw.
+    // rethrows the first exception a task threw. Each call with n > 0 adds 1 to the stat
+    // "device.dispatches".
     void parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn);
 
     // ocDeviceGetStat's names exist from the start, so adding to one never allocates.

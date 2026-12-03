@@ -12,8 +12,10 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -343,47 +345,117 @@ TEST(PhotonMapParity, DroppedDeposits) {
 }
 
 TEST(PhotonMap, SameMapWhateverTheThreads) {
-    Input const in = random_input(40000, 3, true);
-    Input untimed = in;
-    untimed.times.clear();
-    for (OCRadiusDesc const& r : {knn(), policy(OC_RADIUS_DEPOSITED)}) {
-        Input const& input = r.policy == OC_RADIUS_KNN ? in : untimed;
-        std::vector<Built> maps;
-        for (int v = 0; v < 3; ++v) {
-            OCDeviceDesc dd = device_desc();
-            dd.threads = v == 0 ? 1 : 0; // the TBB arena's
-            dd.dispatch = v == 2 ? pool_dispatch : nullptr;
-            Device d = new_device(dd);
-            Map map = new_map(d.get());
-            Pass p = fill(d.get(), input);
-            ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
-            maps.emplace_back(map.get());
+    // 12000 splits in tasks (kTreeTask 2^10) and copies serially (kSerialRange 2^14);
+    // 300000 splits its root and level 1 by all threads (kWide 2^17), but for Knn.
+    for (uint32_t n : {12000u, 40000u, 300000u})
+        for (OCRadiusDesc const& r : {knn(), policy(OC_RADIUS_DEPOSITED), policy(OC_RADIUS_GLOBAL),
+                                      policy(OC_RADIUS_PER_QUERY)}) {
+            if (n > 40000 && r.policy == OC_RADIUS_KNN)
+                continue;
+            Input input = random_input(n, 3, r.policy == OC_RADIUS_KNN);
+            std::vector<Built> maps;
+            for (int v = 0; v < 3; ++v) {
+                OCDeviceDesc dd = device_desc();
+                dd.threads = v == 0 ? 1 : 0; // the TBB arena's
+                dd.dispatch = v == 2 ? pool_dispatch : nullptr;
+                Device d = new_device(dd);
+                Map map = new_map(d.get());
+                Pass p = fill(d.get(), input);
+                ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+                maps.emplace_back(map.get());
+            }
+            EXPECT_TRUE(maps[0] == maps[1]) << n << " policy " << r.policy;
+            EXPECT_TRUE(maps[0] == maps[2]) << n << " policy " << r.policy;
         }
-        EXPECT_TRUE(maps[0] == maps[1]) << "policy " << r.policy;
-        EXPECT_TRUE(maps[0] == maps[2]) << "policy " << r.policy;
+}
+
+// Every node splits its range at its axis's median, the wide ranges' (photon_map.cpp kWide,
+// 2^17) too, whose split scatters the nodes: each deposit is still there once, with its
+// record. One point repeated leaves no key between the sample's two to narrow to.
+TEST(PhotonMap, WideSplitsAreMedians) {
+    Input same;
+    for (uint32_t i = 0; i < 140000; ++i)
+        same.add({0.5f, 0.5f, 0.5f}, 0.01f, 1.0f, nullptr);
+    Input const inputs[] = {random_input(300000, 41, false), same};
+    Device d = new_device();
+    Map map = new_map(d.get());
+    for (Input const& in : inputs) {
+        Pass p = fill(d.get(), in);
+        OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+        Built const b(map.get());
+        ASSERT_EQ(b.nodes.size(), in.size());
+        std::vector<bool> seen(in.size());
+        for (uint32_t k = 0; k < in.size(); ++k) {
+            uint32_t const i = b.records[k].index;
+            ASSERT_FALSE(seen[i]) << k;
+            seen[i] = true;
+            ASSERT_EQ(std::memcmp(b.nodes[k].pos, in.headers[i].pos, sizeof(float[3])), 0) << k;
+        }
+        auto const check = [&](auto const& self, uint32_t lo, uint32_t hi) -> void {
+            if (hi - lo <= oc::detail::kLeaf)
+                return;
+            uint32_t const mid = lo + (hi - lo) / 2, axis = b.nodes[mid].oc_reserved2;
+            float const key = b.nodes[mid].pos[axis];
+            for (uint32_t i = lo; i < hi; ++i)
+                ASSERT_TRUE(i < mid ? b.nodes[i].pos[axis] <= key : b.nodes[i].pos[axis] >= key)
+                    << lo << " " << hi << " " << i;
+            self(self, lo, mid);
+            self(self, mid + 1, hi);
+        };
+        check(check, 0, in.size());
+        expect_reach(b.nodes, 0, in.size());
     }
 }
 
-// A build below MRS kSerialRange (2^14) runs on the calling thread and hands the device's
-// tasks nothing, so it wakes no worker.
+// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^10) and MRS
+// kSerialRange (2^14) runs on the calling thread and hands the device's tasks nothing, so
+// it wakes no worker; "device.dispatches" counts the dispatcher's calls.
 TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
-    std::atomic<uint32_t> tasks{0};
+    struct Count {
+        std::atomic<uint32_t> tasks{0}, calls{0};
+    } count;
     OCDeviceDesc dd = device_desc();
-    dd.dispatch = [](void* u, uint32_t count, OCTaskFunction task, void* task_user) {
-        *static_cast<std::atomic<uint32_t>*>(u) += count;
-        pool_dispatch(nullptr, count, task, task_user);
+    dd.dispatch = [](void* u, uint32_t n, OCTaskFunction task, void* task_user) {
+        auto& c = *static_cast<Count*>(u);
+        c.tasks += n;
+        ++c.calls;
+        pool_dispatch(nullptr, n, task, task_user);
     };
-    dd.dispatch_user = &tasks;
+    dd.dispatch_user = &count;
     Device d = new_device(dd);
     Map map = new_map(d.get());
-    for (uint32_t n : {(1u << 14) - 1, 40000u})
+    for (uint32_t n : {(1u << 10) - 1, (1u << 14) - 1, 40000u})
         for (OCRadiusPolicy p : {OC_RADIUS_GLOBAL, OC_RADIUS_PER_QUERY, OC_RADIUS_DEPOSITED}) {
-            tasks = 0;
+            count.tasks = 0;
             Pass pass = fill(d.get(), random_input(n, 7, false));
             OCRadiusDesc const r = policy(p);
             ASSERT_TRUE(ocPhotonMapBuild(map.get(), pass.get(), &r));
-            EXPECT_EQ(tasks > 0, n == 40000u) << n << " policy " << p;
+            EXPECT_EQ(count.tasks > 0, n >= 1u << 10) << n << " policy " << p;
+            EXPECT_EQ(stat(d.get(), "device.dispatches"), count.calls) << n << " policy " << p;
         }
+}
+
+// The wide split (photon_map.cpp kWideLevels) stays at the tree's top two levels: below
+// them a level is one dispatch, however many wide ranges it has, so a map twice the size,
+// a level deeper, dispatches once more, give or take the top's rounds (3 dispatches each),
+// which depend on the deposits (+7 at most over 24 seeds). Unbounded, 2^20 splits 8 more
+// ranges by all threads than 2^19, each with a bounds pass and a round at least: about 32
+// more (38-41 here). The bound lies between, whatever the data.
+TEST(PhotonMap, WideSplitsStayAtTheTopLevels) {
+    for (uint32_t seed : {1u, 8u, 43u}) {
+        double made[2];
+        for (uint32_t k = 0; k < 2; ++k) {
+            Device d = new_device();
+            Map map = new_map(d.get());
+            Pass p = fill(d.get(), random_input((1u << 19) << k, seed, false));
+            OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+            double const before = stat(d.get(), "device.dispatches");
+            ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+            made[k] = stat(d.get(), "device.dispatches") - before;
+        }
+        EXPECT_LE(made[1], made[0] + 16) << "seed " << seed;
+    }
 }
 
 // mr-sanders' RadiusIsTheNpthNeighbour: the knn + 1 nearest count the deposit itself.
@@ -482,6 +554,61 @@ TEST(PhotonMap, GatherIsBruteForce) {
     }
 }
 
+// SPPM's two styles find brute force's pairs: classic, each photon's point query (q.r = 0)
+// over the visible points, Deposited at their pixels' radii [HJ09; pbrt-v3 16.2]; photon
+// storing, each visible point's ball query (q.r, its radius) over the photons, PerQuery
+// [HOJ08 3.1]. One side is built and the other queries it [Havran et al. 2005 sec. 4];
+// both test d^2 < r^2, d's sign aside, and weigh by the same r.
+TEST(PhotonMap, StylesFindTheSamePairs) {
+    Input const vps = random_input(3000, 31, false), photons = random_input(5000, 32, false);
+    auto const radius = [&](uint32_t v) { // 0.005 to 0.35
+        return vps.headers[v].radius * (v % 7 ? 1.0f : 10.0f);
+    };
+    oc::Device dev(oc::DeviceDesc::defaults());
+    auto const build = [&](Input const& in, bool deposited) {
+        oc::PhotonPass<uint32_t> pass(dev);
+        auto block = pass.block(0);
+        for (uint32_t i = 0; i < in.size(); ++i)
+            block.push({pos(in.headers[i]), deposited ? radius(i) : 0.0f}, i);
+        block.flush();
+        oc::PhotonMap map(dev);
+        EXPECT_TRUE(map.build(pass, deposited ? oc::Radius::deposited() : oc::Radius::per_query()));
+        return map;
+    };
+    oc::PhotonMap const vp_map = build(vps, true), photon_map = build(photons, false);
+    auto const vp_view = vp_map.view<uint32_t>();
+    auto const photon_view = photon_map.view<uint32_t>();
+    ASSERT_EQ(vp_view.n, vps.size());
+    ASSERT_EQ(photon_view.n, photons.size());
+
+    using Pair = std::tuple<uint32_t, uint32_t, float>; // visible point, photon, weight
+    std::vector<Pair> brute, classic, storing;
+    for (uint32_t v = 0; v < vps.size(); ++v)
+        for (uint32_t p = 0; p < photons.size(); ++p) {
+            float const r = radius(v);
+            if (length_squared(pos(photons.headers[p]) - pos(vps.headers[v])) < r * r)
+                brute.push_back({v, p, oc::kernel(oc::Kernel::Uniform, 1.0f, 0.0f, r)});
+        }
+    for (uint32_t p = 0; p < photons.size(); ++p) {
+        oc::Query q;
+        q.x = pos(photons.headers[p]);
+        oc::gather(vp_view, q, oc::Kernel::Uniform,
+                   [&](uint32_t i, float w) { classic.push_back({vp_view[i], p, w}); });
+    }
+    for (uint32_t v = 0; v < vps.size(); ++v) {
+        oc::Query q;
+        q.x = pos(vps.headers[v]);
+        q.r = radius(v);
+        oc::gather(photon_view, q, oc::Kernel::Uniform,
+                   [&](uint32_t i, float w) { storing.push_back({v, photon_view[i], w}); });
+    }
+    std::sort(classic.begin(), classic.end());
+    std::sort(storing.begin(), storing.end());
+    EXPECT_GT(brute.size(), 10000u);
+    EXPECT_EQ(classic, brute);
+    EXPECT_EQ(storing, brute);
+}
+
 // The nodes split above the serial depth hold the widest radii, so their reach is their own.
 TEST(PhotonMap, ReachAboveTheSerialDepth) {
     Device d = new_device();
@@ -571,11 +698,18 @@ TEST(PhotonMap, EmptyMapFindsNothing) {
 
 // The documented names exist before anything counts; a failed build counts nothing but
 // its pass.
+char const* const kPhases[] = {"photon_map.take_seconds",    "photon_map.copy_seconds",
+                               "photon_map.top_seconds",     "photon_map.bottom_seconds",
+                               "photon_map.payload_seconds", "photon_map.radius_seconds",
+                               "photon_map.reach_seconds"};
+
 TEST(PhotonMap, Stats) {
     Device d = new_device();
-    for (char const* name :
-         {"memory.bytes", "pass.failed", "photon_map.deposits", "photon_map.build_seconds",
-          "beam_map.beams", "beam_map.build_seconds", "guide.build_seconds"})
+    for (char const* name : {"memory.bytes", "device.dispatches", "pass.failed",
+                             "photon_map.deposits", "photon_map.build_seconds", "beam_map.beams",
+                             "beam_map.build_seconds", "guide.build_seconds"})
+        EXPECT_EQ(stat(d.get(), name), 0.0) << name;
+    for (char const* name : kPhases)
         EXPECT_EQ(stat(d.get(), name), 0.0) << name;
     double v = 0.0;
     EXPECT_FALSE(ocDeviceGetStat(d.get(), "no.such.stat", &v));
@@ -586,7 +720,12 @@ TEST(PhotonMap, Stats) {
         ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
     }
     EXPECT_EQ(stat(d.get(), "photon_map.deposits"), 350.0);
-    EXPECT_GE(stat(d.get(), "photon_map.build_seconds"), 0.0);
+    double phases = 0.0;
+    for (char const* name : kPhases) {
+        EXPECT_GE(stat(d.get(), name), 0.0) << name;
+        phases += stat(d.get(), name);
+    }
+    EXPECT_NEAR(phases, stat(d.get(), "photon_map.build_seconds"), 1e-9);
     Input const in = random_input(11, 2, false);
     for (int k = 0; k < 2; ++k) {
         Pass p = fill(d.get(), Input{}, 10);
@@ -915,6 +1054,348 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
     }
 }
 
+// ---- where a lookup starts and what it visits
+
+namespace {
+
+// The walk at 0.1 (include/opencaustics/photon.h at abdd854), mr-sanders' walk_photons.
+template <class Reach2, class Visit>
+void walk_v0_1(oc::PhotonNode const* nodes, uint32_t n, oc::Vec3f x, Reach2&& reach2,
+               Visit&& visit) {
+    struct Range {
+        uint32_t lo, hi;
+        oc::Vec3f off;
+    };
+    Range todo[2 * 32 + 2];
+    int top = 0;
+    if (n)
+        todo[top++] = {0u, n, oc::Vec3f{0.0f, 0.0f, 0.0f}};
+    while (top > 0) {
+        Range const r = todo[--top];
+        uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
+        if (!(length_squared(r.off) < reach2(mid)))
+            continue;
+        if (r.hi - r.lo <= oc::detail::kLeaf) {
+            for (uint32_t i = r.lo; i < r.hi; ++i)
+                visit(i, length_squared(nodes[i].pos - x));
+            continue;
+        }
+        oc::PhotonNode const& p = nodes[mid];
+        oc::Vec3f plane = r.off;
+        plane[p.oc_axis] = x[p.oc_axis] - p.pos[p.oc_axis];
+        Range const below{r.lo, mid, r.off}, above{mid + 1, r.hi, r.off};
+        Range const closer = plane[p.oc_axis] < 0.0f ? below : above;
+        Range further = plane[p.oc_axis] < 0.0f ? above : below;
+        further.off = plane;
+        if (further.lo < further.hi)
+            todo[top++] = further;
+        todo[top++] = {mid, mid + 1, plane};
+        if (closer.lo < closer.hi)
+            todo[top++] = closer;
+    }
+}
+
+// A lookup's nodes over a walk(x, reach2, visit): raw, each one distance-tested;
+// accepted, those inside the kernel (k = 0: gather and pick, whose radii q.r clips) or
+// entering the k-nearest heap within r_max (gather_knn and knn_radii).
+struct Visits {
+    std::vector<uint32_t> raw, accepted;
+};
+template <class Walk>
+Visits visits(Walk const& walk, oc::PhotonNode const* nodes, float qr, uint32_t k, float r_max) {
+    Visits v;
+    if (k == 0) {
+        walk(
+            [&](uint32_t i) {
+                float const r = oc::kernel_radius(nodes[i].oc_reach, qr);
+                return r * r;
+            },
+            [&](uint32_t i, float d2) {
+                v.raw.push_back(i);
+                float const r = oc::kernel_radius(nodes[i].radius, qr);
+                if (d2 < r * r)
+                    v.accepted.push_back(i);
+            });
+        return v;
+    }
+    std::vector<float> heap;
+    float r2 = r_max * r_max;
+    walk([&](uint32_t) { return r2; },
+         [&](uint32_t i, float d2) {
+             v.raw.push_back(i);
+             if (!(d2 < r2))
+                 return;
+             v.accepted.push_back(i);
+             if (heap.size() == k) {
+                 std::pop_heap(heap.begin(), heap.end());
+                 heap.pop_back();
+             }
+             heap.push_back(d2);
+             std::push_heap(heap.begin(), heap.end());
+             if (heap.size() == k)
+                 r2 = heap.front();
+         });
+    return v;
+}
+
+bool is_subsequence(std::vector<uint32_t> const& a, std::vector<uint32_t> const& b) {
+    auto j = b.begin();
+    for (uint32_t x : a)
+        if ((j = std::find(j, b.end(), x)) == b.end())
+            return false;
+        else
+            ++j;
+    return true;
+}
+
+// Deposits whose radii include 0 (never found) and inf (found by queries with a radius).
+Input deposited_input(uint32_t n, uint32_t seed) {
+    Input in = random_input(n, seed, false);
+    for (uint32_t i = 0; i < n; ++i)
+        in.headers[i].radius = i % 7 == 0 ? 0.0f : i % 7 == 1 ? kInf : in.headers[i].radius;
+    return in;
+}
+
+// Queries inside the deposits' box, at deposits and anywhere, and outside it: just past a
+// face, anywhere around it, and far.
+std::vector<oc::Vec3f> queries(Input const& in, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f), around(-1.f, 2.f);
+    std::vector<oc::Vec3f> qs;
+    for (int q = 0; q < 160; ++q) {
+        oc::Vec3f x{u(rng), u(rng), u(rng)};
+        if (q % 4 == 0 && in.size())
+            x = pos(in.headers[rng() % in.size()]);
+        else if (q % 4 == 1)
+            x = {around(rng), around(rng), around(rng)};
+        else if (q % 4 == 2)
+            x[q % 3] = q % 8 < 4 ? -0.01f : 1.01f;
+        if (q % 40 == 3)
+            x = {1e30f, -1e30f, 0.5f};
+        qs.push_back(x);
+    }
+    return qs;
+}
+
+oc::PhotonMapView<Payload> bounded_view(OCPhotonMap m) {
+    oc::PhotonMapView<Payload> v = view(data(m));
+    EXPECT_TRUE(ocPhotonMapGetBounds(m, &v.lo.x, &v.hi.x));
+    return v;
+}
+
+} // namespace
+
+// The root box is the deposits' (lo > hi when empty), C++ views carry it, and gather, pick
+// and gather_knn from it find brute force's photons inside the box and outside it (ANN
+// annBoxDistance; nanoflann computeInitialDistances): ocPhotonMapGather's too.
+TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    for (uint32_t n : {0u, 1u, 2u, 5u, 8u, 9u, 17u, 300u, 40000u}) {
+        SCOPED_TRACE(testing::Message() << "n " << n);
+        Input const in = deposited_input(n, n + 1);
+        Pass p = fill(d.get(), in);
+        OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+        oc::PhotonMapView<Payload> const v = bounded_view(map.get());
+        oc::Vec3f lo{kInf}, hi{-kInf};
+        for (OCPhotonHeader const& h : in.headers) {
+            lo = (oc::min)(lo, pos(h));
+            hi = (oc::max)(hi, pos(h));
+        }
+        for (int a = 0; a < 3; ++a) {
+            ASSERT_EQ(bits(v.lo[a]), bits(lo[a])) << a;
+            ASSERT_EQ(bits(v.hi[a]), bits(hi[a])) << a;
+        }
+        oc::PhotonMapView<Payload> unbounded = v;
+        unbounded.lo = oc::Vec3f(-kInf);
+        unbounded.hi = oc::Vec3f(kInf);
+
+        uint32_t q = 0;
+        for (oc::Vec3f const& x : queries(in, n)) {
+            SCOPED_TRACE(testing::Message() << "query " << q);
+            oc::Query query;
+            query.x = x;
+            query.u = 0.37f;
+            float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
+            query.r = radii[q++ % 4];
+            std::vector<std::pair<uint32_t, float>> got, abi, want;
+            oc::gather(v, query, oc::Kernel::Uniform,
+                       [&](uint32_t i, float w) { got.push_back({i, w}); });
+            OCQuery cq{{x.x, x.y, x.z}, query.u, query.r, -1.0f};
+            ASSERT_TRUE(ocPhotonMapGather(
+                map.get(), &cq, OC_KERNEL_UNIFORM,
+                [](void* u, uint32_t i, float w) {
+                    static_cast<std::vector<std::pair<uint32_t, float>>*>(u)->push_back({i, w});
+                },
+                &abi));
+            ASSERT_EQ(abi, got);
+            for (uint32_t i = 0; i < n; ++i) {
+                float const rr = oc::kernel_radius(v.nodes[i].radius, query.r);
+                float const d2 = length_squared(v.nodes[i].pos - x);
+                float const w = oc::kernel(oc::Kernel::Uniform, 1.0f, d2, rr);
+                if (d2 < rr * rr && w > 0.0f)
+                    want.push_back({i, w});
+            }
+            std::sort(got.begin(), got.end());
+            ASSERT_EQ(got, want);
+
+            auto const weight = [&](uint32_t i) { return v[i].flux.x; };
+            oc::Picked const pk = oc::pick(v, query, oc::Kernel::Uniform, weight);
+            oc::Picked const pk0 = oc::pick(unbounded, query, oc::Kernel::Uniform, weight);
+            ASSERT_EQ(pk.index, pk0.index);
+            ASSERT_EQ(bits(pk.scale), bits(pk0.scale));
+            ASSERT_EQ(bool(pk), !want.empty());
+
+            for (uint32_t k : {1u, 8u})
+                for (float r_max : {kMax, 0.05f}) {
+                    std::vector<float> expect;
+                    for (uint32_t i = 0; i < n; ++i) {
+                        float const d2 = length_squared(v.nodes[i].pos - x);
+                        if (d2 < r_max * r_max)
+                            expect.push_back(d2);
+                    }
+                    std::sort(expect.begin(), expect.end());
+                    bool const full = expect.size() >= k;
+                    expect.resize(std::min<size_t>(expect.size(), k));
+                    std::vector<oc::HeapEntry> heap(k);
+                    std::vector<float> found;
+                    float const r2 =
+                        oc::gather_knn(v, query, k, r_max, heap.data(),
+                                       [&](uint32_t, float d2) { found.push_back(d2); });
+                    std::sort(found.begin(), found.end());
+                    ASSERT_EQ(found, expect) << k << " " << r_max;
+                    ASSERT_EQ(bits(r2), bits(full ? expect.back() : r_max * r_max));
+                }
+        }
+    }
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonPass<uint32_t> pass(dev);
+    auto block = pass.block(0);
+    block.push({oc::Vec3f{1.0f, -2.0f, 3.0f}, 0.1f}, 0);
+    block.push({oc::Vec3f{-1.0f, 2.0f, 0.5f}, 0.1f}, 1);
+    block.flush();
+    oc::PhotonMap m(dev);
+    ASSERT_TRUE(m.build(pass, oc::Radius::deposited()));
+    auto const v = m.view<uint32_t>();
+    EXPECT_TRUE(v.lo == (oc::Vec3f{-1.0f, -2.0f, 0.5f}) && v.hi == (oc::Vec3f{1.0f, 2.0f, 3.0f}));
+}
+
+// ocPhotonMapGather starts from the stored box, which the results alone cannot show since
+// the box is exact: with every node moved out of reach of the box, a walk from the box
+// finds nothing, while one from no box finds every deposit.
+TEST(PhotonMap, AbiGatherStartsFromTheBox) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Input const in = random_input(300, 21, false); // radii 0.005-0.035
+    Pass p = fill(d.get(), in);
+    OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    oc::PhotonMapView<Payload> v = bounded_view(map.get());
+    oc::Vec3f const x = v.hi + oc::Vec3f(0.1f);
+    auto* nodes = const_cast<oc::PhotonNode*>(v.nodes);
+    for (uint32_t i = 0; i < v.n; ++i)
+        nodes[i].pos = x;
+
+    OCQuery const cq{{x.x, x.y, x.z}, 0.5f, 0.0f, -1.0f};
+    uint32_t found = 0;
+    ASSERT_TRUE(ocPhotonMapGather(
+        map.get(), &cq, OC_KERNEL_UNIFORM,
+        [](void* u, uint32_t, float) { ++*static_cast<uint32_t*>(u); }, &found));
+    EXPECT_EQ(found, 0u);
+
+    v.lo = oc::Vec3f(-kInf);
+    v.hi = oc::Vec3f(kInf);
+    oc::Query q;
+    q.x = x;
+    uint32_t all = 0;
+    oc::gather(v, q, oc::Kernel::Uniform, [&](uint32_t, float) { ++all; });
+    EXPECT_EQ(all, v.n);
+}
+
+// What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
+// the same accepted nodes in the same order, of raw visits that are a subsequence of its,
+// for gather, pick and gather_knn from the root box, and knn_radii from no box.
+TEST(PhotonMap, WalkVisitsTheSameInOrder) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    for (OCRadiusPolicy pol : {OC_RADIUS_KNN, OC_RADIUS_DEPOSITED, OC_RADIUS_PER_QUERY})
+        for (uint32_t n : {9u, 300u, 40000u}) {
+            SCOPED_TRACE(testing::Message() << "policy " << pol << " n " << n);
+            Input const in = deposited_input(n, 3 * n + static_cast<uint32_t>(pol));
+            Pass p = fill(d.get(), in);
+            OCRadiusDesc const r = policy(pol);
+            ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+            oc::PhotonMapView<Payload> const v = bounded_view(map.get());
+            mrs::PhotonMap const ref =
+                pol == OC_RADIUS_KNN ? reference(in, kMax) : mrs::PhotonMap{};
+            mrs::PhotonMapView const mv = ref.view();
+            if (pol == OC_RADIUS_KNN)
+                expect_parity(Built(map.get()), ref);
+            uint32_t q = 0;
+            std::size_t raw_new = 0, raw_old = 0;
+            for (oc::Vec3f const& x : queries(in, n + 7)) {
+                SCOPED_TRACE(testing::Message() << "query " << q);
+                float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
+                float const qr = radii[q % 4];
+                uint32_t const k = q % 3 == 0 ? 0u : q % 3 == 1 ? 1u : 8u;
+                float const r_max = q++ % 2 ? kMax : 0.05f;
+                for (bool knn_radii : {false, true}) {
+                    if (knn_radii && k == 0)
+                        continue;
+                    oc::Vec3f const at = knn_radii ? v.nodes[q % n].pos : x;
+                    oc::Vec3f const off0 =
+                        knn_radii ? oc::Vec3f(0.0f) : oc::detail::box_offset(at, v.lo, v.hi);
+                    auto const now = [&](auto&& reach2, auto&& visit) {
+                        oc::detail::walk(v.nodes, n, at, reach2, visit, off0);
+                    };
+                    auto const old = [&](auto&& reach2, auto&& visit) {
+                        walk_v0_1(v.nodes, n, at, reach2, visit);
+                    };
+                    auto const mrs_walk = [&](auto&& reach2, auto&& visit) {
+                        mrs::walk_photons(mv, at, reach2, visit);
+                    };
+                    Visits const a = visits(now, v.nodes, qr, k, r_max);
+                    Visits const b = visits(old, v.nodes, qr, k, r_max);
+                    ASSERT_EQ(a.accepted, b.accepted);
+                    ASSERT_TRUE(is_subsequence(a.raw, b.raw));
+                    raw_new += a.raw.size();
+                    raw_old += b.raw.size();
+                    if (pol == OC_RADIUS_KNN) {
+                        Visits const c = visits(mrs_walk, v.nodes, qr, k, r_max);
+                        ASSERT_EQ(c.raw, b.raw);
+                        ASSERT_EQ(c.accepted, b.accepted);
+                    }
+                    if (knn_radii)
+                        continue;
+                    // The lookups' accept tests see the walk's accepted nodes, in its order.
+                    oc::Query query;
+                    query.x = x;
+                    query.u = 0.61f;
+                    query.r = qr;
+                    std::vector<uint32_t> seen;
+                    auto const record = [&](uint32_t i) {
+                        seen.push_back(i);
+                        return true;
+                    };
+                    if (k == 0) {
+                        oc::gather(v, query, oc::Kernel::Cone, [](uint32_t, float) {}, record);
+                        ASSERT_EQ(seen, a.accepted);
+                        seen.clear();
+                        oc::pick(v, query, oc::Kernel::Cone, [](uint32_t) { return 1.0f; }, record);
+                        ASSERT_EQ(seen, a.accepted);
+                    } else {
+                        std::vector<oc::HeapEntry> heap(k);
+                        oc::gather_knn(
+                            v, query, k, r_max, heap.data(), [](uint32_t, float) {}, record);
+                        ASSERT_EQ(seen, a.accepted);
+                    }
+                }
+            }
+            EXPECT_LE(raw_new, raw_old);
+        }
+}
+
 // ---- the C++ wrapper
 
 // A block takes its own kind's deposit, braced too, and not the other kind's.
@@ -972,4 +1453,229 @@ TEST(PhotonPass, RecordsKeepTheirAlignment) {
     oc::PhotonMapView<Wide> const v = map.view<Wide>();
     ASSERT_EQ(v.n, 3000u);
     EXPECT_EQ(reinterpret_cast<std::uintptr_t>(v.records) % alignof(Wide), 0u);
+}
+
+// ---- runs: a host's photons in as many builds as its memory allows
+
+namespace {
+
+// Photon i deposits i % 3 times on the plane z = 0 (none, once, twice), its record i.
+std::vector<std::vector<oc::Vec3f>> run_photons(uint32_t n, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    std::vector<std::vector<oc::Vec3f>> photons(n);
+    for (uint32_t i = 0; i < n; ++i)
+        for (uint32_t k = 0; k < i % 3; ++k)
+            photons[i].push_back({u(rng), u(rng), 0.0f});
+    return photons;
+}
+
+// What a run did: the ranges traced and used, per query the pairs it found and the sum of
+// their photons' indices, and the trace's threads left with an error.
+struct Ran {
+    bool ok = false;
+    std::vector<std::pair<uint64_t, uint64_t>> traced, used;
+    std::vector<uint64_t> m, sum;
+    int erred = 0;
+};
+
+std::vector<oc::Vec3f> const kQueries = [] {
+    std::vector<oc::Vec3f> q;
+    for (int j = 0; j < 10; ++j)
+        for (int i = 0; i < 10; ++i)
+            q.push_back({0.05f + 0.1f * float(i), 0.05f + 0.1f * float(j), 0.0f});
+    return q;
+}();
+float const kQueryRadius = 0.06f;
+
+// A host's run: chunks of 64 photons on four threads, each chunk a block keyed by its first
+// photon, and a per-query gather of every range's map.
+Ran run(oc::Device const& dev, oc::PhotonMap map, oc::PhotonPass<uint32_t> const& pass,
+        std::vector<std::vector<oc::Vec3f>> const& photons, oc::Radius const& r) {
+    Ran out;
+    std::atomic<int> erred{0};
+    out.m.assign(kQueries.size(), 0);
+    out.sum.assign(kQueries.size(), 0);
+    out.ok = map.run_passes(
+        pass, photons.size(), r,
+        [&](uint64_t first, uint64_t last) {
+            out.traced.emplace_back(first, last);
+            std::atomic<uint64_t> next{first};
+            std::vector<std::thread> ts;
+            for (int t = 0; t < 4; ++t)
+                ts.emplace_back([&] {
+                    for (uint64_t b; (b = next.fetch_add(64)) < last;) {
+                        auto block = pass.block(static_cast<uint32_t>(b));
+                        for (uint64_t i = b; i < std::min(last, b + 64); ++i)
+                            for (oc::Vec3f const& x : photons[i])
+                                block.push({x, r.desc.policy == OC_RADIUS_DEPOSITED ? kNan : 0.0f},
+                                           static_cast<uint32_t>(i));
+                    }
+                    erred += dev.error() != OC_ERROR_NONE;
+                });
+            for (auto& t : ts)
+                t.join();
+        },
+        [&](uint64_t first, uint64_t last) {
+            out.used.emplace_back(first, last);
+            oc::PhotonMapView<uint32_t> const v = map.view<uint32_t>();
+            for (std::size_t q = 0; q < kQueries.size(); ++q)
+                oc::gather(v, oc::Query{kQueries[q], 0.0f, kQueryRadius}, oc::Kernel::Uniform,
+                           [&](uint32_t i, float) {
+                               ++out.m[q];
+                               out.sum[q] += v[i];
+                           });
+        });
+    out.erred = erred;
+    return out;
+}
+
+// The ranges partition [0, n) in order, each built once.
+void expect_partition(Ran const& r, uint64_t n) {
+    uint64_t next = 0;
+    for (auto const& [first, last] : r.used) {
+        EXPECT_EQ(first, next);
+        EXPECT_LT(first, last);
+        next = last;
+    }
+    EXPECT_EQ(next, n);
+}
+
+} // namespace
+
+// Under a budget a few times too small, a run halves its range until the builds fit, finds
+// the pairs brute force finds, and starts its next run at the range that fit; out of
+// capacity (a capacity derived from the budget) or out of memory (an explicit one) alike.
+TEST(PhotonMapRun, SplitsToTheBudget) {
+    uint32_t const n = 3000;
+    auto const photons = run_photons(n, 31);
+    Ran want;
+    want.m.assign(kQueries.size(), 0);
+    want.sum.assign(kQueries.size(), 0);
+    for (uint32_t i = 0; i < n; ++i)
+        for (oc::Vec3f const& x : photons[i])
+            for (std::size_t q = 0; q < kQueries.size(); ++q)
+                if (length_squared(x - kQueries[q]) < kQueryRadius * kQueryRadius) {
+                    ++want.m[q];
+                    want.sum[q] += i;
+                }
+
+    for (int64_t const capacity : {int64_t{0}, std::numeric_limits<int64_t>::max()})
+        for (int64_t const budget : {int64_t{0}, int64_t{3 * 28 * 700}}) {
+            SCOPED_TRACE(testing::Message() << "capacity " << capacity << " budget " << budget);
+            struct {
+                std::mutex mutex;
+                std::vector<std::pair<OCError, OCSeverity>> codes;
+            } retried;
+            oc::DeviceDesc dd;
+            dd.memory_budget = budget;
+            dd.error = [](void* u, OCError code, OCSeverity severity, char const*) {
+                auto& r = *static_cast<decltype(retried)*>(u);
+                std::lock_guard<std::mutex> lock(r.mutex);
+                r.codes.emplace_back(code, severity);
+            };
+            dd.error_user = &retried;
+            oc::Device const dev(dd);
+            oc::PhotonPass<uint32_t> const pass(dev, capacity);
+            oc::PhotonMap const map(dev);
+            for (int k = 0; k < 2; ++k) {
+                Ran const r = run(dev, map, pass, photons, oc::Radius::per_query());
+                ASSERT_TRUE(r.ok);
+                EXPECT_EQ(dev.error(), OC_ERROR_NONE);
+                EXPECT_EQ(r.erred, 0);
+                expect_partition(r, n);
+                EXPECT_EQ(r.m, want.m);
+                EXPECT_EQ(r.sum, want.sum);
+                // Retried only in the first run, and only under the budget.
+                EXPECT_EQ(r.traced.size() > r.used.size(), budget && k == 0);
+                if (budget)
+                    EXPECT_GT(r.used.size(), 3u);
+                else
+                    EXPECT_EQ(r.used.size(), 1u);
+            }
+            EXPECT_EQ(dev.stat("memory.bytes") > 0.0, map.size() > 0); // the last range's map
+            // One warning a halving, none an error: the runs succeeded.
+            EXPECT_EQ(retried.codes.empty(), !budget);
+            for (auto const& [code, severity] : retried.codes) {
+                EXPECT_EQ(code, capacity ? OC_ERROR_OUT_OF_MEMORY : OC_ERROR_CAPACITY);
+                EXPECT_EQ(severity, OC_SEVERITY_WARNING);
+            }
+        }
+    EXPECT_GT(*std::max_element(want.m.begin(), want.m.end()), 0u);
+}
+
+// A Knn radius depends on the photons stored, so a Knn run is one build over [0, n), even
+// on a pass whose PerQuery runs were split: out of room it fails as a whole, with room it
+// finds what one build finds.
+TEST(PhotonMapRun, KnnIsOneBuild) {
+    uint32_t const n = 3000;
+    auto const photons = run_photons(n, 33);
+    std::atomic<int> errors{0};
+    oc::DeviceDesc dd;
+    dd.memory_budget = 3 * 28 * 700;
+    dd.error = [](void* u, OCError, OCSeverity severity, char const*) {
+        *static_cast<std::atomic<int>*>(u) += severity == OC_SEVERITY_ERROR;
+    };
+    dd.error_user = &errors;
+    oc::Device dev(dd);
+    oc::PhotonPass<uint32_t> const pass(dev, std::numeric_limits<int64_t>::max());
+    oc::PhotonMap const map(dev);
+    ASSERT_GT(run(dev, map, pass, photons, oc::Radius::per_query()).used.size(), 1u);
+    EXPECT_EQ(errors, 0);
+    std::vector<std::pair<uint64_t, uint64_t>> const all{{0, n}};
+    Ran r = run(dev, map, pass, photons, oc::Radius());
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(dev.error(), OC_ERROR_OUT_OF_MEMORY);
+    // Not retried, so errors: the run's, and the failing append's on its thread.
+    EXPECT_GE(errors, 2);
+    EXPECT_EQ(r.erred, 1);
+    EXPECT_EQ(r.traced, all);
+    EXPECT_TRUE(r.used.empty());
+    EXPECT_EQ(map.size(), 0u);
+
+    ASSERT_TRUE(dev.set_memory_budget(0));
+    r = run(dev, map, pass, photons, oc::Radius());
+    ASSERT_TRUE(r.ok);
+    EXPECT_EQ(r.traced, all);
+    EXPECT_EQ(r.used, all);
+}
+
+// A photon whose deposits alone do not fit fails the run, as does a failure that is not a
+// lack of room, which is not retried; refused arguments call neither function.
+TEST(PhotonMapRun, Failures) {
+    oc::Device const dev(oc::DeviceDesc::defaults());
+    oc::PhotonMap const map(dev);
+    auto const photons = run_photons(300, 32);
+    {
+        oc::PhotonPass<uint32_t> const pass(dev, 1); // photon 2 deposits twice
+        Ran const r = run(dev, map, pass, photons, oc::Radius::per_query());
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(dev.error(), OC_ERROR_CAPACITY);
+        ASSERT_FALSE(r.traced.empty());
+        EXPECT_EQ(r.traced.back(), std::make_pair(uint64_t{2}, uint64_t{3}));
+        EXPECT_EQ(map.size(), 0u);
+    }
+    {
+        oc::PhotonPass<uint32_t> const pass(dev);
+        Ran const r = run(dev, map, pass, photons, oc::Radius::deposited()); // NaN radii
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(r.traced.size(), 1u);
+        EXPECT_TRUE(r.used.empty());
+    }
+    {
+        Ran const r = run(dev, map, oc::PhotonPass<uint32_t>(), photons, oc::Radius::per_query());
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
+        EXPECT_TRUE(r.traced.empty());
+    }
+    {
+        oc::PhotonPass<uint32_t> const timed(dev, 0, true);
+        Ran const r = run(dev, map, timed, photons, oc::Radius::per_query());
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(dev.error(), OC_ERROR_UNSUPPORTED);
+        EXPECT_TRUE(r.traced.empty());
+    }
+    EXPECT_FALSE(ocPhotonMapRunPasses(map.get(), nullptr, nullptr, 1, nullptr, nullptr, nullptr));
+    EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
 }

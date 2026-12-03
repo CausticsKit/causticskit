@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 
 OC_NAMESPACE_BEGIN
 
@@ -68,14 +69,26 @@ struct Query {
     float time = -1.0f; // camera time, a fraction of the shutter; < 0 for none
 };
 
+namespace detail {
+inline constexpr float kInfinity = std::numeric_limits<float>::infinity();
+}
+
 // A built map: nodes in kd order, the host's records beside them.
 template <class R> struct PhotonMapView {
     PhotonNode const* nodes = nullptr;
     R const* records = nullptr;
     PhotonTime const* times = nullptr; // a timed pass's, one a deposit
     uint32_t n = 0;
+    // The box of the deposits' positions, not their balls (reach covers those): a lookup
+    // starts at its query's distance to it. It must hold every deposit, or a lookup misses
+    // those outside, so a view filled by hand takes it from ocPhotonMapGetBounds or keeps
+    // this default, which rejects nothing (0.1's walk).
+    Vec3f lo{-detail::kInfinity}, hi{detail::kInfinity};
 
     OC_HD R const& operator[](uint32_t i) const { return records[i]; }
+    // The bits the host gave deposit i (Deposit::host_bits); the node's other fields are
+    // the library's (Q17).
+    OC_HD uint16_t host_bits(uint32_t i) const { return nodes[i].host_bits; }
 };
 
 // The host's candidate test, run before a photon enters any estimate (PLAN.md 3.1).
@@ -89,12 +102,23 @@ namespace detail {
 // kLeaf or fewer are leaves (8: unsourced, mr-sanders).
 inline constexpr uint32_t kLeaf = 8;
 
+// x's per-axis distance to the box [lo, hi], 0 inside it (ANN 1.1.2 kd_search.cpp
+// annBoxDistance; nanoflann computeInitialDistances).
+OC_HD inline Vec3f box_offset(Vec3f x, Vec3f lo, Vec3f hi) {
+    return (oc::max)(Vec3f(0.0f), (oc::max)(lo - x, x - hi));
+}
+
 // Visits the nodes near x, nearer side first [Jen01c 2.3.4], skipping a range whose
-// distance from x is not below reach2(its middle); `off` is x's per-axis distance to the
-// range (Arya & Mount 1993). No tree is deeper than 32, so two a level fit.
+// distance from x is not below reach2(its middle), which bounds reach2 of the range's
+// nodes [Jar08 Alg. 1] and never grows during a walk; `off` is x's per-axis distance to
+// the range (Arya & Mount 1993), from the root's off0. A node and its further side are
+// pushed only if its plane is within its range's reach (nanoflann searchLevel), and the
+// nearer side is walked next without a push (pbrt-v4 aggregates.cpp:558-567). No tree is
+// deeper than 32, so two a level fit.
 template <class Reach2, class Visit>
-OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& reach2,
-                       Visit&& visit) {
+OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& reach2, Visit&& visit,
+                       Vec3f off0 = Vec3f(0.0f)) {
+    static_assert(kLeaf >= 2, "a node's sides are never empty");
     struct Range {
         uint32_t lo, hi;
         Vec3f off;
@@ -102,37 +126,37 @@ OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& re
     Range todo[2 * 32 + 2];
     int top = 0;
     if (n)
-        todo[top++] = {0u, n, Vec3f{0.0f, 0.0f, 0.0f}};
+        todo[top++] = {0u, n, off0};
     while (top > 0) {
-        Range const r = todo[--top];
-        uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
-        if (!(length_squared(r.off) < reach2(mid)))
-            continue;
-        if (r.hi - r.lo <= kLeaf) {
-            for (uint32_t i = r.lo; i < r.hi; ++i)
-                visit(i, length_squared(nodes[i].pos - x));
-            continue;
+        for (Range r = todo[--top];;) {
+            uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
+            auto const reach = reach2(mid);
+            if (!(length_squared(r.off) < reach))
+                break;
+            if (r.hi - r.lo <= kLeaf) {
+                for (uint32_t i = r.lo; i < r.hi; ++i)
+                    visit(i, length_squared(nodes[i].pos - x));
+                break;
+            }
+            PhotonNode const& p = nodes[mid];
+            Vec3f plane = r.off;
+            plane[p.oc_axis] = x[p.oc_axis] - p.pos[p.oc_axis];
+            bool const below = plane[p.oc_axis] < 0.0f;
+            if (length_squared(plane) < reach) {
+                todo[top++] = below ? Range{mid + 1, r.hi, plane} : Range{r.lo, mid, plane};
+                todo[top++] = {mid, mid + 1, plane};
+            }
+            r = below ? Range{r.lo, mid, r.off} : Range{mid + 1, r.hi, r.off};
         }
-        PhotonNode const& p = nodes[mid];
-        Vec3f plane = r.off;
-        plane[p.oc_axis] = x[p.oc_axis] - p.pos[p.oc_axis];
-        Range const below{r.lo, mid, r.off}, above{mid + 1, r.hi, r.off};
-        Range const closer = plane[p.oc_axis] < 0.0f ? below : above;
-        Range further = plane[p.oc_axis] < 0.0f ? above : below;
-        further.off = plane;
-        if (further.lo < further.hi)
-            todo[top++] = further;
-        todo[top++] = {mid, mid + 1, plane};
-        if (closer.lo < closer.hi)
-            todo[top++] = closer;
     }
 }
 
 } // namespace detail
 
-// One photon chosen in proportion to kernel x weight(i) x time kernel, and the scale
-// that turns its flux into the gather's estimate: flux * scale (Conty & Kulla 2020 sec.
-// 6.1; weight per mr-sanders 2bdc5f3, e.g. the luminance a camera path sees).
+// One photon chosen in proportion to kernel x weight(i) x time kernel, among those within
+// gather's open ball, and the scale that turns its flux into the gather's estimate: flux *
+// scale (Conty & Kulla 2020 sec. 6.1; weight per mr-sanders 2bdc5f3, e.g. the luminance a
+// camera path sees).
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;
@@ -162,12 +186,18 @@ OC_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&
                 chosen = i;
                 chosen_w = hw;
             }
-        });
+        },
+        detail::box_offset(q.x, m.lo, m.hi));
     return chosen == kNone ? Picked{} : Picked{chosen, sp.sum / chosen_w};
 }
 
 // Every photon within its kernel radius of q.x: visit(i, kernel x time kernel), the
-// estimate being the sum of flux times that [Jen01c 2.3.1].
+// estimate being the sum of flux times that [Jen01c 2.3.1]. The ball is open, d^2 < r^2,
+// where pbrt-v3 and v4 take d^2 <= r^2: a photon exactly at r has probability 0. A point
+// query (q.r = 0) over a Deposited map finds every deposit whose own ball holds q.x: with
+// SPPM's visible points deposited at their pixels' radii, the pixels a photon at q.x
+// credits, the classic style's lookup [HJ09; pbrt-v3 16.2]. There a deposited radius of 0
+// holds nothing and one of +inf weighs 0, so neither is visited.
 template <class R, class V, class A = AcceptAll>
 OC_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
                          A&& accept = {}) {
@@ -185,7 +215,8 @@ OC_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&
                 kernel(k, 1.0f, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
             if (w > 0.0f)
                 visit(i, w);
-        });
+        },
+        detail::box_offset(q.x, m.lo, m.hi));
 }
 
 // The k accepted photons nearest x within r_max, by max-heap, the search shrinking to the
@@ -217,7 +248,8 @@ inline float gather_knn(PhotonMapView<R> const& m, Query const& q, uint32_t k, f
             std::push_heap(heap, heap + size, less);
             if (size == k)
                 r2 = heap[0].d2;
-        });
+        },
+        detail::box_offset(q.x, m.lo, m.hi));
     for (uint32_t j = 0; j < size; ++j)
         visit(heap[j].i, heap[j].d2);
     return r2;

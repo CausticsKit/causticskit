@@ -30,6 +30,12 @@ template <class T> OC_HD constexpr T clamp(T v, T lo, T hi) {
     return v < lo ? lo : hi < v ? hi : v;
 }
 
+// C++20's std::type_identity_t: a parameter of this type takes no part in deduction.
+template <class T> struct identity {
+    using type = T;
+};
+template <class T> using identity_t = typename identity<T>::type;
+
 // The largest float below 1.
 inline constexpr float one_minus_epsilon = 0x1.fffffep-1f;
 
