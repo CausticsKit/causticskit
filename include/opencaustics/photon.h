@@ -106,12 +106,16 @@ OC_HD inline Vec3f box_offset(Vec3f x, Vec3f lo, Vec3f hi) {
 }
 
 // Visits the nodes near x, nearer side first [Jen01c 2.3.4], skipping a range whose
-// distance from x is not below reach2(its middle); `off` is x's per-axis distance to the
-// range (Arya & Mount 1993), starting from the root's, off0. No tree is deeper than 32,
-// so two a level fit.
+// distance from x is not below reach2(its middle), which bounds reach2 of the range's
+// nodes [Jar08 Alg. 1] and never grows during a walk; `off` is x's per-axis distance to
+// the range (Arya & Mount 1993), from the root's off0. A node and its further side are
+// pushed only if its plane is within its range's reach (nanoflann searchLevel), and the
+// nearer side is walked next without a push (pbrt-v4 aggregates.cpp:558-567). No tree is
+// deeper than 32, so two a level fit.
 template <class Reach2, class Visit>
 OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& reach2, Visit&& visit,
                        Vec3f off0 = Vec3f(0.0f)) {
+    static_assert(kLeaf >= 2, "a node's sides are never empty");
     struct Range {
         uint32_t lo, hi;
         Vec3f off;
@@ -121,27 +125,26 @@ OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& re
     if (n)
         todo[top++] = {0u, n, off0};
     while (top > 0) {
-        Range const r = todo[--top];
-        uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
-        if (!(length_squared(r.off) < reach2(mid)))
-            continue;
-        if (r.hi - r.lo <= kLeaf) {
-            for (uint32_t i = r.lo; i < r.hi; ++i)
-                visit(i, length_squared(nodes[i].pos - x));
-            continue;
+        for (Range r = todo[--top];;) {
+            uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
+            auto const reach = reach2(mid);
+            if (!(length_squared(r.off) < reach))
+                break;
+            if (r.hi - r.lo <= kLeaf) {
+                for (uint32_t i = r.lo; i < r.hi; ++i)
+                    visit(i, length_squared(nodes[i].pos - x));
+                break;
+            }
+            PhotonNode const& p = nodes[mid];
+            Vec3f plane = r.off;
+            plane[p.oc_axis] = x[p.oc_axis] - p.pos[p.oc_axis];
+            bool const below = plane[p.oc_axis] < 0.0f;
+            if (length_squared(plane) < reach) {
+                todo[top++] = below ? Range{mid + 1, r.hi, plane} : Range{r.lo, mid, plane};
+                todo[top++] = {mid, mid + 1, plane};
+            }
+            r = below ? Range{r.lo, mid, r.off} : Range{mid + 1, r.hi, r.off};
         }
-        PhotonNode const& p = nodes[mid];
-        Vec3f plane = r.off;
-        plane[p.oc_axis] = x[p.oc_axis] - p.pos[p.oc_axis];
-        Range const below{r.lo, mid, r.off}, above{mid + 1, r.hi, r.off};
-        Range const closer = plane[p.oc_axis] < 0.0f ? below : above;
-        Range further = plane[p.oc_axis] < 0.0f ? above : below;
-        further.off = plane;
-        if (further.lo < further.hi)
-            todo[top++] = further;
-        todo[top++] = {mid, mid + 1, plane};
-        if (closer.lo < closer.hi)
-            todo[top++] = closer;
     }
 }
 

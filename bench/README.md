@@ -37,7 +37,9 @@ split layout is the library's: 24 B nodes, with the payload in a second array in
 order. The interleaved layout is mr-sanders' 56 B `SurfacePhoton`, with the tree's fields
 inside the record. Both layouts hold the same tree, run the same queries, and share one
 pick and one gather, which read the payload only for photons inside the kernel. Each layout
-walks the tree with its own copy of the same walk, so the layout is the only difference.
+walks the tree with its own copy of the walk, which up to 0.1 was the same walk, so the
+layout was the only difference. Since 0.2 the library's walk pushes fewer ranges (the walk
+cuts, `include/opencaustics/photon.h`), so `split` measures the library's layout and walk.
 
 A build's counters are its phases in ms, `<phase>_ms` for take, copy, top, bottom,
 payload, radius and reach (the `photon_map.<phase>_seconds` stats, `opencaustics.h`), and

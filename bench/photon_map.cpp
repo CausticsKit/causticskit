@@ -207,9 +207,9 @@ void build_mrs(benchmark::State& state, Dist dist, uint32_t n, Policy policy) {
 }
 
 // Q17: the library's layout, 24 B nodes and the payload beside them, and mr-sanders', the
-// tree's fields inside its 56 B record. Each walks with its own copy of the one walk
-// (oc::detail::walk, mrs::walk_photons), and pick and gather below are written once, so
-// the two differ only in layout.
+// tree's fields inside its 56 B record. Each walks with its own walk (oc::detail::walk,
+// mrs::walk_photons; the same walk up to 0.1, since 0.2 the library's pushes fewer
+// ranges), and pick and gather below are written once.
 struct Split {
     oc::PhotonMapView<RgbPhoton> m;
     template <class R2, class V> void walk(Vec3f x, R2&& reach2, V&& visit) const {

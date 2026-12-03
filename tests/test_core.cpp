@@ -754,6 +754,25 @@ TEST(Beam, HgMediumAndCullMatchMrs) {
 
 // ---- records and lookups
 
+namespace {
+
+// oc_reach as a build sets it: each range's middle holds the range's widest radius, which
+// bounds its subranges' [Jar08 Alg. 1], as the walk's cuts require.
+float set_reach(std::vector<PhotonNode>& nodes, uint32_t lo, uint32_t hi) {
+    if (lo >= hi)
+        return 0.0f;
+    uint32_t const mid = lo + (hi - lo) / 2;
+    float r = nodes[mid].radius;
+    if (hi - lo <= detail::kLeaf)
+        for (uint32_t i = lo; i < hi; ++i)
+            r = std::max(r, nodes[i].radius);
+    else
+        r = std::max({r, set_reach(nodes, lo, mid), set_reach(nodes, mid + 1, hi)});
+    return nodes[mid].oc_reach = r;
+}
+
+} // namespace
+
 TEST(Records, PickMatchesMrs) {
     // The same nodes, in an order no build made: both walks visit them alike.
     Rng rng{14};
@@ -766,7 +785,6 @@ TEST(Records, PickMatchesMrs) {
     for (uint32_t i = 0; i < n; ++i) {
         nodes[i].pos = rng.box(0.0f, 1.0f);
         nodes[i].radius = rng.in(0.02f, 0.3f);
-        nodes[i].oc_reach = rng.next() % 4 ? 0.3f : 0.1f;
         nodes[i].oc_axis = static_cast<uint16_t>(rng.next() % 3);
         recs[i].dir = rng.unit();
         recs[i].flux = rng.next() % 8 ? rng.box(0.0f, 1.0f) : Vec3f{0.0f, 0.0f, rng.u()};
@@ -776,10 +794,12 @@ TEST(Records, PickMatchesMrs) {
         m.dir_in = M(recs[i].dir);
         m.flux = {recs[i].flux.x, recs[i].flux.y, recs[i].flux.z};
         m.radius = nodes[i].radius;
-        m.reach = nodes[i].oc_reach;
         m.axis = static_cast<uint16_t>(nodes[i].oc_axis & 3u);
         mt[i] = {times[i].t, times[i].h};
     }
+    set_reach(nodes, 0, n);
+    for (uint32_t i = 0; i < n; ++i)
+        mp[i].reach = nodes[i].oc_reach;
     Luminance const lum{{mrs::render_space_y.x, mrs::render_space_y.y, mrs::render_space_y.z}};
     int found = 0;
     for (int k = 0; k < 20000; ++k) {
