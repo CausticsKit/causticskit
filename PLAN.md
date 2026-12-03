@@ -153,9 +153,9 @@ The moved code uses C++20 (bit-field default initialisers, `std::span`); the pub
 | SPPM, classic [HJ09; pbrt-v3 §16.2.5] | Power | Deposited (pixel radius) | point Gather, q.r = 0 | None |
 | SPPM, photon storing [HJ09, pbrt3] | Power | PerQuery (CPU) | Gather | None; NEE at the visible point, photons from bounce 1 on |
 | SPPM without shrinking | Power | Global or PerQuery with α = 1 | Gather | None |
+| Metropolis (M9, §3.3) | host chain feeding Pairs or Power | Global, or query radius = footprint | Pick or Gather | ApproxMis or None |
 
 The two SPPM rows put opposite sides in the map. Classic, pbrt's style, deposits the visible points at their pixels' radii, and each photon hit point-queries them during the walk; photon storing deposits the photons, and each visible point gathers them at its pixel's radius. Both accept exactly the pairs with d² < r², r the pixel's radius (`oc::gather`'s open ball), so their images differ only in summation order (M1b's cross-mode gate).
-| Metropolis (M9, §3.3) | host chain feeding Pairs or Power | Global, or query radius = footprint | Pick or Gather | ApproxMis or None |
 
 ### 3.3 Motion blur, wavelengths, Metropolis
 
