@@ -39,6 +39,11 @@ struct OCDeviceImpl {
     // every error to the host's callback.
     void record(OCError code, char const* message) noexcept;
     OCError take_error(char const** message) noexcept;
+    // A failure the library recovers from: to the host's callback as a warning, kept nowhere.
+    void warn(OCError code, char const* message) const noexcept {
+        if (desc.error)
+            desc.error(desc.error_user, code, OC_SEVERITY_WARNING, message);
+    }
 
     // Accounts `bytes` against the budget and the host's monitor, throwing a Failure
     // if either refuses.

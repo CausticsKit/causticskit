@@ -184,9 +184,10 @@ OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
    block; a build joins the blocks in increasing index order, so the result does not
    depend on threads. Deposits with a non-finite position (a beam: either end) or, in a
    timed pass, a non-finite t or h are dropped. Past the capacity or the memory budget
-   the pass fails as a whole (PLAN.md 7): false, the error set, and every later append
-   does nothing but return false. A build takes the deposits, failed or not, unless it
-   refuses its arguments (see ocPhotonMapBuild). */
+   the pass fails as a whole (PLAN.md 7): false, the error set unless
+   ocPhotonMapRunPasses will retry, and every later append does nothing but return
+   false. A build takes the deposits, failed or not, unless it refuses its arguments
+   (see ocPhotonMapBuild). */
 OC_API bool ocPassAppend(OCPass pass, uint32_t block, const void* headers, const void* records,
                          const OCPhotonTime* times, uint32_t n) OC_NOEXCEPT;
 /* The deposits the pass holds: neither dropped nor in a failing append, nor in any append
@@ -276,11 +277,12 @@ typedef void (*OCPhotonRangeFunction)(void* user, uint64_t first, uint64_t last)
    smaller range for later runs. Only radii the stored set does not set are split so
    (PerQuery, Global, Deposited): a Knn radius grows as fewer photons are stored, so a Knn
    run, timed ones included, is one build over [0, count) that fails as a whole. A
-   refused argument leaves the pass unchanged and calls
-   neither function; any other failure ends the run. Either returns false with the error
-   set and the map empty. A retried failure still reaches OCDeviceDesc.error, but is not
-   left as the calling thread's error. The functions run on the calling thread and must
-   not throw: if one does, the run ends as a failure. */
+   refused argument leaves the pass unchanged and calls neither function; any other
+   failure ends the run. Either returns false with the error set and the map empty. A
+   failure the run retries is no thread's error: it reaches OCDeviceDesc.error once, as
+   OC_SEVERITY_WARNING, and the append that met it returns false without an error. The
+   functions run on the calling thread and must not throw: if one does, the run ends as a
+   failure. */
 OC_API bool ocPhotonMapRunPasses(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius,
                                  uint64_t count, OCPhotonRangeFunction trace,
                                  OCPhotonRangeFunction use, void* user) OC_NOEXCEPT;

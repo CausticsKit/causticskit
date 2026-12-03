@@ -253,17 +253,20 @@ void refuse_timed(OCPassImpl const& pass, OCRadiusDesc const& radius) {
                                   "ocPhotonMapBuild: timed deposits take the Knn policy only");
 }
 
-// In a handler: whether its exception is a lack of room, which a build over fewer
-// deposits may not run into.
-bool out_of_room() {
+// In a handler: its exception's code and message if it is a lack of room, which a build
+// over fewer deposits may not run into; else OC_ERROR_NONE.
+OCError out_of_room(char const*& message) {
     try {
         throw;
     } catch (oc::detail::Failure const& f) {
-        return f.code == OC_ERROR_CAPACITY || f.code == OC_ERROR_OUT_OF_MEMORY;
+        message = f.what();
+        return f.code == OC_ERROR_CAPACITY || f.code == OC_ERROR_OUT_OF_MEMORY ? f.code
+                                                                               : OC_ERROR_NONE;
     } catch (std::bad_alloc const&) {
-        return true;
+        message = "out of memory";
+        return OC_ERROR_OUT_OF_MEMORY;
     } catch (...) {
-        return false;
+        return OC_ERROR_NONE;
     }
 }
 
@@ -380,16 +383,25 @@ void OCPhotonMapImpl::run(OCPassImpl& pass, OCRadiusDesc const& radius, uint64_t
     // A Knn radius depends on the other deposits stored, so a range's map would give a
     // different estimate: such a run fails as a whole (PLAN.md 7).
     bool const split = radius.policy != OC_RADIUS_KNN;
+    struct Reset {
+        std::atomic<bool>& retrying;
+        ~Reset() { retrying.store(false, std::memory_order_relaxed); }
+    } const reset{pass.retrying};
     for (uint64_t first = 0; first < count;) {
         uint64_t const last = first + std::min(split ? pass.run_photons : count, count - first);
+        bool const retry = split && last - first > 1;
         clear(); // the last range's map, which use() is done with
+        pass.retrying.store(retry, std::memory_order_relaxed);
         trace(user, first, last);
+        pass.retrying.store(false, std::memory_order_relaxed);
         try {
             build(pass, radius);
         } catch (...) {
-            if (!split || last - first == 1 || !out_of_room())
+            char const* message = nullptr;
+            OCError const code = retry ? out_of_room(message) : OC_ERROR_NONE;
+            if (code == OC_ERROR_NONE)
                 throw;
-            device->take_error(nullptr); // a failed append's, if this thread's
+            device->warn(code, message);
             pass.run_photons = (last - first) / 2;
             continue;
         }
