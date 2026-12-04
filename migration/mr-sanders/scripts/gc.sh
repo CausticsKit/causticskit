@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # gc.sh NAME [STEPS]: G-C steps 2-5 on the CPU for OW/build-m2 into OW/out/NAME (t0 against build-base, bitid1 and
-# extras against base-out, the device modules against out/230e2ac/modules; from W4, NOLOC=1, which adds step ir:
-# modules.sh --ir of HEAD against out/230e2ac/ir, refused unless HEAD is committed and is what build.sh last built into
-# the candidate's build), in the checkout this script is in. BIN, BASEBIN and BO replace the candidate, the base and
-# base-out. Every render holds HEAVY's lock alone; OW/base-out/tools/tw logs its wall time. Ends with one line per step
-# and exits 1 if any failed.
+# extras against base-out, the device modules against REF/modules; from W4, NOLOC=1, which adds step ir: modules.sh
+# --ir of HEAD against REF/ir, refused unless HEAD is committed and is what build.sh last built into the candidate's
+# build), in the checkout this script is in. BIN, BASEBIN, BO and REF replace the candidate, the base, base-out and the
+# base's module references (default OW/out/5dd3702). Every render holds HEAVY's lock alone; OW/base-out/tools/tw logs
+# its wall time. Ends with one line per step and exits 1 if any failed.
 set -u
 OW=${OW:-$HOME/Documents/oc-work}; BO=${BO:-$OW/base-out} O=$OW/out/$1 STEPS=${2:-t0 bitid extras modules$([ "${NOLOC:-0}" = 1 ] && echo ' ir')}
-B=${BIN:-$OW/build-m2/apps/sanders-render} BASE=${BASEBIN:-$OW/build-base/apps/sanders-render}
+B=${BIN:-$OW/build-m2/apps/sanders-render} BASE=${BASEBIN:-$OW/build-base/apps/sanders-render} REF=${REF:-$OW/out/5dd3702}
 HV=${HEAVY:-} TW=$OW/base-out/tools/tw VH=$OW/verify-home L=$O/logs
 mkdir -p $L; cd "$(dirname "$0")/.."
 export OW WRAP="$HV $TW"
@@ -24,9 +24,9 @@ bitid) TLOG=$L/bitid1_cpu.times scripts/bitid1.sh cpu $O/cpu $B > $L/bitid1_cpu.
 extras) TLOG=$L/extras_cpu.times scripts/extras.sh cpu $O/extras-cpu $B > $L/extras_cpu.log 2>&1; res extras $?
     python3 scripts/cmp.py $BO/extras/cpu $O/extras-cpu > $L/cmp_extras_cpu.txt 2>&1
     res cmp_extras $? "$(tail -1 $L/cmp_extras_cpu.txt)";;
-modules) scripts/modules.sh ${B%/apps/sanders-render} $O/modules $OW/out/230e2ac/modules > $L/modules.txt 2>&1
+modules) scripts/modules.sh ${B%/apps/sanders-render} $O/modules $REF/modules > $L/modules.txt 2>&1
     res modules $? "$(tail -1 $L/modules.txt)";;
-ir) BUILD=${B%/apps/sanders-render} scripts/modules.sh --ir HEAD $O/ir $OW/out/230e2ac/ir > $L/ir.txt 2>&1; res ir $? "$(tail -1 $L/ir.txt)";;
+ir) BUILD=${B%/apps/sanders-render} scripts/modules.sh --ir HEAD $O/ir $REF/ir > $L/ir.txt 2>&1; res ir $? "$(tail -1 $L/ir.txt)";;
 esac; done
 printf '%s' "$sum" | tee $L/summary.txt
 exit $fail
