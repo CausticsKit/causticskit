@@ -47,5 +47,28 @@ class BoxAccel {
     Accel gas_, ias_;
 };
 
+// What a GPU photon or beam map holds (plan-m3 2.3-2.5): a CPU map's arrays on the device and,
+// unless the desc's accel is NONE, the BoxAccel over their items' boxes.
+struct GpuMap {
+    // photon_boxes or beam_boxes (kernels.h)
+    using Boxes = int (*)(void const* items, uint32_t n, Box* boxes, void* stream);
+
+    // Empty on entry: copies n items of item_bytes, their records and their times (if any),
+    // builds the accel over the boxes `boxes` makes, and waits if it copied. Throws a Failure,
+    // `what` (the entry point) and `item` naming it, and is left empty.
+    void upload(OCDeviceImpl* d, OCGpuMapDesc const& desc, char const* what, char const* item,
+                void const* from, std::size_t item_bytes, void const* records_from,
+                uint32_t record_bytes, void const* times_from, uint32_t n, Boxes boxes);
+    void reset() noexcept {
+        accel.reset();
+        items.reset();
+        records.reset();
+        times.reset();
+    }
+
+    DeviceMemory items, records, times;
+    BoxAccel accel;
+};
+
 } // namespace detail
 OC_NAMESPACE_END

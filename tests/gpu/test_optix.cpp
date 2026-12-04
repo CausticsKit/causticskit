@@ -1,6 +1,7 @@
 // OptiX pipelines through the harness (optix_harness.h): two modules that both include the OC
 // headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
-// through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), and the miscompile canary (critic G12).
+// through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), beams through gpu::BeamMap's, and the
+// miscompile canary (critic G12).
 #include "optix_harness.h"
 #include "programs.h"
 
@@ -183,6 +184,78 @@ TEST_F(OptixLink, ThroughAnUploadedGas) {
 TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
     link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 1, 0x5A, 0x42);
     link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 1, 0x5A, 0x25);
+}
+
+// Plan-m3 GL5: a gpu::BeamMap's handle traced under IAS and GAS, beam.cu's intersection program
+// marking what beam::hit meets (IEEE arithmetic): each window's beams are the CPU map's
+// gather's, so no beam's box is missed, the box kernel's partial last block's included.
+static void beams(OptixDeviceContext context, OCGpuAccel accel) {
+    oc::Device dev(oc::DeviceDesc::defaults());
+    if (!dev.supports("beams"))
+        GTEST_SKIP() << "no beams";
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    auto const u = [&] { return u01(rng); };
+    oc::BeamPass<RgbBeam> pass(dev);
+    {
+        auto block = pass.block(0);
+        for (int i = 0; i < 1000; ++i) {
+            beam::Header h;
+            h.p0 = {u(), u(), u()};
+            h.p1 = {u(), u(), u()};
+            h.radius = 0.02f + 0.05f * u();
+            block.push(h, {{1.0f, 1.0f, 1.0f}, {0.5f, 0.5f, 0.5f}});
+        }
+    }
+    oc::BeamMap map(dev);
+    ASSERT_TRUE(map.build(pass, 0.1f));
+    BeamMapView<RgbBeam> const v = map.view<RgbBeam>();
+    std::vector<beam::Query> queries(1024);
+    for (beam::Query& q : queries) {
+        q.origin = {1.2f * u() - 0.1f, 1.2f * u() - 0.1f, -0.5f};
+        Vec3f const d{u() - 0.5f, u() - 0.5f, 1.0f};
+        q.dir = d / length(d);
+        q.t_far = 0.5f + 1.5f * u();
+        q.u_width = u();
+    }
+    oc::gpu::DeviceDesc gd;
+    gd.optix_context = context;
+    oc::gpu::Device const gdev(gd);
+    oc::gpu::MapDesc md;
+    md.accel = accel;
+    oc::gpu::BeamMap gmap(gdev, md);
+    ASSERT_TRUE(gmap.upload(map));
+    uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
+    DeviceArray<beam::Query> const q(queries);
+    DeviceArray<uint32_t> sets(std::size_t{n} * words);
+    octest::Programs p;
+    p.modules = {OC_IR_beam_ieee};
+    p.raygen = {0, "__raygen__beam"};
+    p.hit = {{{0, "__intersection__beam"}, {}, {}}};
+    octest::Pipeline const pipe(context, p);
+    ASSERT_TRUE(pipe);
+    BeamParams const bp{gmap.view<RgbBeam>().headers, q.get(), sets.get(), gmap.handle(), words};
+    pipe.launch(bp, n);
+    std::vector<uint32_t> const gpu_sets = sets.download();
+    uint32_t found = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        std::vector<uint32_t> set(words);
+        ASSERT_TRUE(map.gather(queries[i], [&](uint32_t j, beam::Hit const&, float) {
+            set[j / 32] |= 1u << j % 32;
+            ++found;
+        }));
+        ASSERT_TRUE(std::equal(set.begin(), set.end(), gpu_sets.begin() + i * words))
+            << "query " << i;
+    }
+    EXPECT_GT(found, n);
+}
+
+TEST_F(OptixTest, BeamsThroughAnUploadedIas) {
+    beams(context, OC_GPU_ACCEL_IAS);
+}
+
+TEST_F(OptixTest, BeamsThroughAnUploadedGas) {
+    beams(context, OC_GPU_ACCEL_GAS);
 }
 
 // Critic G12: mr-sanders' texture_lookup loop before 6585c76 (canary.cu) over a constant

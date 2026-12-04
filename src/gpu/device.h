@@ -75,6 +75,9 @@ class DeviceMemory {
 
     // Frees what it holds, then allocates `bytes` on d (a GPU device) or throws a Failure.
     void allocate(OCDeviceImpl* d, std::size_t bytes, std::size_t alignment, char const* what);
+    // Allocates `bytes` at max_align_t's 16 B, a record's most (is_record), and queues their
+    // copy from host memory on the device's stream.
+    void upload(OCDeviceImpl* d, void const* from, std::size_t bytes, char const* what);
     void reset() noexcept;
     void* get() const { return p_; }
     std::size_t bytes() const { return bytes_; }

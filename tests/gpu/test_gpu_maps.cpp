@@ -1,6 +1,6 @@
-// The GPU photon map (plan-m3 2.3-2.5, GL5): uploads byte-equal to the CPU map, the generation
-// skip, refusals, the memory an upload takes and what its builds pass OptiX. The OptiX table is
-// test_gpu_device.cpp's.
+// The GPU photon and beam maps (plan-m3 2.3-2.5, GL5): uploads byte-equal to the CPU map, the
+// generation skip, refusals, the memory an upload takes and what its builds pass OptiX. The
+// OptiX table is test_gpu_device.cpp's.
 #include <optix_stubs.h>
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.
 #include <opencaustics/opencaustics_gpu.hpp>
@@ -139,6 +139,28 @@ OptixResult record_build(OptixDeviceContext c, CUstream s, OptixAccelBuildOption
     builds.push_back({o->buildFlags, emitted, gas ? in->customPrimitiveArray.flags[0] : ~0u});
     return OPTIX_FUNCTION_TABLE_SYMBOL.optixAccelBuild(c, s, o, in, n, temp, temp_bytes, out,
                                                        out_bytes, h, emit, emitted);
+}
+
+// n beams in the unit cube; a timed map's widths are its neighbours'.
+oc::BeamMap cpu_beams(oc::Device const& d, uint32_t n, bool timed = false) {
+    std::mt19937 rng(n);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    auto const u = [&] { return u01(rng); };
+    oc::BeamPass<RgbBeam> pass(d, 0, timed);
+    {
+        auto b = pass.block(0);
+        for (uint32_t i = 0; i < n; ++i) {
+            beam::Header h;
+            h.p0 = {u(), u(), u()};
+            h.p1 = {u(), u(), u()};
+            h.radius = 0.01f + 0.02f * u();
+            h.host_bits = static_cast<uint16_t>(i);
+            b.push(h, {{u(), u(), u()}, {0.5f, 0.5f, 0.5f}}, {u(), 0.1f});
+        }
+    }
+    oc::BeamMap m(d);
+    EXPECT_TRUE(m.build(pass, 0.1f));
+    return m;
 }
 
 } // namespace
@@ -443,6 +465,188 @@ TEST(GpuPhotonMap, ChecksItsDeviceAndDesc) {
     EXPECT_EQ(with_optix.error(), OC_ERROR_INVALID_ARGUMENT);
     oc::gpu::PhotonMap g(with_optix);
     EXPECT_FALSE(ocGpuPhotonMapUpload(g.get(), nullptr));
+    EXPECT_EQ(with_optix.error(), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Plan-m3 GL5: a beam map's arrays are the CPU map's bytes, timed or not, under every accel,
+// compacted or not, with its generation; and the builds take a beam map's DISABLE_ANYHIT
+// (mr-sanders path_pool.cpp:919) by default, a desc's flags otherwise. Without beams a GPU
+// device makes none.
+TEST(GpuBeamMap, CopiesTheCpuMap) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    oc::Device const dev(oc::DeviceDesc::defaults());
+    OptixFunctionTable table = OPTIX_FUNCTION_TABLE_SYMBOL;
+    table.optixAccelBuild = record_build;
+    oc::gpu::DeviceDesc gdd;
+    gdd.optix_context = optix.context;
+    gdd.optix_function_table = &table;
+    oc::gpu::Device const gd(gdd);
+    ASSERT_TRUE(gd);
+    if (!dev.supports("beams")) {
+        EXPECT_FALSE(oc::gpu::BeamMap(gd));
+        EXPECT_EQ(gd.error(), OC_ERROR_UNSUPPORTED);
+        GTEST_SKIP() << "no beams";
+    }
+    for (bool timed : {false, true}) {
+        oc::BeamMap const m = cpu_beams(dev, 1000, timed);
+        BeamMapView<RgbBeam> const v = m.view<RgbBeam>();
+        ASSERT_EQ(v.n, 1000u);
+        ASSERT_EQ(v.times != nullptr, timed);
+        for (int i = 0; i < 6; ++i) {
+            OCGpuAccel const accel = kAccels[i % 3];
+            oc::gpu::MapDesc md = with(accel, i < 3);
+            if (timed)
+                md.geometry_flags = OPTIX_GEOMETRY_FLAG_NONE;
+            oc::gpu::BeamMap g(gd, md);
+            builds.clear();
+            ASSERT_TRUE(g.upload(m)) << accel;
+            EXPECT_EQ(g.generation(), m.generation());
+            EXPECT_EQ(g.size(), v.n);
+            EXPECT_EQ(g.handle() != 0, accel != OC_GPU_ACCEL_NONE);
+            ASSERT_EQ(builds.size(), accel == OC_GPU_ACCEL_IAS   ? 2u
+                                     : accel == OC_GPU_ACCEL_GAS ? 1u
+                                                                 : 0u);
+            if (!builds.empty()) {
+                EXPECT_EQ(builds[0].geometry_flags,
+                          timed ? 0u : unsigned{OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT});
+            }
+            BeamMapView<RgbBeam> const gv = g.view<RgbBeam>();
+            ASSERT_EQ(gv.n, v.n);
+            EXPECT_EQ(device_bytes(gv.headers, v.n), host_bytes(v.headers, v.n));
+            EXPECT_EQ(device_bytes(gv.records, v.n), host_bytes(v.records, v.n));
+            if (timed) {
+                EXPECT_EQ(device_bytes(gv.times, v.n), host_bytes(v.times, v.n));
+            } else {
+                EXPECT_EQ(gv.times, nullptr);
+            }
+            EXPECT_EQ(g.view<SpectralPhoton<4>>().n, 0u); // another record
+        }
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Critic G9 and G18, as GpuPhotonMap.SkipsTheGenerationItHolds: a held generation makes no CUDA
+// call, a rebuilt map uploads again, Clear forgets the generation, an empty map empties it.
+TEST(GpuBeamMap, SkipsTheGenerationItHolds) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    Hook h;
+    oc::Device const dev(oc::DeviceDesc::defaults());
+    if (!dev.supports("beams"))
+        GTEST_SKIP() << "no beams";
+    oc::gpu::Device const gd = gpu_device(optix.context, &h);
+    oc::gpu::BeamMap g(gd);
+    oc::BeamMap m = cpu_beams(dev, 500);
+    ASSERT_TRUE(g.upload(m));
+    int const allocs = h.allocs;
+    uint32_t const first = m.generation();
+    void* p = nullptr;
+    ASSERT_EQ(cudaMalloc(&p, std::size_t{1} << 50), cudaErrorMemoryAllocation); // the host's
+    EXPECT_TRUE(g.upload(m));
+    EXPECT_EQ(h.allocs, allocs);
+    m = cpu_beams(dev, 500);
+    ASSERT_NE(m.generation(), first);
+    EXPECT_FALSE(g.upload(m));
+    EXPECT_EQ(gd.error(), OC_ERROR_DEVICE);
+    EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+    EXPECT_EQ(g.generation(), first);
+    ASSERT_TRUE(g.upload(m));
+    EXPECT_EQ(g.generation(), m.generation());
+    EXPECT_GT(h.allocs, allocs);
+
+    g.clear();
+    EXPECT_EQ(g.size(), 0u);
+    EXPECT_EQ(g.generation(), 0u);
+    EXPECT_EQ(g.handle(), 0u);
+    EXPECT_EQ(h.held, 0);
+    ASSERT_TRUE(g.upload(m));
+    EXPECT_NE(g.handle(), 0u);
+
+    oc::BeamMap empty(dev);
+    ASSERT_TRUE(empty.build(oc::BeamPass<RgbBeam>(dev), 0.1f));
+    ASSERT_TRUE(g.upload(empty));
+    EXPECT_EQ(g.size(), 0u);
+    EXPECT_EQ(g.generation(), empty.generation());
+    EXPECT_EQ(g.handle(), 0u);
+    EXPECT_EQ(h.held, 0);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Plan-m3 GL5 and GL11, as GpuPhotonMap.ARefusalLeavesItEmpty: each of an upload's allocations
+// refused in turn leaves the map empty, every byte returned, and a retry uploads.
+TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    oc::Device const dev(oc::DeviceDesc::defaults());
+    if (!dev.supports("beams"))
+        GTEST_SKIP() << "no beams";
+    oc::BeamMap const m = cpu_beams(dev, 2000, true);
+    for (int i = 0; i < 6; ++i) {
+        OCGpuAccel const accel = kAccels[i % 3];
+        bool const compact = i < 3;
+        Hook h;
+        oc::gpu::Device const gd = gpu_device(optix.context, &h);
+        oc::gpu::BeamMap g(gd, with(accel, compact));
+        ASSERT_TRUE(g.upload(m));
+        int const allocs = h.allocs;
+        int refused = 0;
+        for (int k = 1; k <= allocs; ++k) {
+            g.clear();
+            h.refuse = k;
+            if (!g.upload(m)) {
+                ++refused;
+                EXPECT_EQ(gd.error(), OC_ERROR_OUT_OF_MEMORY) << "allocation " << k;
+                EXPECT_EQ(g.size(), 0u);
+                EXPECT_EQ(g.generation(), 0u);
+                EXPECT_EQ(h.held, 0) << "allocation " << k;
+                h.refuse = 0;
+                EXPECT_TRUE(g.upload(m)) << "allocation " << k;
+            }
+            EXPECT_EQ(g.size(), m.size());
+            EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+        }
+        // headers, records, times; with an accel the boxes, the IAS's instance, and each
+        // build's temp, output and, compacting, its size word (a refused compacted buffer warns)
+        int const build = compact ? 3 : 2;
+        EXPECT_EQ(refused, accel == OC_GPU_ACCEL_NONE  ? 3
+                           : accel == OC_GPU_ACCEL_GAS ? 4 + build
+                                                       : 5 + 2 * build)
+            << accel << " compact " << compact;
+        g.clear();
+        EXPECT_EQ(h.held, 0);
+        EXPECT_EQ(h.allocs, h.frees);
+    }
+}
+
+// Plan-m3 2.3 and critic G15: as a photon map's, a GPU device's, with an acceleration structure
+// only on one with OptiX.
+TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    oc::Device const dev(oc::DeviceDesc::defaults());
+    if (!dev.supports("beams"))
+        GTEST_SKIP() << "no beams";
+    oc::gpu::Device const with_optix = gpu_device(optix.context);
+    oc::gpu::Device const without = gpu_device(nullptr);
+    EXPECT_FALSE(oc::gpu::BeamMap(dev));
+    EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
+    for (OCGpuAccel accel : kAccels) {
+        bool const none = accel == OC_GPU_ACCEL_NONE;
+        EXPECT_EQ(bool(oc::gpu::BeamMap(without, with(accel))), none);
+        EXPECT_EQ(without.error(), none ? OC_ERROR_NONE : OC_ERROR_INVALID_ARGUMENT);
+    }
+    oc::gpu::MapDesc md = with(OC_GPU_ACCEL_IAS);
+    md.sbt_offset = UINT32_MAX;
+    EXPECT_FALSE(oc::gpu::BeamMap(with_optix, md));
+    EXPECT_EQ(with_optix.error(), OC_ERROR_INVALID_ARGUMENT);
+    oc::gpu::BeamMap g(with_optix);
+    EXPECT_FALSE(ocGpuBeamMapUpload(g.get(), nullptr));
     EXPECT_EQ(with_optix.error(), OC_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

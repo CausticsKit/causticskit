@@ -13,6 +13,12 @@ int main(void) {
     OCGpuPhotonMap gmap;
     OCGpuPhotonMapData gdata;
     OCPhotonMap map;
+    OCGpuBeamMap gbeams;
+    OCGpuBeamMapData gbdata;
+    OCBeamMapDesc beam_desc;
+    OCBeamMap beams;
+    OCPassDesc pass_desc;
+    OCPass pass;
     bool gpu;
     double bytes = -1.0;
     const char* message = NULL;
@@ -47,6 +53,24 @@ int main(void) {
     ocGpuPhotonMapClear(gmap);
     ocReleaseGpuPhotonMap(gmap);
     ocReleasePhotonMap(map);
+    gbeams = ocNewGpuBeamMap(g ? g : d, &map_desc);
+    /* Built empty, so that it has a generation and the upload copies. */
+    ocBeamMapDescInit(&beam_desc);
+    beams = ocNewBeamMap(d, &beam_desc);
+    ocPassDescInit(&pass_desc);
+    pass_desc.kind = OC_PASS_BEAMS;
+    pass = ocNewPass(d, &pass_desc);
+    if (!gbeams != !(g && ocDeviceSupports(d, "beams")) ||
+        (gbeams && (!ocBeamMapBuild(beams, pass, 1.0f) || ocGpuBeamMapUpload(gbeams, NULL) ||
+                    !ocGpuBeamMapUpload(gbeams, beams) || !ocGpuBeamMapGetData(gbeams, &gbdata) ||
+                    gbdata.count != 0 || gbdata.generation == 0)))
+        return 1;
+    ocRetainGpuBeamMap(gbeams);
+    ocReleaseGpuBeamMap(gbeams);
+    ocGpuBeamMapClear(gbeams);
+    ocReleaseGpuBeamMap(gbeams);
+    ocReleasePass(pass);
+    ocReleaseBeamMap(beams);
     ocReleaseDevice(g);
     ocReleaseDevice(d);
     desc.view_version = OC_VIEW_VERSION + 1;

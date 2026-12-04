@@ -84,7 +84,8 @@ OC_API OCDevice ocNewGpuDevice(OCDevice parent, const OCGpuDeviceDesc* desc) OC_
 typedef enum OCGpuAccel { OC_GPU_ACCEL_IAS = 0, OC_GPU_ACCEL_GAS, OC_GPU_ACCEL_NONE } OCGpuAccel;
 
 /* OCGpuMapDesc.geometry_flags' default: the map type's OptixGeometryFlags, a photon map's
-   REQUIRE_SINGLE_ANYHIT_CALL (oc::optix's pick and gather). */
+   REQUIRE_SINGLE_ANYHIT_CALL (oc::optix's pick and gather), a beam map's DISABLE_ANYHIT
+   (mr-sanders', whose intersection programs gather). */
 #define OC_GPU_GEOMETRY_FLAGS_DEFAULT 0xFFFFFFFFu
 
 typedef struct OCGpuMapDesc {
@@ -140,6 +141,32 @@ OC_API bool ocGpuPhotonMapUpload(OCGpuPhotonMap map, OCPhotonMap cpu) OC_NOEXCEP
 OC_API void ocGpuPhotonMapClear(OCGpuPhotonMap map) OC_NOEXCEPT;
 /* No CUDA call; valid until the next upload or clear. */
 OC_API bool ocGpuPhotonMapGetData(OCGpuPhotonMap map, OCGpuPhotonMapData* data) OC_NOEXCEPT;
+
+typedef struct OCGpuBeamMapImpl* OCGpuBeamMap;
+
+typedef struct OCGpuBeamMapData {
+    const OCBeamHeader* headers; /* device memory, as OCBeamMapData's */
+    const void* records;
+    const OCPhotonTime* times;
+    uint32_t count;
+    uint32_t record_bytes;
+    uint32_t generation; /* the CPU map's last uploaded, or 0 */
+    uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
+} OCGpuBeamMapData;
+
+/* An empty beam map on a GPU device; unsupported without beams (ocDeviceSupports "beams"). */
+OC_API OCGpuBeamMap ocNewGpuBeamMap(OCDevice gpu, const OCGpuMapDesc* desc) OC_NOEXCEPT;
+OC_API void ocRetainGpuBeamMap(OCGpuBeamMap map) OC_NOEXCEPT;
+OC_API void ocReleaseGpuBeamMap(OCGpuBeamMap map) OC_NOEXCEPT;
+/* Copies a CPU beam map (any CPU device's) to the device and builds the acceleration
+   structure over its beams' boxes (oc::beam::bounds); it waits for the work. Generations,
+   failures, an empty map and OptiX's GAS limit as ocGpuPhotonMapUpload's. The CPU map must not
+   be built meanwhile. */
+OC_API bool ocGpuBeamMapUpload(OCGpuBeamMap map, OCBeamMap cpu) OC_NOEXCEPT;
+/* As ocGpuPhotonMapClear. */
+OC_API void ocGpuBeamMapClear(OCGpuBeamMap map) OC_NOEXCEPT;
+/* No CUDA call; valid until the next upload or clear. */
+OC_API bool ocGpuBeamMapGetData(OCGpuBeamMap map, OCGpuBeamMapData* data) OC_NOEXCEPT;
 
 OC_API_NAMESPACE_END
 #if defined(__cplusplus) && !defined(OPENCAUSTICS_API_NAMESPACE)

@@ -72,6 +72,11 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     EXPECT_EQ(d.error(), OC_ERROR_UNSUPPORTED);
     OCGpuPhotonMapData data;
     EXPECT_FALSE(ocGpuPhotonMapGetData(nullptr, &data));
+    seen.code = OC_ERROR_NONE;
+    EXPECT_EQ(ocNewGpuBeamMap(d.get(), &md), nullptr);
+    EXPECT_EQ(seen.code, OC_ERROR_UNSUPPORTED);
+    OCGpuBeamMapData beams;
+    EXPECT_FALSE(ocGpuBeamMapGetData(nullptr, &beams));
 #endif
 }
 

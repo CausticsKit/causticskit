@@ -20,8 +20,7 @@ struct OCGpuPhotonMapImpl : oc::detail::Object {
 
   private:
     OCGpuMapDesc desc_;
-    oc::detail::DeviceMemory nodes_, records_, times_;
-    oc::detail::BoxAccel accel_;
+    oc::detail::GpuMap map_;
     OCGpuPhotonMapData data_;
 };
 

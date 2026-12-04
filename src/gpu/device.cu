@@ -20,16 +20,31 @@ __global__ void photon_boxes_kernel(PhotonNode const* nodes, uint32_t n, Box* bo
     boxes[i] = b;
 }
 
+__global__ void beam_boxes_kernel(beam::Header const* beams, uint32_t n, Box* boxes) {
+    uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    Bounds3f const b = beam::bounds(beams[i]);
+    boxes[i] = {{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}};
+}
+
 } // namespace
 
 int cuda_device_count(int& n) noexcept {
     return cudaGetDeviceCount(&n);
 }
 
-int photon_boxes(PhotonNode const* nodes, uint32_t n, Box* boxes, void* stream) noexcept {
+int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexcept {
     uint32_t const block = 256;
     photon_boxes_kernel<<<(n + block - 1) / block, block, 0, static_cast<cudaStream_t>(stream)>>>(
-        nodes, n, boxes);
+        static_cast<PhotonNode const*>(nodes), n, boxes);
+    return cudaPeekAtLastError();
+}
+
+int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept {
+    uint32_t const block = 256;
+    beam_boxes_kernel<<<(n + block - 1) / block, block, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<beam::Header const*>(beams), n, boxes);
     return cudaPeekAtLastError();
 }
 

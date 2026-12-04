@@ -31,7 +31,8 @@ if(OPENCAUSTICS_ENABLE_BEAMS)
     target_link_libraries(opencaustics PRIVATE embree)
 endif()
 if(OPENCAUSTICS_ENABLE_GPU)
-    target_sources(opencaustics PRIVATE gpu/accel.cpp gpu/device.cpp gpu/device.cu gpu/photon_map.cpp)
+    target_sources(opencaustics PRIVATE gpu/accel.cpp gpu/beam_map.cpp gpu/device.cpp gpu/device.cu
+                                       gpu/photon_map.cpp)
     # OptiX's types and OPTIX_ABI_VERSION, for calls through the host's function table.
     target_include_directories(opencaustics SYSTEM PRIVATE "${OC_OPTIX_INCLUDE}")
     set_target_properties(opencaustics PROPERTIES

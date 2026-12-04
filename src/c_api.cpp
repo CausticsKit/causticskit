@@ -17,6 +17,9 @@
 #include <opencaustics/opencaustics_gpu.h>
 #if OC_ENABLE_GPU
 #include "gpu/photon_map.h"
+#if OC_ENABLE_BEAMS
+#include "gpu/beam_map.h"
+#endif
 #endif
 
 OC_API_NAMESPACE_BEGIN
@@ -299,6 +302,62 @@ OC_API bool ocGpuPhotonMapUpload(OCGpuPhotonMap, OCPhotonMap) OC_NOEXCEPT {
 }
 OC_API void ocGpuPhotonMapClear(OCGpuPhotonMap) OC_NOEXCEPT {}
 OC_API bool ocGpuPhotonMapGetData(OCGpuPhotonMap, OCGpuPhotonMapData*) OC_NOEXCEPT {
+    return false;
+}
+#endif
+
+#if OC_ENABLE_GPU && OC_ENABLE_BEAMS
+OC_API OCGpuBeamMap ocNewGpuBeamMap(OCDevice d, OCGpuMapDesc const* desc) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCGpuBeamMap{}, [&] {
+        check_map(d, desc, "ocNewGpuBeamMap: a CPU device");
+        return new OCGpuBeamMapImpl(d, *desc);
+    });
+}
+
+OC_API void ocRetainGpuBeamMap(OCGpuBeamMap m) OC_NOEXCEPT {
+    retain(m);
+}
+OC_API void ocReleaseGpuBeamMap(OCGpuBeamMap m) OC_NOEXCEPT {
+    oc::detail::release_object(m);
+}
+
+OC_API bool ocGpuBeamMapUpload(OCGpuBeamMap m, OCBeamMap cpu) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(cpu != nullptr, "ocGpuBeamMapUpload: null map");
+        m->upload(cpu->data());
+        return true;
+    });
+}
+
+OC_API void ocGpuBeamMapClear(OCGpuBeamMap m) OC_NOEXCEPT {
+    if (m)
+        m->clear();
+}
+
+OC_API bool ocGpuBeamMapGetData(OCGpuBeamMap m, OCGpuBeamMapData* data) OC_NOEXCEPT {
+    if (!m || !data)
+        return false;
+    *data = m->data();
+    return true;
+}
+#else
+OC_API OCGpuBeamMap ocNewGpuBeamMap(OCDevice d, OCGpuMapDesc const*) OC_NOEXCEPT {
+    if (d)
+        d->record(OC_ERROR_UNSUPPORTED, "this build has no GPU runtime or no beams "
+                                        "(OPENCAUSTICS_ENABLE_GPU, OPENCAUSTICS_ENABLE_BEAMS)");
+    return nullptr;
+}
+OC_API void ocRetainGpuBeamMap(OCGpuBeamMap) OC_NOEXCEPT {}
+OC_API void ocReleaseGpuBeamMap(OCGpuBeamMap) OC_NOEXCEPT {}
+OC_API bool ocGpuBeamMapUpload(OCGpuBeamMap, OCBeamMap) OC_NOEXCEPT {
+    return false;
+}
+OC_API void ocGpuBeamMapClear(OCGpuBeamMap) OC_NOEXCEPT {}
+OC_API bool ocGpuBeamMapGetData(OCGpuBeamMap, OCGpuBeamMapData*) OC_NOEXCEPT {
     return false;
 }
 #endif

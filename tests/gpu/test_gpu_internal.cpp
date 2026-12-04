@@ -307,6 +307,7 @@ TEST(GpuDevice, ReadsOptixLimits) {
 
 // Plan-m3 GL5: the device's boxes are the host's pos -+ r (mr-sanders path_pool.cpp:682-684)
 // bit for bit, an infinite radius's at -+FLT_MAX (graft 10), subnormal positions included.
+// 1025 deposits, so the last block is partial.
 TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -322,7 +323,7 @@ TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
         }
     std::mt19937 rng(5);
     std::uniform_real_distribution<float> u(-10.0f, 10.0f);
-    for (int i = 0; i < 1000; ++i) {
+    for (int i = 0; i < 1001; ++i) {
         PhotonNode n;
         n.pos = {u(rng), u(rng), u(rng)};
         n.radius = std::abs(u(rng)) * 0.01f;
@@ -355,8 +356,55 @@ TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
     EXPECT_EQ(cudaFree(d_boxes), cudaSuccess);
 }
 
+// Plan-m3 GL5: a beam's box is beam::bounds, mr-sanders' (path_pool.cpp:914), bit for bit,
+// subnormal ends and boxes near ocBeamMapBuild's limit (1.844e18) included. 1017 beams, so the
+// last block is partial.
+TEST(GpuBoxes, AreTheBeamsBounds) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    std::vector<beam::Header> beams;
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> u(-10.0f, 10.0f);
+    for (float r : {0.0f, 0.25f, 1e-30f, 8e17f})
+        for (int i = 0; i < 4; ++i) {
+            beam::Header b;
+            b.p0 = {u(rng), 1e-40f, -1e18f};
+            b.p1 = {u(rng), -1e-40f, 1e18f};
+            b.radius = r;
+            beams.push_back(b);
+        }
+    for (int i = 0; i < 1001; ++i) {
+        beam::Header b;
+        b.p0 = {u(rng), u(rng), u(rng)};
+        b.p1 = {u(rng), u(rng), u(rng)};
+        b.radius = std::abs(u(rng)) * 0.01f;
+        beams.push_back(b);
+    }
+    auto const n = static_cast<uint32_t>(beams.size());
+    beam::Header* d_beams = nullptr;
+    oc::detail::Box* d_boxes = nullptr;
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_beams), n * sizeof(beam::Header)),
+              cudaSuccess);
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_boxes), n * sizeof(oc::detail::Box)),
+              cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(d_beams, beams.data(), n * sizeof(beam::Header), cudaMemcpyHostToDevice),
+              cudaSuccess);
+    ASSERT_EQ(oc::detail::beam_boxes(d_beams, n, d_boxes, nullptr), cudaSuccess);
+    std::vector<oc::detail::Box> boxes(n);
+    ASSERT_EQ(
+        cudaMemcpy(boxes.data(), d_boxes, n * sizeof(oc::detail::Box), cudaMemcpyDeviceToHost),
+        cudaSuccess);
+    for (uint32_t i = 0; i < n; ++i) {
+        auto const b = beam::bounds(beams[i]);
+        oc::detail::Box const want{{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}};
+        EXPECT_EQ(std::memcmp(&boxes[i], &want, sizeof(want)), 0) << "beam " << i;
+    }
+    EXPECT_EQ(cudaFree(d_beams), cudaSuccess);
+    EXPECT_EQ(cudaFree(d_boxes), cudaSuccess);
+}
+
 // Critic G15: a map with an acceleration structure holds at most OptiX's primitives a GAS, as
-// the device read it (here made 3); the arrays alone hold more.
+// the device read it (here made 3); the arrays alone hold more. Beams likewise.
 TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -395,6 +443,35 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
             EXPECT_EQ(m.size(), none ? 4u : 0u);
             if (!none) {
                 EXPECT_NE(message.find("(3)"), std::string::npos) << message;
+            }
+        }
+        if (dev.supports("beams")) {
+            auto const beams = [&](uint32_t n) {
+                oc::BeamPass<RgbBeam> pass(dev);
+                {
+                    auto b = pass.block(0);
+                    for (uint32_t i = 0; i < n; ++i) {
+                        beam::Header h;
+                        h.p0 = {0.1f * static_cast<float>(i), 0.0f, 0.0f};
+                        h.p1 = {0.1f * static_cast<float>(i), 1.0f, 0.0f};
+                        h.radius = 0.05f;
+                        b.push(h, {});
+                    }
+                }
+                oc::BeamMap m(dev);
+                EXPECT_TRUE(m.build(pass, 0.1f));
+                return m;
+            };
+            oc::BeamMap const three_beams = beams(3), four_beams = beams(4);
+            for (OCGpuAccel accel : {OC_GPU_ACCEL_IAS, OC_GPU_ACCEL_GAS, OC_GPU_ACCEL_NONE}) {
+                oc::gpu::MapDesc md;
+                md.accel = accel;
+                oc::gpu::BeamMap m(g, md);
+                EXPECT_TRUE(m.upload(three_beams));
+                bool const none = accel == OC_GPU_ACCEL_NONE;
+                EXPECT_EQ(m.upload(four_beams), none);
+                EXPECT_EQ(g.error(), none ? OC_ERROR_NONE : OC_ERROR_CAPACITY);
+                EXPECT_EQ(m.size(), none ? 4u : 0u);
             }
         }
     }

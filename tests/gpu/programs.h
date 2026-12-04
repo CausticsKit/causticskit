@@ -45,6 +45,16 @@ struct LinkParams {
     uint32_t mask; // the rays' visibility mask
 };
 
+// The beam test (beam.cu): each query's window traced through a gpu::BeamMap's handle, its
+// intersection program marking the beams beam::hit meets.
+struct BeamParams {
+    oc::beam::Header const* headers;
+    oc::beam::Query const* queries;
+    uint32_t* sets; // `words` a query
+    uint64_t handle;
+    uint32_t words;
+};
+
 // The canary (canary.cu): one lookup's inputs to mr-sanders' texture_lookup loop.
 struct CanaryLookup {
     int interp; // OIIO's InterpMode: Closest, Bilinear, Bicubic, SmartBicubic

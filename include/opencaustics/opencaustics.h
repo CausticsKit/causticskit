@@ -29,7 +29,7 @@ typedef enum OCError {
     OC_ERROR_INVALID_OPERATION,
     OC_ERROR_OUT_OF_MEMORY,    /* the budget, the memory callback or the allocator refused */
     OC_ERROR_CAPACITY,         /* a pass outgrew its capacity and failed as a whole, or a GPU
-                                  map was given more deposits than OptiX's GAS holds */
+                                  map was given more deposits or beams than OptiX's GAS holds */
     OC_ERROR_UNSUPPORTED,      /* not in this build, or a combination v1 refuses */
     OC_ERROR_VERSION_MISMATCH, /* the host was compiled against another view layout or OptiX ABI */
     OC_ERROR_DEVICE /* a CUDA or OptiX call failed, or a CUDA error not the library's was pending

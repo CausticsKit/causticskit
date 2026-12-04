@@ -90,6 +90,37 @@ class PhotonMap : public Handle<OCGpuPhotonMap, ocRetainGpuPhotonMap, ocReleaseG
     }
 };
 
+// A CPU beam map's copy on the device (ocGpuBeamMapUpload), its records typed R where it is read.
+class BeamMap : public Handle<OCGpuBeamMap, ocRetainGpuBeamMap, ocReleaseGpuBeamMap> {
+  public:
+    BeamMap() = default;
+    explicit BeamMap(oc::Device const& gpu, MapDesc const& desc = {})
+        : Handle(ocNewGpuBeamMap(gpu.get(), &desc)) {}
+
+    // Waits for the copy and the build; at the GPU map's generation, makes no CUDA call.
+    bool upload(oc::BeamMap const& m) { return ocGpuBeamMapUpload(get(), m.get()); }
+    void clear() { ocGpuBeamMapClear(get()); }
+    // Over device memory; empty if R is not the map's record.
+    template <class R> BeamMapView<R> view() const {
+        static_assert(detail::is_record<R>());
+        OCGpuBeamMapData const d = data();
+        if (d.count && d.record_bytes != sizeof(R))
+            return {};
+        return {reinterpret_cast<beam::Header const*>(d.headers), static_cast<R const*>(d.records),
+                reinterpret_cast<PhotonTime const*>(d.times), d.count};
+    }
+    uint64_t handle() const { return data().handle; }
+    uint32_t size() const { return data().count; }
+    uint32_t generation() const { return data().generation; }
+
+  private:
+    OCGpuBeamMapData data() const {
+        OCGpuBeamMapData d{};
+        ocGpuBeamMapGetData(get(), &d);
+        return d;
+    }
+};
+
 } // namespace gpu
 OC_NAMESPACE_END
 

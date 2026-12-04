@@ -4,6 +4,7 @@
 // amxtileintrin.h).
 #pragma once
 
+#include <opencaustics/beam.h>
 #include <opencaustics/photon.h>
 
 #include <cstdint>
@@ -20,10 +21,14 @@ struct Box {
     float lo[3], hi[3];
 };
 
-// Queues the boxes of n > 0 deposits' balls on `stream` (a cudaStream_t): pos -+ radius, as
-// mr-sanders' (path_pool.cpp:682-684), clamped to -+FLT_MAX where it overflows, as an infinite
-// radius's does (plan-m3 graft 10: OptiX documents no infinite box). The launch's cudaError_t.
-int photon_boxes(PhotonNode const* nodes, uint32_t n, Box* boxes, void* stream) noexcept;
+// Queues the boxes of n > 0 deposits' balls (PhotonNodes) on `stream` (a cudaStream_t): pos -+
+// radius, as mr-sanders' (path_pool.cpp:682-684), clamped to -+FLT_MAX where it overflows, as an
+// infinite radius's does (plan-m3 graft 10: OptiX documents no infinite box). The launch's
+// cudaError_t.
+int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexcept;
+// The same for n > 0 beams (beam::Headers): beam::bounds, the box mr-sanders gives OptiX
+// (path_pool.cpp:914), unclamped: ocBeamMapBuild refuses a box past 1.844e18.
+int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept;
 
 } // namespace detail
 OC_NAMESPACE_END

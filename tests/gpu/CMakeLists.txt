@@ -27,11 +27,12 @@ endforeach()
 
 # OptiX pipelines over modules of OptiX-IR (optix_harness.h), where tests/cuda can compile them
 # (oc_optix_ir). The link test's two modules under mr-sanders' fast math and under IEEE
-# arithmetic as the CPU's (-fmad=false), the canary under mr-sanders' flags. Each test runs at
-# OptiX's default optimization level, at level 0 (.O0) and in validation mode (.validation).
+# arithmetic as the CPU's (-fmad=false), the canary under mr-sanders' flags, the beam test's
+# under IEEE arithmetic. Each test runs at OptiX's default optimization level, at level 0 (.O0)
+# and in validation mode (.validation).
 if(COMMAND oc_optix_ir)
     add_executable(oc_optix_tests optix_harness.cpp test_optix.cpp)
-    foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee canary_fast)
+    foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee canary_fast beam_ieee)
         string(REGEX REPLACE "_(fast|ieee)$" "" source ${ir})
         set(math)
         if(ir MATCHES "_ieee$")
