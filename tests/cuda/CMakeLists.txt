@@ -20,20 +20,31 @@ if(OC_OPTIX_INCLUDE)
     add_library(oc_optix_programs OBJECT optix_programs.cu)
     set_target_properties(oc_optix_programs PROPERTIES CUDA_PTX_COMPILATION ON)
     list(APPEND _oc_device_targets oc_optix_programs)
-    # Also to OptiX-IR under mr-sanders' module flags and C++20 (cmake/Gpu.cmake:92, 128-141),
-    # as its modules will compile them. nvcc only; CUDA_OPTIX_COMPILATION is CMake 3.27's.
+    # Also to OptiX-IR, as mr-sanders' modules will compile them. nvcc only;
+    # CUDA_OPTIX_COMPILATION is CMake 3.27's.
     if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
-        add_library(oc_optix_programs_ir OBJECT optix_programs.cu)
-        set_target_properties(oc_optix_programs_ir PROPERTIES
-            CUDA_OPTIX_COMPILATION ON
-            CUDA_ARCHITECTURES "${OPENCAUSTICS_CUDA_ARCHITECTURES}"
-            POSITION_INDEPENDENT_CODE ON
-            CUDA_STANDARD 20)
-        target_compile_options(oc_optix_programs_ir PRIVATE
-            --relocatable-device-code=true --expt-relaxed-constexpr
-            --use_fast_math -lineinfo --Werror cross-execution-space-call
-            -D_LIBCUDACXX_HAS_NO_INT128)
-        list(APPEND _oc_device_targets oc_optix_programs_ir)
+        # oc_optix_ir(<target> <source> [<flag>...]): <source> to an OptiX-IR module under
+        # mr-sanders' module flags and C++20 (cmake/Gpu.cmake:92, 128-141), the flags given
+        # replacing its --use_fast_math. tests/gpu's pipelines load such modules too.
+        function(oc_optix_ir target source)
+            set(math ${ARGN})
+            if(NOT math)
+                set(math --use_fast_math)
+            endif()
+            add_library(${target} OBJECT ${source})
+            set_target_properties(${target} PROPERTIES
+                CUDA_OPTIX_COMPILATION ON
+                CUDA_ARCHITECTURES "${OPENCAUSTICS_CUDA_ARCHITECTURES}"
+                POSITION_INDEPENDENT_CODE ON
+                CUDA_STANDARD 20)
+            target_compile_options(${target} PRIVATE
+                --relocatable-device-code=true --expt-relaxed-constexpr ${math} -lineinfo
+                --Werror cross-execution-space-call -D_LIBCUDACXX_HAS_NO_INT128
+                $<$<BOOL:${OPENCAUSTICS_WARNINGS_AS_ERRORS}>:-Werror=all-warnings>)
+            target_link_libraries(${target} PRIVATE opencaustics_core)
+            target_include_directories(${target} SYSTEM PRIVATE "${OC_OPTIX_INCLUDE}")
+        endfunction()
+        oc_optix_ir(oc_optix_programs_ir optix_programs.cu)
     else()
         message(STATUS "OpenCaustics: no OptiX-IR compile of the oc::optix programs, "
                        "which needs nvcc and CMake 3.27")

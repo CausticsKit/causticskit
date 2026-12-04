@@ -24,3 +24,38 @@ foreach(t IN LISTS _oc_tests)
                                        GTest::gtest_main oc_options)
     gtest_discover_tests(${t} DISCOVERY_MODE PRE_TEST PROPERTIES LABELS gpu ${_oc_env})
 endforeach()
+
+# OptiX pipelines over modules of OptiX-IR (optix_harness.h), where tests/cuda can compile them
+# (oc_optix_ir). The link test's two modules under mr-sanders' fast math and under IEEE
+# arithmetic as the CPU's (-fmad=false), the canary under mr-sanders' flags. Each test runs at
+# OptiX's default optimization level, at level 0 (.O0) and in validation mode (.validation).
+if(COMMAND oc_optix_ir)
+    add_executable(oc_optix_tests optix_harness.cpp test_optix.cpp)
+    foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee canary_fast)
+        string(REGEX REPLACE "_(fast|ieee)$" "" source ${ir})
+        set(math)
+        if(ir MATCHES "_ieee$")
+            set(math -fmad=false)
+        endif()
+        oc_optix_ir(oc_optix_${ir} ${source}.cu ${math})
+        add_dependencies(oc_optix_tests oc_optix_${ir})
+        target_compile_definitions(oc_optix_tests PRIVATE
+            "OC_IR_${ir}=\"$<TARGET_OBJECTS:oc_optix_${ir}>\"")
+    endforeach()
+    target_link_libraries(oc_optix_tests PRIVATE OpenCaustics::gpu ${CMAKE_DL_LIBS}
+                                                 GTest::gtest_main oc_options)
+    foreach(cfg "" "O0;OC_OPTIX_LEVEL_0=1" "validation;OC_OPTIX_VALIDATION=1")
+        set(suffix "")
+        set(env ${_oc_env})
+        if(cfg)
+            list(GET cfg 0 suffix)
+            list(GET cfg 1 var)
+            string(PREPEND suffix .)
+            list(APPEND env ENVIRONMENT ${var})
+        endif()
+        gtest_discover_tests(oc_optix_tests DISCOVERY_MODE PRE_TEST TEST_SUFFIX "${suffix}"
+                             PROPERTIES LABELS gpu ${env})
+    endforeach()
+else()
+    message(STATUS "OpenCaustics: no OptiX pipeline tests, which need OptiX-IR (nvcc, CMake 3.27)")
+endif()
