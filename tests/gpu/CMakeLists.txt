@@ -7,7 +7,7 @@ if(OPENCAUSTICS_ENABLE_SANITIZERS)
     set(_oc_env ENVIRONMENT_MODIFICATION "ASAN_OPTIONS=string_append::protect_shadow_gap=0")
 endif()
 set(_oc_tests oc_gpu_tests)
-add_executable(oc_gpu_tests test_gpu_device.cpp)
+add_executable(oc_gpu_tests test_gpu_device.cpp test_gpu_maps.cpp)
 # The device's internals, reachable only when the runtime is linked statically.
 get_target_property(_oc_type opencaustics TYPE)
 if(_oc_type STREQUAL "STATIC_LIBRARY")

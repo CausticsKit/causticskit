@@ -9,8 +9,9 @@ extern "C" __constant__ LinkParams params;
 extern "C" __global__ void __raygen__link() {
     uint32_t const i = optixGetLaunchIndex().x;
     oc::Query const q = params.queries[i];
-    params.picked[i] = oc::optix::pick(params.photons, q, 0u, params.weight);
+    params.picked[i] =
+        oc::optix::pick(params.photons, q, 0u, params.weight, {0, 1, 0, params.mask});
     LinkVisit visit{params.sets + i * params.words, {}};
-    oc::optix::gather(params.photons, q, visit, {1});
+    oc::optix::gather(params.photons, q, visit, {1, 1, 0, params.mask});
     params.sums[i] = visit.sum.fx[0];
 }

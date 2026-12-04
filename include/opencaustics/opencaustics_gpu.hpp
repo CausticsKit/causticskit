@@ -3,6 +3,7 @@
 // OPTIX_FUNCTION_TABLE_SYMBOL; an earlier SDK's host sets its g_optixFunctionTable itself.
 #pragma once
 
+#include <opencaustics/gpu.h>
 #include <opencaustics/opencaustics.hpp>
 #include <opencaustics/opencaustics_gpu.h>
 
@@ -38,6 +39,55 @@ class Device : public oc::Device {
     explicit Device(OCGpuDeviceDesc const& d) : oc::Device(ocNewGpuDevice(nullptr, &d)) {}
     Device(oc::Device const& parent, OCGpuDeviceDesc const& d)
         : oc::Device(ocNewGpuDevice(parent.get(), &d)) {}
+};
+
+struct MapDesc : OCGpuMapDesc {
+    MapDesc() { ocGpuMapDescInit(this); }
+};
+
+// A CPU map's copy on the device (ocGpuPhotonMapUpload), its records typed R where it is read.
+class PhotonMap : public Handle<OCGpuPhotonMap, ocRetainGpuPhotonMap, ocReleaseGpuPhotonMap> {
+  public:
+    PhotonMap() = default;
+    explicit PhotonMap(oc::Device const& gpu, MapDesc const& desc = {})
+        : Handle(ocNewGpuPhotonMap(gpu.get(), &desc)) {}
+
+    // Waits for the copy and the build; at the GPU map's generation, makes no CUDA call.
+    bool upload(oc::PhotonMap const& m) { return ocGpuPhotonMapUpload(get(), m.get()); }
+    void clear() { ocGpuPhotonMapClear(get()); }
+    // oc::optix's programs' map (IAS or GAS); empty if R is not the map's record.
+    template <class R> optix::Photons<R> photons() const {
+        static_assert(detail::is_record<R>());
+        OCGpuPhotonMapData const d = data();
+        if (d.count && d.record_bytes != sizeof(R))
+            return {};
+        return {reinterpret_cast<PhotonNode const*>(d.nodes), static_cast<R const*>(d.records),
+                reinterpret_cast<PhotonTime const*>(d.times), d.handle, d.count};
+    }
+    // The core's kd walk over device memory (oc::pick, oc::gather in a kernel); empty if R is
+    // not the map's record, or the map has no kd order.
+    template <class R> PhotonMapView<R> view() const {
+        static_assert(detail::is_record<R>());
+        OCGpuPhotonMapData const d = data();
+        if (!d.kd || (d.count && d.record_bytes != sizeof(R)))
+            return {};
+        return {reinterpret_cast<PhotonNode const*>(d.nodes),
+                static_cast<R const*>(d.records),
+                reinterpret_cast<PhotonTime const*>(d.times),
+                d.count,
+                {d.lo[0], d.lo[1], d.lo[2]},
+                {d.hi[0], d.hi[1], d.hi[2]}};
+    }
+    uint64_t handle() const { return data().handle; }
+    uint32_t size() const { return data().count; }
+    uint32_t generation() const { return data().generation; }
+
+  private:
+    OCGpuPhotonMapData data() const {
+        OCGpuPhotonMapData d{};
+        ocGpuPhotonMapGetData(get(), &d);
+        return d;
+    }
 };
 
 } // namespace gpu

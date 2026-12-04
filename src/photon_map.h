@@ -29,6 +29,8 @@ struct OCPhotonMapImpl : oc::detail::Object {
     void bounds(float lo[3], float hi[3]) const;
     // The core's gather over the nodes, for ocPhotonMapGather.
     void gather(OCQuery const& q, OCKernel k, OCGatherFunction visit, void* user) const;
+    // The last build's radius policy, which a GPU upload reads (plan-m3 graft 12).
+    OCRadiusPolicy policy() const { return policy_; }
 
   private:
     void discard() noexcept; // clear() without the generation
@@ -39,6 +41,7 @@ struct OCPhotonMapImpl : oc::detail::Object {
     oc::Vec3f lo_{oc::detail::kInfinity}, hi_{-oc::detail::kInfinity};
     uint32_t record_bytes_ = 0;
     uint32_t generation_ = 0;
+    OCRadiusPolicy policy_ = OC_RADIUS_KNN;
 };
 
 OC_API_NAMESPACE_END

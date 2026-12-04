@@ -64,6 +64,14 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     EXPECT_EQ(ocGetDeviceError(nullptr, nullptr), OC_ERROR_UNSUPPORTED);
     EXPECT_EQ(ocNewGpuDevice(nullptr, &gd), nullptr);
     EXPECT_EQ(ocGetDeviceError(nullptr, nullptr), OC_ERROR_UNSUPPORTED);
+    OCGpuMapDesc md;
+    ocGpuMapDescInit(&md);
+    seen.code = OC_ERROR_NONE;
+    EXPECT_EQ(ocNewGpuPhotonMap(d.get(), &md), nullptr);
+    EXPECT_EQ(seen.code, OC_ERROR_UNSUPPORTED);
+    EXPECT_EQ(d.error(), OC_ERROR_UNSUPPORTED);
+    OCGpuPhotonMapData data;
+    EXPECT_FALSE(ocGpuPhotonMapGetData(nullptr, &data));
 #endif
 }
 

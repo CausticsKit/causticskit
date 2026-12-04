@@ -42,6 +42,7 @@ struct LinkParams {
     uint32_t* sets; // `words` a query
     uint64_t* sums; // its gather's FixedSum
     uint32_t words;
+    uint32_t mask; // the rays' visibility mask
 };
 
 // The canary (canary.cu): one lookup's inputs to mr-sanders' texture_lookup loop.

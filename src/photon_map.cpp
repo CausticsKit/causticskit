@@ -386,6 +386,7 @@ constexpr char const* kPhases[] = {"photon_map.take_seconds",    "photon_map.cop
 } // namespace
 
 void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
+    policy_ = radius.policy;
     try {
         refuse_timed(pass, radius);
         using Clock = std::chrono::steady_clock;

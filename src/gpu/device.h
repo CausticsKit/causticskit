@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "../device.h"
 #include "kernels.h"
@@ -24,7 +25,7 @@ struct Gpu {
     void* context = nullptr;        // CUcontext: desc.cuda_context, or the primary one, retained
     int primary = -1;               // the CUdevice whose primary context is retained
     // OptiX's limits (critic G15), 0 without OptiX
-    uint32_t max_primitives_per_gas = 0, max_sbt_offset = 0;
+    uint32_t max_primitives_per_gas = 0, max_sbt_offset = 0, visibility_mask_bits = 0;
 };
 
 // ocNewGpuDevice after its argument checks: the device, or a Failure.
@@ -59,14 +60,24 @@ void check_cuda(int error, char const* call);
 class DeviceMemory {
   public:
     DeviceMemory() = default;
-    DeviceMemory(DeviceMemory const&) = delete;
-    DeviceMemory& operator=(DeviceMemory const&) = delete;
+    DeviceMemory(DeviceMemory&& o) noexcept { *this = std::move(o); }
+    DeviceMemory& operator=(DeviceMemory&& o) noexcept {
+        if (this != &o) {
+            reset();
+            d_ = o.d_;
+            p_ = std::exchange(o.p_, nullptr);
+            bytes_ = std::exchange(o.bytes_, 0);
+            alignment_ = o.alignment_;
+        }
+        return *this;
+    }
     ~DeviceMemory() { reset(); }
 
     // Frees what it holds, then allocates `bytes` on d (a GPU device) or throws a Failure.
     void allocate(OCDeviceImpl* d, std::size_t bytes, std::size_t alignment, char const* what);
     void reset() noexcept;
     void* get() const { return p_; }
+    std::size_t bytes() const { return bytes_; }
 
   private:
     OCDeviceImpl* d_ = nullptr;

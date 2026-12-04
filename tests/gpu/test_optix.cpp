@@ -1,13 +1,16 @@
 // OptiX pipelines through the harness (optix_harness.h): two modules that both include the OC
-// headers link and look up as the CPU does (external.md 1.4), and the miscompile canary
-// (critic G12).
+// headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
+// through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), and the miscompile canary (critic G12).
 #include "optix_harness.h"
 #include "programs.h"
 
-#include <opencaustics/opencaustics.hpp>
+// After OptiX's headers, so that gpu::DeviceDesc fills in their table.
+#include <opencaustics/opencaustics_gpu.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
 #include <random>
 #include <vector>
 
@@ -23,8 +26,15 @@ class OptixLink : public OptixTest {
     // groups, against the CPU map's gather: the same candidate sets, and with IEEE modules
     // the same FixedSum. A pick's photon is a candidate, its scale x weight the gather's
     // weighted sum; both hold whichever candidate it picks, so choosing in proportion to
-    // weight is left to GL6b's chi-squared test (plan-m3 GL6(b)).
-    void link(char const* raygen, char const* hit, bool ieee) {
+    // weight is left to GL6b's chi-squared test (plan-m3 GL6(b)). The photons are the
+    // harness's GAS over the CPU's boxes or, given an accel, a gpu::PhotonMap's upload,
+    // whose 8 more photons of infinite radius every clipped query within reach finds. An
+    // IAS's instance has the given SBT offset, the hit groups that many records up, and mask;
+    // the rays' mask culls it where they share no bit, and nothing is found.
+    void link(char const* raygen, char const* hit, bool ieee, OCGpuAccel accel = OC_GPU_ACCEL_NONE,
+              uint32_t sbt_offset = 0, uint32_t instance_mask = 0xFF, uint32_t ray_mask = 0xFF) {
+        bool const uploaded = accel != OC_GPU_ACCEL_NONE;
+        bool const visible = (instance_mask & ray_mask) != 0;
         std::mt19937 rng(7);
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
         auto const u = [&] { return u01(rng); };
@@ -32,8 +42,10 @@ class OptixLink : public OptixTest {
         oc::PhotonPass<RgbPhoton> pass(dev, 0);
         {
             auto block = pass.block(0);
-            for (int i = 0; i < 512; ++i) {
-                Deposit const d{{u(), u(), u()}, 0.05f + 0.1f * u()};
+            for (int i = 0; i < (uploaded ? 520 : 512); ++i) {
+                Deposit const d{{u(), u(), u()},
+                                i < 512 ? 0.05f + 0.1f * u()
+                                        : std::numeric_limits<float>::infinity()};
                 block.push(d, {{0.0f, 0.0f, 1.0f}, {u(), u(), u()}});
             }
         }
@@ -72,23 +84,42 @@ class OptixLink : public OptixTest {
         DeviceArray<Picked> picked(n);
         DeviceArray<uint32_t> sets(std::size_t{n} * words);
         DeviceArray<uint64_t> sums(n);
-        octest::Gas const gas(context, boxes);
+        std::optional<octest::Gas> gas;
+        if (!uploaded)
+            gas.emplace(context, boxes);
+        oc::gpu::DeviceDesc gd;
+        gd.optix_context = context;
+        oc::gpu::Device const gdev(gd);
+        ASSERT_TRUE(gdev);
+        oc::gpu::MapDesc md;
+        md.accel = accel;
+        md.sbt_offset = sbt_offset;
+        md.visibility_mask = instance_mask;
+        oc::gpu::PhotonMap gmap(gdev, md);
+        if (uploaded) {
+            ASSERT_TRUE(gmap.upload(map));
+        }
         octest::Programs p;
         p.modules = {raygen, hit};
         p.raygen = {0, "__raygen__link"};
         p.hit = {{{1, "__intersection__pick"}, {1, "__anyhit__pick"}, {}},
                  {{1, "__intersection__gather"}, {1, "__anyhit__gather"}, {}}};
+        p.hit.insert(p.hit.begin(), sbt_offset, octest::HitGroup{});
         p.payload = 6;
         octest::Pipeline const pipe(context, p);
         ASSERT_TRUE(pipe);
         LinkParams lp{};
-        lp.photons = {nodes.get(), records.get(), nullptr, gas.handle, v.n};
+        lp.photons = uploaded ? gmap.photons<RgbPhoton>()
+                              : optix::Photons<RgbPhoton>{nodes.get(), records.get(), nullptr,
+                                                          gas->handle, v.n};
+        ASSERT_EQ(lp.photons.n, v.n);
         lp.weight = weight;
         lp.queries = q.get();
         lp.picked = picked.get();
         lp.sets = sets.get();
         lp.sums = sums.get();
         lp.words = words;
+        lp.mask = ray_mask;
         pipe.launch(lp, n);
 
         std::vector<Picked> const gpu_picked = picked.download();
@@ -99,10 +130,11 @@ class OptixLink : public OptixTest {
             std::vector<uint32_t> set(words);
             LinkVisit cpu{set.data(), {}};
             float total = 0.0f;
-            gather(v, queries[i], Kernel::Cone, [&](uint32_t j, float w) {
-                cpu(j, w);
-                total += w * weight(v.records[j], 0);
-            });
+            if (visible)
+                gather(v, queries[i], Kernel::Cone, [&](uint32_t j, float w) {
+                    cpu(j, w);
+                    total += w * weight(v.records[j], 0);
+                });
             found += total > 0.0f;
             ASSERT_TRUE(std::equal(set.begin(), set.end(), gpu_sets.begin() + i * words))
                 << "query " << i;
@@ -120,7 +152,9 @@ class OptixLink : public OptixTest {
                 EXPECT_NEAR(pk.scale * weight(v.records[pk.index], 0), total, 1e-4f * total);
             }
         }
-        EXPECT_GT(found, n / 4);
+        if (visible) {
+            EXPECT_GT(found, n / 4);
+        }
     }
 };
 
@@ -134,6 +168,23 @@ TEST_F(OptixLink, IeeeModules) {
     link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true);
 }
 
+// Plan-m3 GL5: through an uploaded map's identity instance, whose offset 0 leaves the ray's
+// naming the hit group, and through its bare GAS.
+TEST_F(OptixLink, ThroughAnUploadedIas) {
+    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS);
+}
+
+TEST_F(OptixLink, ThroughAnUploadedGas) {
+    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_GAS);
+}
+
+// Plan-m3 2.3: the desc's instance offset and mask. Under offset 1 the rays' hit groups are
+// one record up; the instance's mask 0x5A lets rays of mask 0x42 through and culls 0x25's.
+TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
+    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 1, 0x5A, 0x42);
+    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 1, 0x5A, 0x25);
+}
+
 // Critic G12: mr-sanders' texture_lookup loop before 6585c76 (canary.cu) over a constant
 // texture sums each channel's value, n = 1 to 31 probes, in each interpolation mode and
 // blend; one that kept only probes 0 and 1, as driver 615.78 compiled it inside mr-sanders'
@@ -142,7 +193,8 @@ TEST_F(OptixLink, IeeeModules) {
 TEST_F(OptixTest, MiscompileCanary) {
     float const value[4] = {0.25f, 0.5f, 0.75f, 1.0f};
     std::vector<float4> const texels(8 * 8, {value[0], value[1], value[2], value[3]});
-    cudaChannelFormatDesc const f = cudaCreateChannelDesc(32, 32, 32, 32, cudaChannelFormatKindFloat);
+    cudaChannelFormatDesc const f =
+        cudaCreateChannelDesc(32, 32, 32, 32, cudaChannelFormatKindFloat);
     cudaArray_t array = nullptr;
     ASSERT_EQ(cudaMallocArray(&array, &f, 8, 8), cudaSuccess);
     ASSERT_EQ(cudaMemcpy2DToArray(array, 0, 0, texels.data(), 8 * sizeof(float4),

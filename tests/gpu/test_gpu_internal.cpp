@@ -1,20 +1,29 @@
 // The GPU device's internals: device memory through the hooks and the budget, its context, the
-// library's own CUDA errors, the retained parent and OptiX's limits.
+// library's own CUDA errors, the retained parent and OptiX's limits; the photon map's boxes.
+#include <algorithm>
+#include <cfloat>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
+#include <limits>
 #include <map>
 #include <optix_function_table_definition.h>
 #include <optix_stubs.h>
+#include <random>
 #include <string>
 #include <utility>
+#include <vector>
+// After OptiX's headers, so that gpu::DeviceDesc fills in their table.
+#include <opencaustics/opencaustics_gpu.hpp>
 
 #include <gtest/gtest.h>
 
 #include "gpu/device.h"
 
 OC_NAMESPACE_USE
+using namespace oc;
 using oc::detail::DeviceMemory;
 using oc::detail::Failure;
 
@@ -268,13 +277,17 @@ TEST(GpuDevice, ReadsOptixLimits) {
     ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
     OptixDeviceContext optix = nullptr;
     ASSERT_EQ(optixDeviceContextCreate(nullptr, nullptr, &optix), OPTIX_SUCCESS);
-    uint32_t primitives = 0, sbt = 0;
+    uint32_t primitives = 0, sbt = 0, bits = 0;
     ASSERT_EQ(optixDeviceContextGetProperty(optix,
                                             OPTIX_DEVICE_PROPERTY_LIMIT_MAX_PRIMITIVES_PER_GAS,
                                             &primitives, sizeof(primitives)),
               OPTIX_SUCCESS);
     ASSERT_EQ(optixDeviceContextGetProperty(optix, OPTIX_DEVICE_PROPERTY_LIMIT_MAX_SBT_OFFSET, &sbt,
                                             sizeof(sbt)),
+              OPTIX_SUCCESS);
+    ASSERT_EQ(optixDeviceContextGetProperty(
+                  optix, OPTIX_DEVICE_PROPERTY_LIMIT_NUM_BITS_INSTANCE_VISIBILITY_MASK, &bits,
+                  sizeof(bits)),
               OPTIX_SUCCESS);
     OCGpuDeviceDesc gd;
     ocGpuDeviceDescInit(&gd);
@@ -286,6 +299,105 @@ TEST(GpuDevice, ReadsOptixLimits) {
     EXPECT_GT(primitives, 0u);
     EXPECT_EQ(g->gpu->max_primitives_per_gas, primitives);
     EXPECT_EQ(g->gpu->max_sbt_offset, sbt);
+    EXPECT_GT(bits, 0u);
+    EXPECT_EQ(g->gpu->visibility_mask_bits, bits);
     ocReleaseDevice(g);
     EXPECT_EQ(optixDeviceContextDestroy(optix), OPTIX_SUCCESS);
+}
+
+// Plan-m3 GL5: the device's boxes are the host's pos -+ r (mr-sanders path_pool.cpp:682-684)
+// bit for bit, an infinite radius's at -+FLT_MAX (graft 10), subnormal positions included.
+TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    float const inf = std::numeric_limits<float>::infinity();
+    std::vector<PhotonNode> nodes;
+    for (float r : {0.0f, 0.25f, 1e-30f, 3e38f, FLT_MAX, inf})
+        for (Vec3f p : {Vec3f{0.0f, -0.0f, 1.0f}, Vec3f{1.5f, -2.25f, 1e-3f},
+                        Vec3f{1e-40f, -1e-40f, 3e38f}, Vec3f{-3e38f, 7.0f, -0.1f}}) {
+            PhotonNode n;
+            n.pos = p;
+            n.radius = r;
+            nodes.push_back(n);
+        }
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> u(-10.0f, 10.0f);
+    for (int i = 0; i < 1000; ++i) {
+        PhotonNode n;
+        n.pos = {u(rng), u(rng), u(rng)};
+        n.radius = std::abs(u(rng)) * 0.01f;
+        nodes.push_back(n);
+    }
+    auto const n = static_cast<uint32_t>(nodes.size());
+    PhotonNode* d_nodes = nullptr;
+    oc::detail::Box* d_boxes = nullptr;
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_nodes), n * sizeof(PhotonNode)), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_boxes), n * sizeof(oc::detail::Box)),
+              cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(d_nodes, nodes.data(), n * sizeof(PhotonNode), cudaMemcpyHostToDevice),
+              cudaSuccess);
+    ASSERT_EQ(oc::detail::photon_boxes(d_nodes, n, d_boxes, nullptr), cudaSuccess);
+    std::vector<oc::detail::Box> boxes(n);
+    ASSERT_EQ(
+        cudaMemcpy(boxes.data(), d_boxes, n * sizeof(oc::detail::Box), cudaMemcpyDeviceToHost),
+        cudaSuccess);
+    for (uint32_t i = 0; i < n; ++i) {
+        oc::detail::Box want;
+        for (int a = 0; a < 3; ++a) {
+            want.lo[a] = std::max(nodes[i].pos[a] - nodes[i].radius, -FLT_MAX);
+            want.hi[a] = std::min(nodes[i].pos[a] + nodes[i].radius, FLT_MAX);
+        }
+        EXPECT_EQ(std::memcmp(&boxes[i], &want, sizeof(want)), 0) << "node " << i;
+    }
+    EXPECT_EQ(boxes[5 * 4].lo[0], -FLT_MAX); // an infinite radius's
+    EXPECT_EQ(boxes[5 * 4].hi[2], FLT_MAX);
+    EXPECT_EQ(cudaFree(d_nodes), cudaSuccess);
+    EXPECT_EQ(cudaFree(d_boxes), cudaSuccess);
+}
+
+// Critic G15: a map with an acceleration structure holds at most OptiX's primitives a GAS, as
+// the device read it (here made 3); the arrays alone hold more.
+TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    ASSERT_EQ(optixInit(), OPTIX_SUCCESS);
+    ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
+    OptixDeviceContext optix = nullptr;
+    ASSERT_EQ(optixDeviceContextCreate(nullptr, nullptr, &optix), OPTIX_SUCCESS);
+    {
+        oc::gpu::DeviceDesc gd;
+        gd.optix_context = optix;
+        oc::gpu::Device const g(gd);
+        ASSERT_TRUE(g);
+        g.get()->gpu->max_primitives_per_gas = 3;
+        oc::Device const dev(oc::DeviceDesc::defaults());
+        auto const cpu = [&](uint32_t n) {
+            oc::PhotonPass<RgbPhoton> pass(dev);
+            {
+                auto b = pass.block(0);
+                for (uint32_t i = 0; i < n; ++i)
+                    b.push({{0.1f * static_cast<float>(i), 0.0f, 0.0f}, 0.05f}, {});
+            }
+            oc::PhotonMap m(dev);
+            EXPECT_TRUE(m.build(pass, oc::Radius::deposited()));
+            return m;
+        };
+        oc::PhotonMap const three = cpu(3), four = cpu(4);
+        for (OCGpuAccel accel : {OC_GPU_ACCEL_IAS, OC_GPU_ACCEL_GAS, OC_GPU_ACCEL_NONE}) {
+            oc::gpu::MapDesc md;
+            md.accel = accel;
+            oc::gpu::PhotonMap m(g, md);
+            EXPECT_TRUE(m.upload(three));
+            bool const none = accel == OC_GPU_ACCEL_NONE;
+            EXPECT_EQ(m.upload(four), none);
+            std::string message;
+            EXPECT_EQ(g.error(&message), none ? OC_ERROR_NONE : OC_ERROR_CAPACITY);
+            EXPECT_EQ(m.size(), none ? 4u : 0u);
+            if (!none) {
+                EXPECT_NE(message.find("(3)"), std::string::npos) << message;
+            }
+        }
+    }
+    EXPECT_EQ(optixDeviceContextDestroy(optix), OPTIX_SUCCESS);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

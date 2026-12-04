@@ -84,7 +84,7 @@ cmake --install build --prefix <dir>
 | `OPENCAUSTICS_ENABLE_BEAMS` | `ON` | photon beams on the CPU (Embree 4) |
 | `OPENCAUSTICS_ENABLE_GPU` | `OFF` | the GPU runtime (`opencaustics_gpu.h`; CUDA 12 or later, its shared runtime, whose major version an installed package requires of its host) and the target `OpenCaustics::gpu`: the runtime, CUDA's runtime and, in a build tree, the OptiX headers; without it, the GPU entry points fail with `OC_ERROR_UNSUPPORTED` |
 | `OPENCAUSTICS_CUDA_ARCHITECTURES` | `75-virtual` | the GPU runtime's `CUDA_ARCHITECTURES` |
-| `OPENCAUSTICS_OPTIX_INCLUDE` | empty: NVIDIA/optix-dev v9.1.0, fetched | the host's OptiX headers (7.0 or later, each release to 9.1 checked), never installed: the runtime compiles against them and takes the host's function table of their ABI only |
+| `OPENCAUSTICS_OPTIX_INCLUDE` | empty: NVIDIA/optix-dev v9.1.0, fetched | the host's OptiX headers (7.1 or later, each release to 9.1 checked), never installed: the runtime compiles against them and takes the host's function table of their ABI only |
 | `OPENCAUSTICS_API_NAMESPACE` | empty | puts every exported symbol in this namespace, so two builds can share a process; C++ hosts only, which write `OC_NAMESPACE_USE` once |
 | `OPENCAUSTICS_LIBRARY_NAME` | `opencaustics`, or `opencaustics_<namespace>` | the runtime's file name |
 | `OPENCAUSTICS_BUILD_TESTS`, `_BUILD_EXAMPLES`, `_INSTALL` | `ON` at top level, else `OFF` | tests, `ocref`, install rules |

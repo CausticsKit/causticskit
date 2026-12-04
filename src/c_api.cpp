@@ -16,7 +16,7 @@
 #endif
 #include <opencaustics/opencaustics_gpu.h>
 #if OC_ENABLE_GPU
-#include "gpu/device.h"
+#include "gpu/photon_map.h"
 #endif
 
 OC_API_NAMESPACE_BEGIN
@@ -62,6 +62,24 @@ void check_device(oc::detail::Object const* a, oc::detail::Object const* b) {
 void check_cpu(OCDevice d, char const* message) {
     check(!d->gpu, message);
 }
+
+#if OC_ENABLE_GPU
+// A GPU map's device and desc (plan-m3 2.3; critic G15: OptiX's limits on the device).
+void check_map(OCDevice d, OCGpuMapDesc const* desc, char const* message) {
+    check(d->gpu != nullptr, message);
+    check_desc(desc, "OCGpuMapDesc: not initialized by ocGpuMapDescInit");
+    check(desc->accel >= OC_GPU_ACCEL_IAS && desc->accel <= OC_GPU_ACCEL_NONE,
+          "OCGpuMapDesc: unknown accel");
+    oc::detail::Gpu const& g = *d->gpu;
+    check(desc->accel == OC_GPU_ACCEL_NONE || g.desc.optix_context,
+          "OCGpuMapDesc: an acceleration structure on a device without an OptiX context");
+    check(desc->accel != OC_GPU_ACCEL_IAS ||
+              (desc->sbt_offset <= g.max_sbt_offset &&
+               (g.visibility_mask_bits >= 32 ||
+                desc->visibility_mask >> g.visibility_mask_bits == 0)),
+          "OCGpuMapDesc: sbt_offset or visibility_mask past OptiX's limits");
+}
+#endif
 
 template <class T> void retain(T* o) noexcept {
     if (o)
@@ -229,6 +247,61 @@ OC_API OCDevice ocNewGpuDevice(OCDevice parent, OCGpuDeviceDesc const* desc) OC_
                            "this build has no GPU runtime (OPENCAUSTICS_ENABLE_GPU)");
 #endif
 }
+
+#if OC_ENABLE_GPU
+OC_API OCGpuPhotonMap ocNewGpuPhotonMap(OCDevice d, OCGpuMapDesc const* desc) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCGpuPhotonMap{}, [&] {
+        check_map(d, desc, "ocNewGpuPhotonMap: a CPU device");
+        return new OCGpuPhotonMapImpl(d, *desc);
+    });
+}
+
+OC_API void ocRetainGpuPhotonMap(OCGpuPhotonMap m) OC_NOEXCEPT {
+    retain(m);
+}
+OC_API void ocReleaseGpuPhotonMap(OCGpuPhotonMap m) OC_NOEXCEPT {
+    oc::detail::release_object(m);
+}
+
+OC_API bool ocGpuPhotonMapUpload(OCGpuPhotonMap m, OCPhotonMap cpu) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(cpu != nullptr, "ocGpuPhotonMapUpload: null map");
+        m->upload(*cpu);
+        return true;
+    });
+}
+
+OC_API void ocGpuPhotonMapClear(OCGpuPhotonMap m) OC_NOEXCEPT {
+    if (m)
+        m->clear();
+}
+
+OC_API bool ocGpuPhotonMapGetData(OCGpuPhotonMap m, OCGpuPhotonMapData* data) OC_NOEXCEPT {
+    if (!m || !data)
+        return false;
+    *data = m->data();
+    return true;
+}
+#else
+OC_API OCGpuPhotonMap ocNewGpuPhotonMap(OCDevice d, OCGpuMapDesc const*) OC_NOEXCEPT {
+    if (d)
+        d->record(OC_ERROR_UNSUPPORTED, "this build has no GPU runtime (OPENCAUSTICS_ENABLE_GPU)");
+    return nullptr;
+}
+OC_API void ocRetainGpuPhotonMap(OCGpuPhotonMap) OC_NOEXCEPT {}
+OC_API void ocReleaseGpuPhotonMap(OCGpuPhotonMap) OC_NOEXCEPT {}
+OC_API bool ocGpuPhotonMapUpload(OCGpuPhotonMap, OCPhotonMap) OC_NOEXCEPT {
+    return false;
+}
+OC_API void ocGpuPhotonMapClear(OCGpuPhotonMap) OC_NOEXCEPT {}
+OC_API bool ocGpuPhotonMapGetData(OCGpuPhotonMap, OCGpuPhotonMapData*) OC_NOEXCEPT {
+    return false;
+}
+#endif
 
 /* ------------------------------------------------------------------ passes */
 

@@ -44,7 +44,7 @@ typedef struct OCGpuDeviceDesc {
        &g_optixFunctionTable), and optix_abi_version its OPTIX_ABI_VERSION, which must be the
        one the runtime was compiled with (else OC_ERROR_VERSION_MISMATCH); oc::gpu::DeviceDesc
        fills both from OptiX 9's headers. The runtime calls OptiX through that table only, and
-       compiles against OptiX 7.0's headers or later (each release to 9.1 checked). */
+       compiles against OptiX 7.1's headers or later (each release to 9.1 checked). */
     void* optix_context;
     const void* optix_function_table;
     uint32_t optix_abi_version;
@@ -72,6 +72,74 @@ static inline void ocGpuDeviceDescInit(OCGpuDeviceDesc* d) {
    device and every object made on it. Null on failure, with the error passed to the callback
    (the desc's, else the parent's) and kept for ocGetDeviceError(NULL). */
 OC_API OCDevice ocNewGpuDevice(OCDevice parent, const OCGpuDeviceDesc* desc) OC_NOEXCEPT;
+
+/* ---------------------------------------------------------------- GPU maps */
+
+/* A GPU map's acceleration structure over its deposits' boxes, built by OptiX (a device
+   without an OptiX context makes NONE maps only). IAS: one instance of the map's GAS, the
+   identity, whose sbt_offset and visibility_mask are the desc's; OptiX adds the instance's
+   SBT offset to the ray's, so with the default 0 the ray's names the hit group. GAS: the bare
+   GAS, for a host to put under its own instances. NONE: the arrays only, for the core's kd
+   walk (PhotonMapView). */
+typedef enum OCGpuAccel { OC_GPU_ACCEL_IAS = 0, OC_GPU_ACCEL_GAS, OC_GPU_ACCEL_NONE } OCGpuAccel;
+
+/* OCGpuMapDesc.geometry_flags' default: the map type's OptixGeometryFlags, a photon map's
+   REQUIRE_SINGLE_ANYHIT_CALL (oc::optix's pick and gather). */
+#define OC_GPU_GEOMETRY_FLAGS_DEFAULT 0xFFFFFFFFu
+
+typedef struct OCGpuMapDesc {
+    uint32_t size;
+    OCGpuAccel accel;
+    uint32_t sbt_offset;      /* IAS: the instance's, at most OptiX's limit on the device */
+    uint32_t visibility_mask; /* IAS: the instance's */
+    uint32_t geometry_flags;  /* the GAS's one input's OptixGeometryFlags */
+    bool compact;             /* compacted after the build, where that is smaller */
+} OCGpuMapDesc;
+
+static inline void ocGpuMapDescInit(OCGpuMapDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+    d->accel = OC_GPU_ACCEL_IAS;
+    d->visibility_mask = 0xFF;
+    d->geometry_flags = OC_GPU_GEOMETRY_FLAGS_DEFAULT;
+    d->compact = true;
+}
+
+typedef struct OCGpuPhotonMapImpl* OCGpuPhotonMap;
+
+typedef struct OCGpuPhotonMapData {
+    const OCPhotonHeader* nodes; /* device memory, as OCPhotonMapData's */
+    const void* records;
+    const OCPhotonTime* times;
+    uint32_t count;
+    uint32_t record_bytes;
+    uint32_t generation; /* the CPU map's last uploaded, or 0 */
+    uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
+    uint32_t kd;         /* 1: kd order, a PhotonMapView's (uploaded) */
+    float lo[3], hi[3];  /* PhotonMapView's box (ocPhotonMapGetBounds) */
+} OCGpuPhotonMapData;
+
+/* An empty photon map on a GPU device. */
+OC_API OCGpuPhotonMap ocNewGpuPhotonMap(OCDevice gpu, const OCGpuMapDesc* desc) OC_NOEXCEPT;
+OC_API void ocRetainGpuPhotonMap(OCGpuPhotonMap map) OC_NOEXCEPT;
+OC_API void ocReleaseGpuPhotonMap(OCGpuPhotonMap map) OC_NOEXCEPT;
+
+/* Copies a CPU map (any CPU device's) to the device, in its kd order, and builds the
+   acceleration structure over its deposits' balls, pos +- radius clamped to +-FLT_MAX where
+   it overflows, as an infinite radius's does; it waits for the work. At the GPU map's
+   generation it returns true at once, with no CUDA call. Otherwise, unless a CUDA error not
+   the library's is pending (when it does nothing), it first empties the GPU map, so a refused
+   or failed upload leaves it empty and without a generation, and the next one copies again.
+   An empty CPU map leaves it empty at the CPU map's generation. A PerQuery map is refused
+   with an acceleration structure (OC_ERROR_UNSUPPORTED), and more deposits than OptiX's GAS
+   holds (OC_ERROR_CAPACITY). The CPU map must not be built meanwhile. */
+OC_API bool ocGpuPhotonMapUpload(OCGpuPhotonMap map, OCPhotonMap cpu) OC_NOEXCEPT;
+/* Frees what the map holds and forgets its generation. It queues no work and does not wait
+   itself; the free it calls may (cudaFree, the default, "may perform implicit
+   synchronization"). */
+OC_API void ocGpuPhotonMapClear(OCGpuPhotonMap map) OC_NOEXCEPT;
+/* No CUDA call; valid until the next upload or clear. */
+OC_API bool ocGpuPhotonMapGetData(OCGpuPhotonMap map, OCGpuPhotonMapData* data) OC_NOEXCEPT;
 
 OC_API_NAMESPACE_END
 #if defined(__cplusplus) && !defined(OPENCAUSTICS_API_NAMESPACE)

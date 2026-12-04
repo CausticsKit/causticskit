@@ -8,11 +8,11 @@
 #include <cuda_runtime_api.h>
 #include <limits>
 #include <memory>
-#include <optix_function_table.h>
 #include <string>
 #include <utility>
 
 #include "../object.h"
+#include "accel.h"
 
 OC_NAMESPACE_BEGIN
 namespace detail {
@@ -66,11 +66,6 @@ void check_cu(CUresult r, char const* call) {
                   std::string(call) + ": " + name);
 }
 
-void check_optix(OptixFunctionTable const& t, OptixResult r, char const* call) {
-    if (r != OPTIX_SUCCESS)
-        throw Failure(OC_ERROR_DEVICE, std::string(call) + ": " + t.optixGetErrorName(r));
-}
-
 // Open PGL fork flat/Fit.cu enter(): the call does nothing, and the error stays for its owner.
 void enter() {
     cudaError_t const e = cudaPeekAtLastError();
@@ -80,6 +75,11 @@ void enter() {
 }
 
 } // namespace
+
+void check_optix(OptixFunctionTable const& t, OptixResult r, char const* call) {
+    if (r != OPTIX_SUCCESS)
+        throw Failure(OC_ERROR_DEVICE, std::string(call) + ": " + t.optixGetErrorName(r));
+}
 
 void check_cuda(int error, char const* call) {
     auto const e = static_cast<cudaError_t>(error);
@@ -176,6 +176,8 @@ OCDeviceImpl* new_gpu_device(OCDeviceImpl* parent, OCGpuDeviceDesc const& gd, OC
             };
             limit(OPTIX_DEVICE_PROPERTY_LIMIT_MAX_PRIMITIVES_PER_GAS, g->max_primitives_per_gas);
             limit(OPTIX_DEVICE_PROPERTY_LIMIT_MAX_SBT_OFFSET, g->max_sbt_offset);
+            limit(OPTIX_DEVICE_PROPERTY_LIMIT_NUM_BITS_INSTANCE_VISIBILITY_MASK,
+                  g->visibility_mask_bits);
         }
         if (gd.memory_budget == OC_MEMORY_BUDGET_AUTO)
             d.memory_budget = automatic_gpu_budget(*g);
@@ -234,6 +236,7 @@ void DeviceMemory::reset() noexcept {
     }
     d_->release(static_cast<int64_t>(bytes_));
     p_ = nullptr;
+    bytes_ = 0;
 }
 
 } // namespace detail
