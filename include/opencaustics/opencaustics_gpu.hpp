@@ -121,6 +121,33 @@ class BeamMap : public Handle<OCGpuBeamMap, ocRetainGpuBeamMap, ocReleaseGpuBeam
     }
 };
 
+// A CPU guide's copy on the device (ocGpuGuideUpload): views for the host's device code.
+class Guide : public Handle<OCGpuGuide, ocRetainGpuGuide, ocReleaseGpuGuide> {
+  public:
+    static constexpr uint32_t kBothChannels = 1u << OC_CHANNEL_SURFACE | 1u << OC_CHANNEL_BEAM;
+
+    Guide() = default;
+    explicit Guide(Device const& d) : Handle(ocNewGpuGuide(d.get())) {}
+
+    bool upload(oc::Guide const& g,
+                uint32_t parts = OC_GPU_GUIDE_EMISSION | OC_GPU_GUIDE_FEEDBACK) {
+        return ocGpuGuideUpload(get(), g.get(), parts);
+    }
+    // Device pointers, valid until the next upload.
+    guide::GuideView view() const {
+        OCGuideData d{};
+        return ocGpuGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};
+    }
+    guide::FeedbackView feedback() const {
+        OCGuideData d{};
+        return ocGpuGuideGetData(get(), &d) ? detail::feedback_view(d) : guide::FeedbackView{};
+    }
+    bool collect(oc::Guide const& g, uint32_t channels = kBothChannels) {
+        return ocGpuGuideCollect(get(), g.get(), channels);
+    }
+    bool discard() { return ocGpuGuideDiscard(get()); }
+};
+
 } // namespace gpu
 OC_NAMESPACE_END
 

@@ -16,6 +16,7 @@
 #endif
 #include <opencaustics/opencaustics_gpu.h>
 #if OC_ENABLE_GPU
+#include "gpu/guide.h"
 #include "gpu/photon_map.h"
 #if OC_ENABLE_BEAMS
 #include "gpu/beam_map.h"
@@ -358,6 +359,86 @@ OC_API bool ocGpuBeamMapUpload(OCGpuBeamMap, OCBeamMap) OC_NOEXCEPT {
 }
 OC_API void ocGpuBeamMapClear(OCGpuBeamMap) OC_NOEXCEPT {}
 OC_API bool ocGpuBeamMapGetData(OCGpuBeamMap, OCGpuBeamMapData*) OC_NOEXCEPT {
+    return false;
+}
+#endif
+
+/* -------------------------------------------------------------- gpu guides */
+
+#if OC_ENABLE_GPU
+OC_API OCGpuGuide ocNewGpuGuide(OCDevice d) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCGpuGuide{}, [&] {
+        check(d->gpu != nullptr, "ocNewGpuGuide: not a GPU device");
+        return new OCGpuGuideImpl(d);
+    });
+}
+
+OC_API void ocRetainGpuGuide(OCGpuGuide g) OC_NOEXCEPT {
+    retain(g);
+}
+OC_API void ocReleaseGpuGuide(OCGpuGuide g) OC_NOEXCEPT {
+    oc::detail::release_object(g);
+}
+
+OC_API bool ocGpuGuideUpload(OCGpuGuide g, OCGuide cpu, uint32_t parts) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(cpu != nullptr, "ocGpuGuideUpload: null guide");
+        check((parts & ~(OC_GPU_GUIDE_EMISSION | OC_GPU_GUIDE_FEEDBACK)) == 0,
+              "ocGpuGuideUpload: unknown parts");
+        g->upload(*cpu, parts);
+        return true;
+    });
+}
+
+OC_API bool ocGpuGuideGetData(OCGpuGuide g, OCGuideData* data) OC_NOEXCEPT {
+    if (!g || !data)
+        return false;
+    *data = g->data();
+    return true;
+}
+
+OC_API bool ocGpuGuideCollect(OCGpuGuide g, OCGuide cpu, uint32_t channels) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(cpu != nullptr, "ocGpuGuideCollect: null guide");
+        check((channels & ~(1u << OC_CHANNEL_SURFACE | 1u << OC_CHANNEL_BEAM)) == 0,
+              "ocGpuGuideCollect: unknown channels");
+        g->collect(*cpu, channels);
+        return true;
+    });
+}
+
+OC_API bool ocGpuGuideDiscard(OCGpuGuide g) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        g->discard();
+        return true;
+    });
+}
+#else
+OC_API OCGpuGuide ocNewGpuGuide(OCDevice d) OC_NOEXCEPT {
+    if (d)
+        d->record(OC_ERROR_UNSUPPORTED, "this build has no GPU runtime (OPENCAUSTICS_ENABLE_GPU)");
+    return nullptr;
+}
+OC_API void ocRetainGpuGuide(OCGpuGuide) OC_NOEXCEPT {}
+OC_API void ocReleaseGpuGuide(OCGpuGuide) OC_NOEXCEPT {}
+OC_API bool ocGpuGuideUpload(OCGpuGuide, OCGuide, uint32_t) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocGpuGuideGetData(OCGpuGuide, OCGuideData*) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocGpuGuideCollect(OCGpuGuide, OCGuide, uint32_t) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocGpuGuideDiscard(OCGpuGuide) OC_NOEXCEPT {
     return false;
 }
 #endif

@@ -67,8 +67,8 @@ template <class T> struct NoFill : std::allocator<T> {
     }
 };
 
-// An array whose capacity the device accounts for: bytes are reserved before they are
-// allocated, so a refusal throws a Failure and leaves the buffer as it was.
+// An array whose capacity the device accounts for, if it has one: bytes are reserved before
+// they are allocated, so a refusal throws a Failure and leaves the buffer as it was.
 template <class T, class Alloc = std::allocator<T>> class Buffer {
   public:
     Buffer() = default;
@@ -150,7 +150,8 @@ template <class T, class Alloc = std::allocator<T>> class Buffer {
             throw Failure(OC_ERROR_OUT_OF_MEMORY, std::string(what) + ": too large");
         int64_t const need = static_cast<int64_t>(n * sizeof(T));
         if (need > charged_) {
-            d_->reserve(need - charged_, what);
+            if (d_)
+                d_->reserve(need - charged_, what);
             charged_ = need;
         }
     }

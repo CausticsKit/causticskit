@@ -12,7 +12,9 @@
    CUDA refuses gives OC_ERROR_OUT_OF_MEMORY, and any other failed CUDA or OptiX call of the
    library's OC_ERROR_DEVICE, naming the call and its result; the library consumes its CUDA
    error (cudaGetLastError), which a sticky fault returns again at every later call.
-   Calls on one object must not overlap; separate objects may be used from separate threads. */
+   Uploads and collects that make a CUDA call wait for the stream (cudaStreamSynchronize)
+   before they return; discards and the GetData calls do not. Calls on one object must not
+   overlap; separate objects may be used from separate threads. */
 #pragma once
 
 #include <opencaustics/opencaustics.h>
@@ -167,6 +169,39 @@ OC_API bool ocGpuBeamMapUpload(OCGpuBeamMap map, OCBeamMap cpu) OC_NOEXCEPT;
 OC_API void ocGpuBeamMapClear(OCGpuBeamMap map) OC_NOEXCEPT;
 /* No CUDA call; valid until the next upload or clear. */
 OC_API bool ocGpuBeamMapGetData(OCGpuBeamMap map, OCGpuBeamMapData* data) OC_NOEXCEPT;
+
+/* ------------------------------------------------------------------ guides */
+
+/* ocGpuGuideUpload's parts */
+#define OC_GPU_GUIDE_EMISSION 1u /* what oc::guide::sample and aim read */
+#define OC_GPU_GUIDE_FEEDBACK 2u /* the cells oc::guide::credit adds to, a table a channel */
+
+typedef struct OCGpuGuideImpl* OCGpuGuide;
+
+/* A CPU guide's copy on a GPU device. The CPU guides it takes may be any CPU device's. */
+OC_API OCGpuGuide ocNewGpuGuide(OCDevice gpu) OC_NOEXCEPT;
+OC_API void ocRetainGpuGuide(OCGpuGuide guide) OC_NOEXCEPT;
+OC_API void ocReleaseGpuGuide(OCGpuGuide guide) OC_NOEXCEPT;
+/* Copies `parts` of cpu, and syncs the stream. The emission is copied when cpu's generation is
+   not the one it copied last; the feedback tables are allocated and zeroed when cpu's
+   n_feedback is not theirs, with a host copy of both for ocGpuGuideCollect, which the
+   device's parent, if any, accounts for; after a build, reset or load of cpu that keeps the
+   count, ocGpuGuideDiscard drops the credits made before it. An upload with nothing to copy
+   makes no CUDA call. A failed one leaves the parts it was copying empty, so a retry copies
+   them. */
+OC_API bool ocGpuGuideUpload(OCGpuGuide guide, OCGuide cpu, uint32_t parts) OC_NOEXCEPT;
+/* The copy as OCGuideData, every pointer a device pointer; its generation is the emission's
+   (0: none). No CUDA call. */
+OC_API bool ocGpuGuideGetData(OCGpuGuide guide, OCGuideData* data) OC_NOEXCEPT;
+/* Adds the feedback tables of `channels`, a set of 1u << OCChannel, to cpu (ocGuideAddFeedback)
+   and zeroes them, after the work queued on the stream before it, and syncs; credits from
+   other streams' work are the host's to have ordered before it. cpu has the tables' cell
+   count (else OC_ERROR_INVALID_ARGUMENT). Any thread, during rendering too. With no tables,
+   no CUDA call. */
+OC_API bool ocGpuGuideCollect(OCGpuGuide guide, OCGuide cpu, uint32_t channels) OC_NOEXCEPT;
+/* Zeroes the feedback tables on the stream, adding nothing (a restart's); no sync. With no
+   tables, no CUDA call. */
+OC_API bool ocGpuGuideDiscard(OCGpuGuide guide) OC_NOEXCEPT;
 
 OC_API_NAMESPACE_END
 #if defined(__cplusplus) && !defined(OPENCAUSTICS_API_NAMESPACE)
