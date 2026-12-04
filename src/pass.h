@@ -4,10 +4,13 @@
 #include <opencaustics/photon.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "object.h"
 
@@ -43,9 +46,10 @@ struct OCPassImpl : oc::detail::Object {
     int64_t count() const { return count_.load(std::memory_order_relaxed); }
     bool failed() const { return failed_.load(std::memory_order_acquire); }
 
-    // Joins the blocks in increasing index order, freeing each as it is moved, and
-    // empties the pass for reuse. A failed pass throws its failure (after emptying); more
-    // than 2^32 - 1 deposits throw OC_ERROR_CAPACITY.
+    // Joins the blocks in increasing index order and empties the pass for reuse; when it
+    // returns, the pass's storage is freed but for one chunk kept for its next fill. A
+    // failed pass throws its failure (after emptying, keeping nothing); more than 2^32 - 1
+    // deposits throw OC_ERROR_CAPACITY.
     oc::detail::Joined take();
 
     OCPassDesc const desc;
@@ -58,16 +62,45 @@ struct OCPassImpl : oc::detail::Object {
     std::atomic<bool> retrying{false};
 
   private:
+    // An append's kept deposits follow it: n headers, n times if timed, then n records.
+    struct Segment {
+        Segment* next;
+        uint32_t n;
+    };
     struct Block {
-        explicit Block(OCDeviceImpl* d) : headers(d), records(d), times(d) {}
-        oc::detail::Buffer<uint8_t> headers, records;
-        oc::detail::Buffer<oc::PhotonTime> times;
+        Segment* head = nullptr;
+        Segment* tail = nullptr;
+    };
+    // The pass's segments, claimed from chunks that are freed whole: region allocation
+    // [Hanson 1990; Gay and Aiken 1998], as Embree's FastAllocator holds a BVH's nodes.
+    // The device is charged each segment's bytes.
+    class Region {
+      public:
+        explicit Region(OCDeviceImpl* d) : d_(d) {}
+        Region(Region const&) = delete;
+        Region& operator=(Region const&) = delete;
+        ~Region() { d_->release(charged_); }
+        // Room for `bytes`, already reserved, which the region charges once it is claimed.
+        // A segment never straddles chunks; one of at least `chunk` bytes gets its own.
+        std::byte* claim(std::size_t bytes, std::size_t chunk);
+        void swap(Region& o) noexcept;
+        // Takes o's current chunk, emptied, unless this region has one.
+        void keep(Region& o) noexcept;
+
+      private:
+        OCDeviceImpl* d_;
+        std::vector<std::unique_ptr<std::byte[]>> full_; // and segments' own chunks
+        std::unique_ptr<std::byte[]> current_;
+        std::byte* next_ = nullptr;
+        std::size_t room_ = 0, size_ = 0; // current_'s
+        int64_t charged_ = 0;
     };
     // Keeps f if the pass has not failed yet and throws it unless retrying; else false.
     bool fail(oc::detail::Failure const& f);
 
-    std::mutex mutex_; // guards blocks_' structure and failure_
+    std::mutex mutex_; // guards blocks_, region_ and failure_
     std::map<uint32_t, Block> blocks_;
+    Region region_{device};
     std::atomic<int64_t> count_{0};
     std::atomic<bool> failed_{false};
     OCError failure_code_ = OC_ERROR_NONE;

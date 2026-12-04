@@ -93,13 +93,18 @@ struct Deposits {
     }
 };
 
-void fill(oc::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed) {
+// Block b, deposits [b * size, (b + 1) * size), pushed as a host's task does.
+void push_block(oc::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed, uint32_t b,
+                uint32_t size) {
     auto const n = static_cast<uint32_t>(in.d.size());
-    for (uint32_t b = 0; b * kBlock < n; ++b) {
-        auto block = pass.block(b);
-        for (uint32_t i = b * kBlock; i < std::min(n, (b + 1) * kBlock); ++i)
-            block.push(in.d[i], in.rec[i], timed ? in.t[i] : oc::PhotonTime{});
-    }
+    auto block = pass.block(b);
+    for (uint32_t i = b * size; i < std::min(n, (b + 1) * size); ++i)
+        block.push(in.d[i], in.rec[i], timed ? in.t[i] : oc::PhotonTime{});
+}
+
+void fill(oc::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed) {
+    for (uint32_t b = 0; b * kBlock < in.d.size(); ++b)
+        push_block(pass, in, timed, b, kBlock);
 }
 
 // A node and its payload as mr-sanders' record.
@@ -532,17 +537,22 @@ struct SppmData {
 };
 
 // The host's tasks' blocks: SPPM's visible points at their radii, or its deposits.
-template <class R> void fill(oc::PhotonPass<R> const& pass, SppmData const& d) {
+template <class R>
+void push_block(oc::PhotonPass<R> const& pass, SppmData const& d, bool, uint32_t b, uint32_t size) {
     constexpr bool kVp = std::is_same_v<R, VisiblePoint>;
     auto const n = static_cast<uint32_t>(kVp ? d.vp.size() : d.ph.size());
-    for (uint32_t b = 0; b * kBlock < n; ++b) {
-        auto block = pass.block(b);
-        for (uint32_t i = b * kBlock; i < std::min(n, (b + 1) * kBlock); ++i)
-            if constexpr (kVp)
-                block.push({d.vp[i], d.r[i]}, i);
-            else
-                block.push({d.ph[i]}, SppmPhoton{{0.f, 0.f, 1.f}, {1.f, 1.f, 1.f, 1.f}});
-    }
+    auto block = pass.block(b);
+    for (uint32_t i = b * size; i < std::min(n, (b + 1) * size); ++i)
+        if constexpr (kVp)
+            block.push({d.vp[i], d.r[i]}, i);
+        else
+            block.push({d.ph[i]}, SppmPhoton{{0.f, 0.f, 1.f}, {1.f, 1.f, 1.f, 1.f}});
+}
+
+template <class R> void fill(oc::PhotonPass<R> const& pass, SppmData const& d) {
+    auto const n = std::is_same_v<R, VisiblePoint> ? d.vp.size() : d.ph.size();
+    for (uint32_t b = 0; b * kBlock < n; ++b)
+        push_block(pass, d, false, b, kBlock);
 }
 
 // SPPM's builds: the visible points Deposited (classic) or the deposits PerQuery (photon
@@ -586,6 +596,39 @@ void build_sppm(benchmark::State& state, uint32_t threads, bool pool, bool fresh
     state.SetItemsProcessed(state.iterations() *
                             static_cast<int64_t>(P == kDeposited ? d->vp.size() : d->ph.size()));
     build_counters(state, dev);
+}
+
+// A pass pushed by the host's tasks, a block each on every CPU through the pbrt-like pool,
+// then built on the default backend, timed together: the pass's appends into fresh storage,
+// its join and the build. build/lib and build/sppm time the build alone, after one
+// thread's fill(). push_ms is the push's part.
+template <class R, class D>
+void push(benchmark::State& state, D const& d, uint32_t n, uint32_t size, bool timed,
+          Policy policy) {
+    PbrtPool pool(static_cast<uint32_t>(cpus()));
+    oc::Device const dev(oc::DeviceDesc{});
+    oc::PhotonPass<R> const pass(dev, 0, timed);
+    oc::PhotonMap map(dev);
+    oc::Radius const r = radius(policy);
+    auto task = [&](uint32_t b) { push_block(pass, d, timed, b, size); };
+    double pushed = 0.0;
+    for (auto _ : state) {
+        auto const t0 = Clock::now();
+        PbrtPool::dispatch(
+            &pool, (n + size - 1) / size,
+            [](void* u, uint32_t b) { (*static_cast<decltype(task)*>(u))(b); }, &task);
+        pushed += seconds(t0);
+        bool const ok = map.build(pass, r);
+        state.SetIterationTime(seconds(t0));
+        if (!ok) {
+            state.SkipWithError("the build failed");
+            break;
+        }
+    }
+    state.SetItemsProcessed(state.iterations() * n);
+    build_counters(state, dev);
+    state.counters["push_ms"] =
+        1e3 * pushed / static_cast<double>(std::max<benchmark::IterationCount>(state.iterations(), 1));
 }
 
 // Per query, the pairs found and, as oc::gather walks (detail::walk with counting
@@ -716,6 +759,14 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
                                                  build_mrs, dist, n, p)
                         ->UseManualTime()
                         ->Unit(benchmark::kMillisecond);
+                if (p == kKnn && dist == kCaustic && n >= 100000)
+                    benchmark::RegisterBenchmark("push/lib/knn" + at + "/threads:all",
+                                                 [=](benchmark::State& s) {
+                                                     push<RgbPhoton>(s, last<Deposits>(dist, n), n,
+                                                                     kBlock, false, kKnn);
+                                                 })
+                        ->UseManualTime()
+                        ->Unit(benchmark::kMillisecond);
             }
         }
 
@@ -768,6 +819,20 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
     for (uint32_t n : {16384u, 32768u, 262144u}) {
         register_build_sppm<kDeposited>("build/sppm/deposited/n:" + std::to_string(n), n, 0u);
         register_build_sppm<kPerQuery>("build/sppm/per_query/n:" + std::to_string(n), 0u, n);
+        // A block a ParallelFor range of pbrt-v4's, max(1, n / 8T) deposits (the pool's).
+        uint32_t const size = std::max(1u, n / (8 * static_cast<uint32_t>(threads)));
+        for (bool deposited : {true, false})
+            benchmark::RegisterBenchmark(
+                std::string("push/sppm/") + (deposited ? "deposited" : "per_query") +
+                    "/n:" + std::to_string(n) + "/threads:all",
+                [=](benchmark::State& s) {
+                    if (deposited)
+                        push<VisiblePoint>(s, last<SppmData>(n, 0u), n, size, false, kDeposited);
+                    else
+                        push<SppmPhoton>(s, last<SppmData>(0u, n), n, size, false, kPerQuery);
+                })
+                ->UseManualTime()
+                ->Unit(benchmark::kMillisecond);
     }
     // One thread, fresh data each build: a build below the tree's task grain is one serial
     // fused tail, and one above it runs its tasks one after another, so bottom_ms over

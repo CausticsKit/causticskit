@@ -81,20 +81,24 @@ when another git process holds the index lock, `build.sh` warns and writes none)
 
 `gc.sh NAME [STEPS]` runs G-C's steps 2-5 on the CPU for `OW/build-m2` (or `BIN`) into
 `OW/out/NAME`: t0 against `build-base`, the bit-identity set and extras against
-`base-out`, and `modules.sh` against `out/230e2ac/modules`; it ends with one line per step
-and exits 1 if any failed. `modules.sh BUILD OUT [REF]` hashes the device code a build
-embeds (every OptiX module, the device gate's PTX, the OSL bitcode and the CUDA kernels'
-PTX) and exits 1 unless it equals REF's. W4 moves header lines, which the PTX's `.loc`
-lines and OptiX-IR built with `-lineinfo` record, so from W4 on `NOLOC=1` compares the
-PTX without them and the bitcode, and adds `gc.sh`'s step `ir`, `modules.sh --ir HEAD`:
-HEAD exported to `OW/ir/src`, one path for every arm, `-lineinfo` dropped, and its OptiX
-modules built there by `cfg.sh` and `build.sh` and compared with `out/230e2ac/ir`.
-`--ir REV` refuses unless the checkout has no uncommitted tracked change and
-`BUILD/source.tree` (default `OW/build-m2`; `gc.sh` passes the candidate's) is REV's tree
-and newer than `BUILD/apps/sanders-render`, which a relink after `build.sh` is not, so the
-IR it certifies is the commit the other steps rendered. From W4 on, a gate run commits,
-runs `build.sh` on the build dir (a no-op build suffices), then `NOLOC=1 gc.sh NAME`;
-uncommitted tracked edits make `--ir` refuse by design.
+`base-out`, and `modules.sh` against `REF/modules`; it ends with one line per step and
+exits 1 if any failed. M2's base is mr-sanders 5dd3702, whose device code differs from
+230e2ac's (its comparisons, lane.h, lane_not and sample_lobes' loop), so `REF`, an
+absolute path, defaults to its references, `OW/out/5dd3702`; `base-out`, rendered at
+230e2ac, stands, as 5dd3702 renders it bit for bit. `modules.sh BUILD OUT [REF]` hashes
+the device code a build embeds (every OptiX module, the device gate's PTX, the OSL bitcode
+and the CUDA kernels' PTX) and exits 1 unless it equals an earlier OUT's (`gc.sh` passes
+`REF/modules`). W4 moves header lines, which the PTX's `.loc` lines and OptiX-IR built
+with `-lineinfo` record, so from W4 on `NOLOC=1` compares the PTX without them and the
+bitcode, and adds `gc.sh`'s step `ir`, `modules.sh --ir HEAD`: HEAD exported to
+`OW/ir/src`, one path for every arm, `-lineinfo` dropped, and its OptiX modules built
+there by `cfg.sh` and `build.sh` and compared with `REF/ir`. `--ir REV` refuses unless the
+checkout has no uncommitted tracked change and `BUILD/source.tree` (default `OW/build-m2`;
+`gc.sh` passes the candidate's) is REV's tree and newer than `BUILD/apps/sanders-render`,
+which a relink after `build.sh` is not, so the IR it certifies is the commit the other
+steps rendered. From W4 on, a gate run commits, runs `build.sh` on the build dir (a no-op
+build suffices), then `NOLOC=1 gc.sh NAME`; uncommitted tracked edits make `--ir` refuse
+by design.
 
 The manifest's t0 hashes and t1 bands predate the scene files at 230e2ac, so:
 
@@ -253,7 +257,7 @@ parameter, a volume march's step cap) are printed, and their images kept.
 | `cfg.sh` | `cfg.sh SRC BUILD OPENPGL_SRC [cmake args...]` |
 | `build.sh` | `[TARGETS=...] build.sh BUILD [JOBS]` |
 | `modules.sh` | `[NOLOC=1] modules.sh BUILD OUT [REF]`, `[BUILD=...] modules.sh --ir REV OUT [REF]` |
-| `gc.sh` | `[NOLOC=1] gc.sh NAME [STEPS]` (STEPS from `t0 bitid extras modules ir`) |
+| `gc.sh` | `[NOLOC=1] [REF=...] gc.sh NAME [STEPS]` (STEPS from `t0 bitid extras modules ir`) |
 | `pin.sh` | `pin.sh SRC [PIN]` |
 
 `cd scripts && sha256sum -c`:
@@ -270,7 +274,7 @@ e44fb4565fb30876328b71beb8da6a179998ea8a200dda73a21c466dc4f5e42c  cg.sh
 c9ed3eec83e57e3ea26cd848e6d4161f159732dd0e5a489857c69c5a04c13eba  cmp.py
 28c7bc088ce43e0ccd8f613e832edb8f57015526227460168d204a6664132307  demo_hash.sh
 3329179bef5ef99a2a100feddedb1dc987ea890ff15a37d19687da04660d48f3  extras.sh
-c196e949039b52fc3c1e1ea2325c76f5d610bf5b696318ce7fcfe68a6fb013cb  gc.sh
+c3b2d8f1b4b919b7e7d05d371fef18d91a71a2bba9973896dae5e4d567b34b49  gc.sh
 f6a32f0301cecc6a883e9477f00215c24e584d3171615d8614277afccad4b548  means.py
 626a70942b86593a7bd34a9733426378d31e3b64b7a1c69395a72e4621a7dd5f  measure_peak.py
 86fba1e02809edb698ad7749be33aded81c6e5be72fe8964683c085a7684340b  modules.sh

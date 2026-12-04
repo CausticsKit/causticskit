@@ -591,7 +591,7 @@ TEST(Beams, BeamsOutsideEmbreesRangeAreRefused) {
 // BVH refuses the build, which leaves the map empty and every byte returned.
 TEST(Beams, BudgetRefusesTheBuild) {
     Beams const b = random_beams(2000, 0.05f, 2);
-    uint32_t const blocks = 64; // so the join stays near one copy of the pass
+    uint32_t const blocks = 64; // an append each
     double pass_bytes, built_bytes;
     {
         std::atomic<int64_t> host{0};
@@ -611,13 +611,12 @@ TEST(Beams, BudgetRefusesTheBuild) {
         EXPECT_EQ(d.stat("memory.bytes"), 0.0);
     }
     double const joined = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
-    EXPECT_EQ(pass_bytes, joined);
-    ASSERT_GT(built_bytes - joined,
-              2.0 * double((b.h.size() / blocks + 1) * (sizeof(Header) + sizeof(RgbBeam))));
+    EXPECT_EQ(pass_bytes, joined + 16.0 * blocks);
+    ASSERT_GT(built_bytes, pass_bytes + joined); // the BVH outweighs the pass
 
     Errors errors;
     oc::DeviceDesc dd;
-    dd.memory_budget = int64_t(joined + (built_bytes - joined) / 2);
+    dd.memory_budget = int64_t((pass_bytes + joined + built_bytes) / 2); // the join fits
     dd.error = on_error;
     dd.error_user = &errors;
     oc::Device d(dd);
