@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -16,6 +18,12 @@
 
 #if OC_TEST_INTERNAL
 #include "pass.h"
+#if defined(__GLIBC__) // nested: only glibc defines __GLIBC_PREREQ
+#if __GLIBC_PREREQ(2, 33)
+#include <malloc.h>
+#define OC_TEST_MALLINFO2 1
+#endif
+#endif
 #endif
 
 OC_NAMESPACE_USE
@@ -491,6 +499,7 @@ TEST(PassJoin, FailedPassThrowsAfterEmptying) {
         OCError const code = ocGetDeviceError(d.get(), &m);
         std::string const message = m;
         EXPECT_EQ(code, budget ? OC_ERROR_OUT_OF_MEMORY : OC_ERROR_CAPACITY);
+        EXPECT_GT(memory_bytes(d.get()), 0.0); // held until take()
         try {
             p->take();
             ADD_FAILURE() << "a failed pass was taken";
@@ -507,20 +516,168 @@ TEST(PassJoin, FailedPassThrowsAfterEmptying) {
     }
 }
 
-// Each block is freed as it is moved: a pass holding most of the budget still joins.
-TEST(PassJoin, PeakNearOneCopy) {
+// The pass holds its deposits and 16 B an append; take() holds the pass and its copy until
+// it returns, then the copy alone.
+TEST(PassJoin, PeakIsThePassAndItsCopy) {
     constexpr uint32_t kBlocks = 100, kN = 100, kRecord = 40;
     int64_t const held = int64_t(kBlocks) * kN * (sizeof(OCPhotonHeader) + kRecord);
-    Device d = new_device(held + held / 10);
-    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, kRecord, false, kNoCapacity);
-    std::vector<OCPhotonHeader> h(kN);
-    std::vector<uint8_t> r(kN * kRecord);
-    for (uint32_t b = 0; b < kBlocks; ++b) // one call each, so each holds exactly its bytes
-        ASSERT_TRUE(ocPassAppend(p.get(), b, h.data(), r.data(), nullptr, kN));
-    EXPECT_EQ(memory_bytes(d.get()), double(held));
-    oc::detail::Joined const j = p->take();
-    EXPECT_EQ(j.n, kBlocks * kN);
-    EXPECT_EQ(memory_bytes(d.get()), double(held));
+    int64_t const pass = held + 16 * kBlocks; // an append a block
+    for (int64_t const budget : {pass + held, pass + held - 1}) {
+        Device d = new_device(budget);
+        Pass p = new_pass(d.get(), OC_PASS_PHOTONS, kRecord, false, kNoCapacity);
+        std::vector<OCPhotonHeader> h(kN);
+        std::vector<uint8_t> r(kN * kRecord);
+        for (uint32_t b = 0; b < kBlocks; ++b)
+            ASSERT_TRUE(ocPassAppend(p.get(), b, h.data(), r.data(), nullptr, kN));
+        EXPECT_EQ(memory_bytes(d.get()), double(pass));
+        if (budget == pass + held) {
+            oc::detail::Joined const j = p->take();
+            EXPECT_EQ(j.n, kBlocks * kN);
+            EXPECT_EQ(memory_bytes(d.get()), double(held));
+        } else {
+            try {
+                p->take();
+                ADD_FAILURE() << "joined over the budget";
+            } catch (oc::detail::Failure const& f) {
+                EXPECT_EQ(f.code, OC_ERROR_OUT_OF_MEMORY);
+            }
+            EXPECT_EQ(ocPassCount(p.get()), 0);
+            EXPECT_EQ(memory_bytes(d.get()), 0.0);
+        }
+    }
 }
+
+// Segments in several chunks join bytewise as appended: an append that fills a chunk's room
+// exactly, one larger than a chunk between smaller ones, blocks whose segments lie in several
+// chunks, and threads appending across a chunk's end. 8 KiB records keep the deposits few: 18
+// appends of 4084 deposits in all fill a 32 MiB chunk (16 B a segment).
+TEST(PassJoin, SegmentsSpanChunks) {
+    constexpr uint32_t kRecord = 8192, kThreads = 4, kPerThread = 1000;
+    Device d = new_device();
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, kRecord, false);
+    // Deposit i of block b: its header's x and host bits, and its record's bytes, from (b, i).
+    auto const fill = [](uint32_t b, uint32_t i, OCPhotonHeader* h, uint8_t* r) {
+        *h = photon(float(b), float(i % 4096), 0.5f);
+        h->host_bits = uint16_t(i);
+        std::memset(r, int(b * 31u + i), kRecord);
+        std::memcpy(r, &i, sizeof(i));
+    };
+    std::vector<uint32_t> sizes(8 + kThreads); // deposits appended to each block
+    auto const append = [&](uint32_t b, uint32_t m) {
+        std::vector<OCPhotonHeader> h(m);
+        std::vector<uint8_t> r(std::size_t{m} * kRecord);
+        for (uint32_t i = 0; i < m; ++i)
+            fill(b, sizes[b] + i, &h[i], &r[std::size_t{i} * kRecord]);
+        sizes[b] += m;
+        return ocPassAppend(p.get(), b, h.data(), r.data(), nullptr, m);
+    };
+    for (uint32_t k = 0; k < 9; ++k)
+        ASSERT_TRUE(append(7, 200));
+    for (uint32_t k = 0; k < 8; ++k)
+        ASSERT_TRUE(append(3, 250));
+    ASSERT_TRUE(append(3, 284));  // the first chunk's last byte
+    ASSERT_TRUE(append(7, 4100)); // a chunk of its own
+    ASSERT_TRUE(append(3, 100));
+    ASSERT_TRUE(append(7, 50));
+    std::vector<std::thread> ts;
+    for (uint32_t t = 0; t < kThreads; ++t)
+        ts.emplace_back([&, t] {
+            std::mt19937 rng(t);
+            uint32_t const b = 8 + t;
+            while (sizes[b] < kPerThread)
+                EXPECT_TRUE(append(b, std::min(kPerThread - sizes[b], 1 + uint32_t(rng()) % 300)));
+        });
+    for (auto& t : ts)
+        t.join();
+
+    oc::detail::Joined const j = p->take();
+    OCPhotonHeader h;
+    std::vector<uint8_t> r(kRecord);
+    uint32_t at = 0;
+    for (uint32_t b = 0; b < sizes.size(); ++b)
+        for (uint32_t i = 0; i < sizes[b]; ++i, ++at) {
+            fill(b, i, &h, r.data());
+            ASSERT_EQ(std::memcmp(j.headers.data() + std::size_t{at} * sizeof(h), &h, sizeof(h)), 0)
+                << "block " << b << " deposit " << i;
+            ASSERT_EQ(std::memcmp(j.records.data() + std::size_t{at} * kRecord, r.data(), kRecord),
+                      0)
+                << "block " << b << " deposit " << i;
+        }
+    EXPECT_EQ(j.n, at);
+    EXPECT_EQ(j.headers.size(), std::size_t{at} * sizeof(h));
+}
+
+#if OC_TEST_MALLINFO2
+namespace {
+
+void* volatile g_escape; // so malloc's result is used
+
+// glibc maps a malloc of 64 MiB, and mallinfo2's hblkhd counts it, unless another malloc
+// (a sanitizer's) replaces glibc's.
+bool glibc_malloc() {
+    std::size_t const mapped = mallinfo2().hblkhd;
+    g_escape = std::malloc(std::size_t{64} << 20);
+    bool const seen = mallinfo2().hblkhd >= mapped + (std::size_t{64} << 20);
+    std::free(g_escape);
+    return seen;
+}
+
+// 64 blocks of 4096 deposits appended by 8 threads, 256 an append, taken, appended again
+// and taken, with glibc's mmap threshold raised to 31 MiB first, as an earlier build's 31 MiB
+// array does [malloc.c free]. 0 if the deposits were held in one mapped chunk, none in an
+// arena (mallinfo2's uordblks: every arena's chunks in use), the second fill reused the chunk
+// the pass kept, and the chunk was unmapped with the pass.
+int deposits_stay_out() {
+    g_escape = std::malloc(std::size_t{31} << 20);
+    std::free(g_escape);
+    constexpr uint32_t kBlocks = 64, kN = 4096, kBatch = 256, kRecord = 32;
+    Device d = new_device();
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, kRecord, false);
+    std::vector<OCPhotonHeader> const h(kBatch, photon(1, 2, 3));
+    std::vector<uint8_t> const r(kBatch * kRecord);
+    auto const fill = [&] {
+        std::atomic<uint32_t> next{0};
+        std::vector<std::thread> ts;
+        for (uint32_t t = 0; t < 8; ++t)
+            ts.emplace_back([&] {
+                for (uint32_t b; (b = next++) < kBlocks;)
+                    for (uint32_t i = 0; i < kN; i += kBatch)
+                        ocPassAppend(p.get(), b, h.data(), r.data(), nullptr, kBatch);
+            });
+        for (auto& t : ts)
+            t.join();
+        return ocPassCount(p.get()) == int64_t{kBlocks} * kN;
+    };
+    struct mallinfo2 const before = mallinfo2();
+    bool ok = fill();
+    struct mallinfo2 const held = mallinfo2();
+    ok = p->take().n == kBlocks * kN && ok && fill();
+    struct mallinfo2 const again = mallinfo2();
+    ok = p->take().n == kBlocks * kN && ok;
+    p.reset();
+    struct mallinfo2 const after = mallinfo2();
+    std::size_t const slack = std::size_t{256} << 10;
+    ok = ok && held.uordblks < before.uordblks + slack &&
+         held.hblkhd >= before.hblkhd + (std::size_t{32} << 20) &&
+         again.uordblks < before.uordblks + slack && again.hblkhd == held.hblkhd &&
+         after.hblkhd == before.hblkhd;
+    std::fprintf(stderr, "in use %zu -> %zu -> %zu, mapped %zu -> %zu -> %zu -> %zu\n",
+                 before.uordblks, held.uordblks, again.uordblks, before.hblkhd, held.hblkhd,
+                 again.hblkhd, after.hblkhd);
+    return ok ? 0 : 1;
+}
+
+} // namespace
+
+// glibc keeps a thread arena's free pages under its live chunks: its heaps return pages only
+// from their top [arena.c heap_trim], so a pass's deposits must not sit there. In a new
+// process, whose arenas no earlier test has filled.
+TEST(PassMemory, DepositsStayOutOfTheArenas) {
+    if (!glibc_malloc())
+        GTEST_SKIP() << "not glibc's malloc";
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(std::exit(deposits_stay_out()), testing::ExitedWithCode(0), "");
+}
+#endif
 
 #endif

@@ -791,7 +791,7 @@ TEST(PhotonMapFailure, BudgetRefusesTheNodes) {
 }
 
 // A budget for a build must count its searches' scratch: on one thread, with room for every
-// timed deposit, the time widths' 32 B a neighbour outweigh the copy and the gather.
+// timed deposit, the time widths' 32 B a neighbour outweigh the join, the copy and the gather.
 TEST(PhotonMapFailure, TimeWidthScratchCanSetTheBuildPeak) {
     struct Track {
         int64_t bytes = 0, peak = 0;
@@ -810,15 +810,22 @@ TEST(PhotonMapFailure, TimeWidthScratchCanSetTheBuildPeak) {
     Input in = random_input(n, 13, true);
     for (OCPhotonTime& time : in.times)
         time.h = 0.5f;
-    Pass p = fill(d.get(), in);
+    OCPassDesc pd; // no record, so the join (twice the deposits) does not set the peak
+    ocPassDescInit(&pd);
+    pd.timed = true;
+    Pass p(ocNewPass(d.get(), &pd), ocReleasePass);
+    for (uint32_t i = 0; i < n; i += 1000) // 3 appends
+        ASSERT_TRUE(ocPassAppend(p.get(), i, &in.headers[i], nullptr, &in.times[i],
+                                 std::min(1000u, n - i)));
     track.peak = track.bytes;
     OCRadiusDesc const r = knn(n / 2); // room: min(2 knn + 1, n) = n neighbours
     ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
-    int64_t const node = sizeof(OCPhotonHeader), rb = sizeof(Payload), t = sizeof(OCPhotonTime);
+    int64_t const node = sizeof(OCPhotonHeader), t = sizeof(OCPhotonTime);
     // The map, the timed flags and one task's neighbours.
-    EXPECT_EQ(track.peak, (node + rb + t + 1 + 32) * n);
-    EXPECT_GT(track.peak, (2 * node + rb + t) * n);     // the copy
-    EXPECT_GT(track.peak, (node + 2 * rb + 2 * t) * n); // the gather
+    EXPECT_EQ(track.peak, (node + t + 1 + 32) * n);
+    EXPECT_GT(track.peak, 2 * (node + t) * n + 3 * 16); // the join: the pass and its copy
+    EXPECT_GT(track.peak, (2 * node + t) * n);          // the copy
+    EXPECT_GT(track.peak, (node + 2 * t) * n);          // the gather
 }
 
 // The device's bytes and their peak, as its memory callback sees them: a task's release may
@@ -834,8 +841,8 @@ struct Track {
     }
 };
 
-// The input with rb-byte records, one deposit an append into block 0, whose arrays then grow
-// by doubling to up to twice their size, or 1000 an append into blocks of their own.
+// The input with rb-byte records, one deposit an append into block 0, each held with 16 B
+// (rounded to 8), or 1000 an append into blocks of their own.
 bool fill_records(OCPass p, Input const& in, uint32_t rb, bool one_block) {
     std::vector<uint8_t> const records(std::size_t{in.size()} * rb, 0x5a);
     uint32_t const batch = one_block ? 1 : 1000;
@@ -851,7 +858,7 @@ bool fill_records(OCPass p, Input const& in, uint32_t rb, bool one_block) {
 // whatever its policy, record and blocks; refilled beside the map it built, it fails on its
 // capacity, not on the budget.
 TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
-    uint32_t const n = (1u << 13) + 1; // one past a doubling: a block's arrays hold near 2n
+    uint32_t const n = (1u << 13) + 1;
     for (uint32_t rb : {0u, 4u, 32u, 64u})
         for (bool timed : {false, true})
             for (OCRadiusPolicy rp :
@@ -880,8 +887,9 @@ TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
                     OCRadiusDesc const r = policy(rp);
                     ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
                     EXPECT_EQ(data(map.get()).count, n);
-                    if (one_block) { // the serial join: the doubled block and its copy
-                        EXPECT_GT(track.peak, dd.memory_budget - dd.memory_budget / 1000);
+                    if (one_block) { // the join: the pass, 16 B a deposit over it, and its copy
+                        int64_t const deposit = 24 + int64_t{rb} + (timed ? 8 : 0);
+                        EXPECT_EQ(track.peak, n * ((16 + deposit + 7) / 8 * 8 + deposit));
                     }
 
                     ASSERT_TRUE(fill_records(p.get(), in, rb, one_block));

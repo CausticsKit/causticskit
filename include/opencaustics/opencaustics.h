@@ -161,14 +161,14 @@ typedef struct OCPassDesc {
     bool timed; /* every deposit has an OCPhotonTime */
     /* Deposits (beams: segments), or 0 to derive it once, at ocNewPass, so that the pass and
        its photon build fit in the budget's headroom then (budget - "memory.bytes"): the
-       headroom over 3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak in its
-       blocks grown by doubling and, at the join, a block's copy, and at most 2^32 - 1, the
-       most a build takes. A photon build's later steps peak lower, Knn's scratch included up
-       to knn 500 (PLAN.md 7). Not set aside: memory the device takes after ocNewPass, Knn's
-       scratch past knn 500, and a beam map's BVH and time widths. The BVH's bytes depend on
-       the beams, so a beam pass filled to its derived capacity can fail its build
-       (OC_ERROR_OUT_OF_MEMORY) at any record size, oc::RgbBeam's included (PLAN.md 7).
-       Unlimited under an unlimited budget. */
+       headroom over 3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak: the
+       pass holds under twice its bytes (16 B an append), and the join adds its copy. At most
+       2^32 - 1, the most a build takes. A photon build's later steps peak lower, Knn's
+       scratch included up to knn 500 (PLAN.md 7). Not set aside: memory the device takes
+       after ocNewPass, Knn's scratch past knn 500, and a beam map's BVH and time widths. The
+       BVH's bytes depend on the beams, so a beam pass filled to its derived capacity can
+       fail its build (OC_ERROR_OUT_OF_MEMORY) at any record size, oc::RgbBeam's included
+       (PLAN.md 7). Unlimited under an unlimited budget. */
     int64_t capacity;
 } OCPassDesc;
 
