@@ -27,6 +27,8 @@ struct Failure : std::runtime_error {
     OCError code;
 };
 
+struct Gpu; // gpu/device.h
+
 } // namespace detail
 OC_NAMESPACE_END
 
@@ -67,6 +69,9 @@ struct OCDeviceImpl {
     std::atomic<int> refs{1};
     OCDeviceDesc desc;
     uint64_t const serial; // never reused
+    // A GPU device's CUDA and OptiX state; null on a CPU device. Shared, so that it is destroyed
+    // where it is complete (a build without the GPU runtime never makes one).
+    std::shared_ptr<oc::detail::Gpu> gpu;
 
   private:
     // A thread's errors on this device, keyed by an id threads never reuse (Embree keeps

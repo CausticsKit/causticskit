@@ -11,7 +11,7 @@ option(OPENCAUSTICS_BUILD_BENCHMARKS "Build the microbenchmarks"             OFF
 option(OPENCAUSTICS_BUILD_EXAMPLES   "Build ocref, the reference host"       ${_oc_top})
 option(OPENCAUSTICS_INSTALL          "Generate the install rules"            ${_oc_top})
 option(OPENCAUSTICS_ENABLE_BEAMS     "Photon beams on the CPU (Embree 4)"    ON)
-option(OPENCAUSTICS_ENABLE_GPU       "The GPU runtime (CUDA 12+, OptiX 9)"   OFF)
+option(OPENCAUSTICS_ENABLE_GPU       "The GPU runtime (CUDA 12+, OptiX 7+)"  OFF)
 option(OPENCAUSTICS_ENABLE_SANITIZERS "ASan and UBSan"                       OFF)
 option(OPENCAUSTICS_ENABLE_TSAN      "ThreadSanitizer"                       OFF)
 option(OPENCAUSTICS_WARNINGS_AS_ERRORS "Warnings are errors"                 OFF)

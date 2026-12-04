@@ -1,14 +1,83 @@
-// The GPU runtime's CUDA calls (device.cu), declared without CUDA's headers.
+// The GPU runtime's device (oc-work plan-m3 2.5), declared without CUDA's or OptiX's headers.
 #pragma once
 
-#include <opencaustics/common.h>
+#include <opencaustics/opencaustics_gpu.h>
+
+#include <cstddef>
+#include <cstdint>
+
+#include "../device.h"
 
 OC_NAMESPACE_BEGIN
 namespace detail {
 
-// The CUDA devices this process sees; 0 when CUDA fails. A failed initialization (no device or
-// driver, or ASan's protected shadow gap) cannot be consumed: every later CUDA call returns it.
-int cuda_device_count() noexcept;
+// cudaGetDeviceCount's result (a cudaError_t), in device.cu: the runtime's one CUDA object until
+// its kernels (GL5), so that the packaging tests link one in each packaging. A failed
+// initialization (no device or driver, or ASan's protected shadow gap) cannot be consumed: every
+// later CUDA call returns it.
+int cuda_device_count(int& n) noexcept;
+
+// A GPU device's state (OCDeviceImpl::gpu), fixed at its creation.
+struct Gpu {
+    Gpu() = default;
+    Gpu(Gpu const&) = delete;
+    Gpu& operator=(Gpu const&) = delete;
+    ~Gpu();
+
+    OCGpuDeviceDesc desc{};
+    OCDeviceImpl* parent = nullptr; // retained
+    void* context = nullptr;        // CUcontext: desc.cuda_context, or the primary one, retained
+    int primary = -1;               // the CUdevice whose primary context is retained
+    // OptiX's limits (critic G15), 0 without OptiX
+    uint32_t max_primitives_per_gas = 0, max_sbt_offset = 0;
+};
+
+// ocNewGpuDevice after its argument checks: the device, or a Failure.
+OCDeviceImpl* new_gpu_device(OCDeviceImpl* parent, OCGpuDeviceDesc const& gd, OCDeviceDesc d);
+
+// The AUTO budget: the free memory cudaMemGetInfo reports, less 256 MiB (PLAN.md 7); an entry
+// point's work (Scope).
+int64_t automatic_gpu_budget(Gpu const& g);
+
+// The device's context current while it lives, the caller's restored after (critic G6),
+// switched only when another is current. An entry point's first (enter) also fails when a CUDA
+// error not the library's is pending, leaving it to its owner (Open PGL fork flat/Fit.cu enter).
+class Scope {
+  public:
+    explicit Scope(Gpu const& g, bool enter = true);
+    ~Scope();
+    Scope(Scope const&) = delete;
+    Scope& operator=(Scope const&) = delete;
+
+  private:
+    void* caller_ = nullptr;
+    bool switched_ = false;
+};
+
+// A failed CUDA runtime call (a cudaError_t) as a Failure naming it: OUT_OF_MEMORY for
+// cudaErrorMemoryAllocation, else DEVICE. None was pending at entry, so the error is the
+// library's and is consumed (mr-sanders path.cu:367).
+void check_cuda(int error, char const* call);
+
+// Device memory from the host's hook or cudaMalloc, charged to the device before it is
+// allocated (plan-m3 2.5 Memory), and freed, its bytes returned, by reset or destruction.
+class DeviceMemory {
+  public:
+    DeviceMemory() = default;
+    DeviceMemory(DeviceMemory const&) = delete;
+    DeviceMemory& operator=(DeviceMemory const&) = delete;
+    ~DeviceMemory() { reset(); }
+
+    // Frees what it holds, then allocates `bytes` on d (a GPU device) or throws a Failure.
+    void allocate(OCDeviceImpl* d, std::size_t bytes, std::size_t alignment, char const* what);
+    void reset() noexcept;
+    void* get() const { return p_; }
+
+  private:
+    OCDeviceImpl* d_ = nullptr;
+    void* p_ = nullptr;
+    std::size_t bytes_ = 0, alignment_ = 0;
+};
 
 } // namespace detail
 OC_NAMESPACE_END

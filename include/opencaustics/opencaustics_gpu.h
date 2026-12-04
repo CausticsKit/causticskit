@@ -1,6 +1,18 @@
-/* OpenCaustics GPU runtime: the C ABI (C99), on CUDA. CUDA's types cross it as integers and
-   pointers, so it includes no CUDA header. A build without OPENCAUSTICS_ENABLE_GPU has every
-   entry point, and each fails with OC_ERROR_UNSUPPORTED (ocDeviceSupports "gpu"). */
+/* OpenCaustics GPU runtime: the C ABI (C99), on CUDA. CUDA's and OptiX's types cross it as
+   integers and pointers, so it includes neither's headers. A build without
+   OPENCAUSTICS_ENABLE_GPU has every entry point, and each fails with OC_ERROR_UNSUPPORTED
+   (ocDeviceSupports "gpu").
+
+   The calls that do CUDA work (ocNewGpuDevice, ocDeviceSetMemoryBudget with
+   OC_MEMORY_BUDGET_AUTO, and those on a GPU device's objects) make the device's CUDA context
+   current and restore the calling thread's on return, and queue their work on the device's
+   stream. One that finds a CUDA error pending that is not the library's does nothing and
+   fails with OC_ERROR_DEVICE, leaving the error to its owner; releases free what they hold
+   all the same, and leave such an error pending. Memory the budget, the host's allocator or
+   CUDA refuses gives OC_ERROR_OUT_OF_MEMORY, and any other failed CUDA or OptiX call of the
+   library's OC_ERROR_DEVICE, naming the call and its result; the library consumes its CUDA
+   error (cudaGetLastError), which a sticky fault returns again at every later call.
+   Calls on one object must not overlap; separate objects may be used from separate threads. */
 #pragma once
 
 #include <opencaustics/opencaustics.h>
@@ -10,22 +22,55 @@ extern "C" {
 #endif
 OC_API_NAMESPACE_BEGIN
 
+/* The host's device memory, shaped as cuda::mr's stream-ordered resource (CCCL
+   cuda/__memory_resource/resource.h): `bytes` aligned to `alignment` (a power of two, at most
+   128, OptiX's for acceleration structures) on the device's context, which is current; NULL
+   refuses (OC_ERROR_OUT_OF_MEMORY). free gets each pointer alloc returned, with its bytes and
+   alignment, once the work that uses it is queued on `stream`. */
+typedef void* (*OCGpuAllocFunction)(void* user, void* stream, size_t bytes, size_t alignment);
+typedef void (*OCGpuFreeFunction)(void* user, void* stream, void* ptr, size_t bytes,
+                                  size_t alignment);
+
 typedef struct OCGpuDeviceDesc {
     uint32_t size;         /* sizeof(OCGpuDeviceDesc), so fields can be appended */
     uint32_t view_version; /* OC_VIEW_VERSION */
     int32_t cuda_device;   /* the CUDA device's ordinal in this process (0) */
+    /* A CUcontext on cuda_device that the host made, or NULL for the device's primary
+       context, the CUDA runtime's. */
+    void* cuda_context;
+    void* stream; /* a cudaStream_t of that context; NULL: its legacy default stream */
+    /* An OptixDeviceContext on that context, or NULL for none. With one,
+       optix_function_table is the host's table (&OPTIX_FUNCTION_TABLE_SYMBOL, before OptiX 9
+       &g_optixFunctionTable), and optix_abi_version its OPTIX_ABI_VERSION, which must be the
+       one the runtime was compiled with (else OC_ERROR_VERSION_MISMATCH); oc::gpu::DeviceDesc
+       fills both from OptiX 9's headers. The runtime calls OptiX through that table only, and
+       compiles against OptiX 7.0's headers or later (each release to 9.1 checked). */
+    void* optix_context;
+    const void* optix_function_table;
+    uint32_t optix_abi_version;
+    /* OC_MEMORY_BUDGET_AUTO (the default, opencaustics.h), 0 for unlimited, or bytes */
+    int64_t memory_budget;
+    OCErrorFunction error; /* NULL: the parent's, if any */
+    void* error_user;
+    OCGpuAllocFunction alloc; /* both or neither; NULL: cudaMalloc and cudaFree */
+    OCGpuFreeFunction free;
+    void* alloc_user;
 } OCGpuDeviceDesc;
 
 static inline void ocGpuDeviceDescInit(OCGpuDeviceDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
     d->view_version = OC_VIEW_VERSION;
+    d->memory_budget = OC_MEMORY_BUDGET_AUTO;
 }
 
 /* A device for GPU objects on one CUDA device. It is an OCDevice: ocRetainDevice,
-   ocReleaseDevice, ocGetDeviceError, ocDeviceSupports and ocDeviceGetStat take it. Its errors
-   go to the parent's callback (OCDeviceDesc.error); the parent may be null. Null on failure,
-   with the error passed to the parent's callback and kept for ocGetDeviceError(NULL). */
+   ocReleaseDevice, ocGetDeviceError, ocDeviceSupports, ocDeviceSetMemoryBudget and
+   ocDeviceGetStat take it, and the CPU's entry points refuse it (OC_ERROR_INVALID_ARGUMENT).
+   The parent, a CPU device or null, is kept alive by it. The desc's cuda_context, stream,
+   optix_context, optix_function_table and alloc_user stay the host's, and must outlive the
+   device and every object made on it. Null on failure, with the error passed to the callback
+   (the desc's, else the parent's) and kept for ocGetDeviceError(NULL). */
 OC_API OCDevice ocNewGpuDevice(OCDevice parent, const OCGpuDeviceDesc* desc) OC_NOEXCEPT;
 
 OC_API_NAMESPACE_END

@@ -1,0 +1,291 @@
+// The GPU device's internals: device memory through the hooks and the budget, its context, the
+// library's own CUDA errors, the retained parent and OptiX's limits.
+#include <cstddef>
+#include <cstdint>
+#include <cuda.h>
+#include <cuda_runtime_api.h>
+#include <map>
+#include <optix_function_table_definition.h>
+#include <optix_stubs.h>
+#include <string>
+#include <utility>
+
+#include <gtest/gtest.h>
+
+#include "gpu/device.h"
+
+OC_NAMESPACE_USE
+using oc::detail::DeviceMemory;
+using oc::detail::Failure;
+
+namespace {
+
+int cuda_devices() {
+    int n = 0;
+    if (cudaGetDeviceCount(&n) == cudaSuccess)
+        return n;
+    (void)cudaGetLastError();
+    return 0;
+}
+
+CUcontext current() {
+    CUcontext c = nullptr;
+    EXPECT_EQ(cuCtxGetCurrent(&c), CUDA_SUCCESS);
+    return c;
+}
+
+// What the host's allocator saw.
+struct Hook {
+    bool refuse = false;
+    int allocs = 0, frees = 0;
+    int64_t held = 0;
+    void* stream = nullptr;
+    std::size_t alignment = 0;
+    CUcontext context = nullptr;
+    std::map<void*, std::pair<std::size_t, std::size_t>> live; // bytes, alignment
+};
+
+void* hook_alloc(void* u, void* stream, std::size_t bytes, std::size_t alignment) {
+    auto& h = *static_cast<Hook*>(u);
+    h.stream = stream;
+    h.alignment = alignment;
+    h.context = current();
+    void* p = nullptr;
+    if (h.refuse || cudaMalloc(&p, bytes) != cudaSuccess)
+        return nullptr;
+    ++h.allocs;
+    h.held += static_cast<int64_t>(bytes);
+    h.live[p] = {bytes, alignment};
+    return p;
+}
+
+void hook_free(void* u, void* stream, void* p, std::size_t bytes, std::size_t alignment) {
+    auto& h = *static_cast<Hook*>(u);
+    EXPECT_EQ(stream, h.stream);
+    auto const it = h.live.find(p);
+    ASSERT_NE(it, h.live.end());
+    EXPECT_EQ(it->second, std::make_pair(bytes, alignment));
+    h.live.erase(it);
+    EXPECT_EQ(cudaFree(p), cudaSuccess);
+    ++h.frees;
+    h.held -= static_cast<int64_t>(bytes);
+}
+
+std::string refusal(OCDevice d, std::size_t bytes) {
+    DeviceMemory m;
+    try {
+        m.allocate(d, bytes, 128, "test");
+    } catch (Failure const& e) {
+        EXPECT_EQ(e.code, OC_ERROR_OUT_OF_MEMORY);
+        return e.what();
+    }
+    ADD_FAILURE() << bytes << " bytes allocated";
+    return {};
+}
+
+} // namespace
+
+// Plan-m3 2.5 Memory: every byte through the hook and the budget, "memory.bytes" what the hook
+// holds; a refusal by either is OUT_OF_MEMORY with a message and charges nothing.
+TEST(GpuMemory, GoesThroughTheHookAndTheBudget) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Hook h;
+    cudaStream_t stream = nullptr;
+    ASSERT_EQ(cudaStreamCreate(&stream), cudaSuccess);
+    OCGpuDeviceDesc gd;
+    ocGpuDeviceDescInit(&gd);
+    gd.stream = stream;
+    gd.alloc = hook_alloc;
+    gd.free = hook_free;
+    gd.alloc_user = &h;
+    gd.memory_budget = 4096;
+    OCDevice const d = ocNewGpuDevice(nullptr, &gd);
+    ASSERT_NE(d, nullptr);
+    {
+        DeviceMemory a, b;
+        a.allocate(d, 1000, 128, "a");
+        EXPECT_EQ(h.alignment, 128u);
+        b.allocate(d, 24, 8, "b");
+        EXPECT_EQ(h.stream, stream);
+        EXPECT_EQ(h.alignment, 8u);
+        EXPECT_EQ(d->bytes(), 1024);
+        EXPECT_EQ(d->bytes(), h.held);
+        a.reset();
+        EXPECT_EQ(a.get(), nullptr);
+        EXPECT_EQ(d->bytes(), 24);
+        EXPECT_EQ(d->bytes(), h.held);
+        a.allocate(d, 100, 16, "a");
+        a.allocate(d, 200, 16, "a"); // frees the 100 first
+        EXPECT_EQ(d->bytes(), 224);
+        EXPECT_EQ(d->bytes(), h.held);
+    }
+    EXPECT_EQ(d->bytes(), 0);
+    EXPECT_EQ(h.held, 0);
+    EXPECT_EQ(h.allocs, 4);
+    EXPECT_EQ(h.frees, 4);
+
+    h.refuse = true;
+    std::string const by_host = refusal(d, 64);
+    EXPECT_NE(by_host.find("refused by the host's allocator"), std::string::npos) << by_host;
+    EXPECT_EQ(d->bytes(), 0);
+    h.refuse = false;
+    std::string const by_budget = refusal(d, 5000);
+    EXPECT_NE(by_budget.find("budget"), std::string::npos) << by_budget;
+    EXPECT_EQ(h.allocs, 4); // the hook never saw it
+    EXPECT_EQ(d->bytes(), 0);
+    ocReleaseDevice(d);
+    EXPECT_EQ(cudaStreamDestroy(stream), cudaSuccess);
+}
+
+// Without hooks, cudaMalloc's failure is the library's, so it is consumed (mr-sanders
+// path.cu:367).
+TEST(GpuMemory, ConsumesItsOwnCudaError) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    OCGpuDeviceDesc gd;
+    ocGpuDeviceDescInit(&gd);
+    gd.memory_budget = 0;
+    OCDevice const d = ocNewGpuDevice(nullptr, &gd);
+    ASSERT_NE(d, nullptr);
+    std::string const m = refusal(d, std::size_t{1} << 50);
+    EXPECT_NE(m.find("cudaMalloc: cudaErrorMemoryAllocation"), std::string::npos) << m;
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+    EXPECT_EQ(d->bytes(), 0);
+    DeviceMemory ok;
+    ok.allocate(d, 256, 128, "ok");
+    EXPECT_NE(ok.get(), nullptr);
+    EXPECT_EQ(d->bytes(), 256);
+    ok.reset();
+    ocReleaseDevice(d);
+}
+
+// Plan-m3 2.5 Errors: a release, which runs from destructors and makes no entry check, frees
+// with a host's error pending and leaves it pending, with or without hooks (Open PGL fork
+// flat/Fit.cu fitDestroy).
+TEST(GpuMemory, ReleaseLeavesAnErrorNotItsOwn) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Hook h;
+    for (bool hooks : {false, true}) {
+        OCGpuDeviceDesc gd;
+        ocGpuDeviceDescInit(&gd);
+        gd.memory_budget = 0;
+        if (hooks) {
+            gd.alloc = hook_alloc;
+            gd.free = hook_free;
+            gd.alloc_user = &h;
+        }
+        OCDevice const d = ocNewGpuDevice(nullptr, &gd);
+        ASSERT_NE(d, nullptr);
+        DeviceMemory m;
+        m.allocate(d, 256, 128, "m");
+        void* p = nullptr;
+        ASSERT_EQ(cudaMalloc(&p, std::size_t{1} << 50), cudaErrorMemoryAllocation); // the host's
+        m.reset();
+        EXPECT_EQ(d->bytes(), 0);
+        EXPECT_EQ(h.held, 0);
+        EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation) << "hooks " << hooks;
+        ocReleaseDevice(d);
+    }
+    EXPECT_EQ(h.frees, 1);
+}
+
+// Critic G6: memory lands in the device's context (the host's own, or the primary one)
+// whichever the caller has current, and the hooks run in it.
+TEST(GpuMemory, LandsInTheDevicesContext) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
+    CUcontext const primary = current();
+    CUdevice dev{};
+    ASSERT_EQ(cuDeviceGet(&dev, 0), CUDA_SUCCESS);
+    CUcontext own = nullptr;
+#if CUDA_VERSION >= 13000
+    ASSERT_EQ(cuCtxCreate(&own, nullptr, 0, dev), CUDA_SUCCESS);
+#else
+    ASSERT_EQ(cuCtxCreate(&own, 0, dev), CUDA_SUCCESS);
+#endif
+    Hook h;
+    for (bool hooks : {false, true}) {
+        for (CUcontext ctx : {own, CUcontext{}}) {
+            OCGpuDeviceDesc gd;
+            ocGpuDeviceDescInit(&gd);
+            gd.cuda_context = ctx;
+            if (hooks) {
+                gd.alloc = hook_alloc;
+                gd.free = hook_free;
+                gd.alloc_user = &h;
+            }
+            OCDevice const d = ocNewGpuDevice(nullptr, &gd);
+            ASSERT_NE(d, nullptr);
+            CUcontext const want = ctx ? own : primary, caller = ctx ? primary : own;
+            ASSERT_EQ(cuCtxSetCurrent(caller), CUDA_SUCCESS);
+            DeviceMemory m;
+            m.allocate(d, 256, 128, "m");
+            EXPECT_EQ(current(), caller);
+            CUcontext got = nullptr;
+            EXPECT_EQ(cuPointerGetAttribute(&got, CU_POINTER_ATTRIBUTE_CONTEXT,
+                                            reinterpret_cast<CUdeviceptr>(m.get())),
+                      CUDA_SUCCESS);
+            EXPECT_EQ(got, want);
+            if (hooks) {
+                EXPECT_EQ(h.context, want);
+            }
+            m.reset();
+            EXPECT_EQ(current(), caller);
+            ocReleaseDevice(d);
+        }
+    }
+    EXPECT_EQ(cuCtxDestroy(own), CUDA_SUCCESS);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Critic G18: a GPU device keeps its parent alive.
+TEST(GpuDevice, RetainsItsParent) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    OCDeviceDesc dd;
+    ocDeviceDescInit(&dd);
+    OCDevice const parent = ocNewDevice(&dd);
+    OCGpuDeviceDesc gd;
+    ocGpuDeviceDescInit(&gd);
+    OCDevice const g = ocNewGpuDevice(parent, &gd);
+    ASSERT_NE(g, nullptr);
+    ASSERT_NE(g->gpu, nullptr);
+    EXPECT_EQ(g->gpu->parent, parent);
+    EXPECT_EQ(parent->refs.load(), 2);
+    ocReleaseDevice(parent);
+    EXPECT_EQ(parent->refs.load(), 1); // still alive: the GPU device holds it
+    ocReleaseDevice(g);
+}
+
+// Critic G15: OptiX's limits, read through the host's table at creation.
+TEST(GpuDevice, ReadsOptixLimits) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    ASSERT_EQ(optixInit(), OPTIX_SUCCESS);
+    ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
+    OptixDeviceContext optix = nullptr;
+    ASSERT_EQ(optixDeviceContextCreate(nullptr, nullptr, &optix), OPTIX_SUCCESS);
+    uint32_t primitives = 0, sbt = 0;
+    ASSERT_EQ(optixDeviceContextGetProperty(optix,
+                                            OPTIX_DEVICE_PROPERTY_LIMIT_MAX_PRIMITIVES_PER_GAS,
+                                            &primitives, sizeof(primitives)),
+              OPTIX_SUCCESS);
+    ASSERT_EQ(optixDeviceContextGetProperty(optix, OPTIX_DEVICE_PROPERTY_LIMIT_MAX_SBT_OFFSET, &sbt,
+                                            sizeof(sbt)),
+              OPTIX_SUCCESS);
+    OCGpuDeviceDesc gd;
+    ocGpuDeviceDescInit(&gd);
+    gd.optix_context = optix;
+    gd.optix_function_table = &OPTIX_FUNCTION_TABLE_SYMBOL;
+    gd.optix_abi_version = OPTIX_ABI_VERSION;
+    OCDevice const g = ocNewGpuDevice(nullptr, &gd);
+    ASSERT_NE(g, nullptr);
+    EXPECT_GT(primitives, 0u);
+    EXPECT_EQ(g->gpu->max_primitives_per_gas, primitives);
+    EXPECT_EQ(g->gpu->max_sbt_offset, sbt);
+    ocReleaseDevice(g);
+    EXPECT_EQ(optixDeviceContextDestroy(optix), OPTIX_SUCCESS);
+}

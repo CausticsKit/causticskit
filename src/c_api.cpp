@@ -1,5 +1,6 @@
 // The C ABI's entry points: validate, call the device, and turn exceptions into errors.
 #include <climits>
+#include <cstdio>
 #include <cstring>
 #include <new>
 #include <utility>
@@ -57,6 +58,11 @@ void check_device(oc::detail::Object const* a, oc::detail::Object const* b) {
     check(a->device == b->device, "the objects belong to different devices");
 }
 
+// The CPU's objects belong to CPU devices (critic G18).
+void check_cpu(OCDevice d, char const* message) {
+    check(!d->gpu, message);
+}
+
 template <class T> void retain(T* o) noexcept {
     if (o)
         o->refs.fetch_add(1, std::memory_order_relaxed);
@@ -78,15 +84,18 @@ void check_build(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) {
               "OCRadiusDesc: Global needs 0 < r0 < inf, 0 < alpha <= 1, dims 2 or 3");
 }
 
-// The calling thread's last failed ocNewDevice, for ocGetDeviceError(NULL).
+// The calling thread's last failed device creation, for ocGetDeviceError(NULL), and the one it
+// returned; a GPU device's messages are made at the failure, so they are copied. Trivially
+// destructible, as device.cpp's thread state.
 struct CreationError {
     OCError code = OC_ERROR_NONE;
-    char const* message = "";
+    char message[192] = "";
 };
-thread_local CreationError t_creation;
+thread_local CreationError t_creation, t_taken;
 
 OCDevice creation_failed(OCDeviceDesc const* desc, OCError code, char const* message) {
-    t_creation = {code, message};
+    t_creation.code = code;
+    std::snprintf(t_creation.message, sizeof(t_creation.message), "%s", message);
     if (desc && desc->error)
         desc->error(desc->error_user, code, OC_SEVERITY_ERROR, message);
     return nullptr;
@@ -140,10 +149,10 @@ OC_API void ocReleaseDevice(OCDevice d) OC_NOEXCEPT {
 
 OC_API OCError ocGetDeviceError(OCDevice d, char const** message) OC_NOEXCEPT {
     if (!d) {
-        CreationError const e = std::exchange(t_creation, CreationError{});
+        t_taken = std::exchange(t_creation, CreationError{});
         if (message)
-            *message = e.message;
-        return e.code;
+            *message = t_taken.message;
+        return t_taken.code;
     }
     return d->take_error(message);
 }
@@ -165,6 +174,10 @@ OC_API bool ocDeviceSetMemoryBudget(OCDevice d, int64_t bytes) OC_NOEXCEPT {
         return false;
     return guarded(d, false, [&] {
         check(bytes >= OC_MEMORY_BUDGET_AUTO, "ocDeviceSetMemoryBudget: bytes < -1");
+#if OC_ENABLE_GPU
+        if (d->gpu && bytes == OC_MEMORY_BUDGET_AUTO)
+            bytes = oc::detail::automatic_gpu_budget(*d->gpu);
+#endif
         d->set_budget(bytes);
         return true;
     });
@@ -179,32 +192,40 @@ OC_API bool ocDeviceGetStat(OCDevice d, char const* name, double* value) OC_NOEX
 /* --------------------------------------------------------------------- gpu */
 
 OC_API OCDevice ocNewGpuDevice(OCDevice parent, OCGpuDeviceDesc const* desc) OC_NOEXCEPT {
-    OCDeviceDesc const* const callback = parent ? &parent->desc : nullptr;
-#if OC_ENABLE_GPU
-    if (!desc || desc->size < sizeof(OCGpuDeviceDesc))
-        return creation_failed(callback, OC_ERROR_INVALID_ARGUMENT,
-                               "OCGpuDeviceDesc: not initialized by ocGpuDeviceDescInit");
-    if (desc->view_version != OC_VIEW_VERSION)
-        return creation_failed(callback, OC_ERROR_VERSION_MISMATCH,
-                               "the host was compiled against another OC_VIEW_VERSION");
-    if (desc->cuda_device < 0 || desc->cuda_device >= oc::detail::cuda_device_count())
-        return creation_failed(callback, OC_ERROR_INVALID_ARGUMENT,
-                               "OCGpuDeviceDesc: cuda_device is no CUDA device of this process");
     OCDeviceDesc d;
     ocDeviceDescInit(&d);
-    d.memory_budget = 0; // not the CPU's AUTO, a quarter of RAM
-    if (callback) {
-        d.error = callback->error;
-        d.error_user = callback->error_user;
+    if (parent) {
+        d.error = parent->desc.error;
+        d.error_user = parent->desc.error_user;
     }
+#if OC_ENABLE_GPU
+    if (!desc || desc->size < sizeof(OCGpuDeviceDesc))
+        return creation_failed(&d, OC_ERROR_INVALID_ARGUMENT,
+                               "OCGpuDeviceDesc: not initialized by ocGpuDeviceDescInit");
+    if (desc->error) {
+        d.error = desc->error;
+        d.error_user = desc->error_user;
+    }
+    if (desc->view_version != OC_VIEW_VERSION)
+        return creation_failed(&d, OC_ERROR_VERSION_MISMATCH,
+                               "the host was compiled against another OC_VIEW_VERSION");
+    if (parent && parent->gpu)
+        return creation_failed(&d, OC_ERROR_INVALID_ARGUMENT,
+                               "ocNewGpuDevice: the parent is a GPU device");
+    if (desc->memory_budget < OC_MEMORY_BUDGET_AUTO || !desc->alloc != !desc->free)
+        return creation_failed(&d, OC_ERROR_INVALID_ARGUMENT,
+                               "OCGpuDeviceDesc: memory_budget < -1, or alloc without free or "
+                               "the reverse");
     try {
-        return new OCDeviceImpl(d);
+        return oc::detail::new_gpu_device(parent, *desc, d);
+    } catch (oc::detail::Failure const& e) {
+        return creation_failed(&d, e.code, e.what());
     } catch (...) {
-        return creation_failed(callback, OC_ERROR_OUT_OF_MEMORY, "device creation failed");
+        return creation_failed(&d, OC_ERROR_OUT_OF_MEMORY, "device creation failed");
     }
 #else
     (void)desc;
-    return creation_failed(callback, OC_ERROR_UNSUPPORTED,
+    return creation_failed(&d, OC_ERROR_UNSUPPORTED,
                            "this build has no GPU runtime (OPENCAUSTICS_ENABLE_GPU)");
 #endif
 }
@@ -215,6 +236,7 @@ OC_API OCPass ocNewPass(OCDevice d, OCPassDesc const* desc) OC_NOEXCEPT {
     if (!d)
         return nullptr;
     return guarded(d, OCPass{}, [&]() -> OCPass {
+        check_cpu(d, "ocNewPass: a GPU device");
         check_desc(desc, "OCPassDesc: not initialized by ocPassDescInit");
         check(desc->kind == OC_PASS_PHOTONS || desc->kind == OC_PASS_BEAMS,
               "OCPassDesc: unknown kind");
@@ -258,7 +280,10 @@ OC_API int64_t ocPassCapacity(OCPass p) OC_NOEXCEPT {
 OC_API OCPhotonMap ocNewPhotonMap(OCDevice d) OC_NOEXCEPT {
     if (!d)
         return nullptr;
-    return guarded(d, OCPhotonMap{}, [&] { return new OCPhotonMapImpl(d); });
+    return guarded(d, OCPhotonMap{}, [&] {
+        check_cpu(d, "ocNewPhotonMap: a GPU device");
+        return new OCPhotonMapImpl(d);
+    });
 }
 
 OC_API void ocRetainPhotonMap(OCPhotonMap m) OC_NOEXCEPT {
@@ -323,6 +348,7 @@ OC_API OCCullMask ocNewCullMask(OCDevice d, float radius) OC_NOEXCEPT {
     if (!d)
         return nullptr;
     return guarded(d, OCCullMask{}, [&] {
+        check_cpu(d, "ocNewCullMask: a GPU device");
         check(radius > 0.0f && radius < 3.40282347e38f && 0.5f / radius < 3.40282347e38f,
               "ocNewCullMask: radius not finite and > 0, or too small to invert");
         return new OCCullMaskImpl(d, radius);
@@ -374,7 +400,10 @@ OC_API bool ocCullMaskKeeps(OCCullMask m, float const x[3]) OC_NOEXCEPT {
 OC_API OCGuide ocNewGuide(OCDevice d) OC_NOEXCEPT {
     if (!d)
         return nullptr;
-    return guarded(d, OCGuide{}, [&] { return new OCGuideImpl(d); });
+    return guarded(d, OCGuide{}, [&] {
+        check_cpu(d, "ocNewGuide: a GPU device");
+        return new OCGuideImpl(d);
+    });
 }
 
 OC_API void ocRetainGuide(OCGuide g) OC_NOEXCEPT {
@@ -470,6 +499,7 @@ OC_API OCBeamMap ocNewBeamMap(OCDevice d, OCBeamMapDesc const* desc) OC_NOEXCEPT
     if (!d)
         return nullptr;
     return guarded(d, OCBeamMap{}, [&] {
+        check_cpu(d, "ocNewBeamMap: a GPU device");
         check_desc(desc, "OCBeamMapDesc: not initialized by ocBeamMapDescInit");
         // The time widths' arithmetic is MRS's, in int; a scene takes these three qualities.
         check(desc->np >= 1 && desc->np <= (INT_MAX - 3) / 6,

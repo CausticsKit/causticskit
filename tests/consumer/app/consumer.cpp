@@ -1,5 +1,4 @@
-#include <opencaustics/opencaustics.hpp>
-#include <opencaustics/opencaustics_gpu.h>
+#include <opencaustics/opencaustics_gpu.hpp>
 
 #include <cstdio>
 #include <cstdlib>
@@ -21,15 +20,12 @@ int main() {
         return 1;
     // A GPU build's device on CUDA device 0, or its refusal in a run without one
     // (OC_CONSUMER_NO_CUDA_DEVICE, run.cmake); without the GPU runtime, a refusal.
-    OCGpuDeviceDesc gd;
-    ocGpuDeviceDescInit(&gd);
-    OCDevice const g = ocNewGpuDevice(d.get(), &gd);
+    oc::gpu::Device const g(d, oc::gpu::DeviceDesc{});
     bool const gpu = d.supports("gpu");
-    OCError const refusal = gpu ? OC_ERROR_INVALID_ARGUMENT : OC_ERROR_UNSUPPORTED;
-    if (gpu && !std::getenv("OC_CONSUMER_NO_CUDA_DEVICE") ? !g || !ocDeviceSupports(g, "gpu")
+    OCError const refusal = gpu ? OC_ERROR_DEVICE : OC_ERROR_UNSUPPORTED;
+    if (gpu && !std::getenv("OC_CONSUMER_NO_CUDA_DEVICE") ? !g || !g.supports("gpu")
                                                           : g || oc::Device().error() != refusal)
         return 1;
-    ocReleaseDevice(g);
     std::printf("OpenCaustics %s%s\n", ocGetVersionString(), gpu ? " with its GPU runtime" : "");
     return 0;
 }

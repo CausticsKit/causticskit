@@ -81,11 +81,15 @@ endfunction()
 
 # Critic G7: a GPU build's CUDA calls go to the shared runtime, libcudart.so.<major>, the one
 # its host links, so the two share one last-error state. A static runtime would be linked into
-# the file, its symbols defined there or hidden from nm -D.
+# the file, its symbols defined there or hidden from nm -D. Critic G6 and G8: it calls the
+# driver through cudart's entry points and OptiX through the host's table, so it names neither.
 function(oc_check_cudart file)
     execute_process(COMMAND "${OC_NM}" -D "${file}" RESULT_VARIABLE r OUTPUT_VARIABLE out)
     if(NOT r EQUAL 0)
         message(FATAL_ERROR "nm -D ${file} failed (${r})")
+    endif()
+    if(out MATCHES "[^\n]* (cu[A-Z]|optix|g_optixFunctionTable)[A-Za-z0-9_]*[^\n]*")
+        message(FATAL_ERROR "${file}: names the CUDA driver or OptiX: ${CMAKE_MATCH_0}")
     endif()
     string(REGEX MATCHALL "[^\n]* _*cuda[A-Za-z0-9_]*[^\n]*" symbols "${out}")
     foreach(s IN LISTS symbols)

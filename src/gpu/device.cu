@@ -5,12 +5,8 @@
 OC_NAMESPACE_BEGIN
 namespace detail {
 
-int cuda_device_count() noexcept {
-    int n = 0;
-    if (cudaGetDeviceCount(&n) == cudaSuccess)
-        return n;
-    (void)cudaGetLastError(); // consumed as mr-sanders' (path.cu:367), where CUDA lets it
-    return 0;
+int cuda_device_count(int& n) noexcept {
+    return cudaGetDeviceCount(&n);
 }
 
 } // namespace detail

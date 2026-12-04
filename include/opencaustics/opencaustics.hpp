@@ -63,6 +63,9 @@ class Device : public Handle<OCDevice, ocRetainDevice, ocReleaseDevice> {
         double v = 0.0;
         return ocDeviceGetStat(get(), name, &v) ? v : 0.0;
     }
+
+  protected:
+    explicit Device(OCDevice d) : Handle(d) {} // takes the reference (gpu::Device)
 };
 
 // The C ABI's structs are the core's types.

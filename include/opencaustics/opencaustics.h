@@ -27,10 +27,12 @@ typedef enum OCError {
     OC_ERROR_UNKNOWN,
     OC_ERROR_INVALID_ARGUMENT,
     OC_ERROR_INVALID_OPERATION,
-    OC_ERROR_OUT_OF_MEMORY,   /* the budget, the memory callback or the allocator refused */
-    OC_ERROR_CAPACITY,        /* a pass outgrew its capacity and failed as a whole */
-    OC_ERROR_UNSUPPORTED,     /* not in this build, or a combination v1 refuses */
-    OC_ERROR_VERSION_MISMATCH /* the host was compiled against another view layout */
+    OC_ERROR_OUT_OF_MEMORY,    /* the budget, the memory callback or the allocator refused */
+    OC_ERROR_CAPACITY,         /* a pass outgrew its capacity and failed as a whole */
+    OC_ERROR_UNSUPPORTED,      /* not in this build, or a combination v1 refuses */
+    OC_ERROR_VERSION_MISMATCH, /* the host was compiled against another view layout or OptiX ABI */
+    OC_ERROR_DEVICE /* a CUDA or OptiX call failed, or a CUDA error not the library's was pending
+                       (opencaustics_gpu.h); the message names the call and its result */
 } OCError;
 
 /* OIIO ErrorHandler's categories. */
@@ -51,8 +53,10 @@ typedef struct OCDeviceImpl* OCDevice;
 
 /* OIDN's maxMemoryMB -1: the library picks the budget. On the CPU that is max(physical RAM / 4,
    1 GiB), mr-sanders' rule (lens_effects.cpp), and 1 GiB where RAM cannot be read (this
-   version reads it on Linux only). A GPU device (M3) will take its free memory less 256 MiB
-   (mr-sanders gpu/device.h kMemoryReserve). */
+   version reads it on Linux only). A GPU device takes its CUDA device's free memory
+   (cudaMemGetInfo) less 256 MiB (mr-sanders gpu/device.h kMemoryReserve), and refuses with
+   OC_ERROR_OUT_OF_MEMORY where no more than that is free, as mr-sanders' guiding fit does
+   (path_pool.cpp fit_add). */
 #define OC_MEMORY_BUDGET_AUTO INT64_C(-1)
 
 typedef struct OCDeviceDesc {
@@ -92,17 +96,19 @@ OC_API void ocReleaseDevice(OCDevice device) OC_NOEXCEPT;
 
 /* The calling thread's first error on the device since its last call, and the message,
    valid until the thread's next call on the device or the device's destruction; clears
-   it. With a null device, the thread's last failed ocNewDevice (Embree's and OIDN's
-   model). Out of memory, an error may have reached only desc->error. */
+   it. With a null device, the thread's last failed ocNewDevice or ocNewGpuDevice (Embree's
+   and OIDN's model). Out of memory, an error may have reached only desc->error. */
 OC_API OCError ocGetDeviceError(OCDevice device, const char** message) OC_NOEXCEPT;
 
 /* Whether this build has a feature: "beams", "gpu", "tbb". */
 OC_API bool ocDeviceSupports(OCDevice device, const char* feature) OC_NOEXCEPT;
 
-/* The budget as OCDeviceDesc.memory_budget takes it (OC_MEMORY_BUDGET_AUTO reads the RAM
-   again), from any thread at any time, as OIIO's max_memory_MB: it applies to later
-   reservations. Bytes already held stay held; above the budget, every reservation is
-   refused until releases bring them under. False with OC_ERROR_INVALID_ARGUMENT below -1. */
+/* The budget as OCDeviceDesc.memory_budget takes it (OC_MEMORY_BUDGET_AUTO reads the RAM, or
+   a GPU device's free memory, again), from any thread at any time, as OIIO's max_memory_MB:
+   it applies to later reservations. Bytes already held stay held; above the budget, every
+   reservation is refused until releases bring them under. False with
+   OC_ERROR_INVALID_ARGUMENT below -1; on a GPU device, AUTO fails as opencaustics_gpu.h's
+   calls do, the budget left as it was. */
 OC_API bool ocDeviceSetMemoryBudget(OCDevice device, int64_t bytes) OC_NOEXCEPT;
 
 /* A counter or timing by name (OSL's stat: attributes): "memory.bytes", the bytes held

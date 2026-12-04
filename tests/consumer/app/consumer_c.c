@@ -28,8 +28,7 @@ int main(void) {
     gpu = ocDeviceSupports(d, "gpu");
     if (gpu && !getenv("OC_CONSUMER_NO_CUDA_DEVICE")
             ? !g
-            : g || ocGetDeviceError(NULL, NULL) !=
-                       (gpu ? OC_ERROR_INVALID_ARGUMENT : OC_ERROR_UNSUPPORTED))
+            : g || ocGetDeviceError(NULL, NULL) != (gpu ? OC_ERROR_DEVICE : OC_ERROR_UNSUPPORTED))
         return 1;
     ocReleaseDevice(g);
     ocReleaseDevice(d);
