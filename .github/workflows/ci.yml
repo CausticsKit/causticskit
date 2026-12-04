@@ -51,28 +51,42 @@ jobs:
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure ${{ matrix.flags != '' && '-LE consumer' || '' }}
 
-  # The core compiled for the device by nvcc and by clang CUDA (tests/cuda/), compile only:
-  # one job, as CI minutes cost money.
+  # The GPU runtime built by nvcc, tested and packaged without a GPU, and the core and the
+  # oc::optix programs compiled for the device by nvcc and by clang CUDA (tests/cuda/): one job,
+  # as CI minutes cost money.
   cuda:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build nvidia-cuda-toolkit g++-12 libgtest-dev
-      # Ubuntu's nvcc is CUDA 12.0, which takes GCC up to 12.
       - run: >
-          cmake -S . -B build-nvcc -G Ninja -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF
+          sudo apt-get update && sudo apt-get install -y ninja-build nvidia-cuda-toolkit g++-12
+          libtbb-dev libembree-dev libgtest-dev
+      # The GPU runtime's CUB is libcub-dev's, which Ubuntu's nvidia-cuda-dev depends on.
+      - run: grep "define CUB_VERSION " /usr/include/cub/version.cuh
+      # Ubuntu's nvcc is CUDA 12.0, which takes GCC up to 12. The configure fetches the OptiX
+      # headers the GPU runtime pins.
+      - run: >
+          cmake -S . -B build-nvcc -G Ninja -DOPENCAUSTICS_ENABLE_GPU=ON
           -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON -DCMAKE_CUDA_ARCHITECTURES=75
         env:
           CUDAHOSTCXX: g++-12
-      - run: cmake --build build-nvcc --target oc_cuda_core
+      # The OptiX-IR programs named, so a configure that skips them fails here.
+      - run: cmake --build build-nvcc --target all oc_optix_programs_ir
+      # Without a GPU the gpu tests skip and the consumer's hosts expect the GPU device's refusal
+      # (tests/consumer/run.cmake). The gpu tests' executables need the libcuda.so.1 that
+      # nvidia-cuda-toolkit brings (libnvidia-compute), even to list their tests.
+      - run: ctest --test-dir build-nvcc --output-on-failure
+        env:
+          OC_CONSUMER_NO_CUDA_DEVICE: 1
       # Clang 18 cannot compile libstdc++ 14's numeric_limits<__float128> for the device, so
-      # it gets GCC 12's, as nvcc does.
+      # it gets GCC 12's, as nvcc does. The OptiX headers are the nvcc configure's fetch, in
+      # FetchContent's default source directory.
       - run: >
-          cmake -S . -B build-clang -G Ninja -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF
+          cmake -S . -B build-clang -G Ninja -DOPENCAUSTICS_OPTIX_INCLUDE=$PWD/build-nvcc/_deps/oc_optix-src/include
           -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_COMPILER=clang++
           -DCMAKE_CUDA_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/12
-      - run: cmake --build build-clang --target oc_cuda_core
+      - run: cmake --build build-clang --target oc_cuda_core oc_optix_programs
 
   windows:
     if: github.event_name == 'workflow_dispatch' && inputs.all_platforms

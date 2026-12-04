@@ -48,6 +48,7 @@ if(OC_GPU)
     get_filename_component(cuda_root "${OC_CUDA_BIN}" DIRECTORY)
     list(APPEND common "-DCUDAToolkit_ROOT=${cuda_root}")
     list(APPEND library_options "-DCMAKE_CUDA_COMPILER=${OC_CUDA_COMPILER}"
+                                "-DCMAKE_CUDA_HOST_COMPILER=${OC_CUDA_HOST_COMPILER}"
                                 "-DOPENCAUSTICS_OPTIX_INCLUDE=${OC_OPTIX_INCLUDE}")
 endif()
 
