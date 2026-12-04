@@ -11,6 +11,7 @@ option(OPENCAUSTICS_BUILD_BENCHMARKS "Build the microbenchmarks"             OFF
 option(OPENCAUSTICS_BUILD_EXAMPLES   "Build ocref, the reference host"       ${_oc_top})
 option(OPENCAUSTICS_INSTALL          "Generate the install rules"            ${_oc_top})
 option(OPENCAUSTICS_ENABLE_BEAMS     "Photon beams on the CPU (Embree 4)"    ON)
+option(OPENCAUSTICS_ENABLE_GPU       "The GPU runtime (CUDA 12+, OptiX 9)"   OFF)
 option(OPENCAUSTICS_ENABLE_SANITIZERS "ASan and UBSan"                       OFF)
 option(OPENCAUSTICS_ENABLE_TSAN      "ThreadSanitizer"                       OFF)
 option(OPENCAUSTICS_WARNINGS_AS_ERRORS "Warnings are errors"                 OFF)
@@ -29,6 +30,11 @@ if(NOT OC_LIBRARY_NAME)
         set(OC_LIBRARY_NAME "opencaustics_${OPENCAUSTICS_API_NAMESPACE}")
     endif()
 endif()
+
+# mr-sanders' (cmake/Gpu.cmake): PTX only, which the driver compiles for the GPU it runs on.
+set(OPENCAUSTICS_CUDA_ARCHITECTURES "75-virtual" CACHE STRING "CUDA_ARCHITECTURES of the GPU runtime")
+set(OPENCAUSTICS_OPTIX_INCLUDE "" CACHE PATH
+    "A host's OptiX headers (empty: fetch NVIDIA/optix-dev v9.1.0, as mr-sanders does)")
 
 if(NOT OPENCAUSTICS_TASKING MATCHES "^(TBB|HOST)$")
     message(FATAL_ERROR "OPENCAUSTICS_TASKING is TBB or HOST, got '${OPENCAUSTICS_TASKING}'")
@@ -55,12 +61,34 @@ endif()
 if(OPENCAUSTICS_ENABLE_BEAMS AND NOT TARGET embree)
     find_package(embree 4 REQUIRED)
 endif()
+if(OPENCAUSTICS_ENABLE_GPU)
+    enable_language(CUDA)
+    find_package(CUDAToolkit 12 REQUIRED)
+    # Every target here links the shared CUDA runtime, not CMake's static default, as
+    # mr-sanders' optix target does (cmake/Gpu.cmake): one runtime, and so one last-error state,
+    # for the library and its host. CUDA::cudart carries it to the host (src/CMakeLists.txt).
+    set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
+    set(OC_OPTIX_INCLUDE "${OPENCAUSTICS_OPTIX_INCLUDE}")
+    if(NOT OC_OPTIX_INCLUDE)
+        # Headers only, never installed (PLAN.md 8): the commit mr-sanders' v9.1.0 tag names.
+        include(FetchContent)
+        FetchContent_Declare(oc_optix
+            URL https://github.com/NVIDIA/optix-dev/archive/f1f6dd803f3159992d248178f6e09421c6eb8b6d.tar.gz
+            URL_HASH SHA256=c36d6e52289138685dcce77befb8f966d2761c6840556f6a04945b01700c8ebc)
+        FetchContent_MakeAvailable(oc_optix)
+        set(OC_OPTIX_INCLUDE "${oc_optix_SOURCE_DIR}/include")
+    endif()
+endif()
 
 # ---- generated configuration
 string(MAKE_C_IDENTIFIER "v${PROJECT_VERSION_MAJOR}_${PROJECT_VERSION_MINOR}" OC_VERSION_NAMESPACE)
 set(OC_ENABLE_BEAMS_VALUE 0)
 if(OPENCAUSTICS_ENABLE_BEAMS)
     set(OC_ENABLE_BEAMS_VALUE 1)
+endif()
+set(OC_ENABLE_GPU_VALUE 0)
+if(OPENCAUSTICS_ENABLE_GPU)
+    set(OC_ENABLE_GPU_VALUE 1)
 endif()
 set(OC_TASKING_TBB_VALUE 0)
 if(OPENCAUSTICS_TASKING STREQUAL "TBB")
@@ -95,6 +123,18 @@ target_compile_features(opencaustics_core INTERFACE cxx_std_17)
 # ---- runtime: compiled, C ABI
 add_subdirectory(src)
 
+# ---- gpu: the runtime, CUDA's runtime and, in a build tree, the OptiX headers; an installed
+# package's host brings its own (PLAN.md 8: never redistributed), as its OptiX programs need
+set(_oc_targets opencaustics_core opencaustics)
+if(OPENCAUSTICS_ENABLE_GPU)
+    add_library(opencaustics_gpu INTERFACE)
+    add_library(OpenCaustics::gpu ALIAS opencaustics_gpu)
+    set_target_properties(opencaustics_gpu PROPERTIES EXPORT_NAME gpu)
+    target_link_libraries(opencaustics_gpu INTERFACE opencaustics CUDA::cudart)
+    target_include_directories(opencaustics_gpu SYSTEM INTERFACE $<BUILD_INTERFACE:${OC_OPTIX_INCLUDE}>)
+    list(APPEND _oc_targets opencaustics_gpu)
+endif()
+
 # ---- tests, benchmarks, examples
 if(OPENCAUSTICS_BUILD_TESTS)
     enable_testing()
@@ -115,7 +155,7 @@ if(OPENCAUSTICS_INSTALL)
             PATTERN "*.in" EXCLUDE)
     install(FILES "${_oc_gen}/opencaustics/config.h"
             DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/opencaustics")
-    install(TARGETS opencaustics_core opencaustics EXPORT OpenCausticsTargets
+    install(TARGETS ${_oc_targets} EXPORT OpenCausticsTargets
             ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
             LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
             RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

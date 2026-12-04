@@ -8,6 +8,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_executable(consumer consumer.cpp)
 target_link_libraries(consumer PRIVATE OpenCaustics::runtime)
+if(TARGET OpenCaustics::gpu) # a GPU build's
+    target_link_libraries(consumer PRIVATE OpenCaustics::gpu)
+endif()
 
 # The C ABI from C99; a static runtime still needs the C++ linker.
 add_executable(consumer_c consumer_c.c)

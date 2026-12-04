@@ -13,6 +13,10 @@
 #if OC_ENABLE_BEAMS
 #include "beam_map.h"
 #endif
+#include <opencaustics/opencaustics_gpu.h>
+#if OC_ENABLE_GPU
+#include "gpu/device.h"
+#endif
 
 OC_API_NAMESPACE_BEGIN
 
@@ -149,6 +153,8 @@ OC_API bool ocDeviceSupports(OCDevice d, char const* feature) OC_NOEXCEPT {
         return false;
     if (std::strcmp(feature, "beams") == 0)
         return OC_ENABLE_BEAMS != 0;
+    if (std::strcmp(feature, "gpu") == 0)
+        return OC_ENABLE_GPU != 0;
     if (std::strcmp(feature, "tbb") == 0)
         return OC_TASKING_TBB != 0;
     return false;
@@ -168,6 +174,39 @@ OC_API bool ocDeviceGetStat(OCDevice d, char const* name, double* value) OC_NOEX
     if (!d || !name || !value)
         return false;
     return guarded(d, false, [&] { return d->stat(name, *value); });
+}
+
+/* --------------------------------------------------------------------- gpu */
+
+OC_API OCDevice ocNewGpuDevice(OCDevice parent, OCGpuDeviceDesc const* desc) OC_NOEXCEPT {
+    OCDeviceDesc const* const callback = parent ? &parent->desc : nullptr;
+#if OC_ENABLE_GPU
+    if (!desc || desc->size < sizeof(OCGpuDeviceDesc))
+        return creation_failed(callback, OC_ERROR_INVALID_ARGUMENT,
+                               "OCGpuDeviceDesc: not initialized by ocGpuDeviceDescInit");
+    if (desc->view_version != OC_VIEW_VERSION)
+        return creation_failed(callback, OC_ERROR_VERSION_MISMATCH,
+                               "the host was compiled against another OC_VIEW_VERSION");
+    if (desc->cuda_device < 0 || desc->cuda_device >= oc::detail::cuda_device_count())
+        return creation_failed(callback, OC_ERROR_INVALID_ARGUMENT,
+                               "OCGpuDeviceDesc: cuda_device is no CUDA device of this process");
+    OCDeviceDesc d;
+    ocDeviceDescInit(&d);
+    d.memory_budget = 0; // not the CPU's AUTO, a quarter of RAM
+    if (callback) {
+        d.error = callback->error;
+        d.error_user = callback->error_user;
+    }
+    try {
+        return new OCDeviceImpl(d);
+    } catch (...) {
+        return creation_failed(callback, OC_ERROR_OUT_OF_MEMORY, "device creation failed");
+    }
+#else
+    (void)desc;
+    return creation_failed(callback, OC_ERROR_UNSUPPORTED,
+                           "this build has no GPU runtime (OPENCAUSTICS_ENABLE_GPU)");
+#endif
 }
 
 /* ------------------------------------------------------------------ passes */

@@ -35,6 +35,9 @@ gtest_discover_tests(oc_tests DISCOVERY_MODE PRE_TEST)
 
 # The core compiled for the device, where a CUDA compiler is found.
 add_subdirectory(cuda)
+if(OPENCAUSTICS_ENABLE_GPU)
+    add_subdirectory(gpu)
+endif()
 
 # The runtime's internals, reachable only when it is linked statically.
 get_target_property(_oc_type opencaustics TYPE)
@@ -84,5 +87,17 @@ add_test(NAME consumer
         "-DOC_BEAMS=$<BOOL:${OPENCAUSTICS_ENABLE_BEAMS}>"
         "-DOC_TBB_DIR=${TBB_DIR}"
         "-DOC_EMBREE_DIR=${embree_DIR}"
+        "-DOC_GPU=$<BOOL:${OPENCAUSTICS_ENABLE_GPU}>"
+        "-DOC_CUDA_COMPILER=${CMAKE_CUDA_COMPILER}"
+        "-DOC_CUDA_BIN=${CUDAToolkit_BIN_DIR}"
+        "-DOC_CUDA_MAJOR=${CUDAToolkit_VERSION_MAJOR}"
+        "-DOC_OPTIX_INCLUDE=${OC_OPTIX_INCLUDE}"
+        "-DOC_NM=${CMAKE_NM}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/consumer/run.cmake")
-set_tests_properties(consumer PROPERTIES LABELS consumer TIMEOUT 1800)
+set(_oc_labels consumer)
+if(OPENCAUSTICS_ENABLE_GPU)
+    # Its hosts make a GPU device on CUDA device 0. Without a GPU, its packaging checks run as
+    # OC_CONSUMER_NO_CUDA_DEVICE=1 ctest -L consumer (run.cmake).
+    list(APPEND _oc_labels gpu)
+endif()
+set_tests_properties(consumer PROPERTIES LABELS "${_oc_labels}" TIMEOUT 1800)

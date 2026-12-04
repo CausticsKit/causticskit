@@ -30,3 +30,21 @@ if(OPENCAUSTICS_ENABLE_BEAMS)
     target_sources(opencaustics PRIVATE beam_map.cpp)
     target_link_libraries(opencaustics PRIVATE embree)
 endif()
+if(OPENCAUSTICS_ENABLE_GPU)
+    target_sources(opencaustics PRIVATE gpu/device.cu)
+    set_target_properties(opencaustics PROPERTIES
+        CUDA_ARCHITECTURES "${OPENCAUSTICS_CUDA_ARCHITECTURES}"
+        CUDA_VISIBILITY_PRESET hidden)
+    target_compile_features(opencaustics PRIVATE cuda_std_20)
+    # The shared runtime (CMAKE_CUDA_RUNTIME_LIBRARY), also in a static library's link interface.
+    target_link_libraries(opencaustics PRIVATE CUDA::cudart)
+    # CUB as oc::cub, or <API namespace>::cub (cub/util_namespace.cuh:44-45), so neither a
+    # host's CUB nor a second, namespaced copy of the library shares its symbols; the library's
+    # code, inside those namespaces, still names it cub::.
+    set(_oc_cub oc)
+    if(OPENCAUSTICS_API_NAMESPACE)
+        set(_oc_cub "${OPENCAUSTICS_API_NAMESPACE}")
+    endif()
+    target_compile_definitions(opencaustics PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:THRUST_CUB_WRAPPED_NAMESPACE=${_oc_cub}>)
+endif()

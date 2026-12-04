@@ -34,7 +34,8 @@ jobs:
           - { name: clang, cc: clang, cxx: clang++, flags: "" }
           - { name: asan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_SANITIZERS=ON" }
           # libtbb and libembree are not instrumented, so TSan runs without them: the
-          # parallel tests then go through a std::thread dispatcher.
+          # parallel tests then go through a std::thread dispatcher. Nor is libcuda, so TSan
+          # builds keep the GPU runtime off (OPENCAUSTICS_ENABLE_GPU's default).
           - { name: tsan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_TSAN=ON -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF" }
     name: linux-${{ matrix.name }}
     runs-on: ubuntu-24.04

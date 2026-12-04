@@ -18,14 +18,18 @@ target_compile_options(oc_options INTERFACE
     # mr-sanders' floating-point flags, so moved code gives its bits.
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-ffp-contract=off -fno-math-errno>
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/W4 /permissive- /fp:precise /utf-8>
-    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>,$<BOOL:${OPENCAUSTICS_WARNINGS_AS_ERRORS}>>:/WX>)
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>,$<BOOL:${OPENCAUSTICS_WARNINGS_AS_ERRORS}>>:/WX>
+    # nvcc's own warnings include a host function called from host-device code.
+    $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>,$<BOOL:${OPENCAUSTICS_WARNINGS_AS_ERRORS}>>:-Werror=all-warnings>)
 
 if(OPENCAUSTICS_ENABLE_SANITIZERS)
-    target_compile_options(oc_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer
-                                                -fno-sanitize-recover=undefined)
+    # C and C++ only: nvcc takes no -fsanitize.
+    set(_oc_asan -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+    target_compile_options(oc_options INTERFACE $<$<COMPILE_LANGUAGE:C,CXX>:${_oc_asan}>)
     target_link_options(oc_options INTERFACE -fsanitize=address,undefined)
 endif()
 if(OPENCAUSTICS_ENABLE_TSAN)
-    target_compile_options(oc_options INTERFACE -fsanitize=thread -fno-omit-frame-pointer)
+    set(_oc_tsan -fsanitize=thread -fno-omit-frame-pointer)
+    target_compile_options(oc_options INTERFACE $<$<COMPILE_LANGUAGE:C,CXX>:${_oc_tsan}>)
     target_link_options(oc_options INTERFACE -fsanitize=thread)
 endif()

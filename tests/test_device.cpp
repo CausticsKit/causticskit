@@ -1,4 +1,5 @@
 #include <opencaustics/opencaustics.hpp>
+#include <opencaustics/opencaustics_gpu.h>
 
 #include <algorithm>
 #include <atomic>
@@ -44,6 +45,26 @@ TEST(Device, CreateAndSupports) {
     EXPECT_FALSE(d.supports("no such feature"));
     EXPECT_EQ(d.error(), OC_ERROR_NONE);
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
+}
+
+TEST(Device, GpuNeedsTheGpuRuntime) {
+    struct Seen {
+        OCError code = OC_ERROR_NONE;
+    } seen;
+    oc::DeviceDesc dd;
+    dd.error = [](void* u, OCError c, OCSeverity, char const*) { static_cast<Seen*>(u)->code = c; };
+    dd.error_user = &seen;
+    oc::Device d(dd);
+    EXPECT_EQ(d.supports("gpu"), OC_ENABLE_GPU != 0);
+#if !OC_ENABLE_GPU
+    OCGpuDeviceDesc gd;
+    ocGpuDeviceDescInit(&gd);
+    EXPECT_EQ(ocNewGpuDevice(d.get(), &gd), nullptr);
+    EXPECT_EQ(seen.code, OC_ERROR_UNSUPPORTED);
+    EXPECT_EQ(ocGetDeviceError(nullptr, nullptr), OC_ERROR_UNSUPPORTED);
+    EXPECT_EQ(ocNewGpuDevice(nullptr, &gd), nullptr);
+    EXPECT_EQ(ocGetDeviceError(nullptr, nullptr), OC_ERROR_UNSUPPORTED);
+#endif
 }
 
 TEST(Device, RefusesAnotherViewVersion) {

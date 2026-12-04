@@ -1,7 +1,9 @@
 # Installs the library in several configurations and builds and runs a host against
 # each: static, shared, and two namespaced shared copies in one process; then embeds it in
 # a host with its own dependency targets. Run by CTest (tests/CMakeLists.txt), which passes
-# lists '|'-joined.
+# lists '|'-joined. A GPU build's hosts make a GPU device on CUDA device 0; with
+# OC_CONSUMER_NO_CUDA_DEVICE set in the environment, a run without one (CI's), they expect its
+# refusal instead.
 cmake_minimum_required(VERSION 3.25)
 
 function(oc_run)
@@ -11,7 +13,7 @@ function(oc_run)
     endif()
 endfunction()
 
-foreach(v IN ITEMS CONFIG:Release TASKING:TBB BEAMS:ON)   # defaults when run by hand
+foreach(v IN ITEMS CONFIG:Release TASKING:TBB BEAMS:ON GPU:OFF)   # defaults when run by hand
     string(REPLACE ":" ";" v "${v}")
     list(GET v 0 name)
     if(NOT DEFINED OC_${name})
@@ -40,7 +42,14 @@ foreach(v IN ITEMS TOOLCHAIN:CMAKE_TOOLCHAIN_FILE TBB_DIR:TBB_DIR EMBREE_DIR:emb
         list(APPEND common "-D${to}=${OC_${from}}")
     endif()
 endforeach()
-set(library_options "-DOPENCAUSTICS_TASKING=${OC_TASKING}" "-DOPENCAUSTICS_ENABLE_BEAMS=${OC_BEAMS}")
+set(library_options "-DOPENCAUSTICS_TASKING=${OC_TASKING}" "-DOPENCAUSTICS_ENABLE_BEAMS=${OC_BEAMS}"
+    "-DOPENCAUSTICS_ENABLE_GPU=${OC_GPU}")
+if(OC_GPU)
+    get_filename_component(cuda_root "${OC_CUDA_BIN}" DIRECTORY)
+    list(APPEND common "-DCUDAToolkit_ROOT=${cuda_root}")
+    list(APPEND library_options "-DCMAKE_CUDA_COMPILER=${OC_CUDA_COMPILER}"
+                                "-DOPENCAUSTICS_OPTIX_INCLUDE=${OC_OPTIX_INCLUDE}")
+endif()
 
 function(oc_install name)
     set(b "${OC_WORK}/build-${name}")
@@ -70,6 +79,25 @@ function(oc_host project name)
     endforeach()
 endfunction()
 
+# Critic G7: a GPU build's CUDA calls go to the shared runtime, libcudart.so.<major>, the one
+# its host links, so the two share one last-error state. A static runtime would be linked into
+# the file, its symbols defined there or hidden from nm -D.
+function(oc_check_cudart file)
+    execute_process(COMMAND "${OC_NM}" -D "${file}" RESULT_VARIABLE r OUTPUT_VARIABLE out)
+    if(NOT r EQUAL 0)
+        message(FATAL_ERROR "nm -D ${file} failed (${r})")
+    endif()
+    string(REGEX MATCHALL "[^\n]* _*cuda[A-Za-z0-9_]*[^\n]*" symbols "${out}")
+    foreach(s IN LISTS symbols)
+        if(NOT s MATCHES "^ +U _*cuda[A-Za-z0-9_]*@libcudart\\.so\\.${OC_CUDA_MAJOR}$")
+            message(FATAL_ERROR "${file}: not the shared CUDA runtime's: ${s}")
+        endif()
+    endforeach()
+    if(NOT symbols)
+        message(FATAL_ERROR "${file} calls no shared CUDA runtime")
+    endif()
+endfunction()
+
 oc_install(static -DBUILD_SHARED_LIBS=OFF)
 oc_host(app static DEFS "-DOpenCaustics_DIR=${OC_WORK}/prefix-static/lib/cmake/OpenCaustics"
         RUN consumer consumer_c)
@@ -77,6 +105,10 @@ oc_host(app static DEFS "-DOpenCaustics_DIR=${OC_WORK}/prefix-static/lib/cmake/O
 oc_install(shared -DBUILD_SHARED_LIBS=ON)
 oc_host(app shared DEFS "-DOpenCaustics_DIR=${OC_WORK}/prefix-shared/lib/cmake/OpenCaustics"
         RUN consumer consumer_c PATHS "${OC_WORK}/prefix-shared/bin")
+if(OC_GPU)
+    oc_check_cudart("${OC_WORK}/prefix-shared/lib/libopencaustics.so")
+    oc_check_cudart("${OC_WORK}/host-static/consumer")
+endif()
 
 # Library names default to opencaustics_<namespace>, so the two SONAMEs differ.
 oc_install(ns_a -DBUILD_SHARED_LIBS=ON -DOPENCAUSTICS_API_NAMESPACE=oc_a)
