@@ -81,13 +81,6 @@ static_assert(sizeof(OCBeamQuery) == sizeof(beam::Query) &&
               "the C ABI's beam query");
 static_assert(sizeof(OCBeamHit) == sizeof(beam::Hit), "the C ABI's beam hit");
 
-// A deposit's header as the host gives it: radius only for the Deposited policy.
-struct Deposit {
-    Vec3f pos;
-    float radius = 0.0f;
-    uint16_t host_bits = 0;
-};
-
 namespace detail {
 
 using PassHandle = Handle<OCPass, ocRetainPass, ocReleasePass>;
@@ -388,14 +381,6 @@ class Guide : public Handle<OCGuide, ocRetainGuide, ocReleaseGuide> {
             img.clear();
         return img;
     }
-};
-
-template <class R> struct BeamMapView {
-    beam::Header const* headers = nullptr;
-    R const* records = nullptr;
-    PhotonTime const* times = nullptr;
-    uint32_t n = 0;
-    OC_HD R const& operator[](uint32_t i) const { return records[i]; }
 };
 
 struct BeamMapDesc : OCBeamMapDesc {

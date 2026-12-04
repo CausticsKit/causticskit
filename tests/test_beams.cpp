@@ -15,6 +15,7 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -171,6 +172,15 @@ bool count_bytes(void* u, int64_t bytes, bool) {
 bool count_rtc_bytes(void* u, ssize_t bytes, bool) {
     *static_cast<std::atomic<int64_t>*>(u) += bytes;
     return true;
+}
+
+// Every build takes a larger generation than the map's last, by any step (other objects
+// take theirs from the same counter); `last` becomes g.
+testing::AssertionResult newer(uint32_t g, uint32_t& last) {
+    uint32_t const was = std::exchange(last, g);
+    if (g > was)
+        return testing::AssertionSuccess();
+    return testing::AssertionFailure() << "generation " << g << " after " << was;
 }
 
 } // namespace
@@ -403,6 +413,20 @@ TEST(Beams, HitIsTheClosestApproach) {
     EXPECT_GT(hits, 100);
 }
 
+// beam::bounds is mr-sanders' beam_bounds bit for bit, a zero radius too: GPU hosts build
+// their AABBs from it.
+TEST(Beams, BoundsAreMrSanders) {
+    Beams b = random_beams(2000, 0.1f, 15);
+    b.h.push_back({{0.25f, -1.f, 3.f}, {-0.5f, 2.f, 3.f}, 0.f});
+    for (size_t i = 0; i < b.h.size(); ++i) {
+        Header const& h = b.h[i];
+        oc::detail::Bounds3f const got = oc::beam::bounds(h);
+        mrs::Bounds3f const want = mrs::beam_bounds({h.p0, h.p1, h.radius});
+        ASSERT_EQ(std::memcmp(&got.lo, &want.lo, sizeof(Vec3f)), 0) << i;
+        ASSERT_EQ(std::memcmp(&got.hi, &want.hi, sizeof(Vec3f)), 0) << i;
+    }
+}
+
 // ---------------------------------------------------------------------- time widths
 
 // mr-sanders' set_time_radii_ bit for bit, with M past 2 Np (the cube root of the timed
@@ -471,7 +495,8 @@ TEST(Beams, FailedPassLeavesTheMapEmpty) {
     OCBeamMapData data{};
     ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
     EXPECT_EQ(data.count, b.h.size());
-    EXPECT_EQ(data.generation, 1u);
+    uint32_t generation = 0;
+    EXPECT_TRUE(newer(data.generation, generation));
     EXPECT_EQ(data.record_bytes, sizeof(RgbBeam));
     EXPECT_EQ(data.times, nullptr);
 
@@ -485,14 +510,14 @@ TEST(Beams, FailedPassLeavesTheMapEmpty) {
     ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
     EXPECT_EQ(data.count, 0u);
     EXPECT_EQ(data.headers, nullptr);
-    EXPECT_EQ(data.generation, 2u);
+    EXPECT_TRUE(newer(data.generation, generation));
     EXPECT_TRUE(gather(m, query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f)).empty());
 
     // An empty pass builds an empty map.
     EXPECT_TRUE(m.build(oc::BeamPass<RgbBeam>(d, 0), kInf));
     ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
     EXPECT_EQ(data.count, 0u);
-    EXPECT_EQ(data.generation, 3u);
+    EXPECT_TRUE(newer(data.generation, generation));
     over = {};
     m = {};
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
@@ -510,6 +535,7 @@ TEST(Beams, RefusedArgumentsLeaveTheMapEmpty) {
     uint32_t generation = 0;
     auto const refused = [&](OCPass p, float max_radius) {
         ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+        EXPECT_TRUE(newer(m.generation(), generation));
         EXPECT_FALSE(ocBeamMapBuild(m.get(), p, max_radius));
         EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
         OCBeamMapData data{};
@@ -517,7 +543,7 @@ TEST(Beams, RefusedArgumentsLeaveTheMapEmpty) {
         EXPECT_EQ(data.count, 0u);
         EXPECT_EQ(data.headers, nullptr);
         EXPECT_EQ(data.record_bytes, 0u);
-        EXPECT_EQ(data.generation, generation += 2);
+        EXPECT_TRUE(newer(data.generation, generation));
         EXPECT_TRUE(gather(m, query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f)).empty());
     };
     refused(pass.get(), 0.0f);
@@ -551,7 +577,7 @@ TEST(Beams, BeamsOutsideEmbreesRangeAreRefused) {
         OCBeamMapData data{};
         ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
         EXPECT_EQ(data.count, 0u);
-        EXPECT_EQ(data.generation, ++generation);
+        EXPECT_TRUE(newer(data.generation, generation));
     }
     // Inside the range, far out: built and gathered.
     ASSERT_TRUE(m.build(fill(d, {good, {{1.8e18f, 0.f, 1.f}, good.p1, 1e16f}}), kInf));
@@ -756,20 +782,22 @@ TEST(Beams, WrapperSizeAndGeneration) {
     oc::BeamMap m(d);
     EXPECT_EQ(m.size(), 0u);
     EXPECT_EQ(m.generation(), 0u);
+    uint32_t generation = 0;
     Beams const b = random_beams(100, 0.05f, 1);
     ASSERT_TRUE(m.build(fill(d, b.h), kInf));
     EXPECT_EQ(m.size(), b.h.size());
-    EXPECT_EQ(m.generation(), 1u);
+    EXPECT_TRUE(newer(m.generation(), generation));
     EXPECT_FALSE(m.build(fill(d, b.h), 0.0f));
     EXPECT_EQ(m.size(), 0u);
-    EXPECT_EQ(m.generation(), 2u);
+    EXPECT_TRUE(newer(m.generation(), generation));
     ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+    EXPECT_TRUE(newer(m.generation(), generation));
     EXPECT_FALSE(m.build(fill(d, b.h, nullptr, 1, 10), kInf));
     EXPECT_EQ(m.size(), 0u);
-    EXPECT_EQ(m.generation(), 4u);
+    EXPECT_TRUE(newer(m.generation(), generation));
     EXPECT_TRUE(m.build(oc::BeamPass<RgbBeam>(d, 0), kInf));
     EXPECT_EQ(m.size(), 0u);
-    EXPECT_EQ(m.generation(), 5u);
+    EXPECT_TRUE(newer(m.generation(), generation));
 }
 
 // The wrapper's desc reaches Embree: LOW keeps a smaller BVH than HIGH, and the compact flag

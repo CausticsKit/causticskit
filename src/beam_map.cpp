@@ -56,19 +56,9 @@ struct GatherContext {
     std::exception_ptr error;
 };
 
-struct Box {
-    Vec3f lo, hi;
-};
-
-// MRS beam_gather.h beam_bounds: the box a beam's kernel reaches.
-Box beam_bounds(Header const& b) {
-    Vec3f const r{b.radius, b.radius, b.radius};
-    return {min(b.p0, b.p1) - r, max(b.p0, b.p1) + r};
-}
-
 // MRS beam_bounds_cb.
 void beam_bounds_cb(RTCBoundsFunctionArguments const* args) {
-    Box const b = beam_bounds(beams_at(args->geometryUserPtr)[args->primID]);
+    auto const b = oc::beam::bounds(beams_at(args->geometryUserPtr)[args->primID]);
     args->bounds_o->lower_x = b.lo.x;
     args->bounds_o->lower_y = b.lo.y;
     args->bounds_o->lower_z = b.lo.z;
@@ -315,7 +305,7 @@ OCBeamMapImpl::OCBeamMapImpl(OCDeviceImpl* d, OCBeamMapDesc const& desc)
 OCBeamMapImpl::~OCBeamMapImpl() = default;
 
 void OCBeamMapImpl::clear() noexcept {
-    ++s_->generation;
+    s_->generation = oc::detail::next_generation();
     s_->clear();
 }
 
@@ -338,7 +328,7 @@ void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
         auto* const beams = static_cast<Header*>(static_cast<void*>(s.headers.data()));
         for (uint32_t i = 0; i < s.n; ++i) {
             beams[i].oc_reserved = 0;
-            Box const b = beam_bounds(beams[i]);
+            auto const b = oc::beam::bounds(beams[i]);
             for (int c = 0; c < 3; ++c)
                 if (!(beams[i].radius >= 0.0f && b.lo[c] > -1.844e18f && b.hi[c] < 1.844e18f))
                     throw Failure(OC_ERROR_INVALID_ARGUMENT,

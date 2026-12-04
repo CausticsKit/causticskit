@@ -3,6 +3,7 @@
 #pragma once
 
 #include <opencaustics/math.h>
+#include <opencaustics/photon.h>
 
 #include <cstdint>
 
@@ -18,6 +19,13 @@ struct Header {
     uint16_t host_bits = 0;   // free for the host, as PhotonNode's (mr-sanders: refracted)
 };
 static_assert(sizeof(Header) == 32, "a beam, shared with the device");
+
+// The box a beam's kernel reaches (mr-sanders beam_gather.h beam_bounds). Its lo and hi are
+// the API; the rest of detail::Bounds3f is the library's.
+OC_HD inline detail::Bounds3f bounds(Header const& b) {
+    Vec3f const r{b.radius, b.radius, b.radius};
+    return {(oc::min)(b.p0, b.p1) - r, (oc::max)(b.p0, b.p1) + r};
+}
 
 // One window of a camera ray.
 struct Query {
@@ -88,6 +96,14 @@ OC_HD inline float cull_distance(float sigma_cull, float u) {
 }
 
 } // namespace beam
+
+template <class R> struct BeamMapView {
+    beam::Header const* headers = nullptr;
+    R const* records = nullptr;
+    PhotonTime const* times = nullptr;
+    uint32_t n = 0;
+    OC_HD R const& operator[](uint32_t i) const { return records[i]; }
+};
 
 // N channels summed in 32.32 fixed point, so a sum does not depend on the order the
 // traversal visits beams in (neither Embree's nor OptiX's is specified). As mr-sanders, a

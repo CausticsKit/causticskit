@@ -22,6 +22,13 @@ struct PhotonNode {
 };
 static_assert(sizeof(PhotonNode) == 24, "a kd-tree node, shared with the device");
 
+// A deposit's header as the host gives it: radius only for the Deposited policy.
+struct Deposit {
+    Vec3f pos;
+    float radius = 0.0f;
+    uint16_t host_bits = 0;
+};
+
 // A timed pass's deposit: its photon path's time and its kernel's half width there,
 // fractions of the shutter; h = 1, the whole shutter, for a path that met nothing that
 // moves (Cammarano & Jensen 2002).

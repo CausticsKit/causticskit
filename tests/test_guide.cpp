@@ -521,13 +521,13 @@ TEST(Guide, ResetReturnsToThePriors) {
     credit_some(rng, g.feedback());
     ASSERT_TRUE(g.update(1));
     d = get(g);
-    EXPECT_EQ(d.generation, gen + 1);
+    EXPECT_GT(d.generation, gen);
     EXPECT_FALSE(same(d.table_func, get(h).table_func, 64));
     for (uint32_t i = 0; i < d.n_feedback; ++i)
         EXPECT_EQ(d.feedback_surface[i] | d.feedback_beam[i], 0u);
     credit_some(rng, g.feedback());
     ASSERT_TRUE(g.reset());
-    EXPECT_EQ(get(g).generation, gen + 2);
+    EXPECT_GT(get(g).generation, d.generation);
     expect_same_state(get(g), get(h));
 
     EXPECT_FALSE(g.update(0));
@@ -588,7 +588,7 @@ TEST(Guide, StoreAndLoad) {
 
     uint32_t const gen = get(b).generation;
     ASSERT_TRUE(b.load(blob));
-    EXPECT_EQ(get(b).generation, gen + 1);
+    EXPECT_GT(get(b).generation, gen);
     expect_same_state(get(a), get(b));
     ASSERT_TRUE(a.update(2));
     ASSERT_TRUE(b.update(2));
@@ -764,7 +764,7 @@ TEST(Guide, RefusesInvalidDescs) {
     EXPECT_FALSE(g.build(uninitialized));
     EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
     expect_empty(g);
-    EXPECT_EQ(get(g).generation, gen + 1);
+    EXPECT_GT(get(g).generation, gen);
     ASSERT_TRUE(g.build(sc.desc()));
     EXPECT_FALSE(ocGuideBuild(g.get(), nullptr));
     EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);

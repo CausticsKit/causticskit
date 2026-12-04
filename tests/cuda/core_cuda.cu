@@ -8,7 +8,9 @@ using namespace oc;
 
 __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* beams,
                                RgbBeam const* beam_records, uint32_t n_beams, guide::GuideView g,
-                               guide::FeedbackView f, CullMaskView cull, float* out) {
+                               guide::FeedbackView f, CullMaskView cull,
+                               optix::Photons<RgbPhoton> photons,
+                               gpu::DepositSlots<RgbPhoton> slots, float* out) {
     float s = 0.0f;
 
     // Lookups and kernels.
@@ -27,6 +29,8 @@ __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* b
     s += cull.keeps(q.x) ? 1.0f : 0.0f;
     PhotonTime const t{0.5f, 0.1f};
     s += time_kernel(&t, 0.45f) + kernel(Kernel::Cone, 1.0f, 0.01f, kernel_radius(0.2f, 0.1f));
+    if (photons.n)
+        slots.store(threadIdx.x, {q.x, q.r, 1}, photons.records[0], &t);
 
     // Beams.
     beam::Query bq;
@@ -35,6 +39,7 @@ __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* b
     HgMedium const med{{0.5f, 0.5f, 0.5f}, {1.0f, 1.0f, 1.0f}, 0.3f, 0.5f};
     FixedSum<3> sum;
     for (uint32_t i = 0; i < n_beams; ++i) {
+        s += beam::bounds(beams[i]).diagonal().x;
         beam::Hit h;
         if (beam::hit(beams[i], bq, h)) {
             Vec3f const c = med(beam_records[i], h, bq);

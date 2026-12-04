@@ -249,7 +249,9 @@ typedef struct OCPhotonMapData {
     const OCPhotonTime* times;   /* a timed pass's, else null */
     uint32_t count;
     uint32_t record_bytes;
-    uint32_t generation; /* bumped by every ocPhotonMapBuild, refused or failed too */
+    /* 0 at first; every ocPhotonMapBuild, refused or failed too, takes a larger one that no
+       other map or guide has had, until their shared count wraps at 2^32 */
+    uint32_t generation;
 } OCPhotonMapData;
 
 OC_API OCPhotonMap ocNewPhotonMap(OCDevice device) OC_NOEXCEPT;
@@ -412,7 +414,9 @@ typedef struct OCGuideData {
     uint64_t* feedback_surface;
     uint64_t* feedback_beam;
     uint32_t n_feedback;
-    uint32_t generation; /* bumped by every build, update and reset, and a load that succeeds */
+    /* 0 at first; every build, update and reset, and a load that succeeds, takes a larger
+       one that no other guide or map has had, until their shared count wraps at 2^32 */
+    uint32_t generation;
 } OCGuideData;
 
 typedef enum OCChannel { OC_CHANNEL_SURFACE = 0, OC_CHANNEL_BEAM } OCChannel;
@@ -484,7 +488,9 @@ typedef struct OCBeamMapData {
     const OCPhotonTime* times;
     uint32_t count;
     uint32_t record_bytes;
-    uint32_t generation; /* bumped by every ocBeamMapBuild, refused or failed too */
+    /* 0 at first; every ocBeamMapBuild, refused or failed too, takes a larger one that no
+       other map or guide has had, until their shared count wraps at 2^32 */
+    uint32_t generation;
 } OCBeamMapData;
 
 /* oc::beam::Query: a finite origin and dir, and t_near and t_far >= 0 (t_far may be +inf),

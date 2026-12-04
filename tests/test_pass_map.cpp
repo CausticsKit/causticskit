@@ -169,6 +169,15 @@ OCPhotonMapData data(OCPhotonMap m) {
     return d;
 }
 
+// Every build takes a larger generation than the map's last, by any step (other objects
+// take theirs from the same counter); `last` becomes g.
+testing::AssertionResult newer(uint32_t g, uint32_t& last) {
+    uint32_t const was = std::exchange(last, g);
+    if (g > was)
+        return testing::AssertionSuccess();
+    return testing::AssertionFailure() << "generation " << g << " after " << was;
+}
+
 oc::PhotonMapView<Payload> view(OCPhotonMapData const& d) {
     return {reinterpret_cast<oc::PhotonNode const*>(d.nodes),
             static_cast<Payload const*>(d.records),
@@ -684,7 +693,7 @@ TEST(PhotonMap, EmptyMapFindsNothing) {
     Pass p = fill(d.get(), Input{});
     OCRadiusDesc const r = knn();
     ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
-    EXPECT_EQ(data(map.get()).generation, 1u);
+    EXPECT_GT(data(map.get()).generation, 0u);
     expect_empty(map.get());
     OCQuery q{};
     int visits = 0;
@@ -757,7 +766,7 @@ TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
         countdown = site;
         bool const ok = ocPhotonMapBuild(map.get(), p.get(), &r);
         countdown = -1;
-        EXPECT_EQ(data(map.get()).generation, ++generation);
+        EXPECT_TRUE(newer(data(map.get()).generation, generation));
         EXPECT_EQ(ocPassCount(p.get()), 0);
         if (ok)
             break;
@@ -781,11 +790,13 @@ TEST(PhotonMapFailure, BudgetRefusesTheNodes) {
     Map map = new_map(d.get());
     Pass small = fill(d.get(), random_input(100, 1, false));
     OCRadiusDesc const r = knn();
+    uint32_t generation = 0;
     ASSERT_TRUE(ocPhotonMapBuild(map.get(), small.get(), &r));
+    EXPECT_TRUE(newer(data(map.get()).generation, generation));
     Pass p = fill(d.get(), in, in.size()); // a derived capacity would leave room for the build
     EXPECT_FALSE(ocPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_OUT_OF_MEMORY);
-    EXPECT_EQ(data(map.get()).generation, 2u);
+    EXPECT_TRUE(newer(data(map.get()).generation, generation));
     expect_empty(map.get());
     EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
 }
@@ -927,13 +938,15 @@ TEST(PhotonMapFailure, FailedPass) {
     Input const in = random_input(11, 2, false);
     Pass p = fill(d.get(), random_input(50, 3, false));
     OCRadiusDesc const r = knn();
+    uint32_t generation = 0;
     ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    EXPECT_TRUE(newer(data(map.get()).generation, generation));
     p = fill(d.get(), Input{}, 10);
     EXPECT_FALSE(ocPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 11));
     EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_CAPACITY);
     EXPECT_FALSE(ocPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_CAPACITY);
-    EXPECT_EQ(data(map.get()).generation, 2u);
+    EXPECT_TRUE(newer(data(map.get()).generation, generation));
     expect_empty(map.get());
     EXPECT_FALSE(ocPassFailed(p.get()));
     EXPECT_TRUE(ocPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 10));
@@ -958,10 +971,11 @@ TEST(PhotonMapFailure, RefusedArgumentsLeaveTheMapEmpty) {
         Pass q = fill(d.get(), in);
         ASSERT_TRUE(ocPhotonMapBuild(map.get(), q.get(), &good));
         ASSERT_EQ(data(map.get()).count, 100u);
+        EXPECT_TRUE(newer(data(map.get()).generation, generation));
         EXPECT_FALSE(ocPhotonMapBuild(map.get(), pass, r));
         EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_INVALID_ARGUMENT);
         expect_empty(map.get());
-        EXPECT_EQ(data(map.get()).generation, generation += 2);
+        EXPECT_TRUE(newer(data(map.get()).generation, generation));
         EXPECT_EQ(ocPassCount(p.get()), 100);
     };
     OCRadiusDesc bad = good;
@@ -999,7 +1013,7 @@ TEST(PhotonMapFailure, TimedNeedsKnn) {
         OCRadiusDesc const r = policy(pol);
         EXPECT_FALSE(ocPhotonMapBuild(map.get(), p.get(), &r));
         EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_UNSUPPORTED);
-        EXPECT_EQ(data(map.get()).generation, ++generation);
+        EXPECT_TRUE(newer(data(map.get()).generation, generation));
         expect_empty(map.get());
         EXPECT_EQ(ocPassCount(p.get()), 100);
     }

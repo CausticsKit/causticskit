@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <limits>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -134,4 +137,80 @@ TEST(Device, MemoryBudgetAppliesToLaterReservations) {
     EXPECT_TRUE(push(oc::PhotonPass<uint32_t>(d, 10)));
     EXPECT_TRUE(push(held));
     EXPECT_EQ(d.stat("memory.bytes"), 2 * bytes);
+}
+
+// Maps and guides take their generations from one counter, whatever their device: no two
+// share one, and objects made after others are destroyed take none of theirs, so a cache
+// keyed on a generation (a GPU upload's) never takes one map for another.
+TEST(Device, MapsAndGuidesNeverShareAGeneration) {
+    oc::Device const devices[2] = {oc::Device(oc::DeviceDesc()), oc::Device(oc::DeviceDesc())};
+    OCEmitter const emitter{0, 0};
+    float const power = 1.0f;
+    std::set<uint32_t> seen;
+    auto const next = [&](uint32_t& last, uint32_t g) {
+        EXPECT_GT(g, last);
+        EXPECT_TRUE(seen.insert(g).second) << g;
+        last = g;
+    };
+    for (int round = 0; round < 2; ++round) { // the second round's objects are new
+        oc::PhotonMap maps[2] = {oc::PhotonMap(devices[0]), oc::PhotonMap(devices[1])};
+        oc::Guide guides[2] = {oc::Guide(devices[0]), oc::Guide(devices[1])};
+#if OC_ENABLE_BEAMS
+        oc::BeamMap beams[2] = {oc::BeamMap(devices[0]), oc::BeamMap(devices[1])};
+#endif
+        uint32_t last[6] = {};
+        for (int k = 0; k < 2; ++k)
+            for (int i = 0; i < 2; ++i) {
+                ASSERT_TRUE(maps[i].build(oc::PhotonPass<uint32_t>(devices[i]), oc::Radius::knn()));
+                next(last[i], maps[i].generation());
+                ASSERT_TRUE(guides[i].build(oc::GuideDesc::power(&emitter, 1, &power)));
+                OCGuideData d{};
+                ASSERT_TRUE(ocGuideGetData(guides[i].get(), &d));
+                next(last[2 + i], d.generation);
+#if OC_ENABLE_BEAMS
+                ASSERT_TRUE(beams[i].build(oc::BeamPass<uint32_t>(devices[i]),
+                                           std::numeric_limits<float>::infinity()));
+                next(last[4 + i], beams[i].generation());
+#endif
+            }
+    }
+}
+
+// Maps and guides built on several threads at once, each thread on its own device, still take
+// generations no other has had, each object's growing: the counter is shared state, which
+// CI's TSan job checks here.
+TEST(Device, ThreadsBuildingAtOnceNeverShareAGeneration) {
+    constexpr size_t kThreads = 4, kBuilds = 100;
+    OCEmitter const emitter{0, 0};
+    float const power = 1.0f;
+    struct Seen {
+        std::vector<uint32_t> map, guide;
+    };
+    std::vector<Seen> got(kThreads);
+    std::vector<std::thread> ts;
+    for (size_t t = 0; t < kThreads; ++t)
+        ts.emplace_back([&, t] {
+            oc::Device const dev(oc::DeviceDesc::defaults());
+            oc::PhotonMap map(dev);
+            oc::Guide guide(dev);
+            for (size_t k = 0; k < kBuilds; ++k) {
+                OCGuideData d{};
+                if (!map.build(oc::PhotonPass<uint32_t>(dev), oc::Radius::knn()) ||
+                    !guide.build(oc::GuideDesc::power(&emitter, 1, &power)) ||
+                    !ocGuideGetData(guide.get(), &d))
+                    return;
+                got[t].map.push_back(map.generation());
+                got[t].guide.push_back(d.generation);
+            }
+        });
+    for (std::thread& t : ts)
+        t.join();
+    std::set<uint32_t> seen;
+    for (Seen const& s : got)
+        for (std::vector<uint32_t> const* g : {&s.map, &s.guide}) {
+            ASSERT_EQ(g->size(), kBuilds);
+            EXPECT_TRUE(std::is_sorted(g->begin(), g->end())); // strictly, being unique
+            for (uint32_t x : *g)
+                EXPECT_TRUE(seen.insert(x).second) << x;
+        }
 }

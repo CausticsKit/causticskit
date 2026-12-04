@@ -586,6 +586,40 @@ TEST(PhotonMapView, HostBitsAreTheNodes) {
         EXPECT_EQ(v.host_bits(i), nodes[i].host_bits);
 }
 
+// A slot takes the deposit as a CPU pass's node, its reserved fields zeroed, and a timed
+// slot its time or, without one, the whole shutter; nothing else is written.
+TEST(DepositSlots, StoreFillsOneSlot) {
+    PhotonNode nodes[2];
+    for (PhotonNode& n : nodes) { // as an earlier wave left them
+        n.oc_reach = 1.0f;
+        n.oc_axis = 2;
+        n.host_bits = 3;
+    }
+    RgbPhoton records[2];
+    PhotonTime times[2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};
+    uint8_t stored[2] = {};
+    gpu::DepositSlots<RgbPhoton> const slots{nodes, records, times, stored, 2};
+    RgbPhoton const r{{0.0f, 0.0f, 1.0f}, {1.0f, 2.0f, 3.0f}, 7u, 0.5f};
+    PhotonTime const t{0.25f, 0.5f};
+    slots.store(1, {{1.0f, 2.0f, 3.0f}, 0.5f, 0xBEEF}, r, &t);
+    EXPECT_EQ(nodes[1].pos, (Vec3f{1.0f, 2.0f, 3.0f}));
+    EXPECT_EQ(nodes[1].radius, 0.5f);
+    EXPECT_EQ(nodes[1].host_bits, 0xBEEF);
+    EXPECT_EQ(nodes[1].oc_reach, 0.0f);
+    EXPECT_EQ(nodes[1].oc_axis, 0);
+    EXPECT_EQ(std::memcmp(&records[1], &r, sizeof r), 0);
+    EXPECT_EQ(times[1].t, 0.25f);
+    EXPECT_EQ(times[1].h, 0.5f);
+    EXPECT_EQ(stored[1], 1);
+    EXPECT_EQ(stored[0], 0);
+    EXPECT_EQ(nodes[0].host_bits, 3);
+
+    slots.store(0, {}, r);
+    EXPECT_EQ(times[0].t, 0.0f);
+    EXPECT_EQ(times[0].h, 1.0f);
+    EXPECT_EQ(stored[0], 1);
+}
+
 // ---- photon walk
 
 TEST(Walk, AdjointShadingFactorMatchesPbrtV3) {

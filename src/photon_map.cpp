@@ -573,7 +573,7 @@ void OCPhotonMapImpl::gather(OCQuery const& q, OCKernel k, OCGatherFunction visi
 }
 
 void OCPhotonMapImpl::clear() noexcept {
-    ++generation_;
+    generation_ = oc::detail::next_generation();
     discard();
 }
 

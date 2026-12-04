@@ -41,6 +41,14 @@ template <class T> void release_object(T* o) noexcept {
         delete o;
 }
 
+// A map's or guide's next generation, from one counter for all of them: none shares one with
+// another, so a cache keyed on a generation (a GPU upload's) never takes a new map for the
+// one it replaced.
+inline uint32_t next_generation() noexcept {
+    static std::atomic<uint32_t> last{0};
+    return last.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 // std::allocator whose construct() without arguments writes nothing: allocating storage
 // creates objects of an implicit-lifetime type [P0593R6; C++20 intro.object], and an
 // allocator may customise construct [C++20 allocator.requirements]. Only for buffers

@@ -128,7 +128,7 @@ OCGuideImpl::~OCGuideImpl() {
 }
 
 void OCGuideImpl::clear() noexcept {
-    ++generation_;
+    generation_ = oc::detail::next_generation();
     *s_ = State(device);
 }
 
@@ -239,13 +239,13 @@ void OCGuideImpl::update(uint32_t pass) {
     oc::detail::FtzScope const ftz;
     // mr-sanders' t = 1 / (pass_index + 2) with pass_index = pass - 1 [CK20 5: 1/n].
     s_->fold(1.0f / static_cast<float>(uint64_t{pass} + 1));
-    ++generation_;
+    generation_ = oc::detail::next_generation();
 }
 
 void OCGuideImpl::reset() {
     oc::detail::FtzScope const ftz;
     s_->reset();
-    ++generation_;
+    generation_ = oc::detail::next_generation();
 }
 
 // mr-sanders add_visibility: a plain add, as credit()'s, so sums are exact mod 2^64 in any
@@ -367,7 +367,7 @@ void OCGuideImpl::load(void const* buffer, std::size_t size) {
                     n * sizeof(uint64_t));
         s.table.build();
     }
-    ++generation_;
+    generation_ = oc::detail::next_generation();
 }
 
 // The density sample() gives a photon from each cell: the table's pdf, as
