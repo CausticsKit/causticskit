@@ -1,6 +1,6 @@
 #include <cuda_runtime_api.h>
 
-#include "device.h"
+#include "kernels.h"
 
 OC_NAMESPACE_BEGIN
 namespace detail {

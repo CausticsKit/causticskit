@@ -7,15 +7,10 @@
 #include <cstdint>
 
 #include "../device.h"
+#include "kernels.h"
 
 OC_NAMESPACE_BEGIN
 namespace detail {
-
-// cudaGetDeviceCount's result (a cudaError_t), in device.cu: the runtime's one CUDA object until
-// its kernels (GL5), so that the packaging tests link one in each packaging. A failed
-// initialization (no device or driver, or ASan's protected shadow gap) cannot be consumed: every
-// later CUDA call returns it.
-int cuda_device_count(int& n) noexcept;
 
 // A GPU device's state (OCDeviceImpl::gpu), fixed at its creation.
 struct Gpu {

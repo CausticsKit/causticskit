@@ -18,6 +18,10 @@
 #include <tbb/task_arena.h>
 #endif
 
+#ifdef __CUDACC__
+#error "a .cu includes gpu/kernels.h, not the runtime's host headers"
+#endif
+
 OC_NAMESPACE_BEGIN
 namespace detail {
 
