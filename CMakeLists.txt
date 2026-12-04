@@ -34,7 +34,7 @@ endif()
 # mr-sanders' (cmake/Gpu.cmake): PTX only, which the driver compiles for the GPU it runs on.
 set(OPENCAUSTICS_CUDA_ARCHITECTURES "75-virtual" CACHE STRING "CUDA_ARCHITECTURES of the GPU runtime")
 set(OPENCAUSTICS_OPTIX_INCLUDE "" CACHE PATH
-    "A host's OptiX headers (empty: fetch NVIDIA/optix-dev v9.1.0, as mr-sanders does)")
+    "A host's OptiX headers (empty: the GPU runtime fetches NVIDIA/optix-dev v9.1.0, as mr-sanders does)")
 
 if(NOT OPENCAUSTICS_TASKING MATCHES "^(TBB|HOST)$")
     message(FATAL_ERROR "OPENCAUSTICS_TASKING is TBB or HOST, got '${OPENCAUSTICS_TASKING}'")
@@ -61,6 +61,7 @@ endif()
 if(OPENCAUSTICS_ENABLE_BEAMS AND NOT TARGET embree)
     find_package(embree 4 REQUIRED)
 endif()
+set(OC_OPTIX_INCLUDE "${OPENCAUSTICS_OPTIX_INCLUDE}")
 if(OPENCAUSTICS_ENABLE_GPU)
     enable_language(CUDA)
     find_package(CUDAToolkit 12 REQUIRED)
@@ -68,7 +69,6 @@ if(OPENCAUSTICS_ENABLE_GPU)
     # mr-sanders' optix target does (cmake/Gpu.cmake): one runtime, and so one last-error state,
     # for the library and its host. CUDA::cudart carries it to the host (src/CMakeLists.txt).
     set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
-    set(OC_OPTIX_INCLUDE "${OPENCAUSTICS_OPTIX_INCLUDE}")
     if(NOT OC_OPTIX_INCLUDE)
         # Headers only, never installed (PLAN.md 8): the commit mr-sanders' v9.1.0 tag names.
         include(FetchContent)

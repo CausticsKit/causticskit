@@ -8,9 +8,9 @@ Illumination using Photon Mapping*, SIGGRAPH 2001 Course 38.
 ## A deposit's flux
 
 The runtime keeps records as bytes and never reads them, and in the core only
-`oc::FluxLuminance` (a pick weight) and `oc::HgMedium` (a beam functor) read a flux. For
-the estimates below to give radiance, a deposit's flux is its photon's power when it
-lands:
+`oc::RecordLuminance` and `oc::FluxLuminance` (pick weights) and `oc::HgMedium` (a beam
+functor) read a flux. For the estimates below to give radiance, a deposit's flux is its
+photon's power when it lands:
 
 - a light of power P emitting n photons gives each P / n [Jen01c eq. 2.1], n counting
   every photon the pass emitted, stored or not;

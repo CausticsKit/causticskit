@@ -38,11 +38,20 @@ struct Luminance {
     OC_HD float operator()(Vec3f c) const { return w.x * c.x + w.y * c.y + w.z * c.z; }
 };
 
+// A pick weight on a record: the luminance of its flux, whatever host data a GPU pick
+// carries (optix_programs.h).
+template <class R> struct RecordLuminance {
+    Luminance lum;
+    template <class... H> OC_HD float operator()(R const& r, H const&...) const {
+        return lum(r.flux);
+    }
+};
+
 // A pick weight: the luminance of each photon's flux.
 template <class R> struct FluxLuminance {
     PhotonMapView<R> m;
     Luminance lum;
-    OC_HD float operator()(uint32_t i) const { return lum(m[i].flux); }
+    OC_HD float operator()(uint32_t i) const { return RecordLuminance<R>{lum}(m[i]); }
 };
 
 // Henyey-Greenstein's phase (pbrt-v4 HenyeyGreenstein, in mr-sanders' cancellation-free

@@ -8,6 +8,7 @@ scene ray. This is Open PGL's division of labour, for photons.
 
 - **Core** (`OpenCaustics::core`): header-only C++17 that also compiles for CUDA. The
   hot paths: lookups, emission warps, MIS, feedback credit, beam kernels.
+  `opencaustics/optix_programs.h` holds an OptiX host's lookup programs.
 - **Runtime** (`OpenCaustics::runtime`): a compiled library with a C ABI and a
   header-only C++ wrapper. Builds, learning, memory, errors and threads.
 

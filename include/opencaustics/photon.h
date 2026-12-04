@@ -98,9 +98,10 @@ template <class R> struct PhotonMapView {
     OC_HD uint16_t host_bits(uint32_t i) const { return nodes[i].host_bits; }
 };
 
-// The host's candidate test, run before a photon enters any estimate (PLAN.md 3.1).
+// The host's candidate test, run before a photon enters any estimate (PLAN.md 3.1). A GPU
+// pick's also gets the host data its lookup carries (optix_programs.h).
 struct AcceptAll {
-    OC_HD bool operator()(uint32_t) const { return true; }
+    template <class... H> OC_HD bool operator()(uint32_t, H const&...) const { return true; }
 };
 
 namespace detail {
