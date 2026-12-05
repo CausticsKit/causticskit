@@ -20,7 +20,6 @@
 #include <set>
 #include <vector>
 
-#include "../stats.h"
 #include "../support.h"
 #include "devices.h"
 
@@ -259,7 +258,7 @@ TEST_F(OptixLink, KListReplaysTheGatherUpTo3AndIsUnbiased) {
             sum2 += e * e;
         }
         if (found > 3) {
-            EXPECT_TRUE(mean_test(sum, sum2, seeds, full, 4.0)) << "query " << i;
+            EXPECT_TRUE(octest::mean_test(sum, sum2, seeds, full, 4.0)) << "query " << i;
         }
     }
     EXPECT_GE(few, 256);

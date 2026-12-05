@@ -22,7 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "mrs/photon_map_ref.h"
-#include "stats.h"
+#include "support.h"
 
 OC_NAMESPACE_USE
 
@@ -759,9 +759,9 @@ void expect_unbiased(oc::PhotonMapView<Payload> const& m, oc::Query const& q, Pa
         sum2 += e * e;
     }
     double const n = double(want.size());
-    EXPECT_TRUE(mean_test(sum, sum2, seeds, full, 4.0)) << "K " << K << ", n " << n;
-    EXPECT_TRUE(
-        chi2_test(kept, std::vector<double>(want.size(), seeds * K / n), checks, (n - K) / (n - 1)))
+    EXPECT_TRUE(octest::mean_test(sum, sum2, seeds, full, 4.0)) << "K " << K << ", n " << n;
+    EXPECT_TRUE(octest::chi2_test(kept, std::vector<double>(want.size(), seeds * K / n), 1, checks,
+                                  (n - K) / (n - 1)))
         << "K " << K << ", n " << n;
 }
 

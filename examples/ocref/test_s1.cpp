@@ -9,7 +9,7 @@
 #include <gtest/gtest.h>
 
 #include "s1.h"
-#include "tests/stats.h"
+#include "tests/support.h"
 
 using namespace ocref;
 
@@ -48,7 +48,7 @@ TEST(S1, PhongSamplesFollowItsPdf) {
                         expected[cell(t, p)] += static_cast<double>(phong.pdf(wo, wi, n)) *
                                                 (2.0 / nt) * (two_pi / np) / (sub * sub) * samples;
                     }
-        EXPECT_TRUE(chi2_test(obs, expected)) << "wo at " << deg << " degrees";
+        EXPECT_TRUE(octest::chi2_test(obs, expected)) << "wo at " << deg << " degrees";
     }
 }
 

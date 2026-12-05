@@ -24,7 +24,7 @@ if(OPENCAUSTICS_BUILD_TESTS)
     set_tests_properties(ocref_c1 PROPERTIES LABELS consistency)
 
     add_executable(ocref_tests test_stats.cpp test_s1.cpp)
-    # "tests/stats.h", as ocref has its own stats.h
+    # test_s1.cpp's "tests/support.h"
     target_include_directories(ocref_tests PRIVATE "${PROJECT_SOURCE_DIR}")
     target_link_libraries(ocref_tests PRIVATE OpenCaustics::runtime Threads::Threads
                           GTest::gtest_main oc_options)

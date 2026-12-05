@@ -16,13 +16,15 @@
 #include <gtest/gtest.h>
 
 #include "mrs/guide_ref.h"
-#include "stats.h"
+#include "support.h"
 
 OC_NAMESPACE_USE
 
 namespace {
 
 using oc::guide::Channel;
+using octest::chi2_test;
+using octest::mean_test;
 
 // Uniform in (0, 1), on 2^23 midpoints (exact in float); PairsWithoutMassAreLeftOut tries
 // the ends.
