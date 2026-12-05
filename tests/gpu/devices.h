@@ -1,9 +1,12 @@
-// The GPU tests' CUDA devices, streams, GPU devices on them and the calling thread's context.
-// After OptiX's headers where a test has them (opencaustics_gpu.hpp).
+// The GPU tests' CUDA devices, streams, GPU devices on them, the calling thread's context and an
+// allocator that refuses. After OptiX's headers where a test has them (opencaustics_gpu.hpp).
 #pragma once
 
 #include <opencaustics/opencaustics_gpu.hpp>
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -53,13 +56,89 @@ struct Stream {
     cudaStream_t s = nullptr;
 };
 
-// A GPU device on s's CUDA device that queues its work on s. The C desc: gpu::DeviceDesc is
-// each file's own (opencaustics_gpu.hpp).
-inline oc::gpu::Device on(Stream const& s, oc::Device const* parent = nullptr) {
+// Plan-m3 GL11's allocator: a GPU device's alloc and free (cudaMalloc, cudaFree) and a CPU
+// device's memory monitor, which refuse the refuse-th allocation from now (0: none).
+struct Refuser {
+    int refuse = 0;
+    int allocs = 0, frees = 0;  // the GPU device's
+    int64_t held = 0, peak = 0; // its bytes
+    bool faulted = false;       // set after a sticky fault, whose error cudaFree returns
+
+    bool take() { return !(refuse && --refuse == 0); }
+    static void* alloc(void* u, void*, std::size_t bytes, std::size_t) {
+        auto& r = *static_cast<Refuser*>(u);
+        void* p = nullptr;
+        if (!r.take())
+            return nullptr;
+        if (cudaMalloc(&p, bytes) != cudaSuccess) {
+            (void)cudaGetLastError();
+            return nullptr;
+        }
+        ++r.allocs;
+        r.held += static_cast<int64_t>(bytes);
+        r.peak = std::max(r.peak, r.held);
+        return p;
+    }
+    static void free(void* u, void*, void* p, std::size_t bytes, std::size_t) {
+        auto& r = *static_cast<Refuser*>(u);
+        EXPECT_TRUE(cudaFree(p) == cudaSuccess || r.faulted);
+        ++r.frees;
+        r.held -= static_cast<int64_t>(bytes);
+    }
+    static bool memory(void* u, int64_t, bool post) {
+        return post || static_cast<Refuser*>(u)->take();
+    }
+    // A CPU device, unlimited, whose host allocations this refuses.
+    oc::Device parent() {
+        oc::DeviceDesc d;
+        d.memory_budget = 0;
+        d.memory = memory;
+        d.memory_user = this;
+        return oc::Device(d);
+    }
+};
+
+// A GPU device on a CUDA device that queues its work on `stream` (a cudaStream_t of it),
+// allocating through r if given. The C desc: gpu::DeviceDesc is each file's own
+// (opencaustics_gpu.hpp).
+inline oc::gpu::Device on(int device, void* stream, oc::Device const* parent = nullptr,
+                          Refuser* r = nullptr) {
     OCGpuDeviceDesc gd;
     ocGpuDeviceDescInit(&gd);
-    gd.cuda_device = s.device;
-    gd.stream = s.s;
+    gd.cuda_device = device;
+    gd.stream = stream;
     gd.memory_budget = 0;
+    if (r) {
+        gd.alloc = Refuser::alloc;
+        gd.free = Refuser::free;
+        gd.alloc_user = r;
+    }
     return parent ? oc::gpu::Device(*parent, gd) : oc::gpu::Device(gd);
+}
+inline oc::gpu::Device on(Stream const& s, oc::Device const* parent = nullptr,
+                          Refuser* r = nullptr) {
+    return on(s.device, s.s, parent, r);
+}
+
+// Plan-m3 GL11: op with its k-th allocation refused, for k = 1, 2, ... until it makes fewer than
+// k, when it must succeed: each refusal fails it with OC_ERROR_OUT_OF_MEMORY and no CUDA error
+// pending, and refused() checks what it left, which the next k retries. The allocations refused.
+template <class Op, class Refused>
+int each_refusal(Refuser& r, oc::Device const& gdev, Op const& op, Refused const& refused) {
+    for (int k = 1;; ++k) {
+        r.refuse = k;
+        bool const ok = op();
+        if (r.refuse) {
+            r.refuse = 0;
+            EXPECT_TRUE(ok) << "with no allocation refused";
+            EXPECT_EQ(gdev.error(), OC_ERROR_NONE);
+            EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+            return k - 1;
+        }
+        EXPECT_FALSE(ok) << "allocation " << k;
+        EXPECT_EQ(gdev.error(), OC_ERROR_OUT_OF_MEMORY) << "allocation " << k;
+        EXPECT_EQ(cudaGetLastError(), cudaSuccess) << "allocation " << k;
+        SCOPED_TRACE(testing::Message() << "allocation " << k);
+        refused();
+    }
 }
