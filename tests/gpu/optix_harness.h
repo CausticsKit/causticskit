@@ -1,8 +1,9 @@
-// The OptiX test harness (critic G4): a context on CUDA device 0, a pipeline over OptiX-IR
-// modules (oc_optix_ir), a GAS over boxes and device arrays. Pipelines compile at OptiX's
+// The OptiX test harness (critic G4): a context on each CUDA device a test uses, a pipeline over
+// OptiX-IR modules (oc_optix_ir), a GAS over boxes and device arrays. Pipelines compile at OptiX's
 // default optimization level, or at level 0 where the environment sets OC_OPTIX_LEVEL_0=1;
 // contexts run in validation mode where it sets OC_OPTIX_VALIDATION=1 (critic G13), as
-// tests/gpu/CMakeLists.txt runs every test. Failures are gtest's.
+// tests/gpu/CMakeLists.txt runs every test. Arrays, pipelines and GASes are made and used with
+// their context's CUDA device current. Failures are gtest's.
 #pragma once
 
 #include <cuda_runtime_api.h>
@@ -10,6 +11,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <map>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -43,16 +45,24 @@ template <class T> class DeviceArray {
     std::size_t n_;
 };
 
-// A test with an OptiX context; skipped where the process sees no CUDA device. Each prints
-// and records the driver, the level and the validation mode (critic G12). OptiX's log is
-// printed, and an error in it fails the test. TearDown destroys the context, so a test's
+// A test with an OptiX context on CUDA device 0; skipped where the process sees no CUDA device.
+// Each prints and records the driver, the level and the validation mode (critic G12). OptiX's
+// log is printed, and an error in it fails the test. TearDown destroys the contexts, so a test's
 // pipelines and GASes are built in its body, not held by a fixture.
 class OptixTest : public ::testing::Test {
+  public:
+    // CUDA device `device` made current, and its context, created at the first call.
+    OptixDeviceContext on(int device);
+
   protected:
     void SetUp() override;
     void TearDown() override;
-    OptixDeviceContext context = nullptr;
+    OptixDeviceContext context = nullptr; // on(0)
     std::atomic<int> log_errors{0}; // the log callback's thread safety is ours (optix_types.h)
+
+  private:
+    std::map<int, OptixDeviceContext> contexts_;
+    bool validation_ = false;
 };
 
 // An entry function in modules[module]; no module, no program.

@@ -37,7 +37,8 @@ typedef void (*OCGpuFreeFunction)(void* user, void* stream, void* ptr, size_t by
 typedef struct OCGpuDeviceDesc {
     uint32_t size;         /* sizeof(OCGpuDeviceDesc), so fields can be appended */
     uint32_t view_version; /* OC_VIEW_VERSION */
-    int32_t cuda_device;   /* the CUDA device's ordinal in this process (0) */
+    int32_t cuda_device;   /* cudaSetDevice's ordinal (0), in CUDA_DEVICE_ORDER: fastest first
+                              by default, not nvidia-smi's order */
     /* A CUcontext on cuda_device that the host made, or NULL for the device's primary
        context, the CUDA runtime's. */
     void* cuda_context;

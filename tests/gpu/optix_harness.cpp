@@ -5,6 +5,8 @@
 
 #include "optix_harness.h"
 
+#include "devices.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,22 +48,27 @@ OptixCompileOptimizationLevel optimization_level() {
 }
 
 void OptixTest::SetUp() {
-    int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
-        (void)cudaGetLastError();
+    if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    }
     std::string const d = driver();
     char const* const opt =
         optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0 ? "0" : "default";
-    bool const validation = env("OC_OPTIX_VALIDATION");
-    std::printf("%s\nOptiX level %s, validation %s\n", d.c_str(), opt, validation ? "on" : "off");
+    validation_ = env("OC_OPTIX_VALIDATION");
+    std::printf("%s\nOptiX level %s, validation %s\n", d.c_str(), opt, validation_ ? "on" : "off");
     RecordProperty("driver", d);
     RecordProperty("optix_level", opt);
-    RecordProperty("optix_validation", validation ? "on" : "off");
-    ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
-    ASSERT_EQ(cudaFree(nullptr), cudaSuccess);
+    RecordProperty("optix_validation", validation_ ? "on" : "off");
     ASSERT_TRUE(ok(optixInit(), "optixInit"));
+    context = on(0);
+    ASSERT_TRUE(context);
+}
+
+OptixDeviceContext OptixTest::on(int device) {
+    EXPECT_EQ(cudaSetDevice(device), cudaSuccess);
+    OptixDeviceContext& c = contexts_[device];
+    if (c)
+        return c;
+    EXPECT_EQ(cudaFree(nullptr), cudaSuccess);
     OptixDeviceContextOptions o{};
     o.logCallbackFunction = [](unsigned level, char const* tag, char const* message, void* t) {
         std::fprintf(stderr, "optix [%u][%s] %s\n", level, tag, message);
@@ -70,15 +77,19 @@ void OptixTest::SetUp() {
     };
     o.logCallbackData = this;
     o.logCallbackLevel = 3;
-    if (validation)
+    if (validation_)
         o.validationMode = OPTIX_DEVICE_CONTEXT_VALIDATION_MODE_ALL;
-    ASSERT_TRUE(ok(optixDeviceContextCreate(nullptr, &o, &context), "optixDeviceContextCreate"));
+    ok(optixDeviceContextCreate(nullptr, &o, &c), "optixDeviceContextCreate");
+    return c;
 }
 
 void OptixTest::TearDown() {
-    if (!context) // no device, whose CUDA error is sticky, or SetUp failed
+    if (contexts_.empty()) // no device, whose CUDA error is sticky, or SetUp failed
         return;
-    EXPECT_TRUE(ok(optixDeviceContextDestroy(context), "optixDeviceContextDestroy"));
+    for (auto const& c : contexts_)
+        if (c.second) {
+            EXPECT_TRUE(ok(optixDeviceContextDestroy(c.second), "optixDeviceContextDestroy"));
+        }
     EXPECT_EQ(log_errors.load(), 0) << "OptiX logged errors";
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

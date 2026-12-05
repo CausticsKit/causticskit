@@ -1,6 +1,7 @@
 // gpu::Guide on a CUDA device: device credits collected into a CPU guide, discards, two devices
-// on one GPU, uploads with nothing to copy (critic G9), the emission's arrays, a refused upload
-// over existing tables, the host copy the parent accounts for (critic G15), and refusals.
+// on one GPU and on two (GL12), uploads with nothing to copy (critic G9), the emission's arrays,
+// a refused upload over existing tables, the host copy the parent accounts for (critic G15), and
+// refusals.
 #include <opencaustics/opencaustics_gpu.hpp>
 
 #include <array>
@@ -16,18 +17,11 @@
 #include <gtest/gtest.h>
 
 #include "credit.h"
+#include "devices.h"
 
 OC_NAMESPACE_USE
 
 namespace {
-
-int cuda_devices() {
-    int n = 0;
-    if (cudaGetDeviceCount(&n) == cudaSuccess)
-        return n;
-    (void)cudaGetLastError();
-    return 0;
-}
 
 constexpr uint32_t kSurface = 1u << OC_CHANNEL_SURFACE, kBeam = 1u << OC_CHANNEL_BEAM;
 
@@ -51,22 +45,6 @@ OCGuideData data(oc::gpu::Guide const& g) {
     OCGuideData d{};
     EXPECT_TRUE(ocGpuGuideGetData(g.get(), &d));
     return d;
-}
-
-struct Stream {
-    Stream() { EXPECT_EQ(cudaStreamCreate(&s), cudaSuccess); }
-    ~Stream() { EXPECT_EQ(cudaStreamDestroy(s), cudaSuccess); }
-    Stream(Stream const&) = delete;
-    Stream& operator=(Stream const&) = delete;
-    cudaStream_t s = nullptr;
-};
-
-// A GPU device on CUDA device 0 that queues its work on s.
-oc::gpu::Device on(Stream const& s, oc::Device const* parent = nullptr) {
-    oc::gpu::DeviceDesc gd;
-    gd.stream = s.s;
-    gd.memory_budget = 0;
-    return parent ? oc::gpu::Device(*parent, gd) : oc::gpu::Device(gd);
 }
 
 // n credits on both channels over the cells and past them, with what quantize takes apart:
@@ -111,11 +89,12 @@ int differ(oc::Guide const& a, oc::Guide const& b) {
     return d;
 }
 
-// Credits on the device, queued on s by guide::credit (credit.cu); freed at the end of the
-// scope, after the collect that syncs s.
+// Credits on s's CUDA device, made current, queued on s by guide::credit (credit.cu); freed at
+// the end of the scope, after the collect that syncs s.
 class Credited {
   public:
     Credited(oc::gpu::Guide const& g, std::vector<Credit> const& c, Stream const& s) {
+        EXPECT_EQ(cudaSetDevice(s.device), cudaSuccess);
         std::size_t const bytes = c.size() * sizeof(Credit);
         EXPECT_EQ(cudaMalloc(reinterpret_cast<void**>(&p_), bytes), cudaSuccess);
         EXPECT_EQ(cudaMemcpy(p_, c.data(), bytes, cudaMemcpyHostToDevice), cudaSuccess);
@@ -197,20 +176,28 @@ TEST(GpuGuide, DiscardAddsNothing) {
     EXPECT_EQ(differ(got, want), 0);
 }
 
-// Plan-m3 GL7: two GPU devices on one GPU, each with its stream and guide, collect into one CPU
-// guide alike in either order.
-TEST(GpuGuide, TwoDevicesOnOneGpuCollectAlike) {
-    if (cuda_devices() == 0)
-        GTEST_SKIP() << "no CUDA device";
+// Plan-m3 GL7 and GL12: GPU devices on CUDA devices a and b, each with its stream and guide,
+// collect into one CPU guide alike in either order, each called with b's context current, which
+// it leaves current; their parent accounts for both host copies, each its own tables.
+static void collect_alike(int a, int b) {
     oc::Device cpu(oc::DeviceDesc::defaults());
     oc::Guide const want = built(cpu);
     std::array<oc::Guide, 2> const got{built(cpu), built(cpu)};
     uint32_t const n = want.feedback().n;
-    Stream sa, sb;
-    oc::gpu::Device const a = on(sa), b = on(sb);
-    oc::gpu::Guide ga(a), gb(b);
+    double const tables = 2.0 * n * sizeof(uint64_t);
+    oc::DeviceDesc pd;
+    pd.memory_budget = 0;
+    oc::Device const parent(pd);
+    Stream sa(a), sb(b);
+    CUcontext const caller = current();
+    oc::gpu::Device const da = on(sa, &parent), db = on(sb, &parent);
+    oc::gpu::Guide ga(da), gb(db);
     ASSERT_TRUE(ga.upload(want, OC_GPU_GUIDE_FEEDBACK));
     ASSERT_TRUE(gb.upload(want, OC_GPU_GUIDE_FEEDBACK));
+    EXPECT_EQ(current(), caller);
+    EXPECT_EQ(parent.stat("memory.bytes"), 2 * tables);
+    EXPECT_EQ(da.stat("memory.bytes"), tables);
+    EXPECT_EQ(db.stat("memory.bytes"), tables);
     std::vector<Credit> const ca = credits(n, 1u << 15, 5), cb = credits(n, 1u << 15, 6);
     for (std::size_t a_first = 0; a_first < 2; ++a_first) {
         Credited const on_a(ga, ca, sa), on_b(gb, cb, sb);
@@ -218,11 +205,30 @@ TEST(GpuGuide, TwoDevicesOnOneGpuCollectAlike) {
         oc::gpu::Guide& second = a_first ? gb : ga;
         EXPECT_TRUE(first.collect(got[a_first]));
         EXPECT_TRUE(second.collect(got[a_first]));
+        EXPECT_EQ(current(), caller);
     }
     add(want, ca);
     add(want, cb);
     EXPECT_EQ(differ(got[0], want), 0);
     EXPECT_EQ(differ(got[1], want), 0);
+    EXPECT_TRUE(ga.discard());
+    ga = oc::gpu::Guide(); // released
+    EXPECT_EQ(current(), caller);
+    EXPECT_EQ(parent.stat("memory.bytes"), tables);
+    EXPECT_EQ(da.stat("memory.bytes"), 0.0);
+    EXPECT_EQ(db.stat("memory.bytes"), tables);
+}
+
+TEST(GpuGuide, TwoDevicesOnOneGpuCollectAlike) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    collect_alike(0, 0);
+}
+
+TEST(GpuGuide, TwoGpusCollectAlike) {
+    if (!two_gpus())
+        GTEST_SKIP() << "fewer than two CUDA devices";
+    collect_alike(0, 1);
 }
 
 // Critic G9: an upload with nothing to copy, and a collect or discard with no tables, make no

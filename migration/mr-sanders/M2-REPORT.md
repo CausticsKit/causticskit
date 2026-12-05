@@ -1,7 +1,8 @@
 # M2: mr-sanders on OpenCaustics (report)
 
-2026-12-04. Local, i7-13700H and RTX 4070 Laptop. Plan: PLAN.md §10 and §11, and the M2 work plan
-and its critic (`~/Documents/oc-work/plan/plan.md`, `critic.md`; every critic gap accepted).
+2026-12-04. Local, i7-13700H and RTX 4070 Laptop; the multi-GPU gate also used an RTX 3090 eGPU.
+Plan: PLAN.md §10 and §11, and the M2 work plan and its critic
+(`~/Documents/oc-work/plan/plan.md`, `critic.md`; every critic gap accepted).
 
 ## Summary
 
@@ -13,13 +14,12 @@ Code that a `.cu` file compiles stays in MRS until M3, which moves the device si
 - **Results.** CPU and single-GPU renders are main's bit for bit at every commit (the GPU from W2 on;
   W1 changes no source). xpu, which is not deterministic at main either, matches main statistically.
 - **Memory.** Peak RSS is 10-18% below main's on every configuration measured.
-- **Speed.** On the CPU, an ABBA in one timing session puts M2 at or below main's time, within
-  noise, on every scene.
-- **Not run:**
-  - multi-GPU: there is one GPU, so it is deferred to M3 and M2 has not passed it;
-  - the 168-file AOV gate: its scene is not on this machine;
-  - the GPU and xpu ABBA: the GPU fell off the bus during the timing session. It is owed after the
-    reboot and before the branch lands (open item 8).
+- **Speed.** ABBAs on the CPU, the GPU and xpu put M2 within the pre-registered tolerance of
+  main's time on every scene. The largest point estimate above main's is _misc_caustic on the GPU,
+  3%, slower in all four pairs; the others above 1.00 are within 2% (open item 2). The GPU and xpu sets ran after a reboot (12-04 evening).
+- **Multi-GPU.** Bitwise at the final code: a render on the 4070 and the 3090 equals one GPU's,
+  and M2's equals main's.
+- **Not run:** the 168-file AOV gate: its scene is not on this machine.
 
 | | |
 |---|---|
@@ -147,9 +147,9 @@ Register figures (registers / stack B / spills B):
 | 4 | t1 (`verify.py t1` against the manifest re-recorded on the base) | 5/5 in band. Every MAE equals the base's to 10 digits: pav 7.583169e-3, manylight 5.230606e-1, hair 1.457854e-3, vdb 3.067171e-3, caustic 1.504628e-1 | pass |
 | 5 | xpu, paired-seed means (8 seeds, 320x214 64 spp; pass if \|ratio − 1\| ≤ 2 SE) | water-caustic 1.00001 ± 0.00002 (z +0.43); caustic-beam-test 1.00001 ± 0.00001 (z +1.07) | pass |
 | 5b | xpu relMSE (critic; paired SE; reference: one 4096-spp base GPU render per scene, seed 900) | water-caustic 0.99837 ± 0.00121 (z −1.35); caustic-beam-test 1.00042 ± 0.00042 (z +0.99) | pass |
-| 6 | Multi-GPU | not testable: one GPU, and logti is not used | **deferred to M3; M2 has not passed it** |
+| 6 | Multi-GPU at the final code (4070 + 3090 eGPU, `options.gpus 0,1`; water-caustic 640², _misc_caustic 1280x720, 64 spp, 8 paired seeds) | M2 vs main on both GPUs: identical 8/8 and 8/8. M2 on both vs M2 on the 3090: 8/8 and 8/8 (and 2/2 each with the 3090 listed first). Each card alone (192x108 and 480x270, 16 spp, seed 5) renders M2 and main alike, and the cards render alike (4/4 each). No Xid; no warning in sets b and c (set a's one is main's own OptiX cold-cache warning) | pass, bitwise |
 | 7 | Peak RSS ≤ +1% (wait4's `ru_maxrss`, OIDN on the CPU, paired with main) | M2/main 0.825, 0.840, 0.898, 0.836 (table under "Memory") | pass; classroom passes on the mean only |
-| 8 | ABBA timing | CPU: every scene and sum passes (under "Speed"). GPU and xpu: not run | CPU pass; **GPU and xpu not run, owed before landing** |
+| 8 | ABBA timing | CPU, GPU and xpu: every scene and sum passes (under "Speed") | pass |
 | 9 | Independent review of the branch | BR-1 to BR-8, fixed in the messages (BR-2, 3, 4, 7) and in this report (BR-1, 5, 6, 8), and the fixes checked | done |
 
 Gate 1's scenes are water-caustic, `_misc_caustic`, caustic-beam-test, volumetric-caustic,
@@ -179,19 +179,20 @@ fails to load. Both do the same at main.
 - **AOV gate (#2): not run.** It needs `wc/water_caustic_aov.sand` (sha256 54aafa6e9b8a…). The GPU
   bit-identity set's AOV renders (aovmix, aovmix_soft, misc_aov, demo_aovs) are identical, but that
   set is not this gate.
-- **Multi-GPU (#6): not tested; deferred to M3.** M2 has not passed this gate.
+- **Multi-GPU (#6)** ran on 12-04 evening, after the eGPU was attached. xpu on both GPUs against
+  main (`mgpu/report.md`): paired means and Welch pass. relMSE on _misc_caustic failed the 2 SE
+  rule on seeds 1-8, in M2's favour (0.99943 ± 0.00024, z −2.40); it passed on seeds 9-16
+  (z +0.58) and on all 16 pooled (z −0.98), and a main-against-main null shows the same deviation
+  (0.99949 ± 0.00067). Welch's block KS p on _misc_caustic is 0.04, from too few small p-values.
 - **Demo hashes (#3).** All 53 hashes are unchanged, but `demo_hash.sh` cannot exit 0 on either arm
   (main's two scenes above).
 - **Peak RSS on classroom (#7)** has two pairs, so its 95% interval, [0.722, 1.073], is wider than
   the gate. Both pairs are below main (−66 and −87 MiB). The like-for-like measurement during the
   library fix gives 0.906 over three pairs.
-- **ABBA (#8).** The GPU and xpu sets did not run.
-  - The 4070 was lost at about 06:05:00 during the CPU sets, while no MRS GPU job was running:
-    another workflow's CMake CUDA probe opened the idle GPU, and its resume from the idle power
-    state hung (a GSP resume timeout, then Xid 119, Xid 79 "fallen off the bus" and Xid 154). It
-    needs a reboot.
-  - M2 therefore has no GPU or xpu timing. `timing/protocol.md`'s gpu and xpu sets, unchanged, are
-    owed after the reboot and before the branch lands, unless the user waives them (open item 8).
+- **ABBA (#8).** The GPU and xpu sets ran in a second timing session after a reboot (20:46-21:00
+  on 12-04), as `timing/protocol.md` defines them, the change logged there. The 4070 had been lost
+  at about 06:05 during the first session's CPU sets: its resume from the idle power state hung
+  (a GSP resume timeout, then Xid 119, 79 and 154).
   - Two CPU scenes ran below the plan's spp to keep runs near 15 s: water-caustic 512² at 12 spp
     (plan 64) traced one pass of 1.36M photons, short of the 5M cap; classroom ran at 8 spp
     (plan 16).
@@ -265,9 +266,27 @@ Jarosz's pilot search (PLAN §5, Radii) is the M6 candidate for that phase.
 
 ### GPU and xpu
 
-Not timed (see above), so the interim interleave in the GPU upload has no timing either. Both are
-owed before the branch lands (open item 8). The RSS runs are not timings (load 4-59). In them,
-water-caustic 1024² on the GPU summed its caustics passes at 56.1 s against main's 75.8 s.
+Same protocol and rule as the CPU ABBA, on the 4070 (`CUDA_VISIBLE_DEVICES` its UUID), after the
+35 W fence; water-caustic 1024² 16 spp, _misc_caustic 480x270 64, caustic-beam-test 384² 64. No
+Xid. B/A of the medians of 4 reps per arm; tolerance shown where B/A > 1.02:
+
+| set | scene | done | bucket | caustic passes |
+|---|---|---|---|---|
+| gpu | water-caustic | 0.986 | 1.002 | 0.959 |
+| gpu | _misc_caustic | 1.030 (tol 0.040) | 1.019 | 1.031 (tol 0.075) |
+| gpu | caustic-beam-test | 0.955 | 0.995 | 0.944 |
+| gpu | passes summed | | | 0.958 |
+| xpu | water-caustic | 0.971 | 0.986 | 0.953 |
+| xpu | _misc_caustic | 1.013 | 1.000 | 1.020 |
+| xpu | caustic-beam-test | 0.962 | 1.000 | 0.952 |
+| xpu | passes summed | | | 0.955 |
+
+Every gated metric passes. _misc_caustic on the GPU (done 1.51 against 1.56 s) is within its
+tolerance, 0.040, the pair ratios' range, but M2 was slower in all four pairs. xpu varies its
+per-pass counts run to run in both arms, as at main. System time is 0.11-0.81 s higher a render,
+likely the chunks' cost (inferred, not profiled; open item 1), and user time 3-8% lower. These
+times include the interim interleave in the upload, which M3 removes.
+`timing/analysis-gpu-xpu.txt` has every number.
 
 ## Memory
 
@@ -324,7 +343,9 @@ Against main, in the CPU ABBA (reported, not gated):
 
 Minor faults are 18-26% lower on water-caustic 256², caustic-beam-test and volumetric-caustic, and
 4% higher on `_misc_caustic`. The extra system time is smaller than the saved user time on every
-scene, and on every scene that deposits photons wall time and caustics-pass time are lower. In
+scene, and on every scene that deposits photons wall time and caustics-pass time are lower in the
+CPU ABBA. The GPU and xpu figures are larger (up to +0.81 s, 13% of main's passes on GPU
+`_misc_caustic`): see "Speed" and open item 1. In
 the RSS runs (under load, not timings), M2's median stime was higher on caustic-beam-test
 (+0.31 s), classroom (+0.23 s) and the GPU water-caustic (+1.59 s, 2.8% of its pass sum), and
 lower on the CPU water-caustic (−2.14 s).
@@ -433,10 +454,7 @@ chunk fix (182 of them). Library tests pass 140/140 under GCC and Clang, and ASa
   - `trace.cu:780` (`photon_beams.cpp`).
 - **The CPU photon emission.** The CPU keeps MRS's emission, which `shade.cu` shares, so that two
   emission implementations are never live at once.
-- **Gates:**
-  - multi-GPU, which M2 could not run, once the second local GPU is attached;
-  - M3's own GPU and xpu ABBA, of its device code. M2's GPU and xpu ABBA is not deferred: it is owed
-    before the branch lands (open item 8).
+- **Gates:** M3's own GPU, xpu and multi-GPU gates, of its device code.
 
 ## Intended differences from main
 
@@ -459,9 +477,12 @@ The bitwise gates do not exercise these.
 
 1. **The chunk fix's system time.** Accept it, or not. The pre-registered rule failed on
    water-caustic (+0.672 s, 1.31% of its passes, against the build without the fix). Against main,
-   in the timing session, M2's system time is up to 0.40 s higher, on caustic-beam-test: 7% of
-   main's caustics-pass time there. Wall time, user time and the caustic passes are faster on every
-   scene that deposits photons, and peak RSS is 10-18% lower. Removing the cost means reusing chunk
+   in the CPU timing session, M2's system time is up to 0.40 s higher, on caustic-beam-test: 7% of
+   main's caustics-pass time there, and wall time, user time and the caustic passes are faster on
+   every scene that deposits photons. On the GPU and xpu, system time is up to 0.81 s higher
+   (water-caustic on the GPU) and up to 13% of main's caustic passes (_misc_caustic on the GPU,
+   +0.13 s); user time is lower everywhere, and _misc_caustic's wall time and passes are 1-3%
+   slower, inside tolerance. Peak RSS is 10-18% lower. Removing the cost means reusing chunk
    pages across passes (as `take()` already keeps one chunk for a pass's next fill), which holds up
    to a pass's deposits resident between passes, against the RSS gain; that is not measured.
    Recommended: accept.
@@ -472,7 +493,8 @@ The bitwise gates do not exercise these.
    - callgrind counts +0.004% on demo_fast_gi;
    - outside the timing window, under load, classroom's caustic passes summed 7.9% longer in the
      RSS runs (15.5 against 16.7 s, as the load rose from 15 to 37), and the ABBA times it at 0.995;
-   - GPU and xpu speed is unmeasured (item 8).
+   - on the GPU and xpu, the point estimates above 1.00 are _misc_caustic's (GPU 1.019-1.031, xpu
+     1.013-1.020) and water-caustic's GPU bucket (1.002), all within tolerance.
 3. **The user's local `tests/`.**
    - `render/test_photon_map.cpp` already failed to compile at 230e2ac against the old API. It now
      stops at its include of `photon_map.h`, which W4 deletes.
@@ -497,14 +519,14 @@ The bitwise gates do not exercise these.
    - MRS's own RTCDevice for the beam map;
    - the CMake floor of 3.25;
    - the interim GPU interleave until M3.
-8. **Landing.** `opencaustics-m2` lands on MRS main only after the user reviews this report, and
-   after the GPU and xpu ABBA of the branch against 5dd3702 has run and passed, unless the user
-   waives it. That is `timing/protocol.md`'s gpu and xpu sets, unchanged, after the reboot (item 9);
-   they also time the upload interleave. The branch is local and has not been pushed.
+8. **Landing.** `opencaustics-m2` lands on MRS main only after the user reviews this report. Every
+   gate but the AOV set has passed (#3 and #7 as qualified above). The branch is local and has not
+   been pushed.
 9. **The machine.** The 4070 fell off the bus at 06:05 on 12-04, the same signature as on 12-02
-   (Xid 119, 79, 154), and needs a reboot. It failed to resume from its idle power state
-   (`nv_pmops_runtime_resume` → `gpuGc6Exit` → `kgspWaitForRmResumeDone`) when a process opened it. The GPU and xpu ABBA (item 8), and the AOV gate if its
-   scene is restored, run after that.
+   (Xid 119, 79, 154). It failed to resume from its idle power state
+   (`nv_pmops_runtime_resume` → `gpuGc6Exit` → `kgspWaitForRmResumeDone`) when a process opened
+   it. Keeping the dGPU out of runtime suspend during sessions (root: `power/control` = on, or
+   `NVreg_DynamicPowerManagement=0x00`) should avoid that resume path (untested).
 10. **Earlier notes that main has made stale.** The two MRS bugs the previous handoff recorded are
     fixed on main:
     - 035d85d: the C API's `SANDERS_STATE_DONE` numbering;
@@ -522,8 +544,9 @@ Under `~/Documents/oc-work/out/` (local):
 - `m2e/W7`: the GPU caustic list, demo, registers, xpu statistics and `aov_not_runnable.txt`.
 - `m2e/W7cpu`: thread counts, t1, ASan/UBSan, LTO, fetch, dev preset and callgrind.
 - `m2e/rss`: the RSS gate, with `protocol.md` and `gate.out`.
-- `m2e/timing`: the ABBA, with `protocol.md`, `analysis.txt`, every run's `-v 3` log and the
-  kernel log of the GPU loss.
+- `m2e/timing`: the ABBA, with `protocol.md`, `analysis.txt` (CPU), `analysis-gpu-xpu.txt`, every
+  run's `-v 3` log and the kernel log of the GPU loss.
+- `mgpu`: the multi-GPU gate, `report.md`, with the copy bandwidths and peer access.
 - `m2e/BRfix`: the branch review's fixes and old-to-new SHAs.
 - `w6lib/measure/results.md`: the chunk fix measured in MRS, including D4.
 - `m2d`: the rebase and the GPU base at 5dd3702.

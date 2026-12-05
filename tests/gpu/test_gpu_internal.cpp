@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 
+#include "devices.h"
 #include "gpu/device.h"
 
 OC_NAMESPACE_USE
@@ -28,20 +29,6 @@ using oc::detail::DeviceMemory;
 using oc::detail::Failure;
 
 namespace {
-
-int cuda_devices() {
-    int n = 0;
-    if (cudaGetDeviceCount(&n) == cudaSuccess)
-        return n;
-    (void)cudaGetLastError();
-    return 0;
-}
-
-CUcontext current() {
-    CUcontext c = nullptr;
-    EXPECT_EQ(cuCtxGetCurrent(&c), CUDA_SUCCESS);
-    return c;
-}
 
 // What the host's allocator saw.
 struct Hook {

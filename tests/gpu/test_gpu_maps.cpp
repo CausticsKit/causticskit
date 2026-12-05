@@ -1,6 +1,6 @@
 // The GPU photon and beam maps (plan-m3 2.3-2.5, GL5): uploads byte-equal to the CPU map, the
-// generation skip, refusals, the memory an upload takes and what its builds pass OptiX. The
-// OptiX table is test_gpu_device.cpp's.
+// generation skip, refusals, the memory an upload takes, what its builds pass OptiX, and one CPU
+// map on two GPUs (GL12). The OptiX table is test_gpu_device.cpp's.
 #include <optix_stubs.h>
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.
 #include <opencaustics/opencaustics_gpu.hpp>
@@ -16,24 +16,18 @@
 
 #include <gtest/gtest.h>
 
+#include "devices.h"
+
 OC_NAMESPACE_USE
 using namespace oc;
 
 namespace {
 
-int cuda_devices() {
-    int n = 0;
-    if (cudaGetDeviceCount(&n) == cudaSuccess)
-        return n;
-    (void)cudaGetLastError();
-    return 0;
-}
-
-// An OptiX context on CUDA device 0.
+// An OptiX context on a CUDA device.
 struct Optix {
-    Optix() {
+    explicit Optix(int device = 0) {
         EXPECT_EQ(optixInit(), OPTIX_SUCCESS);
-        EXPECT_EQ(cudaSetDevice(0), cudaSuccess);
+        EXPECT_EQ(cudaSetDevice(device), cudaSuccess);
         EXPECT_EQ(optixDeviceContextCreate(nullptr, nullptr, &context), OPTIX_SUCCESS);
     }
     ~Optix() { EXPECT_EQ(optixDeviceContextDestroy(context), OPTIX_SUCCESS); }
@@ -69,9 +63,10 @@ void hook_error(void* u, OCError, OCSeverity s, char const*) {
     static_cast<Hook*>(u)->warnings += s == OC_SEVERITY_WARNING;
 }
 
-// A GPU device with OptiX, through the hook if one is given.
-oc::gpu::Device gpu_device(OptixDeviceContext optix, Hook* h = nullptr) {
+// A GPU device with OptiX (a context on the CUDA device), through the hook if one is given.
+oc::gpu::Device gpu_device(OptixDeviceContext optix, Hook* h = nullptr, int device = 0) {
     oc::gpu::DeviceDesc gd;
+    gd.cuda_device = device;
     gd.optix_context = optix;
     gd.memory_budget = 0;
     if (h) {
@@ -466,6 +461,60 @@ TEST(GpuPhotonMap, ChecksItsDeviceAndDesc) {
     oc::gpu::PhotonMap g(with_optix);
     EXPECT_FALSE(ocGpuPhotonMapUpload(g.get(), nullptr));
     EXPECT_EQ(with_optix.error(), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Plan-m3 GL12: one CPU map uploaded to GPU devices on two CUDA devices, each called with the
+// other's context current, which every call leaves current: each copy is the CPU map's bytes on
+// its own GPU, and a refusal, the memory held and a clear are each device's own.
+TEST(GpuPhotonMap, TwoGpusTakeOneCpuMap) {
+    if (!two_gpus())
+        GTEST_SKIP() << "fewer than two CUDA devices";
+    Optix const optix[2] = {Optix(0), Optix(1)};
+    oc::Device const dev(oc::DeviceDesc::defaults());
+    oc::PhotonMap const m = cpu_map(dev, 1000, oc::Radius::knn(8, 0.1f), true);
+    PhotonMapView<RgbPhoton> const v = m.view<RgbPhoton>();
+    CUcontext primary[2] = {};
+    oc::gpu::Device g[2];
+    oc::gpu::PhotonMap gm[2];
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(cudaSetDevice(i), cudaSuccess);
+        primary[i] = current();
+        g[i] = gpu_device(optix[i].context, nullptr, i);
+        gm[i] = oc::gpu::PhotonMap(g[i]);
+        ASSERT_TRUE(gm[i]);
+    }
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(cuCtxSetCurrent(primary[1 - i]), CUDA_SUCCESS);
+        ASSERT_TRUE(g[i].set_memory_budget(1));
+        EXPECT_FALSE(gm[i].upload(m));
+        EXPECT_EQ(g[1 - i].error(), OC_ERROR_NONE); // first, as error() clears
+        EXPECT_EQ(g[i].error(), OC_ERROR_OUT_OF_MEMORY);
+        ASSERT_TRUE(g[i].set_memory_budget(0));
+        ASSERT_TRUE(gm[i].upload(m));
+        EXPECT_EQ(current(), primary[1 - i]);
+        PhotonMapView<RgbPhoton> const gv = gm[i].view<RgbPhoton>();
+        ASSERT_EQ(gv.n, v.n);
+        cudaPointerAttributes a{};
+        ASSERT_EQ(cudaPointerGetAttributes(&a, gv.nodes), cudaSuccess);
+        EXPECT_EQ(a.device, i);
+        EXPECT_EQ(device_bytes(gv.nodes, v.n), host_bytes(v.nodes, v.n));
+        EXPECT_EQ(device_bytes(gv.records, v.n), host_bytes(v.records, v.n));
+        EXPECT_EQ(device_bytes(gv.times, v.n), host_bytes(v.times, v.n));
+    }
+    double const held = g[1].stat("memory.bytes");
+    EXPECT_GT(g[0].stat("memory.bytes"), 0.0);
+    EXPECT_GT(held, 0.0);
+    ASSERT_EQ(cuCtxSetCurrent(primary[1]), CUDA_SUCCESS);
+    gm[0].clear();
+    EXPECT_EQ(current(), primary[1]);
+    EXPECT_EQ(g[0].stat("memory.bytes"), 0.0);
+    EXPECT_EQ(g[1].stat("memory.bytes"), held);
+    EXPECT_EQ(gm[1].generation(), m.generation());
+    ASSERT_EQ(cuCtxSetCurrent(primary[0]), CUDA_SUCCESS);
+    gm[1] = oc::gpu::PhotonMap(); // released
+    EXPECT_EQ(current(), primary[0]);
+    EXPECT_EQ(g[1].stat("memory.bytes"), 0.0);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 

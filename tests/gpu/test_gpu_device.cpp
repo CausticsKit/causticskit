@@ -10,20 +10,15 @@
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 #include <string>
+#include <thread>
 
 #include <gtest/gtest.h>
+
+#include "devices.h"
 
 OC_NAMESPACE_USE
 
 namespace {
-
-int cuda_devices() {
-    int n = 0;
-    if (cudaGetDeviceCount(&n) == cudaSuccess)
-        return n;
-    (void)cudaGetLastError();
-    return 0;
-}
 
 struct Seen {
     OCError code = OC_ERROR_NONE;
@@ -43,10 +38,32 @@ oc::DeviceDesc watched(Seen& seen) {
     return dd;
 }
 
-CUcontext current() {
-    CUcontext c = nullptr;
-    EXPECT_EQ(cuCtxGetCurrent(&c), CUDA_SUCCESS);
-    return c;
+// c current on the calling thread; NULL: none.
+void make_current(CUcontext c) {
+    ASSERT_EQ(cuCtxSetCurrent(c), CUDA_SUCCESS);
+    for (CUcontext t = current(); !c && t; t = current()) // NULL pops only the top
+        ASSERT_EQ(cuCtxPopCurrent(&t), CUDA_SUCCESS);
+}
+
+// g's AUTO budget, which call() sets, is CUDA device `device`'s free memory less 256 MiB (PLAN.md
+// 7). Other processes may take or free memory meanwhile, so free is read before and after, each
+// time with the device current and the caller's context restored for call().
+template <class F> void expect_auto_budget(oc::Device const& g, int device, F const& call) {
+    CUcontext const caller = current();
+    auto const free_bytes = [&] {
+        std::size_t free_b = 0, total = 0;
+        EXPECT_EQ(cudaSetDevice(device), cudaSuccess);
+        EXPECT_EQ(cudaMemGetInfo(&free_b, &total), cudaSuccess);
+        make_current(caller);
+        return static_cast<double>(free_b);
+    };
+    double const before = free_bytes();
+    call();
+    double const after = free_bytes();
+    double const reserve = 256.0 * (1 << 20), slack = 64.0 * (1 << 20);
+    double const budget = g.stat("memory.budget");
+    EXPECT_GE(budget, std::min(before, after) - reserve - slack);
+    EXPECT_LE(budget, std::max(before, after) - reserve + slack);
 }
 
 // A context of the host's own on CUDA device 0, current once made.
@@ -192,7 +209,7 @@ TEST(GpuDevice, IsNoCpuDevice) {
 }
 
 // Critic G6: each call makes the device's context current and restores the caller's, whichever
-// the two are (a second CUDA device waits for GL12).
+// the two are (another CUDA device's: TwoGpusKeepTheirOwn).
 TEST(GpuDevice, RestoresTheCallersContext) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -208,9 +225,7 @@ TEST(GpuDevice, RestoresTheCallersContext) {
     oc::gpu::Device on_own(gd);
     ASSERT_TRUE(on_own);
     for (CUcontext caller : {own.ctx, primary, CUcontext{}}) {
-        ASSERT_EQ(cuCtxSetCurrent(caller), CUDA_SUCCESS);
-        for (CUcontext c = current(); !caller && c; c = current()) // NULL pops only the top
-            ASSERT_EQ(cuCtxPopCurrent(&c), CUDA_SUCCESS);
+        make_current(caller);
         for (oc::gpu::Device const* g : {&on_primary, &on_own}) {
             EXPECT_TRUE(ocDeviceSetMemoryBudget(g->get(), OC_MEMORY_BUDGET_AUTO));
             EXPECT_EQ(current(), caller);
@@ -255,26 +270,63 @@ TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
-    // Other processes may take or free memory meanwhile: free is read before and after.
-    auto const check = [](oc::Device const& g, auto&& call) {
-        std::size_t before = 0, after = 0, total = 0;
-        ASSERT_EQ(cudaMemGetInfo(&before, &total), cudaSuccess);
-        call();
-        ASSERT_EQ(cudaMemGetInfo(&after, &total), cudaSuccess);
-        double const reserve = 256.0 * (1 << 20), slack = 64.0 * (1 << 20);
-        double const budget = g.stat("memory.budget");
-        EXPECT_GE(budget, static_cast<double>(std::min(before, after)) - reserve - slack);
-        EXPECT_LE(budget, static_cast<double>(std::max(before, after)) - reserve + slack);
-    };
     oc::gpu::Device g;
-    check(g, [&] { g = oc::gpu::Device(oc::gpu::DeviceDesc{}); });
+    expect_auto_budget(g, 0, [&] { g = oc::gpu::Device(oc::gpu::DeviceDesc{}); });
     ASSERT_TRUE(g);
     EXPECT_TRUE(g.set_memory_budget(1000));
     EXPECT_EQ(g.stat("memory.budget"), 1000.0);
-    check(g, [&] { EXPECT_TRUE(g.set_memory_budget(OC_MEMORY_BUDGET_AUTO)); });
+    expect_auto_budget(g, 0, [&] { EXPECT_TRUE(g.set_memory_budget(OC_MEMORY_BUDGET_AUTO)); });
     oc::gpu::DeviceDesc gd;
     gd.memory_budget = 0;
     EXPECT_EQ(oc::gpu::Device(gd).stat("memory.budget"), 0.0);
+}
+
+// Plan-m3 GL12: GPU devices on two CUDA devices, each called with its own context current, the
+// other's, or none: every call, creation and release included, leaves the caller's context current
+// (none: and CUDA's device 0), and each device's AUTO budget is its own GPU's free memory less
+// 256 MiB.
+TEST(GpuDevice, TwoGpusKeepTheirOwn) {
+    if (!two_gpus())
+        GTEST_SKIP() << "fewer than two CUDA devices";
+    CUcontext primary[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(cudaSetDevice(i), cudaSuccess);
+        primary[i] = current();
+    }
+    oc::gpu::Device g[2];
+    for (int i = 0; i < 2; ++i) {
+        make_current(primary[1 - i]);
+        oc::gpu::DeviceDesc gd;
+        gd.cuda_device = i;
+        expect_auto_budget(g[i], i, [&] {
+            g[i] = oc::gpu::Device(gd);
+            EXPECT_EQ(current(), primary[1 - i]);
+        });
+        ASSERT_TRUE(g[i]);
+    }
+    for (CUcontext caller : primary) {
+        make_current(caller);
+        for (int i = 0; i < 2; ++i) {
+            expect_auto_budget(g[i], i, [&] {
+                EXPECT_TRUE(g[i].set_memory_budget(OC_MEMORY_BUDGET_AUTO));
+                EXPECT_EQ(current(), caller);
+            });
+        }
+    }
+    std::thread([&] {
+        for (oc::gpu::Device& d : g)
+            EXPECT_TRUE(d.set_memory_budget(OC_MEMORY_BUDGET_AUTO));
+        int device = -1;
+        EXPECT_EQ(cudaGetDevice(&device), cudaSuccess);
+        EXPECT_EQ(device, 0);
+        EXPECT_EQ(current(), nullptr);
+    }).join();
+    for (int i = 0; i < 2; ++i) {
+        make_current(primary[1 - i]);
+        g[i] = oc::gpu::Device();
+        EXPECT_EQ(current(), primary[1 - i]);
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 // Critic G8: OptiX is called through the host's table, of the ABI the runtime was compiled
