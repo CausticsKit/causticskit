@@ -288,7 +288,8 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
         auto const cpu_gather = [&](Query const& q, FixedSum<1>* sum = nullptr) {
             std::map<uint32_t, double> found;
             gather(v, q, Kernel::Cone, [&](uint32_t j, float w) {
-                found[v.records[j].guide] = double{w} * double{weight(v.records[j], 0)};
+                found[v.records[j].guide] =
+                    static_cast<double>(w) * static_cast<double>(weight(v.records[j], 0));
                 if (sum)
                     sum->add(0, w);
             });

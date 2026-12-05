@@ -898,9 +898,12 @@ TEST(Records, HgMediumVolumePoint) {
     p.flux = {1.0f, 2.0f, 3.0f};
     Vec3f const c = med(p, 1.25f, q);
     double const peak = 1.6 / (4.0 * pi<double> * 0.4 * 0.4);
-    EXPECT_NEAR(double{c.x}, 1.0 * 0.5 * std::exp(-1.0) * peak, 1e-6 * double{c.x});
-    EXPECT_NEAR(double{c.y}, 2.0 * 0.25 * std::exp(-2.0) * peak, 1e-6 * double{c.y});
-    EXPECT_NEAR(double{c.z}, 3.0 * 0.125 * std::exp(-4.0) * peak, 1e-6 * double{c.z});
+    EXPECT_NEAR(static_cast<double>(c.x), 1.0 * 0.5 * std::exp(-1.0) * peak,
+                1e-6 * static_cast<double>(c.x));
+    EXPECT_NEAR(static_cast<double>(c.y), 2.0 * 0.25 * std::exp(-2.0) * peak,
+                1e-6 * static_cast<double>(c.y));
+    EXPECT_NEAR(static_cast<double>(c.z), 3.0 * 0.125 * std::exp(-4.0) * peak,
+                1e-6 * static_cast<double>(c.z));
 }
 
 // The slab test keeps a -0's sign [Williams et al. 2005], drops the NaN of an origin on the
@@ -928,7 +931,8 @@ TEST(Slab, ZerosNansAndGrazes) {
         Vec3f const o = p - d * rng.in(1.0f, 2.0f);
         double t0 = 0.0, t1 = std::numeric_limits<double>::infinity();
         auto const clip = [&](float oa, float da) {
-            double const ta = -double{oa} / double{da}, tb = (1.0 - double{oa}) / double{da};
+            double const ta = -static_cast<double>(oa) / static_cast<double>(da),
+                         tb = (1.0 - static_cast<double>(oa)) / static_cast<double>(da);
             t0 = std::max(t0, std::min(ta, tb));
             t1 = std::min(t1, std::max(ta, tb));
         };

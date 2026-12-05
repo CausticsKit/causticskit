@@ -1841,7 +1841,8 @@ TEST(PhotonMap, RayGatherIsUnbiased) {
     float const radii[][2] = {{0.0f, 0.0f}, {0.03f, 0.0f}, {0.01f, 0.1f}};
     uint32_t const n = 16384, maps = 32, rays = 64;
     float const t0 = 0.05f, t1 = 0.2f;
-    double const expect = n * (double{t1} - double{t0}); // the box's volume is 1
+    double const expect =
+        n * (static_cast<double>(t1) - static_cast<double>(t0)); // the box's volume is 1
     for (oc::Radius const& pol : policies) {
         double sum[3][3] = {}, sum2[3][3] = {};
         for (uint32_t s = 0; s < maps; ++s) {
@@ -1870,8 +1871,9 @@ TEST(PhotonMap, RayGatherIsUnbiased) {
                         q.r0 = radii[r][0];
                         q.dr = radii[r][1];
                         double w = 0.0;
-                        oc::gather_ray(v, q, kernels[k],
-                                       [&](uint32_t, float, float wi) { w += double{wi}; });
+                        oc::gather_ray(v, q, kernels[k], [&](uint32_t, float, float wi) {
+                            w += static_cast<double>(wi);
+                        });
                         mean[k][r] += w / expect / rays;
                     }
             }
