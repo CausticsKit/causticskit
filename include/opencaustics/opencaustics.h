@@ -3,11 +3,11 @@
    keeps its device alive and reports errors on it.
 
    Threads: appends, credits and lookups may come from any thread during rendering;
-   builds, updates, resets, stores and loads run between passes. The runtime's tasks run
-   with flush-to-zero and denormals-are-zero, so builds do not depend on who schedules
-   them; lookups (the core's, ocPhotonMapGather, ocBeamMapGather) run in the calling
-   thread's floating-point mode, so a host that wants mr-sanders' bits renders with
-   FTZ/DAZ set, as it does. */
+   builds, clears, updates, resets, stores and loads run between passes. The runtime's
+   tasks run with flush-to-zero and denormals-are-zero, so builds do not depend on who
+   schedules them; lookups (the core's, ocPhotonMapGather, ocBeamMapGather) run in the
+   calling thread's floating-point mode, so a host that wants mr-sanders' bits renders
+   with FTZ/DAZ set, as it does. */
 #pragma once
 
 #include <opencaustics/common.h>
@@ -256,8 +256,8 @@ typedef struct OCPhotonMapData {
     const OCPhotonTime* times;   /* a timed pass's, else null */
     uint32_t count;
     uint32_t record_bytes;
-    /* 0 at first; every ocPhotonMapBuild, refused or failed too, takes a larger one that no
-       other map or guide has had, until their shared count wraps at 2^32 */
+    /* 0 at first; every ocPhotonMapBuild, refused or failed too, and ocPhotonMapClear takes a
+       larger one that no other map or guide has had, until their shared count wraps at 2^32 */
     uint32_t generation;
 } OCPhotonMapData;
 
@@ -300,8 +300,12 @@ OC_API bool ocPhotonMapRunPasses(OCPhotonMap map, OCPass pass, const OCRadiusDes
                                  uint64_t count, OCPhotonRangeFunction trace,
                                  OCPhotonRangeFunction use, void* user) OC_NOEXCEPT;
 
-/* What the core's PhotonMapView reads, valid until the next build; its box comes from
-   ocPhotonMapGetBounds. */
+/* Empties the map and frees its arrays, at a new generation: what every build does first,
+   with no pass or radius. A null map is ignored. */
+OC_API void ocPhotonMapClear(OCPhotonMap map) OC_NOEXCEPT;
+
+/* What the core's PhotonMapView reads, valid until the next build or clear; its box comes
+   from ocPhotonMapGetBounds. */
 OC_API bool ocPhotonMapGetData(OCPhotonMap map, OCPhotonMapData* data) OC_NOEXCEPT;
 /* The box of the deposits' positions, PhotonMapView's lo and hi, where a lookup starts;
    lo > hi for an empty map. */
@@ -495,8 +499,8 @@ typedef struct OCBeamMapData {
     const OCPhotonTime* times;
     uint32_t count;
     uint32_t record_bytes;
-    /* 0 at first; every ocBeamMapBuild, refused or failed too, takes a larger one that no
-       other map or guide has had, until their shared count wraps at 2^32 */
+    /* 0 at first; every ocBeamMapBuild, refused or failed too, and ocBeamMapClear takes a
+       larger one that no other map or guide has had, until their shared count wraps at 2^32 */
     uint32_t generation;
 } OCBeamMapData;
 
@@ -538,6 +542,9 @@ OC_API void ocReleaseBeamMap(OCBeamMap map) OC_NOEXCEPT;
    a photon pass, or max_radius <= 0 leaves the pass unchanged, and a refused beam
    (OCBeamHeader) fails the build after the deposits are taken. */
 OC_API bool ocBeamMapBuild(OCBeamMap map, OCPass pass, float max_radius) OC_NOEXCEPT;
+/* As ocPhotonMapClear; the BVH is freed too. */
+OC_API void ocBeamMapClear(OCBeamMap map) OC_NOEXCEPT;
+/* Valid until the next build or clear. */
 OC_API bool ocBeamMapGetData(OCBeamMap map, OCBeamMapData* data) OC_NOEXCEPT;
 /* Any thread during rendering. */
 OC_API bool ocBeamMapGather(OCBeamMap map, const OCBeamQuery* query, OCBeamVisitFunction visit,

@@ -688,6 +688,11 @@ OC_API bool ocPhotonMapRunPasses(OCPhotonMap m, OCPass p, OCRadiusDesc const* r,
     });
 }
 
+OC_API void ocPhotonMapClear(OCPhotonMap m) OC_NOEXCEPT {
+    if (m)
+        m->clear();
+}
+
 OC_API bool ocPhotonMapGetData(OCPhotonMap m, OCPhotonMapData* data) OC_NOEXCEPT {
     if (!m || !data)
         return false;
@@ -903,6 +908,11 @@ OC_API bool ocBeamMapBuild(OCBeamMap m, OCPass p, float max_radius) OC_NOEXCEPT 
     });
 }
 
+OC_API void ocBeamMapClear(OCBeamMap m) OC_NOEXCEPT {
+    if (m)
+        m->clear();
+}
+
 OC_API bool ocBeamMapGetData(OCBeamMap m, OCBeamMapData* data) OC_NOEXCEPT {
     if (!m || !data)
         return false;
@@ -931,6 +941,7 @@ OC_API void ocReleaseBeamMap(OCBeamMap) OC_NOEXCEPT {}
 OC_API bool ocBeamMapBuild(OCBeamMap, OCPass, float) OC_NOEXCEPT {
     return false;
 }
+OC_API void ocBeamMapClear(OCBeamMap) OC_NOEXCEPT {}
 OC_API bool ocBeamMapGetData(OCBeamMap, OCBeamMapData*) OC_NOEXCEPT {
     return false;
 }

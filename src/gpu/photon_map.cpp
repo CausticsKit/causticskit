@@ -38,8 +38,9 @@ void OCGpuPhotonMapImpl::upload(OCPhotonMapImpl const& cpu) {
         return; // critic G9: no CUDA call
     oc::detail::Scope const scope(*device->gpu);
     clear(); // a refusal or failure leaves no generation, so the next upload copies
-    // A PerQuery map's radii are infinite until its query's (plan-m3 graft 12).
-    if (desc_.accel != OC_GPU_ACCEL_NONE && cpu.policy() == OC_RADIUS_PER_QUERY)
+    // A PerQuery map's radii are infinite until its query's (plan-m3 graft 12); an empty map,
+    // whatever its last build, has none.
+    if (desc_.accel != OC_GPU_ACCEL_NONE && m.count && cpu.policy() == OC_RADIUS_PER_QUERY)
         throw Failure(OC_ERROR_UNSUPPORTED,
                       "ocGpuPhotonMapUpload: a PerQuery map takes OC_GPU_ACCEL_NONE");
     map_.upload(device, desc_, "ocGpuPhotonMapUpload", "deposits", m.nodes, sizeof(oc::PhotonNode),

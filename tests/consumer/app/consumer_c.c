@@ -45,8 +45,10 @@ int main(void) {
     map_desc.accel = OC_GPU_ACCEL_NONE;
     gmap = ocNewGpuPhotonMap(g ? g : d, &map_desc);
     map = ocNewPhotonMap(d);
-    if (!gmap != !g || (g && (!ocGpuPhotonMapUpload(gmap, map) ||
-                              !ocGpuPhotonMapGetData(gmap, &gdata) || gdata.count != 0)))
+    ocPhotonMapClear(map); /* a generation, so the upload copies */
+    if (!gmap != !g ||
+        (g && (!ocGpuPhotonMapUpload(gmap, map) || !ocGpuPhotonMapGetData(gmap, &gdata) ||
+               gdata.count != 0 || gdata.generation == 0)))
         return 1;
     ocRetainGpuPhotonMap(gmap);
     ocReleaseGpuPhotonMap(gmap);
@@ -69,6 +71,7 @@ int main(void) {
     ocReleaseGpuBeamMap(gbeams);
     ocGpuBeamMapClear(gbeams);
     ocReleaseGpuBeamMap(gbeams);
+    ocBeamMapClear(beams);
     ocReleasePass(pass);
     ocReleaseBeamMap(beams);
     ocReleaseDevice(g);

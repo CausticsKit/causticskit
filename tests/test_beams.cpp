@@ -799,6 +799,40 @@ TEST(Beams, WrapperSizeAndGeneration) {
     EXPECT_TRUE(newer(m.generation(), generation));
 }
 
+// Clear (C and C++) empties a map with no pass or radius at a new generation, a new map's too,
+// and frees its beams and BVH; a later build gathers as before. A null map is ignored.
+TEST(Beams, ClearEmptiesTheMap) {
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    uint32_t generation = 0;
+    m.clear();
+    EXPECT_TRUE(newer(m.generation(), generation));
+    EXPECT_EQ(m.size(), 0u);
+    Beams const b = random_beams(500, 0.05f, 14);
+    auto const q = query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
+    ASSERT_TRUE(m.build(fill(d, b.h, &b.t), 0.1f));
+    EXPECT_TRUE(newer(m.generation(), generation));
+    auto const hits = gather(m, q);
+    ASSERT_FALSE(hits.empty());
+    EXPECT_GT(d.stat("memory.bytes"), 0.0);
+
+    ocBeamMapClear(m.get());
+    EXPECT_TRUE(newer(m.generation(), generation));
+    OCBeamMapData data{};
+    ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+    EXPECT_EQ(data.count, 0u);
+    EXPECT_EQ(data.headers, nullptr);
+    EXPECT_EQ(data.records, nullptr);
+    EXPECT_EQ(data.times, nullptr);
+    EXPECT_EQ(data.record_bytes, 0u);
+    EXPECT_EQ(m.view<RgbBeam>().n, 0u);
+    EXPECT_TRUE(gather(m, q).empty());
+    EXPECT_EQ(d.stat("memory.bytes"), 0.0);
+    ASSERT_TRUE(m.build(fill(d, b.h, &b.t), 0.1f));
+    expect_same(gather(m, q), hits);
+    ocBeamMapClear(nullptr);
+}
+
 // The wrapper's desc reaches Embree: LOW keeps a smaller BVH than HIGH, and the compact flag
 // one no larger; every map, COMPACT at LOW too, gathers as brute force does.
 TEST(Beams, WrapperTakesTheDesc) {

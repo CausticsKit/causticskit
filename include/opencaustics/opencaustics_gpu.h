@@ -136,9 +136,10 @@ OC_API void ocReleaseGpuPhotonMap(OCGpuPhotonMap map) OC_NOEXCEPT;
    generation it returns true at once, with no CUDA call. Otherwise, unless a CUDA error not
    the library's is pending (when it does nothing), it first empties the GPU map, so a refused
    or failed upload leaves it empty and without a generation, and the next one copies again.
-   An empty CPU map leaves it empty at the CPU map's generation. A PerQuery map is refused
-   with an acceleration structure (OC_ERROR_UNSUPPORTED), and more deposits than OptiX's GAS
-   holds (OC_ERROR_CAPACITY). The CPU map must not be built meanwhile. */
+   An empty CPU map, whatever its last build, leaves it empty at the CPU map's generation. A
+   PerQuery build's deposits are refused with an acceleration structure (OC_ERROR_UNSUPPORTED),
+   and more deposits than OptiX's GAS holds (OC_ERROR_CAPACITY). The CPU map must not be built
+   or cleared meanwhile. */
 OC_API bool ocGpuPhotonMapUpload(OCGpuPhotonMap map, OCPhotonMap cpu) OC_NOEXCEPT;
 /* Frees what the map holds and forgets its generation. It queues no work and does not wait
    itself; the free it calls may (cudaFree, the default, "may perform implicit
@@ -166,7 +167,7 @@ OC_API void ocReleaseGpuBeamMap(OCGpuBeamMap map) OC_NOEXCEPT;
 /* Copies a CPU beam map (any CPU device's) to the device and builds the acceleration
    structure over its beams' boxes (oc::beam::bounds); it waits for the work. Generations,
    failures, an empty map and OptiX's GAS limit as ocGpuPhotonMapUpload's. The CPU map must not
-   be built meanwhile. */
+   be built or cleared meanwhile. */
 OC_API bool ocGpuBeamMapUpload(OCGpuBeamMap map, OCBeamMap cpu) OC_NOEXCEPT;
 /* As ocGpuPhotonMapClear. */
 OC_API void ocGpuBeamMapClear(OCGpuBeamMap map) OC_NOEXCEPT;

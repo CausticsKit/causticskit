@@ -210,7 +210,7 @@ TEST(GpuPhotonMap, CopiesTheCpuMap) {
 
 // Critic G9: an upload at the map's generation makes no CUDA call, so it finds no host error
 // pending; a map built again has another generation and is uploaded again. Critic G18: Clear
-// forgets the generation. An empty CPU map empties the GPU map, at its generation.
+// forgets the generation. A cleared CPU map empties the GPU map, at its generation.
 TEST(GpuPhotonMap, SkipsTheGenerationItHolds) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -248,11 +248,10 @@ TEST(GpuPhotonMap, SkipsTheGenerationItHolds) {
     EXPECT_EQ(g.size(), 500u);
     EXPECT_NE(g.handle(), 0u);
 
-    oc::PhotonMap empty(dev);
-    ASSERT_TRUE(empty.build(oc::PhotonPass<RgbPhoton>(dev), oc::Radius::deposited()));
-    ASSERT_TRUE(g.upload(empty));
+    m.clear();
+    ASSERT_TRUE(g.upload(m));
     EXPECT_EQ(g.size(), 0u);
-    EXPECT_EQ(g.generation(), empty.generation());
+    EXPECT_EQ(g.generation(), m.generation());
     EXPECT_EQ(g.handle(), 0u);
     EXPECT_EQ(g.view<RgbPhoton>().n, 0u);
     EXPECT_EQ(h.held, 0);
@@ -361,14 +360,15 @@ TEST(GpuPhotonMap, ARefusalLeavesItEmpty) {
 }
 
 // Plan-m3 graft 12: a PerQuery map's radii are its queries', so it has no boxes; it is copied
-// for the kd walk (NONE) and refused with an acceleration structure.
+// for the kd walk (NONE) and refused with an acceleration structure. Empty, cleared or built so,
+// it uploads under any.
 TEST(GpuPhotonMap, TakesPerQueryWithoutAccel) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Optix const optix;
     oc::Device const dev(oc::DeviceDesc::defaults());
     oc::gpu::Device const gd = gpu_device(optix.context);
-    oc::PhotonMap const m = cpu_map(dev, 100, oc::Radius::per_query());
+    oc::PhotonMap m = cpu_map(dev, 100, oc::Radius::per_query());
     for (OCGpuAccel accel : kAccels) {
         oc::gpu::PhotonMap g(gd, with(accel));
         bool const none = accel == OC_GPU_ACCEL_NONE;
@@ -377,6 +377,13 @@ TEST(GpuPhotonMap, TakesPerQueryWithoutAccel) {
         EXPECT_EQ(g.size(), none ? 100u : 0u);
         EXPECT_EQ(g.generation(), none ? m.generation() : 0u);
     }
+    m.clear();
+    oc::gpu::PhotonMap g(gd);
+    EXPECT_TRUE(g.upload(m));
+    EXPECT_EQ(g.generation(), m.generation());
+    ASSERT_TRUE(m.build(oc::PhotonPass<RgbPhoton>(dev), oc::Radius::per_query()));
+    EXPECT_TRUE(g.upload(m));
+    EXPECT_EQ(g.generation(), m.generation());
 }
 
 // Plan-m3 2.3 and critic G15: what the builds pass OptiX, seen through the host's table, which
@@ -849,7 +856,7 @@ TEST(GpuBeamMap, CopiesTheCpuMap) {
 }
 
 // Critic G9 and G18, as GpuPhotonMap.SkipsTheGenerationItHolds: a held generation makes no CUDA
-// call, a rebuilt map uploads again, Clear forgets the generation, an empty map empties it.
+// call, a rebuilt map uploads again, Clear forgets the generation, a cleared map empties it.
 TEST(GpuBeamMap, SkipsTheGenerationItHolds) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -886,11 +893,10 @@ TEST(GpuBeamMap, SkipsTheGenerationItHolds) {
     ASSERT_TRUE(g.upload(m));
     EXPECT_NE(g.handle(), 0u);
 
-    oc::BeamMap empty(dev);
-    ASSERT_TRUE(empty.build(oc::BeamPass<RgbBeam>(dev), 0.1f));
-    ASSERT_TRUE(g.upload(empty));
+    m.clear();
+    ASSERT_TRUE(g.upload(m));
     EXPECT_EQ(g.size(), 0u);
-    EXPECT_EQ(g.generation(), empty.generation());
+    EXPECT_EQ(g.generation(), m.generation());
     EXPECT_EQ(g.handle(), 0u);
     EXPECT_EQ(h.held, 0);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
