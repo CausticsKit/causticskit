@@ -2,6 +2,7 @@
 // include, so the host code that fills the params takes them too.
 #pragma once
 
+#include <opencaustics/guide.h>
 #include <opencaustics/records.h>
 
 #include <cstdint>
@@ -63,6 +64,12 @@ static_assert(std::is_standard_layout_v<BeamMapView<RgbBeam>> &&
               "a launch param");
 static_assert(std::is_standard_layout_v<gpu::DepositSlots<RgbPhoton>> &&
                   std::is_trivially_copyable_v<gpu::DepositSlots<RgbPhoton>>,
+              "a launch param");
+static_assert(std::is_standard_layout_v<guide::GuideView> &&
+                  std::is_trivially_copyable_v<guide::GuideView>,
+              "a launch param");
+static_assert(std::is_standard_layout_v<guide::FeedbackView> &&
+                  std::is_trivially_copyable_v<guide::FeedbackView>,
               "a launch param");
 
 OC_NAMESPACE_END

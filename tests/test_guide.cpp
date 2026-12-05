@@ -16,12 +16,14 @@
 #include <gtest/gtest.h>
 
 #include "mrs/guide_ref.h"
+#include "support.h"
 
 OC_NAMESPACE_USE
 
 namespace {
 
 using oc::guide::Channel;
+using octest::chi2_test;
 
 // Uniform in (0, 1), on 2^23 midpoints (exact in float); PairsWithoutMassAreLeftOut tries
 // the ends.
@@ -155,44 +157,6 @@ std::vector<double> cell_probabilities(OCGuideData const& d) {
     for (double& x : p)
         x /= sum;
     return p;
-}
-
-// Mitsuba's chi-square test (mitsuba 0.5, src/libcore/chisquare.cpp): cells expected
-// fewer than 5 times are pooled, an observation where none is expected fails, and the
-// statistic's p-value must be at least 1%. The p-value is Wilson & Hilferty's (1931)
-// normal approximation, close at these degrees of freedom.
-::testing::AssertionResult chi2_test(std::vector<double> const& obs,
-                                     std::vector<double> const& expected) {
-    std::vector<size_t> order(obs.size());
-    std::iota(order.begin(), order.end(), size_t{0});
-    std::sort(order.begin(), order.end(),
-              [&](size_t a, size_t b) { return expected[a] < expected[b]; });
-    double chi2 = 0.0, pooled_obs = 0.0, pooled_exp = 0.0;
-    int dof = 0;
-    for (size_t i : order) {
-        if (expected[i] == 0.0 && obs[i] > 0.0)
-            return ::testing::AssertionFailure()
-                   << obs[i] << " observations in cell " << i << ", where none is expected";
-        if (expected[i] < 5.0 || (pooled_obs + pooled_exp > 0.0 && pooled_exp < 5.0)) {
-            pooled_obs += obs[i];
-            pooled_exp += expected[i];
-        } else {
-            chi2 += (obs[i] - expected[i]) * (obs[i] - expected[i]) / expected[i];
-            ++dof;
-        }
-    }
-    if (pooled_exp > 0.0) {
-        chi2 += (pooled_obs - pooled_exp) * (pooled_obs - pooled_exp) / pooled_exp;
-        ++dof;
-    }
-    --dof; // the counts' total is fixed
-    if (dof < 1)
-        return ::testing::AssertionFailure() << "no degrees of freedom";
-    double const k = dof, v = 2.0 / (9.0 * k);
-    double const p = 0.5 * std::erfc((std::cbrt(chi2 / k) - (1.0 - v)) / std::sqrt(2.0 * v));
-    if (p >= 0.01)
-        return ::testing::AssertionSuccess();
-    return ::testing::AssertionFailure() << "chi2 " << chi2 << ", " << dof << " dof, p " << p;
 }
 
 } // namespace

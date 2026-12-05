@@ -197,8 +197,10 @@ TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
 
 // Plan-m3 GL5: a gpu::BeamMap's handle traced under IAS and GAS, beam.cu's intersection program
 // marking what beam::hit meets (IEEE arithmetic): each window's beams are the CPU map's
-// gather's, so no beam's box is missed, the box kernel's partial last block's included. Traced
-// on CUDA devices 0 to devices - 1, each with its own copy of the one CPU map (plan-m3 GL12).
+// gather's, so no beam's box is missed, the box kernel's partial last block's included. Plan-m3
+// GL6(c): its sum of flux x k, added through the payload to a random seed, is the CPU's bitwise;
+// the fluxes differ per channel, so that channels mixed up in the payload show. Traced on CUDA
+// devices 0 to devices - 1, each with its own copy of the one CPU map (GL12).
 static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
     oc::Device dev(oc::DeviceDesc::defaults());
     if (!dev.supports("beams"))
@@ -214,7 +216,7 @@ static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
             h.p0 = {u(), u(), u()};
             h.p1 = {u(), u(), u()};
             h.radius = 0.02f + 0.05f * u();
-            block.push(h, {{1.0f, 1.0f, 1.0f}, {0.5f, 0.5f, 0.5f}});
+            block.push(h, {{u(), u(), u()}, {0.5f, 0.5f, 0.5f}});
         }
     }
     oc::BeamMap map(dev);
@@ -228,6 +230,9 @@ static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
         q.t_far = 0.5f + 1.5f * u();
         q.u_width = u();
     }
+    std::vector<uint64_t> seeds(3 * queries.size());
+    for (uint64_t& s : seeds)
+        s = uint64_t{rng()} << 32 | rng();
     for (int d = 0; d < devices; ++d) {
         SCOPED_TRACE(testing::Message() << "CUDA device " << d);
         OptixDeviceContext const context = t.on(d);
@@ -242,25 +247,33 @@ static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
         uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
         DeviceArray<beam::Query> const q(queries);
         DeviceArray<uint32_t> sets(std::size_t{n} * words);
+        DeviceArray<uint64_t> sums(seeds);
         octest::Programs p;
         p.modules = {OC_IR_beam_ieee};
         p.raygen = {0, "__raygen__beam"};
         p.hit = {{{0, "__intersection__beam"}, {}, {}}};
         octest::Pipeline const pipe(context, p);
         ASSERT_TRUE(pipe);
-        BeamParams const bp{gmap.view<RgbBeam>().headers, q.get(), sets.get(), gmap.handle(),
-                            words};
+        BeamMapView<RgbBeam> const g = gmap.view<RgbBeam>();
+        BeamParams const bp{g.headers,  g.records,     q.get(), sets.get(),
+                            sums.get(), gmap.handle(), words};
         pipe.launch(bp, n);
         std::vector<uint32_t> const gpu_sets = sets.download();
+        std::vector<uint64_t> const gpu_sums = sums.download();
         uint32_t found = 0;
         for (uint32_t i = 0; i < n; ++i) {
             std::vector<uint32_t> set(words);
-            ASSERT_TRUE(map.gather(queries[i], [&](uint32_t j, beam::Hit const&, float) {
+            FixedSum<3> sum;
+            std::copy_n(&seeds[3 * i], 3, sum.fx);
+            ASSERT_TRUE(map.gather(queries[i], [&](uint32_t j, beam::Hit const& h, float) {
                 set[j / 32] |= 1u << j % 32;
+                for (int c = 0; c < 3; ++c)
+                    sum.add(c, v.records[j].flux[c] * h.k);
                 ++found;
             }));
             ASSERT_TRUE(std::equal(set.begin(), set.end(), gpu_sets.begin() + i * words))
                 << "query " << i;
+            ASSERT_TRUE(std::equal(sum.fx, sum.fx + 3, gpu_sums.begin() + 3 * i)) << "query " << i;
         }
         EXPECT_GT(found, n);
     }

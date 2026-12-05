@@ -49,11 +49,14 @@ struct LinkParams {
 };
 
 // The beam test (beam.cu): each query's window traced through a gpu::BeamMap's handle, its
-// intersection program marking the beams beam::hit meets.
+// intersection program marking the beams beam::hit meets and adding flux x k to the FixedSum<3>
+// in its payload, which the raygen seeds from sums and writes back there.
 struct BeamParams {
     oc::beam::Header const* headers;
+    oc::RgbBeam const* records;
     oc::beam::Query const* queries;
     uint32_t* sets; // `words` a query
+    uint64_t* sums; // 3 a query
     uint64_t handle;
     uint32_t words;
 };
@@ -90,4 +93,84 @@ struct GuideParams {
     mrs::SceneSphere sphere;
     GuideInput const* in;
     GuideOutput* out;
+};
+
+// The parity kernel (parity.cu): input i to each core_ref.h function a device runs beside its
+// library counterpart; check c's results, as bits, at out[i * kChecks + c].
+struct ParityInput {
+    float pb, pl; // mis
+    uint32_t delta;
+    oc::PhotonTime time;
+    float u;                    // the time kernel's
+    float w;                    // quantize's, and FixedSum's weight
+    oc::Vec3f before, after, f; // roulette's throughputs, the adjoint's f_over_pdf
+    float eta;
+    oc::beam::Header beam;
+    oc::beam::Query q;
+    oc::RgbBeam rec;
+    oc::HgMedium med;
+    float sigma, u_cull; // the cull's
+};
+enum ParityCheck : uint32_t {
+    kLightWeight,
+    kPhotonWeight,
+    kPl,
+    kTimeKernel,
+    kQuantize, // 2 words
+    kRoulette = kQuantize + 2,
+    kAdjoint, // 3
+    kBeamHit = kAdjoint + 3,
+    kBeamSeen, // 3
+    kCullEnd = kBeamSeen + 3,
+    kBeamSum, // 6
+    kChecks = kBeamSum + 6
+};
+struct ParityPair {
+    uint32_t lib, mrs;
+};
+struct ParityParams {
+    ParityInput const* in;
+    ParityPair* out;
+};
+
+// The pick test (pick.cu): query i's photon by mr-sanders' photon_lookup (shade.cu) at SBT
+// offset 0, by oc::optix::pick with the hero channel in its host word at 1, and with Shading
+// through a pointer and a face-normal test at 2.
+struct Shading {
+    uint32_t hero; // mr-sanders' int32_t: -1 for none
+    oc::Vec3f n;   // the query's face normal
+};
+// mr-sanders' pick weight: the luminance a camera path's hero channel sees.
+struct HeroLuminance {
+    OC_HD float operator()(oc::RgbPhoton const& r, uint32_t hero) const {
+        return mrs::seen_luminance({r.flux.x, r.flux.y, r.flux.z}, static_cast<int32_t>(hero));
+    }
+    OC_HD float operator()(oc::RgbPhoton const& r, Shading const& s) const {
+        return (*this)(r, s.hero);
+    }
+};
+// Kern et al. 2023 sec. 3.6's test: photon i's face normal is on the query's side.
+struct FacesAgree {
+    oc::Vec3f const* normals;
+    OC_HD bool operator()(uint32_t i, Shading const& s) const {
+        return dot(normals[i], s.n) > 0.0f;
+    }
+};
+struct PickInput {
+    oc::Query q;
+    Shading s;
+};
+struct PickOutput {
+    oc::Picked hero, shaded;
+    oc::Vec3f flux; // the hero pick's photon's flux x scale
+    mrs::PhotonQuery mrs;
+};
+struct PickParams {
+    oc::optix::Photons<oc::RgbPhoton> map;
+    oc::Vec3f const* normals;
+    uint64_t photon_accel; // mr-sanders' names: the same map's handle, a copy of it
+    mrs::PhotonMapView photons;
+    mrs::RenderSpace render_space;
+    PickInput const* in;
+    PickOutput* out;
 };
