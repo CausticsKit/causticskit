@@ -420,6 +420,38 @@ TEST(GpuGuide, HostCopyIsTheParents) {
     EXPECT_EQ(orphan.stat("memory.bytes"), tables);
 }
 
+// Plan-m3 GL11: each of an upload's allocations refused in turn (the emission, the tables' host
+// copy, the parent's, and the tables) leaves the guide empty, every byte returned on the device
+// and the host, and the next upload retries; Collect allocates nothing.
+TEST(GpuGuide, EachRefusalLeavesItEmpty) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    oc::Device cpu(oc::DeviceDesc::defaults());
+    oc::Guide const g = built(cpu);
+    Refuser r;
+    oc::Device const parent = r.parent();
+    Stream s;
+    oc::gpu::Device const gdev = on(s, &parent, &r);
+    oc::gpu::Guide gg(gdev);
+    auto const empty = [&] {
+        EXPECT_EQ(data(gg).generation, 0u);
+        EXPECT_EQ(gg.view().pairs, nullptr);
+        EXPECT_EQ(gg.feedback().n, 0u);
+        EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
+        EXPECT_EQ(parent.stat("memory.bytes"), 0.0);
+        EXPECT_EQ(r.allocs, r.frees);
+    };
+    EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.upload(g); }, empty), 3);
+    EXPECT_EQ(data(gg).generation, data(g).generation);
+    EXPECT_EQ(gg.feedback().n, g.feedback().n);
+    std::vector<Credit> const c = credits(g.feedback().n, 1u << 12, 9);
+    Credited const on_device(gg, c, s);
+    EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.collect(g); }, [] {}), 0);
+    oc::Guide const want = built(cpu);
+    add(want, c);
+    EXPECT_EQ(differ(g, want), 0);
+}
+
 // Collect refuses a guide of other cells before it touches the tables, so their credits stay
 // for the right one; and unknown parts, channels and null guides.
 TEST(GpuGuide, RefusesWhatItCannotCollect) {

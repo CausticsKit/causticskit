@@ -34,30 +34,10 @@ struct Optix {
     OptixDeviceContext context = nullptr;
 };
 
-// The host's allocator: what it holds, the most it held, and the allocation it refuses.
-struct Hook {
-    int refuse = 0; // the refuse-th allocation from now, 0: none
-    int allocs = 0, frees = 0, warnings = 0;
-    int64_t held = 0, peak = 0;
+// The host's allocator, and the warnings its device reports.
+struct Hook : Refuser {
+    int warnings = 0;
 };
-
-void* hook_alloc(void* u, void*, std::size_t bytes, std::size_t) {
-    auto& h = *static_cast<Hook*>(u);
-    void* p = nullptr;
-    if ((h.refuse && --h.refuse == 0) || cudaMalloc(&p, bytes) != cudaSuccess)
-        return nullptr;
-    ++h.allocs;
-    h.held += static_cast<int64_t>(bytes);
-    h.peak = std::max(h.peak, h.held);
-    return p;
-}
-
-void hook_free(void* u, void*, void* p, std::size_t bytes, std::size_t) {
-    auto& h = *static_cast<Hook*>(u);
-    EXPECT_EQ(cudaFree(p), cudaSuccess);
-    ++h.frees;
-    h.held -= static_cast<int64_t>(bytes);
-}
 
 void hook_error(void* u, OCError, OCSeverity s, char const*) {
     static_cast<Hook*>(u)->warnings += s == OC_SEVERITY_WARNING;
@@ -70,9 +50,9 @@ oc::gpu::Device gpu_device(OptixDeviceContext optix, Hook* h = nullptr, int devi
     gd.optix_context = optix;
     gd.memory_budget = 0;
     if (h) {
-        gd.alloc = hook_alloc;
-        gd.free = hook_free;
-        gd.alloc_user = h;
+        gd.alloc = Refuser::alloc;
+        gd.free = Refuser::free;
+        gd.alloc_user = static_cast<Refuser*>(h);
         gd.error = hook_error;
         gd.error_user = h;
     }
@@ -305,7 +285,8 @@ TEST(GpuPhotonMap, PeaksWithinOptixsSizing) {
 // Plan-m3 GL5 and GL11: a refused allocation anywhere leaves the map empty, without a
 // generation, with every byte returned and no CUDA error pending, and a retry uploads; but a
 // refused compacted buffer keeps the structure uncompacted, as mr-sanders (accel.cpp:43), and
-// warns. Without compaction a build allocates no size word and no compacted buffer.
+// warns, which each_refusal would reject. Without compaction a build allocates no size word and
+// no compacted buffer.
 TEST(GpuPhotonMap, ARefusalLeavesItEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -337,6 +318,7 @@ TEST(GpuPhotonMap, ARefusalLeavesItEmpty) {
                 EXPECT_EQ(g.size(), 0u);
                 EXPECT_EQ(g.generation(), 0u);
                 EXPECT_EQ(h.held, 0) << "allocation " << k;
+                EXPECT_EQ(gd.stat("memory.bytes"), 0.0) << "allocation " << k;
                 h.refuse = 0;
                 EXPECT_TRUE(g.upload(m)) << "allocation " << k;
                 EXPECT_EQ(g.size(), m.size());
@@ -653,6 +635,7 @@ TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
                 EXPECT_EQ(g.size(), 0u);
                 EXPECT_EQ(g.generation(), 0u);
                 EXPECT_EQ(h.held, 0) << "allocation " << k;
+                EXPECT_EQ(gd.stat("memory.bytes"), 0.0) << "allocation " << k;
                 h.refuse = 0;
                 EXPECT_TRUE(g.upload(m)) << "allocation " << k;
             }

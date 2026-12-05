@@ -547,6 +547,55 @@ TEST(GpuDeposits, FailedCopyKeepsTheStoreRefusedAppendDropsIt) {
     EXPECT_EQ(gdev.error(), OC_ERROR_NONE);
 }
 
+// Plan-m3 GL11: each allocation of a new deposits refused in turn (the slots' node, record and
+// time arrays, flags and index, CUB's scratch, and the store's arrays) fails it, holding nothing;
+// Compact allocates nothing (the creation's scratch serves any count up to the slots); a refused
+// host copy, the parent's, fails the Download and keeps the store, which the next Download
+// appends; a pass on the parent that refuses the append drops it (critic G16).
+TEST(GpuDeposits, EachRefusalCanBeRetried) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Refuser r;
+    oc::Device const parent = r.parent(), cpu(oc::DeviceDesc::defaults());
+    Stream s;
+    oc::gpu::Device const gdev = on(s, &parent, &r);
+    for (bool const timed : {false, true}) {
+        auto const make = [&] { return oc::gpu::Deposits<RgbPhoton>(gdev, 100, timed); };
+        auto const none = [&] {
+            EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
+            EXPECT_EQ(r.allocs, r.frees);
+        };
+        EXPECT_EQ(
+            each_refusal(r, gdev, [&] { return static_cast<bool>(make()); }, none), timed ? 9 : 7);
+        oc::gpu::Deposits<RgbPhoton> dep = make();
+        std::vector<Stored> const w = wave(100, 5, true);
+        OnDevice const stored(dep, w, 100, s);
+        EXPECT_EQ(each_refusal(r, gdev, [&] { return dep.compact(100); }, [] {}), 0);
+        oc::PhotonPass<RgbPhoton> pass(cpu, 0, timed);
+        auto const keeps = [&] {
+            EXPECT_EQ(dep.arrays().count, 100u);
+            EXPECT_EQ(parent.stat("memory.bytes"), 0.0);
+            EXPECT_EQ(pass.count(), 0);
+        };
+        EXPECT_EQ(each_refusal(r, gdev, [&] { return dep.download(pass, 0); }, keeps), 1);
+        EXPECT_EQ(dep.arrays().count, 0u);
+        EXPECT_EQ(pass.count(), 100);
+
+        double const copy = parent.stat("memory.bytes");
+        OnDevice const again(dep, w, 100, s);
+        ASSERT_TRUE(dep.compact(100));
+        oc::PhotonPass<RgbPhoton> refusing(parent, 0, timed);
+        r.refuse = 1; // the pass's segment: the copy is held already
+        EXPECT_FALSE(dep.download(refusing, 0));
+        EXPECT_EQ(gdev.error(), OC_ERROR_OUT_OF_MEMORY);
+        EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+        EXPECT_EQ(dep.arrays().count, 0u);
+        EXPECT_EQ(parent.stat("memory.bytes"), copy);
+        EXPECT_EQ(refusing.count(), 0);
+    }
+    EXPECT_EQ(r.allocs, r.frees);
+}
+
 // Plan-m3 GL8: the device accounts for the slots (node, record, flag, the select's 4 B index and
 // time), the store (node, record and time a deposit of the capacity) and CUB's scratch, every
 // byte through the host's hook; per slot 117 B for oc::RgbPhoton at the default capacity, 16 B
