@@ -33,7 +33,7 @@ jobs:
           # Release with the microbench, as bench/README.md builds it: -O3 warns where -O2 does not.
           - { name: gcc,   cc: gcc,   cxx: g++,     flags: "", type: Release }
           - { name: clang, cc: clang, cxx: clang++, flags: "", ctest: "-LE consistency" }
-          # Its ctest runs the fuzz targets over fuzz/corpus (label fuzz), blocking.
+          # Its ctest replays fuzz/corpus and fuzz/regress (label fuzz), blocking.
           - { name: asan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_SANITIZERS=ON -DOPENCAUSTICS_BUILD_FUZZERS=ON", ctest: "-LE 'consumer|consistency'" }
           # libtbb and libembree are not instrumented, so TSan runs without them: the
           # parallel tests then go through a std::thread dispatcher. Nor is libcuda, so TSan
@@ -54,7 +54,7 @@ jobs:
       - run: ctest --test-dir build --output-on-failure ${{ matrix.ctest }}
       # 20 s a target finds what the corpus misses. A crash is a new finding, not the pull
       # request's (CIFuzz reports only those), so it fails no job: its input is uploaded, and
-      # once fixed it joins fuzz/corpus. One process: the runner has 2 CPUs and 8 GB.
+      # once fixed it joins fuzz/regress. One process: the runner has 2 CPUs and 8 GB.
       - if: matrix.name == 'asan'
         continue-on-error: true
         run: |
