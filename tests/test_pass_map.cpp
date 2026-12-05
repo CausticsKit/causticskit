@@ -20,6 +20,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
+
 #include <gtest/gtest.h>
 
 #include "mrs/photon_map_ref.h"
@@ -1545,6 +1549,54 @@ TEST(PhotonMap, AbiGatherStartsFromTheBox) {
     uint32_t all = 0;
     oc::gather(v, q, oc::Kernel::Uniform, [&](uint32_t, float) { ++all; });
     EXPECT_EQ(all, v.n);
+}
+
+// Lookups run in the calling thread's floating-point mode (opencaustics.h:5-10): with FTZ/DAZ
+// set and cleared, ocPhotonMapGather visits what the inline oc::gather visits in that mode,
+// bitwise (weights > 0, so == is bitwise). Radii of 2e18 to 1e19 make some kernels' 1 / (pi r^2)
+// subnormal, which FTZ flushes to 0 and the gather then skips, so the modes differ.
+TEST(PhotonMap, GatherRunsInTheCallersFpMode) {
+#if defined(__x86_64__) || defined(_M_X64)
+    Input in = random_input(200, 9, false);
+    for (uint32_t i = 0; i < in.size(); ++i)
+        in.headers[i].radius = 2e18f + 4e16f * static_cast<float>(i);
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Pass p = fill(d.get(), in);
+    OCRadiusDesc const r = policy(OC_RADIUS_DEPOSITED);
+    ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    oc::PhotonMapView<Payload> const v = bounded_view(map.get());
+    struct Csr {
+        unsigned const saved = _mm_getcsr();
+        ~Csr() { _mm_setcsr(saved); }
+    } const csr;
+    oc::Query q;
+    q.x = {0.5f, 0.5f, 0.5f};
+    OCQuery const cq{{0.5f, 0.5f, 0.5f}, 0.0f, 0.0f, -1.0f};
+    for (OCKernel k : {OC_KERNEL_CONE, OC_KERNEL_UNIFORM}) {
+        Pairs modes[2];
+        for (unsigned ftz : {0u, 1u}) {
+            _mm_setcsr(ftz ? csr.saved | 0x8040u : csr.saved & ~0x8040u); // FTZ | DAZ
+            Pairs abi;
+            EXPECT_TRUE(ocPhotonMapGather(
+                map.get(), &cq, k,
+                [](void* u, uint32_t i, float w) { static_cast<Pairs*>(u)->push_back({i, w}); },
+                &abi));
+            modes[ftz] =
+                gathered(v, q, k == OC_KERNEL_CONE ? oc::Kernel::Cone : oc::Kernel::Uniform);
+            EXPECT_EQ(abi, modes[ftz]) << "kernel " << k << " FTZ/DAZ " << ftz;
+        }
+        _mm_setcsr(csr.saved);
+        auto const subnormal = [](std::pair<uint32_t, float> const& x) {
+            return x.second < std::numeric_limits<float>::min();
+        };
+        EXPECT_TRUE(std::any_of(modes[0].begin(), modes[0].end(), subnormal)) << k;
+        EXPECT_TRUE(std::none_of(modes[1].begin(), modes[1].end(), subnormal)) << k;
+        EXPECT_LT(modes[1].size(), modes[0].size()) << k;
+    }
+#else
+    GTEST_SKIP() << "FTZ/DAZ are set through x86's MXCSR";
+#endif
 }
 
 // A timed pass whose paths all met nothing that moves (every h = 1) is static: its map and

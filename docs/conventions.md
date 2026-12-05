@@ -137,7 +137,8 @@ does, and then:
   threads (`Guide.CreditOrderDoesNotMatter`).
 - Lookups are the core's templates compiled into the host, so their bits follow the
   host's flags (`-ffast-math`, FMA contraction) and the calling thread's floating-point
-  mode (FTZ/DAZ). The runtime's own tasks set FTZ/DAZ and restore the caller's mode.
+  mode (FTZ/DAZ), `ocPhotonMapGather`'s too (`PhotonMap.GatherRunsInTheCallersFpMode`).
+  The runtime's own tasks set FTZ/DAZ and restore the caller's mode.
 - A beam gather visits beams in Embree's order, which is unspecified. A host that sums
   with `oc::FixedSum` (fixed point) gets a sum that does not depend on it.
 - A `KList` is a function of its seed and the visit order: fixed on the CPU, and on the
