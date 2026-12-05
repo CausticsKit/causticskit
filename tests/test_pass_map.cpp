@@ -941,37 +941,73 @@ TEST(PhotonMap, Stats) {
     EXPECT_EQ(stat(d.get(), "photon_map.deposits"), 350.0);
 }
 
-// The host's monitor refuses the k-th reservation of a build, for every k a build makes:
-// the map is left empty and the pass taken, so the device holds nothing.
-TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
-    std::atomic<int> countdown{-1};
+namespace {
+
+// The input in one append and a build over it, with each reservation of the two refused in
+// turn and, when res is persistent, every later one too (plan-m5 D3): the map is left empty at a
+// new generation and the pass taken, so the device holds nothing (oc.h:270-280). The reservations
+// refused, and the map then built.
+std::pair<int, Built> each_build_refusal(Input const& in, OCRadiusDesc const& r,
+                                         octest::Reservations& res) {
     OCDeviceDesc dd = device_desc();
-    dd.memory_user = &countdown;
-    dd.memory = [](void* u, int64_t, bool post) {
-        return post || static_cast<std::atomic<int>*>(u)->fetch_sub(1) != 0;
-    };
-    Device d = new_device(dd);
+    Device d = new_device(res.on(dd));
     Map map = new_map(d.get());
-    Input const in = random_input(5000, 9, true);
-    OCRadiusDesc const r = knn();
     uint32_t generation = 0;
-    int site = 0;
-    for (;; ++site) {
-        Pass p = fill(d.get(), in);
-        countdown = site;
-        bool const ok = ocPhotonMapBuild(map.get(), p.get(), &r);
-        countdown = -1;
-        EXPECT_TRUE(newer(data(map.get()).generation, generation));
-        EXPECT_EQ(ocPassCount(p.get()), 0);
-        if (ok)
-            break;
-        EXPECT_EQ(ocGetDeviceError(d.get(), nullptr), OC_ERROR_OUT_OF_MEMORY);
-        expect_empty(map.get());
-        p.reset();
-        EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
+    int const sites = octest::each_reservation_refusal(
+        d.get(), res,
+        [&] {
+            OCPassDesc pd;
+            ocPassDescInit(&pd);
+            pd.record_bytes = sizeof(Payload);
+            pd.timed = in.timed();
+            Pass p(ocNewPass(d.get(), &pd), ocReleasePass);
+            ocPassAppend(p.get(), 0, in.headers.data(), in.records.data(),
+                         in.timed() ? in.times.data() : nullptr, in.size());
+            bool const ok = ocPhotonMapBuild(map.get(), p.get(), &r);
+            EXPECT_TRUE(newer(data(map.get()).generation, generation));
+            EXPECT_EQ(ocPassCount(p.get()), 0);
+            return ok;
+        },
+        [&](bool ok) {
+            EXPECT_FALSE(ok);
+            expect_empty(map.get());
+        });
+    EXPECT_EQ(data(map.get()).count, in.size());
+    return {sites, Built(map.get())};
+}
+
+} // namespace
+
+TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
+    Input const in = random_input(5000, 9, true);
+    for (bool const persistent : {false, true}) {
+        SCOPED_TRACE(persistent ? "persistent" : "transient");
+        octest::Reservations res(persistent);
+        auto const [sites, built] = each_build_refusal(in, knn(), res);
+        // The append; the join's headers, records and times; the map's nodes, records, times and
+        // timed flags; and in each of the 5 chunks of 1024 deposits (photon_map.cpp kChunk) a
+        // neighbour heap and two time-neighbour buffers.
+        EXPECT_GE(sites, 23);
+        expect_parity(built, reference(in, kMax));
     }
-    EXPECT_GT(site, 20); // the join's, the nodes', the searches'
-    expect_parity(Built(map.get()), reference(in, kMax));
+}
+
+// At 2^17 + 1 deposits the policies whose radii the stored set does not set split the top
+// levels with every thread (photon_map.cpp kWide), through the reservations Knn never makes.
+TEST(PhotonMapFailure, RefusalAnywhereInAWideBuild) {
+    Input const in = random_input((1u << 17) + 1, 14, false);
+    for (OCRadiusPolicy const rp : {OC_RADIUS_GLOBAL, OC_RADIUS_DEPOSITED})
+        for (bool const persistent : {false, true}) {
+            SCOPED_TRACE(testing::Message()
+                         << "policy " << rp << (persistent ? " persistent" : ""));
+            octest::Reservations res(persistent);
+            // The append's, the join's two, the nodes', the root's bounds, its selection's sample
+            // and counts, and the records'.
+            EXPECT_GE(each_build_refusal(in, policy(rp), res).first, 8);
+            for (char const* site : {"photon map: bounds", "photon map: selection sample",
+                                     "photon map: selection counts"})
+                EXPECT_TRUE(res.reached(site)) << site;
+        }
 }
 
 // A budget the pass fits but its nodes do not; the earlier map is gone too.
@@ -1954,6 +1990,43 @@ TEST(PhotonPass, RecordsKeepTheirAlignment) {
     EXPECT_EQ(reinterpret_cast<std::uintptr_t>(v.records) % alignof(Wide), 0u);
 }
 
+// A refused append, one reservation each (pass.cpp), fails the pass as a whole: false with the
+// error set, the earlier appends' deposits kept, and every later append false (oc.h:195-212).
+TEST(PhotonPass, RefusedAppendFailsThePass) {
+    Input const in = random_input(800, 15, false);
+    for (bool const persistent : {false, true}) {
+        SCOPED_TRACE(persistent ? "persistent" : "transient");
+        octest::Reservations res(persistent);
+        OCDeviceDesc dd = device_desc();
+        Device d = new_device(res.on(dd));
+        Pass p(nullptr, ocReleasePass);
+        std::vector<bool> appended;
+        int const sites = octest::each_reservation_refusal(
+            d.get(), res,
+            [&] {
+                OCPassDesc pd;
+                ocPassDescInit(&pd);
+                pd.record_bytes = sizeof(Payload);
+                p.reset(ocNewPass(d.get(), &pd));
+                appended.clear();
+                for (uint32_t b = 0; b < 8; ++b)
+                    appended.push_back(ocPassAppend(p.get(), b, &in.headers[100 * b],
+                                                    &in.records[100 * b], nullptr, 100));
+                return std::count(appended.begin(), appended.end(), false) == 0;
+            },
+            [&](bool ok) {
+                EXPECT_FALSE(ok);
+                EXPECT_TRUE(ocPassFailed(p.get()));
+                auto const kept =
+                    std::find(appended.begin(), appended.end(), false) - appended.begin();
+                EXPECT_EQ(std::count(appended.begin(), appended.end(), true), kept);
+                EXPECT_EQ(ocPassCount(p.get()), 100 * kept);
+                p.reset();
+            });
+        EXPECT_EQ(sites, 8);
+    }
+}
+
 // ---- runs: a host's photons in as many builds as its memory allows
 
 namespace {
@@ -1988,9 +2061,10 @@ std::vector<oc::Vec3f> const kQueries = [] {
 float const kQueryRadius = 0.06f;
 
 // A host's run: chunks of 64 photons on four threads, each chunk a block keyed by its first
-// photon, and a per-query gather of every range's map.
+// photon, and a per-query gather of every range's map. Deposited radii are `deposited`.
 Ran run(oc::Device const& dev, oc::PhotonMap map, oc::PhotonPass<uint32_t> const& pass,
-        std::vector<std::vector<oc::Vec3f>> const& photons, oc::Radius const& r) {
+        std::vector<std::vector<oc::Vec3f>> const& photons, oc::Radius const& r,
+        float deposited = kNan) {
     Ran out;
     std::atomic<int> erred{0};
     out.m.assign(kQueries.size(), 0);
@@ -2007,8 +2081,9 @@ Ran run(oc::Device const& dev, oc::PhotonMap map, oc::PhotonPass<uint32_t> const
                         auto block = pass.block(static_cast<uint32_t>(b));
                         for (uint64_t i = b; i < std::min(last, b + 64); ++i)
                             for (oc::Vec3f const& x : photons[i])
-                                block.push({x, r.desc.policy == OC_RADIUS_DEPOSITED ? kNan : 0.0f},
-                                           static_cast<uint32_t>(i));
+                                block.push(
+                                    {x, r.desc.policy == OC_RADIUS_DEPOSITED ? deposited : 0.0f},
+                                    static_cast<uint32_t>(i));
                     }
                     erred += dev.error() != OC_ERROR_NONE;
                 });
@@ -2212,4 +2287,56 @@ TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
         }
         EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
     }
+}
+
+// A run with a reservation refused, and every later one when persistent (oc.h:285-303). A
+// split run retries the range over its first half: it succeeds with the pairs a run with room
+// finds, the retry a warning, once, and no thread's error. A Knn run is one build and fails as
+// a whole, as every run does with every later reservation refused: the map is left empty.
+TEST(PhotonMapRun, RefusalAnywhere) {
+    auto const photons = run_photons(1000, 35);
+    for (OCRadiusPolicy const rp :
+         {OC_RADIUS_PER_QUERY, OC_RADIUS_GLOBAL, OC_RADIUS_DEPOSITED, OC_RADIUS_KNN})
+        for (bool const persistent : {false, true}) {
+            SCOPED_TRACE(testing::Message()
+                         << "policy " << rp << (persistent ? " persistent" : ""));
+            octest::Reservations res(persistent);
+            std::atomic<int> warnings{0};
+            oc::DeviceDesc dd;
+            dd.error = [](void* u, OCError code, OCSeverity severity, char const*) {
+                if (severity == OC_SEVERITY_WARNING && code == OC_ERROR_OUT_OF_MEMORY)
+                    ++*static_cast<std::atomic<int>*>(u);
+            };
+            dd.error_user = &warnings;
+            oc::Device const dev(res.on(dd));
+            oc::PhotonMap map(dev);
+            oc::Radius r;
+            r.desc = policy(rp);
+            Ran const want = run(dev, map, oc::PhotonPass<uint32_t>(dev), photons, r, kInf);
+            ASSERT_TRUE(want.ok);
+            Ran got;
+            int const sites = octest::each_reservation_refusal(
+                dev.get(), res,
+                [&] {
+                    warnings = 0;
+                    got = run(dev, map, oc::PhotonPass<uint32_t>(dev), photons, r, kInf);
+                    return got.ok;
+                },
+                [&](bool ok) {
+                    EXPECT_EQ(ok, rp != OC_RADIUS_KNN && !persistent);
+                    if (ok) {
+                        EXPECT_EQ(warnings, 1);
+                        EXPECT_EQ(got.erred, 0);
+                        EXPECT_GT(got.traced.size(), got.used.size());
+                        expect_partition(got, photons.size());
+                        EXPECT_EQ(got.m, want.m);
+                        EXPECT_EQ(got.sum, want.sum);
+                    } else {
+                        EXPECT_EQ(map.size(), 0u);
+                    }
+                    map.clear();
+                });
+            // An append a chunk of 64 photons, and the build's; Knn's also its neighbour heap.
+            EXPECT_GE(sites, rp == OC_RADIUS_KNN ? 21 : 20);
+        }
 }

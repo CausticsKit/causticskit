@@ -14,6 +14,8 @@
 
 #include <gtest/gtest.h>
 
+#include "support.h"
+
 OC_NAMESPACE_USE
 
 namespace {
@@ -286,4 +288,25 @@ TEST(CullMask, CApiAndBudget) {
     oc::Device const small(dd);
     EXPECT_FALSE(oc::CullMask(small, kR0));
     EXPECT_EQ(small.error(), OC_ERROR_OUT_OF_MEMORY);
+}
+
+// The bits are against the budget (oc.h:338), and the host's memory callback refusing them fails
+// the mask's creation too.
+TEST(CullMask, RefusedReservation) {
+    for (bool const persistent : {false, true}) {
+        SCOPED_TRACE(persistent ? "persistent" : "transient");
+        octest::Reservations res(persistent);
+        oc::DeviceDesc dd;
+        oc::Device const dev(res.on(dd));
+        oc::CullMask mask;
+        int const sites = octest::each_reservation_refusal(
+            dev.get(), res,
+            [&] {
+                mask = oc::CullMask(dev, kR0);
+                return bool(mask);
+            },
+            [](bool ok) { EXPECT_FALSE(ok); });
+        EXPECT_EQ(sites, 1);
+        EXPECT_TRUE(res.reached("cull mask"));
+    }
 }

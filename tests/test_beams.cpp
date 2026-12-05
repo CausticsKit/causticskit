@@ -26,6 +26,7 @@
 RTC_NAMESPACE_USE // before the verbatim reference, which names Embree's types unqualified
 
 #include "mrs/beams_ref.h"
+#include "support.h"
 
 OC_NAMESPACE_USE
 
@@ -663,6 +664,38 @@ TEST(Beams, BudgetRefusesTheBuild) {
     Beams const few = random_beams(50, 0.05f, 3);
     EXPECT_TRUE(m.build(fill(d, few.h), kInf));
     EXPECT_EQ(m.view<RgbBeam>().n, few.h.size());
+}
+
+// A timed build with its k-th reservation refused, and every later one when persistent: the
+// time widths' (set_time_radii) and the BVH's, which reach the device's callback through the
+// library's Embree device's monitor. Embree may call it from several threads at once
+// (rtcSetDeviceMemoryMonitorFunction.md), so the k-th differs from run to run, as in Embree's
+// own randomised sweep (verify.cpp:5417); every run's build succeeds, or fails with
+// OC_ERROR_OUT_OF_MEMORY, the map empty and the pass taken (oc.h:540-546).
+TEST(Beams, RefusalAnywhere) {
+    Beams const b = random_beams(500, 0.05f, 7);
+    for (bool const persistent : {false, true}) {
+        SCOPED_TRACE(persistent ? "persistent" : "transient");
+        octest::Reservations res(persistent);
+        oc::DeviceDesc dd;
+        oc::Device const d(res.on(dd));
+        oc::BeamMap m(d);
+        int const sites = octest::each_reservation_refusal(
+            d.get(), res,
+            [&] {
+                auto const pass = fill(d, b.h, &b.t);
+                bool const ok = m.build(pass, 0.1f);
+                EXPECT_EQ(pass.count(), 0);
+                return ok;
+            },
+            [&](bool ok) {
+                EXPECT_EQ(m.size(), ok ? b.h.size() : 0u);
+                m.clear();
+            });
+        EXPECT_GT(sites, 10);
+        for (char const* site : {"beam time flags", "beam time widths", "beam BVH"})
+            EXPECT_TRUE(res.reached(site)) << site;
+    }
 }
 
 // ------------------------------------------------------------------ host RTCDevice

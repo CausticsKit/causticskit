@@ -660,37 +660,37 @@ TEST(Guide, StoreAndLoad) {
     EXPECT_EQ(dev.error(), OC_ERROR_INVALID_OPERATION);
 }
 
-// A refusal at any of the build's reservations, or by the budget, leaves the guide
-// empty and its bytes returned; the host then falls back to Power.
+// A refusal at any of the build's reservations, and at every later one when persistent, or by
+// the budget, leaves the guide empty and its bytes returned, Pairs' and Power's; the host then
+// falls back to Power (oc.h:443-446).
 TEST(Guide, RefusedMemoryLeavesItEmpty) {
-    struct Monitor {
-        int calls = 0, refuse = -1;
-    } mon;
-    oc::DeviceDesc dd;
-    dd.memory = [](void* u, int64_t, bool post) {
-        auto& m = *static_cast<Monitor*>(u);
-        return post || m.calls++ != m.refuse;
-    };
-    dd.memory_user = &mon;
-    oc::Device dev(dd);
-    oc::Guide g(dev);
     Rng rng(8);
     Scene const sc = scene(rng, 3, 3);
-    ASSERT_TRUE(g.build(sc.desc()));
-    int const sites = mon.calls;
-    double const bytes = dev.stat("memory.bytes");
-    EXPECT_GE(sites, 9);
+    std::vector<float> const powers{1.0f, 2.0f, 3.0f};
+    double bytes = 0.0;
+    for (bool const persistent : {false, true})
+        for (bool const pairs : {true, false}) {
+            SCOPED_TRACE(testing::Message()
+                         << (pairs ? "Pairs" : "Power") << (persistent ? " persistent" : ""));
+            octest::Reservations res(persistent);
+            oc::DeviceDesc dd;
+            oc::Device dev(res.on(dd));
+            oc::Guide g(dev);
+            oc::GuideDesc const desc =
+                pairs ? sc.desc() : oc::GuideDesc::power(sc.emitters.data(), 3, powers.data());
+            ASSERT_TRUE(g.build(desc)); // every build first empties the guide
+            int const sites = octest::each_reservation_refusal(
+                dev.get(), res, [&] { return g.build(desc); },
+                [&](bool ok) {
+                    EXPECT_FALSE(ok);
+                    expect_empty(g);
+                });
+            EXPECT_GE(sites, pairs ? 9 : 4);
+            EXPECT_TRUE(res.reached(pairs ? "guide feedback" : "guide powers"));
+            if (pairs)
+                bytes = dev.stat("memory.bytes");
+        }
     EXPECT_GE(bytes, 9 * 256 * 40.0);
-    for (int k = 0; k < sites; ++k) {
-        ASSERT_TRUE(g.build(sc.desc()));
-        mon.calls = 0;
-        mon.refuse = k;
-        EXPECT_FALSE(g.build(sc.desc()));
-        EXPECT_EQ(dev.error(), OC_ERROR_OUT_OF_MEMORY);
-        expect_empty(g);
-        EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
-        mon.refuse = -1;
-    }
 
     oc::DeviceDesc small;
     small.memory_budget = static_cast<int64_t>(bytes) - 1;
@@ -700,7 +700,6 @@ TEST(Guide, RefusedMemoryLeavesItEmpty) {
     EXPECT_EQ(tight.error(), OC_ERROR_OUT_OF_MEMORY);
     expect_empty(t);
     EXPECT_EQ(tight.stat("memory.bytes"), 0.0);
-    std::vector<float> const powers{1.0f, 2.0f, 3.0f};
     ASSERT_TRUE(t.build(oc::GuideDesc::power(sc.emitters.data(), 3, powers.data())));
     EXPECT_TRUE(oc::guide::sample(t.view(), 0, {0.5f, 0.5f}, {0.5f, 0.5f}));
 }
