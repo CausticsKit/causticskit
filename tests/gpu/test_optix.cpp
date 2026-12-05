@@ -1,7 +1,8 @@
 // OptiX pipelines through the harness (optix_harness.h): two modules that both include the OC
 // headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
 // through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), beams through gpu::BeamMap's, both on two
-// GPUs (GL12), and the miscompile canary (critic G12).
+// GPUs (GL12), the kd walk on the device (GL10) and the miscompile canary (critic G12).
+#include "kd_walk.h"
 #include "optix_harness.h"
 #include "programs.h"
 
@@ -10,11 +11,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <vector>
 
+#include "../support.h"
 #include "devices.h"
 
 using namespace oc;
@@ -294,6 +298,167 @@ TEST_F(OptixLink, TwoGpusTraceOneMap) {
         GTEST_SKIP() << "fewer than two CUDA devices";
     link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 0, 0xFF, 0xFF, 2);
     beams(*this, OC_GPU_ACCEL_IAS, 2);
+}
+
+// Plan-m3 GL10 (PLAN.md Q19): oc::pick and oc::gather on a gpu::PhotonMap's view<R>()
+// (kd_walk.h), in a plain CUDA kernel and in an OptiX raygen, find what the CPU finds, bitwise
+// under its arithmetic (-fmad=false); the raygen at OptiX's level 0 as at its default, since the
+// walk's leaf loop has a data-dependent trip count, as the loops driver 615.78 miscompiled
+// (mr-sanders 6585c76, 5dd3702). Through the IAS, the GAS bodies (link_raygen.cu, link_hit.cu)
+// find the same. Every route's picks follow the gather's weights x luminance (chi-squared).
+TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
+    if (octest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
+        GTEST_SKIP() << "the test builds both levels itself";
+    octest::Rng rng{29};
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonPass<RgbPhoton> pass(dev, 0, true);
+    {
+        auto block = pass.block(0);
+        for (uint32_t i = 0; i < 4096; ++i) {
+            Deposit const d{rng.box(0.0f, 1.0f)};
+            RgbPhoton const r{rng.unit(), rng.box(0.0f, 1.0f)};
+            block.push(d, r, {rng.u(), i % 3 ? rng.in(0.01f, 0.5f) : 1.0f});
+        }
+    }
+    oc::PhotonMap map(dev);
+    ASSERT_TRUE(map.build(pass, oc::Radius::knn(16, 0.3f)));
+    PhotonMapView<RgbPhoton> const v = map.view<RgbPhoton>();
+    Luminance const lum{{0.2126f, 0.7152f, 0.0722f}};
+    uint32_t const words = (v.n + 31) / 32, points = 16, draws = 1u << 11;
+
+    // 2^15 + 1 queries (the plain kernel's last block partial) at random or near a photon, at
+    // a point or clipped, with a camera time or none; then 16 of them that find two or more
+    // photons, each drawn `draws` times.
+    std::vector<Query> queries((1u << 15) + 1);
+    for (Query& q : queries) {
+        Vec3f const near = v.nodes[rng.next() % v.n].pos;
+        q.x = rng.next() % 2 ? rng.box(-0.1f, 1.1f) : near + rng.box(-0.05f, 0.05f);
+        q.u = rng.u();
+        q.r = rng.next() % 2 ? 0.0f : rng.in(0.01f, 0.2f);
+        q.time = rng.next() % 3 ? rng.u() : -1.0f;
+    }
+    std::vector<double> expected;
+    for (uint32_t i = 0; i < queries.size() && expected.size() < points * v.n; ++i) {
+        Query q = queries[i];
+        std::vector<double> e(v.n);
+        int found = 0;
+        gather(v, q, Kernel::Cone, [&](uint32_t j, float w) {
+            e[j] = static_cast<double>(w) * static_cast<double>(lum(v.records[j].flux));
+            found += e[j] > 0.0;
+        });
+        if (found < 2)
+            continue;
+        double const sum = std::accumulate(e.begin(), e.end(), 0.0);
+        for (double x : e)
+            expected.push_back(draws * x / sum);
+        for (uint32_t k = 0; k < draws; ++k) {
+            q.u = rng.u();
+            queries.push_back(q);
+        }
+    }
+    ASSERT_EQ(expected.size(), points * v.n);
+    uint32_t const n = static_cast<uint32_t>(queries.size()), drawn = n - points * draws;
+    std::vector<Picked> picked(n);
+    std::vector<uint32_t> sets(std::size_t{n} * words);
+    std::vector<uint64_t> sums(n);
+    Walks const cpu{v, lum, queries.data(), picked.data(), sets.data(), sums.data(), words};
+    uint32_t found = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        cpu(i);
+        found += bool(picked[i]);
+    }
+    std::printf("%u of %u queries found a photon\n", found, n);
+    EXPECT_GT(found, n / 2);
+
+    // A route's lookups: the CPU's bitwise or, through the GAS, its candidates and sums and a
+    // pick among them whose scale x luminance is the CPU's sum of weight x luminance (to 1e-4,
+    // as OptixLink).
+    struct Out {
+        DeviceArray<Picked> picked;
+        DeviceArray<uint32_t> sets;
+        DeviceArray<uint64_t> sums;
+    };
+    auto const fresh = [&] {
+        return Out{DeviceArray<Picked>(n), DeviceArray<uint32_t>(std::size_t{n} * words),
+                   DeviceArray<uint64_t>(n)};
+    };
+    auto const expect = [&](char const* route, Out const& o, bool gas) {
+        SCOPED_TRACE(route);
+        std::vector<Picked> const gp = o.picked.download();
+        std::vector<uint32_t> const gs = o.sets.download();
+        std::vector<uint64_t> const gsum = o.sums.download();
+        std::vector<double> obs(points * v.n);
+        auto const total = [&](Picked p) { return p.scale * lum(v.records[p.index].flux); };
+        uint32_t differ = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t const* set = sets.data() + std::size_t{i} * words;
+            Picked const p = gp[i];
+            bool const ok =
+                std::equal(set, set + words, gs.begin() + std::ptrdiff_t{i} * words) &&
+                gsum[i] == sums[i] &&
+                (gas ? bool(p) == bool(picked[i]) &&
+                           (!p ||
+                            (p.index < v.n && set[p.index / 32] >> p.index % 32 & 1 &&
+                             std::abs(total(p) - total(picked[i])) <= 1e-4f * total(picked[i])))
+                     : p.index == picked[i].index && octest::same(p.scale, picked[i].scale));
+            if (!ok && differ++ == 0)
+                ADD_FAILURE() << "query " << i << ": pick " << p.index << " " << p.scale << ", sum "
+                              << gsum[i] << "; the CPU's " << picked[i].index << " "
+                              << picked[i].scale << ", " << sums[i];
+            if (i >= drawn && p.index < v.n)
+                ++obs[(i - drawn) / draws * v.n + p.index];
+        }
+        EXPECT_EQ(differ, 0u);
+        EXPECT_TRUE(octest::chi2_test(obs, expected, points));
+    };
+
+    octest::Programs walk;
+    walk.modules = {OC_IR_kd_walk_ieee};
+    walk.raygen = {0, "__raygen__walk"};
+    octest::Programs bodies;
+    bodies.modules = {OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee};
+    bodies.raygen = {0, "__raygen__link"};
+    bodies.hit = {{{1, "__intersection__pick"}, {1, "__anyhit__pick"}, {}},
+                  {{1, "__intersection__gather"}, {1, "__anyhit__gather"}, {}}};
+    bodies.payload = 6;
+    octest::Pipeline const raygen(context, walk),
+        raygen0(context, walk, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0), gas(context, bodies);
+    ASSERT_TRUE(raygen && raygen0 && gas);
+    DeviceArray<Query> const dq(queries);
+    oc::gpu::DeviceDesc gd;
+    gd.optix_context = context;
+    oc::gpu::Device const gdev(gd);
+    for (OCGpuAccel accel : {OC_GPU_ACCEL_IAS, OC_GPU_ACCEL_NONE}) {
+        SCOPED_TRACE(testing::Message() << "accel " << accel);
+        oc::gpu::MapDesc md;
+        md.accel = accel;
+        oc::gpu::PhotonMap gmap(gdev, md);
+        ASSERT_TRUE(gmap.upload(map));
+        PhotonMapView<RgbPhoton> const gv = gmap.view<RgbPhoton>();
+        ASSERT_EQ(gv.n, v.n);
+        auto const walks = [&](Out const& o) {
+            return Walks{gv, lum, dq.get(), o.picked.get(), o.sets.get(), o.sums.get(), words};
+        };
+        {
+            Out const o = fresh();
+            queue_walks(walks(o), n, nullptr);
+            ASSERT_EQ(cudaGetLastError(), cudaSuccess);
+            ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            expect("plain kernel", o, false);
+        }
+        for (octest::Pipeline const* p : {&raygen, &raygen0}) {
+            Out const o = fresh();
+            p->launch(walks(o), n);
+            expect(p == &raygen ? "raygen" : "raygen at level 0", o, false);
+        }
+        if (accel == OC_GPU_ACCEL_IAS) {
+            Out const o = fresh();
+            gas.launch(LinkParams{gmap.photons<RgbPhoton>(), LinkWeight{lum}, dq.get(),
+                                  o.picked.get(), o.sets.get(), o.sums.get(), words, 0xFF},
+                       n);
+            expect("GAS bodies", o, true);
+        }
+    }
 }
 
 // Critic G12: mr-sanders' texture_lookup loop before 6585c76 (canary.cu) over a constant
