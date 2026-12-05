@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <utility>
 #include <vector>
 
 #include "pt.h"
@@ -26,25 +27,31 @@ Vec3f const kUp{0.0f, 0.0f, 1.0f};
 uint32_t window(S1 const& s, float t) {
     return t < (s.lo.z + s.hi.z) / 2.0f ? 0 : 1;
 }
+using Windows = std::array<Vec3f, 2>; // a ray's light, a window each
 
-// Path tracing: spp samples a pixel, each a collision on its ray at channel 0's sigma_t
-// (pbrt-v4 SampleExponential) weighted Tr sigma_s over its pdf a channel (VolPathIntegrator's
-// scatter, absorption folded in), none past the box, and pt.h's in_scatter there.
-Image path_tracing(S1 const& s, uint32_t spp, uint32_t seed) {
+// A path-traced sample of the light scattered down the ray up from o: a collision t on it at
+// channel 0's sigma_t (pbrt-v4 SampleExponential) weighted Tr sigma_s over its pdf a channel
+// (VolPathIntegrator's scatter, absorption folded in), none past the box, and pt.h's
+// in_scatter there.
+std::pair<float, Vec3f> pt_sample(S1 const& s, Vec3f o, Rng& rng) {
     oc::HgMedium const& m = s.medium;
+    auto const [t0, t1] = s.in_medium(o, kUp);
+    float const t = t0 - std::log(1.0f - rng.uniform()) / m.sigma_t.x;
+    if (!(t < t1))
+        return {t, {}};
+    Vec3f const w = m.sigma_s * transmittance(m.sigma_t - Vec3f(m.sigma_t.x), t - t0);
+    return {t, w * in_scatter(s, o + kUp * t, kUp, rng) / m.sigma_t.x};
+}
+
+// Path tracing: spp samples a pixel.
+Image path_tracing(S1 const& s, uint32_t spp, uint32_t seed) {
     Image img(2 * kPixels);
     parallel_for(kPixels, [&](uint32_t p) {
         for (uint32_t k = 0; k < spp; ++k) {
             Rng rng(seed, 0, p * spp + k);
-            Vec3f const o = s.pixel(p, {rng.uniform(), rng.uniform()});
-            auto const [t0, t1] = s.in_medium(o, kUp);
-            float const t = t0 - std::log(1.0f - rng.uniform()) / m.sigma_t.x;
-            if (!(t < t1))
-                continue;
-            Vec3f const w = m.sigma_s * transmittance(m.sigma_t - Vec3f(m.sigma_t.x), t - t0);
+            auto const [t, L] = pt_sample(s, s.pixel(p, {rng.uniform(), rng.uniform()}), rng);
             Vec3f& v = img[window(s, t) * kPixels + p];
-            v = v +
-                w * in_scatter(s, o + kUp * t, kUp, rng) / (m.sigma_t.x * static_cast<float>(spp));
+            v = v + L / static_cast<float>(spp);
         }
     });
     return img;
@@ -58,8 +65,18 @@ bool build_points(oc::PhotonMap& map, oc::Device const& dev, S1 const& s, uint32
     return pass && map.build(pass, oc::Radius::knn(32));
 }
 
-// Volume points [Jar08 eq. 21]: each pixel's ray gathers them with Silverman's biweight [eq.
-// 22] at their radii clipped to the half pixel, and HgMedium's volume functor.
+// Ray q's volume points [Jar08 eq. 21]: Silverman's biweight [eq. 22] at their radii clipped
+// as q clips them, and HgMedium's volume functor.
+Windows points_on(MapView const& view, S1 const& s, oc::RayQuery const& q) {
+    Windows L{};
+    oc::gather_ray(view, q, oc::Kernel::Biweight, [&](uint32_t i, float t, float w) {
+        Vec3f& v = L[window(s, t)];
+        v = v + s.medium(view[i], t, q) * w;
+    });
+    return L;
+}
+
+// Each pixel's ray gathers the volume points, their radii clipped to the half pixel.
 Image points(oc::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
     oc::PhotonMap map(dev);
     if (!build_points(map, dev, s, n, seed))
@@ -68,42 +85,51 @@ Image points(oc::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
     Image img(2 * kPixels);
     parallel_for(kPixels, [&](uint32_t p) {
         Rng rng(seed, 2, p);
-        oc::RayQuery const q{s.pixel(p, {rng.uniform(), rng.uniform()}), kUp, s.lo.z, s.hi.z,
-                             s.pixel_radius()};
-        oc::gather_ray(view, q, oc::Kernel::Biweight, [&](uint32_t i, float t, float w) {
-            Vec3f& v = img[window(s, t) * kPixels + p];
-            v = v + s.medium(view[i], t, q) * w;
-        });
+        Windows const L = points_on(
+            view, s,
+            {s.pixel(p, {rng.uniform(), rng.uniform()}), kUp, s.lo.z, s.hi.z, s.pixel_radius()});
+        img[p] = L[0];
+        img[kPixels + p] = L[1];
     });
     return img;
 }
 
-// The same photons' beams [Jar11 7.3; CK20 6.2], of radius half a pixel, through each pixel's
-// ray in the box with HgMedium's beam functor, summed in fixed point as Embree's order is
-// unspecified (conventions.md, Determinism). A term, about 7 / n, is summed times n, as
-// FixedSum truncates each to 2^-32.
+// Ray q's beams [Jar11 7.3; CK20 6.2], of n photons, with HgMedium's beam functor, summed in
+// fixed point as Embree's order is unspecified (conventions.md, Determinism); false if the
+// gather failed. A term, about 7 / n at half a pixel's radius, is summed times n, as FixedSum
+// truncates each to 2^-32.
+bool beams_on(oc::BeamMap const& map, oc::BeamMapView<oc::RgbBeam> const& view, S1 const& s,
+              oc::beam::Query const& q, uint32_t n, Windows& L) {
+    float const nf = static_cast<float>(n);
+    oc::FixedSum<6> sum;
+    bool const ok = map.gather(q, [&](uint32_t i, oc::beam::Hit const& h, float kt) {
+        Vec3f const v = s.medium(view[i], h, q) * (kt * nf);
+        for (int c = 0; c < 3; ++c)
+            sum.add(3 * static_cast<int>(window(s, h.tc)) + c, v[c]);
+    });
+    L = {Vec3f{sum.value(0), sum.value(1), sum.value(2)} / nf,
+         Vec3f{sum.value(3), sum.value(4), sum.value(5)} / nf};
+    return ok;
+}
+
+// The same photons' beams, of radius half a pixel, through each pixel's ray.
 Image beams(oc::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
     Beams const pass(dev);
     oc::BeamMap map(dev);
-    if (!trace(dev, s, n, seed, &pass) || !map.build(pass, s.pixel_radius()))
+    if (!trace(dev, s, n, seed, &pass) || !map.build(pass, s.beam_radius))
         return {};
     oc::BeamMapView<oc::RgbBeam> const view = map.view<oc::RgbBeam>();
-    float const nf = static_cast<float>(n);
     Image img(2 * kPixels);
     std::atomic<bool> ok{true};
     parallel_for(kPixels, [&](uint32_t p) {
         Rng rng(seed, 2, p);
         Vec3f const o = s.pixel(p, {rng.uniform(), rng.uniform()});
-        oc::beam::Query const q{o, kUp, s.lo.z, s.hi.z, rng.uniform(), s.pixel_radius()};
-        oc::FixedSum<6> sum;
-        if (!map.gather(q, [&](uint32_t i, oc::beam::Hit const& h, float kt) {
-                Vec3f const L = s.medium(view[i], h, q) * (kt * nf);
-                for (int c = 0; c < 3; ++c)
-                    sum.add(3 * static_cast<int>(window(s, h.tc)) + c, L[c]);
-            }))
+        Windows L;
+        if (!beams_on(map, view, s, {o, kUp, s.lo.z, s.hi.z, rng.uniform(), s.pixel_radius()}, n,
+                      L))
             ok = false;
-        img[p] = Vec3f{sum.value(0), sum.value(1), sum.value(2)} / nf;
-        img[kPixels + p] = Vec3f{sum.value(3), sum.value(4), sum.value(5)} / nf;
+        img[p] = L[0];
+        img[kPixels + p] = L[1];
     });
     return ok ? img : Image{};
 }
@@ -184,6 +210,87 @@ int dump(S1 const& s, char const* path) {
     return out.fail() ? 1 : 0;
 }
 
+// The fog's progressive check (plan-m4 6.5): volume points' and beams' relative MSE on rays
+// inset r0 from the box's sides (KZ11 5's edges), less the path-traced reference's variance.
+// The bias is negligible here (at fixed radii the RMSE falls as N^-1/2 to 256 passes), so each
+// RMSE slope follows the radii's variance ratio [PPB11 eq. 13]: -0.350 over 4..256 passes
+// (eq. 15 summed, our computation). `smoke` runs one seed and gates nothing.
+int progressive(S1 s, Args args) {
+    constexpr uint32_t passes = 256, n = 1u << 16, grid = 12;
+    constexpr float alpha = 2.0f / 3.0f, r0 = 0.15f;
+    bool const smoke = !std::strcmp(args.at(0, ""), "smoke");
+    uint32_t const seeds = smoke ? 1 : args.count(0, 16), spp = 1u << 20; // spp: the reference's
+    if (seeds < 1 || seeds >= 1u << 16) {
+        std::fprintf(stderr, "ocref fog --progressive: from 1 to 65535 seeds\n");
+        return 2;
+    }
+    std::vector<Vec3f> o; // the rays' origins, on the floor
+    auto const at = [&](int a, uint32_t i) {
+        return s.lo[a] + r0 +
+               (static_cast<float>(i) + 0.5f) * (s.hi[a] - s.lo[a] - 2.0f * r0) / grid;
+    };
+    for (uint32_t j = 0; j < grid * grid; ++j)
+        o.push_back({at(0, j % grid), at(1, j / grid), 0.0f});
+    auto const m = static_cast<uint32_t>(o.size());
+
+    std::vector<double> ref(m), var(m); // channel 0's, and its mean's variance
+    parallel_for(m, [&](uint32_t j) {
+        double m1 = 0.0, m2 = 0.0;
+        for (uint32_t k = 0; k < spp; ++k) {
+            Rng rng(1, 0, j * spp + k);
+            double const L = static_cast<double>(pt_sample(s, o[j], rng).second.x);
+            m1 += L;
+            m2 += L * L;
+        }
+        ref[j] = m1 / spp;
+        var[j] = (m2 / spp - ref[j] * ref[j]) / (spp - 1);
+    });
+
+    oc::Device const dev = new_device();
+    double mse[2][9] = {}; // points' and beams' after 1, 2, 4, ..., 256 passes
+    for (uint32_t seed = 1; seed <= seeds; ++seed) {
+        std::vector<Vec3f> sum[2] = {std::vector<Vec3f>(m), std::vector<Vec3f>(m)};
+        oc::PhotonMap points(dev);
+        oc::BeamMap beams(dev);
+        for (uint32_t k = 0; k < passes; ++k) {
+            s.beam_radius = oc::radius::global(r0, alpha, k, 1); // [PPB11 eqs. 16-17]
+            Beams const pass(dev);
+            if (!points.build(trace(dev, s, n, seed, &pass, k * n),
+                              oc::Radius::global(r0, alpha, k)) || // [PPB11 4]
+                !beams.build(pass, s.beam_radius))
+                return 1;
+            MapView const pv = points.view<oc::RgbPhoton>();
+            oc::BeamMapView<oc::RgbBeam> const bv = beams.view<oc::RgbBeam>();
+            for (uint32_t j = 0; j < m; ++j) {
+                Windows const P = points_on(pv, s, {o[j], kUp, s.lo.z, s.hi.z});
+                Windows B;
+                // u_width 1: each beam's own radius [CK20 6.2.1]
+                if (!beams_on(beams, bv, s, {o[j], kUp, s.lo.z, s.hi.z, 1.0f}, n, B))
+                    return 1;
+                sum[0][j] = sum[0][j] + P[0] + P[1];
+                sum[1][j] = sum[1][j] + B[0] + B[1];
+            }
+            for (int e = 0; e < 2; ++e)
+                stats::checkpoint(mse[e], seeds, k + 1, sum[e], ref);
+        }
+    }
+
+    double v = 0.0; // the reference's relative variance, a mean over the rays
+    for (uint32_t j = 0; j < m; ++j)
+        v += var[j] / (ref[j] * ref[j]) / m;
+    std::printf("fog, progressive: %u rays, %u seeds, %u photons a pass, r0 %g, the reference's "
+                "relative rms error %.5f\npasses  rmse(points)  rmse(beams)\n",
+                m, seeds, n, static_cast<double>(r0), std::sqrt(v));
+    for (int l = 0; l < 9; ++l) {
+        mse[0][l] -= v;
+        mse[1][l] -= v;
+        std::printf("%6u  %12.5f  %11.5f\n", 1u << l, std::sqrt(mse[0][l]), std::sqrt(mse[1][l]));
+    }
+    bool const pts = stats::slope_ok("points", mse[0]), bms = stats::slope_ok("beams", mse[1]);
+    std::printf("%s\n", pts && bms ? "passed" : "FAILED");
+    return (pts && bms) || smoke ? 0 : 1;
+}
+
 } // namespace
 
 // The fog's check at 32 seeds an estimator, at `scale` times CI's samples: points and beams
@@ -191,7 +298,7 @@ int dump(S1 const& s, char const* path) {
 // photons, paired, one Bonferroni family; with --collision, beams against path tracing are
 // ocref_fog's. `smoke` runs 2 seeds and gates nothing, for the sanitizers' builds. `aa`
 // calibrates the three, or those whose names hold `only` (plan-m4 7), on channel 0 over
-// `pairs` pairs of 32-seed sets.
+// `pairs` pairs of 32-seed sets. --progressive runs `progressive`.
 int fog(Args args) {
     S1 s = S1::fog();
     s.collisions = args.n > 0 && !std::strcmp(args.v[0], "--collision");
@@ -200,6 +307,8 @@ int fog(Args args) {
     char const* const mode = args.at(0, "");
     if (!std::strcmp(mode, "--dump"))
         return dump(s, args.at(1, "fog.bin"));
+    if (!std::strcmp(mode, "--progressive"))
+        return progressive(s, {args.n - 1, args.v + 1});
     bool const aa = !std::strcmp(mode, "aa"), smoke = !std::strcmp(mode, "smoke");
     uint32_t const seeds = smoke ? 2 : 32, pairs = args.count(1, 100);
     // scale < 4096 keeps a seed's 2^20 scale photons, the walk's Rng index, in a uint32.

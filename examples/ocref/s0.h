@@ -206,14 +206,14 @@ bool progressive(oc::Device const& dev, oc::Guide& guide, Scene const& s,
 struct C1 {
     static constexpr double r0 = 0.45;
     static constexpr uint32_t passes = 256, photons = 1u << 14;
-    double f; // the floor's BSDF
     std::vector<Vec3f> xs;
-    std::vector<double> exact, bias; // E, and the uniform kernel's relative bias at r0
+    std::vector<double> exact, L, bias; // E, f E, and the uniform kernel's relative bias at r0
 
     // KZ11's bias grows as r^2 (eq. 5) by a Taylor expansion (App. B) that an edge breaks
     // (sec. 5), so the points' kernels lie inside the caustic, within 1.5 of the foot of the
     // light's image, where it is brightest.
-    explicit C1(Scene const& s) : f(static_cast<double>(s.albedo) / oc::pi<double>) {
+    explicit C1(Scene const& s) {
+        double const f = static_cast<double>(s.albedo) / oc::pi<double>; // the floor's BSDF
         auto const at = [](Vec3f x, double r, double turns) { // x + r (cos, sin) of 2 pi turns
             double const phi = 2.0 * oc::pi<double> * turns;
             return x + Vec3f{static_cast<float>(r * std::cos(phi)),
@@ -238,20 +238,9 @@ struct C1 {
                             s.irradiance(at(p, r0 * std::sqrt((a + 0.5) / 64), (b + 0.5) / 128)));
                 xs.push_back(p);
                 exact.push_back(static_cast<double>(s.irradiance(p)));
+                L.push_back(f * exact.back());
                 bias.push_back(mean / (64 * 128) / exact.back() - 1.0);
             }
-    }
-
-    // When n = 2^j, adds sum / n's relative squared errors to e2[j], as a mean over the points
-    // and the seeds.
-    void checkpoint(double* e2, uint32_t seeds, uint32_t n, std::vector<Vec3f> const& sum) const {
-        int j = 0;
-        while ((1u << j) < n)
-            ++j;
-        for (std::size_t i = 0; (1u << j) == n && i < xs.size(); ++i) {
-            double const e = static_cast<double>(sum[i].x) / n / (f * exact[i]) - 1.0;
-            e2[j] += e * e / static_cast<double>(xs.size() * seeds);
-        }
     }
 
     // The kernel's squared relative bias, its mean over the points.
@@ -260,23 +249,6 @@ struct C1 {
         for (double b : bias)
             b2 += b * b / static_cast<double>(bias.size());
         return b2;
-    }
-
-    // The RMSE's log-log slope over 1, 2, 4, ..., 256 passes, fitted by least squares from 4 on.
-    static double slope(double const* mse) {
-        double sx = 0, sy = 0, sxx = 0, sxy = 0, m = 0;
-        for (int j = 2; j < 9; ++j) {
-            double const x = j * std::log(2.0), y = 0.5 * std::log(mse[j]);
-            sx += x, sy += y, sxx += x * x, sxy += x * y, m += 1;
-        }
-        return (m * sxy - sx * sy) / (m * sxx - sx * sx);
-    }
-
-    // The gate at alpha = 2/3.
-    static bool slope_ok(double const* mse) {
-        double const s = slope(mse);
-        std::printf("alpha 2/3: slope %.3f, -1/3 +- 0.05 expected\n", s);
-        return std::abs(s + 1.0 / 3.0) <= 0.05;
     }
 };
 

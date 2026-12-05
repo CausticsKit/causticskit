@@ -61,6 +61,8 @@ if(OPENCAUSTICS_BUILD_TESTS)
     if(OPENCAUSTICS_ENABLE_BEAMS) # the fog compares against beams
         add_test(NAME ocref_fog COMMAND ocref fog ${_oc_smoke})
         add_test(NAME ocref_fog_collision COMMAND ocref fog --collision ${_oc_smoke})
-        set_tests_properties(ocref_fog ocref_fog_collision PROPERTIES LABELS consistency)
+        add_test(NAME ocref_fog_progressive COMMAND ocref fog --progressive ${_oc_smoke})
+        set_tests_properties(ocref_fog ocref_fog_collision ocref_fog_progressive
+                             PROPERTIES LABELS consistency)
     endif()
 endif()

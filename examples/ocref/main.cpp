@@ -48,7 +48,8 @@ int main(int argc, char** argv) {
         {"sppm", nullptr, sppm, "[out.pfm] [seeds]",
          "SPPM, photon storing and classic, against C1's exact caustic"},
         {"fog", nullptr, fog,
-         "[--collision] [scale | smoke | aa [pairs] [scale] [only] | --dump file]",
+         "[--collision] [scale | smoke | aa [pairs] [scale] [only] | --dump file | --progressive "
+         "[seeds | smoke]]",
          "tier 5: volume points, beams and path tracing"},
     };
     for (Mode const& m : modes) {

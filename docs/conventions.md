@@ -79,7 +79,9 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
   r0 = dr = 0, or r0 = +inf, leaves the photons' radii (`Knn`'s are Jar08 §4's).
 - `visit(i, tᵢ, w)`: w is a 2D kernel at the photon's distance to the ray (Jar08 §3.4:
   the estimate already integrates along the ray), times the time kernel. A progressive
-  radius is therefore `Radius::global(r0, alpha, pass, 2)` [PPB11 §4].
+  radius is therefore `Radius::global(r0, alpha, pass, 2)` [PPB11 §4]; a beam's, whose
+  kernel is 1D, is the host's `beam::Header::radius`, `oc::radius::global(r0, alpha,
+  pass, 1)` [PPB11 eqs. 16–17].
 - A record's flux is Φ / c, Jar08 eq. 21's αᵢ / N: Φ is the photon's power arriving at
   the deposit, as the host's walk carries it, and c the density per unit length at which
   the walk deposits:

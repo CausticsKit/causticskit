@@ -1,7 +1,7 @@
 // ocref's statistical judgment (plan-m4 7): an estimator's seeds reduced to region sums, two
 // estimators compared region by region by Welch's t, or by a paired t where they share
-// photons, a check failed by Bonferroni over the regions it judges, and the A/A calibration
-// of the rest by Kolmogorov's test.
+// photons, a check failed by Bonferroni over the regions it judges, the A/A calibration of the
+// rest by Kolmogorov's test, and a progressive estimate's RMSE slope.
 #pragma once
 
 #include <opencaustics/math.h>
@@ -206,6 +206,37 @@ inline Ratio ratio(std::vector<double> const& a, std::vector<double> const& b,
     auto const se2 = [](Moments m) { return m.var / m.n; };
     double const v = paired ? se2(differences(a, b)) : se2(ma) + se2(mb);
     return {ma.mean / mb.mean, 1.96 * std::sqrt(v) / mb.mean};
+}
+
+// When n = 2^j, adds the relative squared errors of channel 0 of sum / n, n passes' estimate
+// [KZ11 eq. 7], against `exact` to e2[j], as a mean over the points and the seeds.
+inline void checkpoint(double* e2, uint32_t seeds, uint32_t n, std::vector<oc::Vec3f> const& sum,
+                       std::vector<double> const& exact) {
+    int j = 0;
+    while ((1u << j) < n)
+        ++j;
+    for (std::size_t i = 0; (1u << j) == n && i < exact.size(); ++i) {
+        double const e = static_cast<double>(sum[i].x) / n / exact[i] - 1.0;
+        e2[j] += e * e / static_cast<double>(exact.size() * seeds);
+    }
+}
+
+// A progressive estimate's RMSE's log-log slope over 1, 2, 4, ..., 256 passes, from their
+// mean squared errors, fitted by least squares from 4 on.
+inline double slope(double const* mse) {
+    double sx = 0, sy = 0, sxx = 0, sxy = 0, m = 0;
+    for (int j = 2; j < 9; ++j) {
+        double const x = j * std::log(2.0), y = 0.5 * std::log(mse[j]);
+        sx += x, sy += y, sxx += x * x, sxy += x * y, m += 1;
+    }
+    return (m * sxy - sx * sy) / (m * sxx - sx * sx);
+}
+
+// Its gate at alpha = 2/3 [KZ11 eqs. 14, 19], printed after `what`.
+inline bool slope_ok(char const* what, double const* mse) {
+    double const s = slope(mse);
+    std::printf("%s: slope %.3f, -1/3 +- 0.05 expected\n", what, s);
+    return std::abs(s + 1.0 / 3.0) <= 0.05;
 }
 
 // Kolmogorov's test of n values against the uniform distribution on [0, 1]: D_n, and its p by

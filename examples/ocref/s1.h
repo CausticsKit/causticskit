@@ -116,10 +116,11 @@ struct S1 {
     Vec2f sensor{};      // the floor square the sensor sees: its lowest corner
     float sensor_size{}; // and its edge
     // The fog's: a homogeneous HG medium filling [lo, hi], its points stored at scatter events
-    // or, with `collisions`, at first collisions (walk_medium).
+    // or, with `collisions`, at first collisions, its beams of radius beam_radius (walk_medium).
     bool has_medium = false, collisions = false;
     Vec3f lo{}, hi{};
     oc::HgMedium medium{};
+    float beam_radius = 0.0f;
 
     Quad light_at(float u) const { return {light.c + velocity * u, light.u, light.v}; }
     Quad caster_at(float u) const { return {caster.c + velocity * u, caster.u, caster.v}; }
@@ -244,6 +245,7 @@ struct S1 {
         s.medium = {{0.9f, 0.5f, 1.4f}, {1.3f, 0.8f, 1.7f}, 0.3f};
         s.sensor = {-0.85f, -0.85f};
         s.sensor_size = 1.7f;
+        s.beam_radius = s.pixel_radius();
         return s;
     }
 
@@ -275,7 +277,7 @@ void walk_medium(S1 const& s, Vec3f o, Vec3f d, S1::Hit const& hit, Vec3f beta, 
         return;
     oc::HgMedium const& m = s.medium;
     if (beams)
-        beams->push({o + d * t0, o + d * t1, s.pixel_radius()}, {beta, m.sigma_t});
+        beams->push({o + d * t0, o + d * t1, s.beam_radius}, {beta, m.sigma_t});
     float const t = -std::log(1.0f - rng.uniform()) / m.sigma_t.x;
     if (!(t < t1 - t0) || !(s.collisions || rng.uniform() < m.sigma_s.x / m.sigma_t.x))
         return;
@@ -332,12 +334,12 @@ void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, O
     }
 }
 
-// n photons of S1 [Jen01c 2.1.1], each at its own uniform time: the guide picks the light,
-// which emits from a uniform point a cosine-weighted direction (pbrt-v4 DiffuseAreaLight
-// SampleLe), so a photon carries pi A Le over its chance and n. A medium's beams go into
-// `beams` where given.
+// n photons of S1 [Jen01c 2.1.1], the seed's from photon `first` on, each at its own uniform
+// time: the guide picks the light, which emits from a uniform point a cosine-weighted direction
+// (pbrt-v4 DiffuseAreaLight SampleLe), so a photon carries pi A Le over its chance and n. A
+// medium's beams go into `beams` where given.
 inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, S1 const& s, uint32_t n,
-                  uint32_t seed, Beams const* beams = nullptr) {
+                  uint32_t seed, Beams const* beams = nullptr, uint32_t first = 0) {
     Pass pass(dev);
     uint32_t const block = 4096;
     parallel_for((n + block - 1) / block, [&](uint32_t b) {
@@ -346,7 +348,7 @@ inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, S1 const
         if (beams)
             beam_out.emplace(beams->block(b));
         for (uint32_t i = b * block; i < std::min(n, (b + 1) * block); ++i) {
-            Rng rng(seed, 1, i);
+            Rng rng(seed, 1, first + i);
             Vec2f const u_point{rng.uniform(), rng.uniform()};
             Vec2f const u_dir{rng.uniform(), rng.uniform()};
             oc::guide::Sample const l = oc::guide::sample(g, i, u_point, u_dir);
@@ -365,9 +367,9 @@ inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, S1 const
 
 // trace under the light's power guide; an empty pass if the guide's build failed.
 inline Pass trace(oc::Device const& dev, S1 const& s, uint32_t n, uint32_t seed,
-                  Beams const* beams = nullptr) {
+                  Beams const* beams = nullptr, uint32_t first = 0) {
     oc::Guide const guide = power_guide(dev, oc::pi<float> * s.light.area() * max_component(s.le));
-    return guide ? trace(dev, guide.view(), s, n, seed, beams) : Pass();
+    return guide ? trace(dev, guide.view(), s, n, seed, beams, first) : Pass();
 }
 
 // S1's photon map of n photons at `seed`, with the library's default radius; empty (false)

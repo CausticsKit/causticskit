@@ -64,7 +64,9 @@ oc::gather(view, oc::Query{x}, oc::Kernel::Cone, [&](uint32_t i, float w) {
   an IOR-1 sphere that must change nothing (C2);
 - `ocref fog`: tier 5, S1's caster lighting a medium box, imaged by volume points
   (`oc::gather_ray`), beams and path tracing against each other (the tests `ocref_fog` and
-  `ocref_fog_collision`, points stored at scatter events or at first collisions).
+  `ocref_fog_collision`, points stored at scatter events or at first collisions);
+  `ocref fog --progressive`, both converging under shrinking radii (the test
+  `ocref_fog_progressive`).
 
 S1's modes (`s1`, `c3`, `c2`, `fog`) take `aa`, which calibrates their checks.
 

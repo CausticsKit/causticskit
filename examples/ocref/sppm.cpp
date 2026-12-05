@@ -170,7 +170,7 @@ int sppm(Args args) {
         if (l.empty())
             return 1;
         for (uint32_t i = 0; i < points; ++i)
-            e[seed - 1] += (static_cast<double>(l[i].x) / (c.f * c.exact[i]) - 1.0) / points;
+            e[seed - 1] += (static_cast<double>(l[i].x) / c.L[i] - 1.0) / points;
     }
     stats::Moments const m = stats::moments(e);
     double const se = std::sqrt(m.var / m.n);

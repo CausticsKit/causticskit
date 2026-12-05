@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "s0.h"
+#include "stats.h"
 
 namespace ocref {
 
@@ -37,7 +38,7 @@ int tier1_knn(Args args) {
     std::vector<Vec3f> est(c.xs.size());
     std::transform(c.xs.begin(), c.xs.end(), est.begin(), estimate);
     double e2 = 0;
-    c.checkpoint(&e2, 1, 1, est);
+    stats::checkpoint(&e2, 1, 1, est, c.L);
     // For Poisson photons pi r^2 times their density is Gamma(k, 1), so the estimate's relative
     // MSE is (k + 2) / ((k - 1)(k - 2)) (our derivation).
     double const rmse = std::sqrt(e2), expected = std::sqrt((k + 2.0) / ((k - 1.0) * (k - 2.0)));
@@ -75,8 +76,8 @@ int c1_klist(Args args) {
                          });
                          gsum[i] = gsum[i] + radiance(view, s.albedo, c.xs[i], oc::Kernel::Cone);
                      }
-                     c.checkpoint(mse[0], seeds, k + 1, sum);
-                     c.checkpoint(mse[1], seeds, k + 1, gsum);
+                     stats::checkpoint(mse[0], seeds, k + 1, sum, c.L);
+                     stats::checkpoint(mse[1], seeds, k + 1, gsum, c.L);
                  }))
             return 1;
     }
@@ -89,8 +90,8 @@ int c1_klist(Args args) {
         excess[j] = mse[0][j] - mse[1][j];
         std::printf("%6u  %10.5f  %12.5f\n", 1u << j, std::sqrt(mse[0][j]), std::sqrt(mse[1][j]));
     }
-    bool const gather = C1::slope_ok(mse[1]);
-    double const slope = C1::slope(excess);
+    bool const gather = stats::slope_ok("alpha 2/3", mse[1]);
+    double const slope = stats::slope(excess);
     bool const ok = gather && std::abs(slope + 0.5) <= 0.05;
     std::printf("the lists' excess: slope %.3f, -1/2 +- 0.05 expected\n%s\n", slope,
                 ok ? "passed" : "FAILED");

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "s0.h"
+#include "stats.h"
 
 namespace ocref {
 
@@ -60,7 +61,7 @@ int c1(Args args, char const* name, oc::Guide (*guide)(oc::Device const&, Scene 
             if (!g || !progressive(dev, g, s, c.xs, static_cast<float>(C1::r0), alphas[a],
                                    C1::passes, C1::photons, seed,
                                    [&](uint32_t n, std::vector<Vec3f> const& sum, MapView const&) {
-                                       c.checkpoint(mse[a], seeds, n, sum);
+                                       stats::checkpoint(mse[a], seeds, n, sum, c.L);
                                    }))
                 return 1;
         }
@@ -70,7 +71,7 @@ int c1(Args args, char const* name, oc::Guide (*guide)(oc::Device const&, Scene 
     for (int j = 0; j < 9; ++j)
         std::printf("%6u  %9.5f  %7.5f\n", 1u << j, std::sqrt(mse[0][j]), std::sqrt(mse[1][j]));
     double const b2 = c.bias2(), plateau = std::sqrt(mse[1][8] / b2);
-    bool const ok = C1::slope_ok(mse[0]) && std::abs(plateau - 1.0) <= 0.1;
+    bool const ok = stats::slope_ok("alpha 2/3", mse[0]) && std::abs(plateau - 1.0) <= 0.1;
     std::printf("alpha 1: rmse %.5f over the kernel's bias %.5f: %.3f, 1 +- 0.1 expected\n%s\n",
                 std::sqrt(mse[1][8]), std::sqrt(b2), plateau, ok ? "passed" : "FAILED");
     return ok ? 0 : 1;

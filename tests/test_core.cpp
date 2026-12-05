@@ -448,12 +448,12 @@ TEST(Credit, SumsDoNotDependOnOrderOrThreads) {
 
 // ---- radius
 
-TEST(Radius, GlobalMatchesKz11) {
+TEST(Radius, GlobalMatchesKz11AndPpb11) {
     // KZ11 eq. 16, r_i^2 = r_1^2 (prod_{k<i} (k + alpha) / k) / i for pass i - 1, the same
-    // product giving r_i^3 in a volume (eq. 20).
+    // product giving r_i^3 in a volume (eq. 20) and a beam's r_i [PPB11 eq. 17].
     float const r1 = 0.37f;
     for (float const alpha : {0.1f, 0.5f, 2.0f / 3.0f, 0.9f})
-        for (int const dims : {2, 3}) {
+        for (int const dims : {1, 2, 3}) {
             long double prod = 1;
             uint32_t k = 1;
             for (uint32_t const pass : {0u, 1u, 2u, 3u, 10u, 100u, 1000u, 100000u}) {
