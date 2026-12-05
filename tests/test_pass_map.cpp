@@ -280,19 +280,6 @@ void expect_pick_parity(OCPhotonMap map, mrs::PhotonMap const& ref, uint32_t see
     }
 }
 
-// A host job system: four std::threads drawing task indices.
-void pool_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
-    std::atomic<uint32_t> next{0};
-    std::vector<std::thread> ts;
-    for (uint32_t t = 0; t < std::min(count, 4u); ++t)
-        ts.emplace_back([&] {
-            for (uint32_t i; (i = next++) < count;)
-                task(task_user, i);
-        });
-    for (auto& t : ts)
-        t.join();
-}
-
 // Every range's node holds the widest radius in the range, the leaves' others 0.
 float expect_reach(std::vector<OCPhotonHeader> const& nodes, uint32_t lo, uint32_t hi) {
     if (lo >= hi)
@@ -360,7 +347,7 @@ TEST(PhotonMapParity, DroppedDeposits) {
 TEST(PhotonMap, SameMapWhateverTheThreads) {
     // 12000 splits in tasks (kTreeTask 2^10) and copies serially (kSerialRange 2^14);
     // 300000 splits its root and level 1 by all threads (kWide 2^17), but for Knn.
-    OCDispatchFunction const dispatch[] = {nullptr, nullptr, pool_dispatch,
+    OCDispatchFunction const dispatch[] = {nullptr, nullptr, octest::pool_dispatch,
                                            octest::reverse_dispatch, octest::shuffle_dispatch};
     for (uint32_t n : {12000u, 40000u, 300000u})
         for (OCRadiusDesc const& r : {knn(), policy(OC_RADIUS_DEPOSITED), policy(OC_RADIUS_GLOBAL),
@@ -435,7 +422,7 @@ TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
         auto& c = *static_cast<Count*>(u);
         c.tasks += n;
         ++c.calls;
-        pool_dispatch(nullptr, n, task, task_user);
+        octest::pool_dispatch(nullptr, n, task, task_user);
     };
     dd.dispatch_user = &count;
     Device d = new_device(dd);
@@ -542,29 +529,19 @@ TEST(PhotonMap, GatherIsBruteForce) {
             x.r = radii[q % 4];
             x.time = q % 3 ? -1.0f : u(rng);
             OCKernel const k = q % 5 ? OC_KERNEL_CONE : OC_KERNEL_UNIFORM;
-            std::vector<std::pair<uint32_t, float>> got, want;
+            std::vector<std::pair<uint32_t, float>> got;
             ASSERT_TRUE(ocPhotonMapGather(
                 map.get(), &x, k,
                 [](void* user, uint32_t i, float w) {
                     static_cast<std::vector<std::pair<uint32_t, float>>*>(user)->push_back({i, w});
                 },
                 &got));
-            for (uint32_t i = 0; i < b.nodes.size(); ++i) {
-                float const rr = oc::kernel_radius(b.nodes[i].radius, x.r);
-                float const d2 = length_squared(pos(b.nodes[i]) - c);
-                if (!(d2 < rr * rr))
-                    continue;
-                oc::PhotonTime const* t = reinterpret_cast<oc::PhotonTime const*>(
-                    b.times.empty() ? nullptr : &b.times[i]);
-                float const w =
-                    oc::kernel(k == OC_KERNEL_CONE ? oc::Kernel::Cone : oc::Kernel::Uniform, 1.0f,
-                               d2, rr) *
-                    oc::time_kernel(t, x.time);
-                if (w > 0.0f)
-                    want.push_back({i, w});
-            }
+            oc::PhotonMapView<Payload> const v = view(data(map.get()));
             std::sort(got.begin(), got.end());
-            ASSERT_EQ(got, want) << q;
+            ASSERT_EQ(got, octest::brute_gather(v.nodes, v.times, v.n, {c, 0.0f, x.r, x.time},
+                                                k == OC_KERNEL_CONE ? oc::Kernel::Cone
+                                                                    : oc::Kernel::Uniform))
+                << q;
         }
     }
 }

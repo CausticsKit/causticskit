@@ -1,5 +1,6 @@
-// What the CPU and GPU tests share: random inputs, bitwise equality, chi-square and mean tests,
-// and reservation refusal sweeps.
+// What the CPU and GPU tests and the fuzz targets share: random inputs, bitwise equality, a
+// host job system, brute-force gathers, chi-square and mean tests, and reservation refusal
+// sweeps.
 #pragma once
 
 #include <opencaustics/beam.h>
@@ -14,6 +15,8 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -58,6 +61,38 @@ inline void beam_case(Rng& rng, bool aimed, oc::beam::Header& b, oc::beam::Query
     q.t_far = q.t_near + rng.in(0.0f, 4.0f);
     q.u_width = rng.u();
     q.w_pixel = rng.next() % 3 ? rng.in(0.0f, 0.2f) : 0.0f;
+}
+
+// A host job system: four std::threads drawing task indices.
+inline void pool_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+    std::atomic<uint32_t> next{0};
+    std::vector<std::thread> ts;
+    for (uint32_t t = 0; t < std::min(count, 4u); ++t)
+        ts.emplace_back([&] {
+            for (uint32_t i; (i = next++) < count;)
+                task(task_user, i);
+        });
+    for (auto& t : ts)
+        t.join();
+}
+
+// oc::gather by brute force: every node within its kernel radius of q.x, with its weight,
+// in index order.
+inline std::vector<std::pair<uint32_t, float>> brute_gather(oc::PhotonNode const* nodes,
+                                                            oc::PhotonTime const* times, uint32_t n,
+                                                            oc::Query const& q, oc::Kernel k) {
+    std::vector<std::pair<uint32_t, float>> found;
+    for (uint32_t i = 0; i < n; ++i) {
+        float const r = oc::kernel_radius(nodes[i].radius, q.r);
+        float const d2 = length_squared(nodes[i].pos - q.x);
+        if (!(d2 < r * r))
+            continue;
+        float const w =
+            oc::kernel(k, 1.0f, d2, r) * oc::time_kernel(times ? times + i : nullptr, q.time);
+        if (w > 0.0f)
+            found.push_back({i, w});
+    }
+    return found;
 }
 
 // Mitsuba's chi-square test (mitsuba 0.5, src/libcore/chisquare.cpp): cells expected

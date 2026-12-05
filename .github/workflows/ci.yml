@@ -33,7 +33,8 @@ jobs:
           # Release with the microbench, as bench/README.md builds it: -O3 warns where -O2 does not.
           - { name: gcc,   cc: gcc,   cxx: g++,     flags: "", type: Release }
           - { name: clang, cc: clang, cxx: clang++, flags: "", ctest: "-LE consistency" }
-          - { name: asan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_SANITIZERS=ON", ctest: "-LE 'consumer|consistency'" }
+          # Its ctest runs the fuzz targets over fuzz/corpus (label fuzz), blocking.
+          - { name: asan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_SANITIZERS=ON -DOPENCAUSTICS_BUILD_FUZZERS=ON", ctest: "-LE 'consumer|consistency'" }
           # libtbb and libembree are not instrumented, so TSan runs without them: the
           # parallel tests then go through a std::thread dispatcher. Nor is libcuda, so TSan
           # builds keep the GPU runtime off (OPENCAUSTICS_ENABLE_GPU's default).
@@ -51,6 +52,25 @@ jobs:
           -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON ${{ matrix.flags }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure ${{ matrix.ctest }}
+      # 20 s a target finds what the corpus misses. A crash is a new finding, not the pull
+      # request's (CIFuzz reports only those), so it fails no job: its input is uploaded, and
+      # once fixed it joins fuzz/corpus. One process: the runner has 2 CPUs and 8 GB.
+      - if: matrix.name == 'asan'
+        continue-on-error: true
+        run: |
+          mkdir -p crash; rc=0
+          for t in photon_map guide beam_map; do
+            mkdir -p new/$t
+            build/bin/fuzz_$t new/$t fuzz/corpus/fuzz_$t -max_total_time=20 -rss_limit_mb=2048 \
+              -timeout=10 -artifact_prefix=crash/ || rc=1
+          done
+          exit $rc
+      - if: matrix.name == 'asan'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: crash/
+          if-no-files-found: ignore
 
   # The GPU runtime built by nvcc, tested and packaged without a GPU, and the core and the
   # oc::optix programs compiled for the device by nvcc and by clang CUDA (tests/cuda/): one job,

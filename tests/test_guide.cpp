@@ -862,3 +862,23 @@ TEST(Guide, PairsWithoutMassAreLeftOut) {
         EXPECT_EQ(s.density, 1.0f);
     }
 }
+
+// GH6-F3, found by fuzz_guide: t = 1 / (pass + 1) times a tiny pair's prior per cell flushes
+// to 0 under FTZ, so a late update leaves that pair's unseen cells without mass, which
+// sample() picks at u = 0 (PairsWithoutMassAreLeftOut) and ocGuideLoad refuses in the
+// guide's own state (oc.h:460-466).
+TEST(Guide, DISABLED_GH6F3_LateUpdatesKeepTheMass) {
+    oc::Device dev(oc::DeviceDesc::defaults());
+    std::vector<OCEmitter> const em{{1, 0}, {2, 1}};
+    std::vector<OCCaster> const ca{{5, {0.0f, 0.0f, 1.0f}, 1.0f}};
+    std::vector<float> const tiny{1e-30f, 1.0f};
+    oc::Guide g(dev);
+    ASSERT_TRUE(g.build(oc::GuideDesc::pairs(em.data(), 2, ca.data(), 1, tiny.data(), 4)));
+    oc::guide::credit(g.feedback(), Channel::Surface, 21, 1.0f);
+    ASSERT_TRUE(g.update(1u << 24));
+    OCGuideData const d = get(g);
+    for (uint32_t i = 0; i < d.n_feedback; ++i)
+        EXPECT_GT(d.table_func[i], 0.0f) << i;
+    EXPECT_GT(oc::guide::sample(g.view(), 0, {0.5f, 0.5f}, {0.0f, 0.0f}).density, 0.0f);
+    EXPECT_TRUE(g.load(g.store()));
+}
