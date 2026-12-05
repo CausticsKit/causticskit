@@ -64,7 +64,8 @@ cone. This page covers them.
    - Optionally, `oc::Radius::deposited()` with each photon's footprint is CK20's own
      radius [CK20 eq. 5]. `Aim`'s cone is one photon's, so with n photons a pass the
      footprint is `(a.cone_radius + a.cone_spread · distance) / sqrt(n)` (mr-sanders
-     `photon_tracer.cpp`:203).
+     `photon_tracer.cpp`:203, for its beams, whose n is the n_photons · p_beam photons that
+     keep them).
 
 3. **Credits** at every lookup, from any thread: the luminance a photon adds, to its cell.
 

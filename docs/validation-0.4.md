@@ -142,8 +142,9 @@ sphere 0.
 
 ## 5. The smaller checks
 
-At CI's size, gcc and clang Release. The sanitizer builds run the seeded checks (`c1`'s
-three and `sppm`) at 4 seeds, and the fog in smoke mode under ASan, not under TSan (§9).
+At CI's size, gcc and clang Release. In the local gate (CI's sanitizer jobs skip the
+consistency label), the sanitizer builds run the seeded checks (`c1`'s three and `sppm`) at
+4 seeds, and the fog in smoke mode under ASan, not under TSan (§9).
 
 | check | test | gate | result |
 |---|---|---|---|
@@ -297,7 +298,7 @@ Line counts against plan-m4 §10, from m3-lib's 3f3a43f:
   low at 64 times CI's photons (`ocref fog 64`) until `fog.cpp` scaled its terms by n.
   Changing it is a library and mr-sanders bitwise decision (M5).
 - The fog tests run only with beams on: TSan never runs them, and ASan runs them in smoke
-  mode.
+  mode in the local gate (CI's sanitizer jobs skip the consistency label).
 
 ## 10. What did not run
 
