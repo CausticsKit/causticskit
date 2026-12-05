@@ -57,8 +57,8 @@ built as `build/bin/ocref`:
 - `ocref c1`: tier 2's convergence to an exact caustic (the test `ocref_c1`).
 
 `docs/conventions.md` says what a deposit's flux, the kernel weights and `Picked::scale`
-mean, which side the cosine is on, what the walk owes adjoint scattering, and what is
-deterministic.
+mean, which side the cosine is on, what the walk owes adjoint scattering, what is
+deterministic, and what the GPU runtime asks of a host's device code and OptiX pipeline.
 
 ## Building
 
