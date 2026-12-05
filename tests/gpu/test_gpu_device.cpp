@@ -45,9 +45,10 @@ void make_current(CUcontext c) {
         ASSERT_EQ(cuCtxPopCurrent(&t), CUDA_SUCCESS);
 }
 
-// g's AUTO budget, which call() sets, is CUDA device `device`'s free memory less 256 MiB (PLAN.md
-// 7). Other processes may take or free memory meanwhile, so free is read before and after, each
-// time with the device current and the caller's context restored for call().
+// g's AUTO budget, which call() sets, is CUDA device `device`'s free memory less 256 MiB, plus
+// what g holds (PLAN.md 7). Other processes may take or free memory meanwhile, so free is read
+// before and after, each time with the device current and the caller's context restored for
+// call().
 template <class F> void expect_auto_budget(oc::Device const& g, int device, F const& call) {
     CUcontext const caller = current();
     auto const free_bytes = [&] {
@@ -61,7 +62,7 @@ template <class F> void expect_auto_budget(oc::Device const& g, int device, F co
     call();
     double const after = free_bytes();
     double const reserve = 256.0 * (1 << 20), slack = 64.0 * (1 << 20);
-    double const budget = g.stat("memory.budget");
+    double const budget = g.stat("memory.budget") - g.stat("memory.bytes");
     EXPECT_GE(budget, std::min(before, after) - reserve - slack);
     EXPECT_LE(budget, std::max(before, after) - reserve + slack);
 }
@@ -265,7 +266,8 @@ TEST(GpuDevice, LeavesAnErrorNotItsOwn) {
     EXPECT_TRUE(oc::gpu::Device(gd));
 }
 
-// PLAN.md 7: AUTO is cudaMemGetInfo's free bytes less 256 MiB, read at creation and when set.
+// PLAN.md 7: AUTO is cudaMemGetInfo's free bytes less 256 MiB, plus what the device holds, read at
+// creation and when set.
 TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -275,6 +277,10 @@ TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     ASSERT_TRUE(g);
     EXPECT_TRUE(g.set_memory_budget(1000));
     EXPECT_EQ(g.stat("memory.budget"), 1000.0);
+    expect_auto_budget(g, 0, [&] { EXPECT_TRUE(g.set_memory_budget(OC_MEMORY_BUDGET_AUTO)); });
+    // A store of 2^24 deposits of 28 B, 448 MiB held, which is not free and counts once.
+    oc::gpu::Deposits<float> const held(g, 1, false, uint64_t{1} << 24);
+    ASSERT_GE(g.stat("memory.bytes"), 448.0 * (1 << 20));
     expect_auto_budget(g, 0, [&] { EXPECT_TRUE(g.set_memory_budget(OC_MEMORY_BUDGET_AUTO)); });
     oc::gpu::DeviceDesc gd;
     gd.memory_budget = 0;

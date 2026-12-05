@@ -119,9 +119,10 @@ and its OptiX programs call `oc::optix`'s bodies (`optix_programs.h`).
 - The optional parent is a CPU device. It is retained, its error callback serves when
   the desc gives none, and its budget accounts for the host copies GPU objects keep
   (`ocGpuGuideCollect`'s, `ocGpuDepositsDownload`'s). The GPU device's own budget counts
-  device memory; `OC_MEMORY_BUDGET_AUTO` is the free memory less 256 MiB. The CPU's
-  entry points refuse a GPU device; CPU maps, guides and passes of any CPU device go to
-  and from its objects.
+  device memory; `OC_MEMORY_BUDGET_AUTO` is the free memory less 256 MiB, plus what the
+  device holds, so that its room is the free memory less 256 MiB. The CPU's entry points
+  refuse a GPU device; CPU maps, guides and passes of any CPU device go to and from its
+  objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
   return: `ocNewGpuDeposits`, the uploads, both builds, `ocGpuGuideCollect`,
   `ocGpuDepositsCompact` and `ocGpuDepositsDownload`. `ocGpuGuideDiscard` and

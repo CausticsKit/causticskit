@@ -55,9 +55,10 @@ typedef struct OCDeviceImpl* OCDevice;
 /* OIDN's maxMemoryMB -1: the library picks the budget. On the CPU that is max(physical RAM / 4,
    1 GiB), mr-sanders' rule (lens_effects.cpp), and 1 GiB where RAM cannot be read (this
    version reads it on Linux only). A GPU device takes its CUDA device's free memory
-   (cudaMemGetInfo) less 256 MiB (mr-sanders gpu/device.h kMemoryReserve), and refuses with
-   OC_ERROR_OUT_OF_MEMORY where no more than that is free, as mr-sanders' guiding fit does
-   (path_pool.cpp fit_add). */
+   (cudaMemGetInfo) less 256 MiB (mr-sanders gpu/device.h kMemoryReserve), plus what it holds,
+   so that its room is the free memory less 256 MiB; it refuses with OC_ERROR_OUT_OF_MEMORY
+   where no more than 256 MiB is free, as mr-sanders' guiding fit does (path_pool.cpp
+   fit_add). */
 #define OC_MEMORY_BUDGET_AUTO INT64_C(-1)
 
 typedef struct OCDeviceDesc {

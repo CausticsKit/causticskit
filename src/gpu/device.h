@@ -31,8 +31,8 @@ struct Gpu {
 // ocNewGpuDevice after its argument checks: the device, or a Failure.
 OCDeviceImpl* new_gpu_device(OCDeviceImpl* parent, OCGpuDeviceDesc const& gd, OCDeviceDesc d);
 
-// The AUTO budget: the free memory cudaMemGetInfo reports, less 256 MiB (PLAN.md 7); an entry
-// point's work (Scope).
+// A device's AUTO budget while it holds nothing: the free memory cudaMemGetInfo reports, less
+// 256 MiB (PLAN.md 7); ocDeviceSetMemoryBudget adds what it holds. An entry point's work (Scope).
 int64_t automatic_gpu_budget(Gpu const& g);
 
 // The device's context current while it lives, the caller's restored after (critic G6),

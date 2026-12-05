@@ -219,8 +219,9 @@ OC_API bool ocDeviceSetMemoryBudget(OCDevice d, int64_t bytes) OC_NOEXCEPT {
     return guarded(d, false, [&] {
         check(bytes >= OC_MEMORY_BUDGET_AUTO, "ocDeviceSetMemoryBudget: bytes < -1");
 #if OC_ENABLE_GPU
+        // What the device holds is not free, and counts against the budget once.
         if (d->gpu && bytes == OC_MEMORY_BUDGET_AUTO)
-            bytes = oc::detail::automatic_gpu_budget(*d->gpu);
+            bytes = oc::detail::automatic_gpu_budget(*d->gpu) + d->bytes();
 #endif
         d->set_budget(bytes);
         return true;
