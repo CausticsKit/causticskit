@@ -84,9 +84,10 @@ inline std::vector<Vec3f> pixels() {
 // is stored at the first diffuse one it reaches after one or more: the caustic map's LS+D
 // paths [Jen01c 2.1.5], which the host's path tracer then leaves to the map (PLAN.md 4.6).
 // beta is the photon's flux and cell its guide cell; at most 16 bounces, as mr-sanders'
-// kMaxCausticBounces.
+// kMaxCausticBounces. out takes the deposit as a Pass::Block does.
+template <class Out>
 inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, uint32_t cell, Rng& rng,
-                        Pass::Block& out) {
+                        Out& out) {
     Surface from = Surface::None;
     for (int bounce = 0; bounce < 16; ++bounce) {
         Hit const h = s.intersect(o, d, from);
@@ -117,39 +118,45 @@ inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, uint32_t c
     }
 }
 
-// Pass k's n photons [Jen01c 2.1.1]. Power picks the light, a point light emits uniformly
-// over the sphere (pbrt-v4 SampleUniformSphere, pdf 1 / (4 pi)), and a photon carries the
-// light's power over its chance and n (eq. 2.1). Pairs aims it at the mirror's bounds and
-// scales the intensity [CK20 4.3]; the walk stores only photons whose first hit is the mirror,
-// as CK20 4.3 rejects the rest.
+// Photon i of pass k's n [Jen01c 2.1.1], walked into out. Power picks the light, a point
+// light emits uniformly over the sphere (pbrt-v4 SampleUniformSphere, pdf 1 / (4 pi)), and a
+// photon carries the light's power over its chance and n (eq. 2.1). Pairs aims it at the
+// mirror's bounds and scales the intensity [CK20 4.3]; the walk stores only photons whose
+// first hit is the mirror, as CK20 4.3 rejects the rest.
+template <class Out>
+inline void emit(oc::guide::GuideView const& g, Scene const& s, uint32_t n, uint32_t seed,
+                 uint32_t k, uint32_t i, Out& out) {
+    Rng rng(seed, k, i);
+    Vec2f const u_point{rng.uniform(), rng.uniform()};
+    Vec2f const u_dir{rng.uniform(), rng.uniform()};
+    oc::guide::Sample const l = oc::guide::sample(g, i, u_point, u_dir);
+    if (!l)
+        return;
+    Vec3f d;
+    float flux;
+    if (g.kind == oc::guide::Kind::Pairs) {
+        oc::guide::Aim const a = oc::guide::aim(g, l, s.light);
+        d = a.dir;
+        flux = s.intensity * a.power_scale / static_cast<float>(n);
+    } else {
+        float const z = 1.0f - 2.0f * l.u_dir.x;
+        float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
+        float const phi = 2.0f * oc::pi<float> * l.u_dir.y;
+        d = {r * std::cos(phi), r * std::sin(phi), z};
+        flux = s.power() / (l.density * static_cast<float>(n));
+    }
+    walk_photon(s, s.light, d, Vec3f(flux), l.id, rng, out);
+}
+
+// Pass k's n photons.
 inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, Scene const& s, uint32_t n,
                   uint32_t seed, uint32_t k) {
     Pass pass(dev);
     uint32_t const block = 4096;
     for (uint32_t b = 0; b * block < n; ++b) { // blocks may be filled on any threads
         Pass::Block out = pass.block(b);
-        for (uint32_t i = b * block; i < std::min(n, (b + 1) * block); ++i) {
-            Rng rng(seed, k, i);
-            Vec2f const u_point{rng.uniform(), rng.uniform()};
-            Vec2f const u_dir{rng.uniform(), rng.uniform()};
-            oc::guide::Sample const l = oc::guide::sample(g, i, u_point, u_dir);
-            if (!l)
-                continue;
-            Vec3f d;
-            float flux;
-            if (g.kind == oc::guide::Kind::Pairs) {
-                oc::guide::Aim const a = oc::guide::aim(g, l, s.light);
-                d = a.dir;
-                flux = s.intensity * a.power_scale / static_cast<float>(n);
-            } else {
-                float const z = 1.0f - 2.0f * l.u_dir.x;
-                float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
-                float const phi = 2.0f * oc::pi<float> * l.u_dir.y;
-                d = {r * std::cos(phi), r * std::sin(phi), z};
-                flux = s.power() / (l.density * static_cast<float>(n));
-            }
-            walk_photon(s, s.light, d, Vec3f(flux), l.id, rng, out);
-        }
+        for (uint32_t i = b * block; i < std::min(n, (b + 1) * block); ++i)
+            emit(g, s, n, seed, k, i, out);
     }
     return pass;
 }

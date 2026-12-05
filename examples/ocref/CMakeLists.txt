@@ -50,8 +50,9 @@ if(OPENCAUSTICS_BUILD_TESTS)
     add_test(NAME ocref_c1_pairs COMMAND ocref c1 pairs ${_oc_seeds})
     set_tests_properties(ocref_c1_pairs PROPERTIES LABELS consistency)
 
-    add_test(NAME ocref_sppm COMMAND ocref sppm)
-    set_tests_properties(ocref_sppm PROPERTIES LABELS consistency DISABLED ON) # GM9
+    add_test(NAME ocref_sppm COMMAND ocref sppm sppm.pfm ${_oc_seeds}
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(ocref_sppm PROPERTIES LABELS consistency)
 
     add_test(NAME ocref_tier1_knn COMMAND ocref tier1 knn tier1_knn.pfm
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
