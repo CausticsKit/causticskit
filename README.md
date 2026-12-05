@@ -89,8 +89,9 @@ tracing](docs/tier4-hybrid.md); [SPPM](docs/sppm.md); [tier 5, volumes, motion b
 GPU](docs/tier5-extras.md). They cite sources as PLAN.md 1 does, mr-sanders at 230e2ac.
 
 `docs/conventions.md` says what a deposit's flux, the kernel weights and `Picked::scale`
-mean, which side the cosine is on, what the walk owes adjoint scattering, and what is
-deterministic.
+mean, which side the cosine is on, what the walk owes adjoint scattering, what a volume
+point's record and `gather_ray`'s kernel mean, what is deterministic, and what the GPU
+runtime asks of a host's device code and OptiX pipeline.
 
 ## Building
 

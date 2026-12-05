@@ -220,7 +220,7 @@ void DeviceMemory::allocate(OCDeviceImpl* d, std::size_t bytes, std::size_t alig
 void DeviceMemory::upload(OCDeviceImpl* d, void const* from, std::size_t bytes, char const* what) {
     allocate(d, bytes, 16, what);
     if (bytes)
-        check_cuda(cudaMemcpyAsync(p_, from, bytes, cudaMemcpyHostToDevice,
+        check_cuda(cudaMemcpyAsync(p_, from, bytes, cudaMemcpyDefault,
                                    static_cast<cudaStream_t>(d->gpu->desc.stream)),
                    "cudaMemcpyAsync");
 }

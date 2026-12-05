@@ -39,7 +39,7 @@ endforeach()
 # and KdWalkOnTheDeviceMatchesTheCpuAndTheGas build both levels themselves, and skip .O0.
 if(COMMAND oc_optix_ir)
     add_executable(oc_optix_tests optix_harness.cpp test_optix.cpp test_optix_guide.cpp
-                                  test_optix_mrs.cpp kd_walk_kernel.cu)
+                                  test_optix_mrs.cpp kd_walk_kernel.cu deposit.cu)
     set_target_properties(oc_optix_tests PROPERTIES
         CUDA_ARCHITECTURES "${OPENCAUSTICS_CUDA_ARCHITECTURES}")
     # The kd walk's plain kernel, under the CPU's arithmetic.

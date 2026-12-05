@@ -384,7 +384,7 @@ Generic doesn't have to mean more host code. Each extension point ships a defaul
   - `oc::Luminance{weights}` takes the host's RGB→Y weights, so the library still assumes no colour space.
   - `oc::HgMedium` covers beams in media with a constant HG phase.
   - Time weighting is built in.
-- **Memory:** the budget is automatic: on the CPU max(RAM / 4, 1 GiB) on Linux and 1 GiB where this version doesn't read the RAM; a GPU device (M3) takes its free memory less 256 MiB (§7). A pass created without a capacity, as `oc::PhotonPass` and `oc::BeamPass` are by default, derives one. A photon pass's leaves room for its build; a beam pass's leaves out Embree's BVH, so its build can fail with `OC_ERROR_OUT_OF_MEMORY` (§7).
+- **Memory:** the budget is automatic: on the CPU max(RAM / 4, 1 GiB) on Linux and 1 GiB where this version doesn't read the RAM; a GPU device (M3) leaves itself room of its free memory less 256 MiB (§7). A pass created without a capacity, as `oc::PhotonPass` and `oc::BeamPass` are by default, derives one. A photon pass's leaves room for its build; a beam pass's leaves out Embree's BVH, so its build can fail with `OC_ERROR_OUT_OF_MEMORY` (§7).
 - **GPU:** ready-made intersection and any-hit bodies (§6), so an OptiX host adds a few one-line programs and an SBT record.
 - **Examples:** `ocref` (CPU hybrid and SPPM), and pbrt-v4 (CPU and GPU) as a template for wavefront hosts.
 - **Photon walk helpers.** The walk is where a path tracer that has never traced from lights spends most of its integration effort, and where it goes wrong without a crash. The library still traces nothing, but the core carries the two adjoint corrections as small functions, next to the roulette helper: the shading-normal factor [Vea97 §5.3; pbrt-v3 `bdpt.cpp` `CorrectShadingNormal`, from memory; pbrt-v4 no longer has it] and the radiance-only 1/η² scaling on refraction, which a photon must not apply [Vea97 §5.2; pbrt-v4 `bxdfs.cpp`, `if (mode == TransportMode::Radiance) ft /= Sqr(etap)`]. `ocref`'s walk is written to be copied: one function, about a page.
@@ -466,7 +466,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
   - Identity instance.
   - A miss index is passed in.
   - `maxTraceDepth` ≥ 2 if the lookup is called from closest-hit; it can't be called from direct callables.
-  - Payload: `Pick` 6 (sum, u, index, r, time, plus one host word for the weight functor, e.g. the hero channel), `Gather<K>` K + 5, beam sum 6 (+2 for an AOV pointer), varying beam 2; 1 attribute; payload types declared if the host uses them.
+  - Payload: `Pick` 6 (sum, u, index, r, time, plus one host word for the weight functor, e.g. the hero channel), `Gather` 2, the address of its query and visitor (`KList<K>` included, Q26; a K + 5 register body is M6's), beam sum 6 (+2 for an AOV pointer), varying beam 2; 1 attribute; payload types declared if the host uses them.
   - CUB kernels built for the host's architecture list.
   - Optional bound value for "no photons" (MRS 4cf0b4c).
 - **Multi-GPU and xpu.** Each pass builds one CPU map and one `gpu::PhotonMap` per device, tagged with a generation.
@@ -477,7 +477,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 **Memory: bounded and degrading, never truncating.**
 - The budget, `OCDeviceDesc.memory_budget` in bytes, is automatic by default (`OC_MEMORY_BUDGET_AUTO`, OIDN's `maxMemoryMB` −1 [OIDN]); 0 is unlimited.
   - CPU: max(physical RAM / 4, 1 GiB), MRS's budget for a lens-effects transform (`post/lens_effects.cpp` `transform_budget_bytes`), with RAM read by MRS `core/sys_info.cpp`. That reads Linux's `/proc/meminfo` only, so other platforms get 1 GiB until they have a reader.
-  - GPU devices (M3): the free memory `cudaMemGetInfo` reports, less 256 MiB (MRS `gpu/device.h` `kMemoryReserve`).
+  - GPU devices (M3): the free memory `cudaMemGetInfo` reports, less 256 MiB (MRS `gpu/device.h` `kMemoryReserve`), plus what the device holds, so that its room is the free memory less 256 MiB.
   - The host may change it from any thread at any time, as OIIO's `max_memory_MB` attribute [OIIO]: `ocDeviceSetMemoryBudget` applies to later reservations. Bytes already held stay held, and above the budget every reservation is refused until releases bring them under. The stat `memory.budget` reports it.
 - The budget counts:
   - records and times;

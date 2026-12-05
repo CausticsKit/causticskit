@@ -142,5 +142,151 @@ does, and then:
   with `oc::FixedSum` (fixed point) gets a sum that does not depend on it.
 - A `KList` is a function of its seed and the visit order: fixed on the CPU, and on the
   GPU only as far as OptiX's any-hit order repeats.
-- GPU devices (M3): bitwise run to run will be a tested property, not a guarantee; xpu
-  and multi-GPU results are statistical only (PLAN.md 7).
+- On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread
+  stored first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`); lookups are
+  under GPU's "Bits" below. OptiX documents neither build determinism nor any-hit order,
+  so one GPU's bits run to run are observed (M2's gates), not guaranteed; xpu and
+  multi-GPU results are statistical only (PLAN.md 7).
+
+## GPU
+
+The GPU runtime (`opencaustics_gpu.h`, `.hpp`) keeps maps, guides and deposits in device
+memory. The host's device code reaches them through views in its launch params,
+and its OptiX programs call `oc::optix`'s bodies (`optix_programs.h`).
+
+### Devices and calls
+
+- A GPU device is one CUDA device (`OCGpuDeviceDesc::cuda_device`), one context (the
+  host's `cuda_context`, or the device's primary context, retained) and one stream (the
+  host's `stream`, or the legacy default stream). A call that does CUDA work makes that
+  context current, queues its work on that stream and restores the caller's context.
+  Two devices may share a GPU.
+- `cuda_device` is CUDA's ordinal, in `CUDA_DEVICE_ORDER`: fastest first by default, not
+  `nvidia-smi`'s PCI order (on the test machine, with an RTX 4070 Laptop and an
+  RTX 3090, CUDA's 0 is the 3090 and `nvidia-smi`'s the 4070). Find a GPU by its UUID
+  (`cudaDeviceProp::uuid`, `nvidia-smi -L`, `CUDA_VISIBLE_DEVICES=GPU-<uuid>`).
+- The optional parent is a CPU device. It is retained, its error callback serves when
+  the desc gives none, and its budget accounts for the host copies GPU objects keep
+  (`ocGpuGuideCollect`'s, `ocGpuDepositsDownload`'s). The GPU device's own budget counts
+  device memory; `OC_MEMORY_BUDGET_AUTO` is the free memory less 256 MiB, plus what the
+  device holds, so that its room is the free memory less 256 MiB. The CPU's entry points
+  refuse a GPU device; CPU maps, guides and passes of any CPU device go to and from its
+  objects.
+- When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
+  return: `ocNewGpuDeposits`, the uploads, both builds, `ocGpuGuideCollect`,
+  `ocGpuDepositsCompact` and `ocGpuDepositsDownload`. `ocGpuGuideDiscard` and
+  `ocGpuDepositsClear` queue their work and return. A map's clear queues none, though
+  `cudaFree`, the default free, may synchronize. The Get calls make no CUDA call, nor
+  does a call with nothing to do: an upload at the map's generation, a guide upload with
+  nothing to copy, a Compact of 0, an empty store's Download, a Collect or Discard
+  without feedback tables.
+- Compact, Collect and the builds read what device code wrote once the work queued on
+  the device's stream before them is done; the host orders other streams' work first.
+- A call that finds a CUDA error pending that is not the library's does nothing and
+  fails with `OC_ERROR_DEVICE`, leaving the error to its owner; releases and map clears
+  still free. The library consumes its own errors, and a sticky fault fails every later
+  call that makes a CUDA call (`GpuDevice.LeavesAnErrorNotItsOwn`,
+  `GpuFault.ReleasesEveryObjectAfterAStickyFault`). The library links CUDA's shared
+  runtime, so the rule sees the host's errors where the host's CUDA code links it too
+  (CMake's default is the static one).
+- Calls on one object must not overlap; separate objects may be used from separate
+  threads (`opencaustics_gpu.h`:18-19).
+
+### Views and launch params
+
+| View | From | For |
+|---|---|---|
+| `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `oc::optix::pick`, `gather` |
+| `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`oc::pick`, `oc::gather`) in a kernel or raygen; empty for a map built on the device, which has no kd order |
+| `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()` |
+| `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
+| `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
+
+- A map's and a guide's pointers stay valid until their next upload, build or clear, the
+  slots until the release. The call that replaces or clears them frees or overwrites them
+  at once (the host's allocator gets the device's stream), so launches that read them are
+  queued on that stream before it or have finished.
+- Each view is standard layout and trivially copyable (`gpu.h`:59-73 asserts it for all
+  but `PhotonMapView`, whose members are plain: `photon.h`:89-99), so params copy it as
+  bytes and `offsetof` names its fields for OptiX bound values
+  (`OptixModuleCompileOptions::boundValues`). mr-sanders binds its map's count to 0
+  without surface caustics and its times to null in an untimed render
+  (`path_pool.cpp`:1406-1431 at e081502): `Photons`' `n` and `times`.
+- Declare params that hold a view, as the OptiX Programming Guide (6.6) and mr-sanders
+  (`shade.cu`:38) do: `extern "C" __constant__ Params params;`. The views' default
+  member initializers make a definition's initialization dynamic, which nvcc and clang
+  refuse for `__constant__`, unless every member of `Params` has an initializer.
+
+### Lookups: rays, payload, hit groups
+
+- A lookup traces from `q.x` along +z over [0, `FLT_MIN`] at time 0, with no ray flags;
+  `optix::Trace` gives its SBT offset, stride, miss index and mask (by default 0, 1, 0,
+  0xFF). Its any-hit ignores every hit, so traversal visits every box that holds `q.x`.
+- Payload words, an address taking two, low word first:
+
+| Lookup | Words | |
+|---|---|---|
+| `pick` (H = `uint32_t`) | 6 | 0 sum, 1 uniform, 2 index, 3 `q.r`, 4 `q.time`, 5 the host word |
+| `pick<H>` (other H) | 7 | 0-4 as above; 5-6 the address of the H on the caller's stack |
+| `gather` | 2 | 0-1 the address of `{query, &visitor}` on the caller's stack |
+| beam sum | 6 | `FixedSum<3>`, two words a channel (`fixed_sum_payload`, `set_fixed_sum_payload`) |
+
+- The hit programs read the words as the caller wrote them: `photon_intersection<H>`
+  names pick's H, and `gather_anyhit<V>` the visitor's type. Attribute 0 holds a
+  photon's weight.
+- Hit group: the map's GAS has one SBT record, so OptiX's SBT index is the instance's
+  offset plus `Trace::sbt_offset`. Under `OC_GPU_ACCEL_IAS` the instance's offset and
+  visibility mask are `OCGpuMapDesc`'s `sbt_offset` and `visibility_mask` (by default 0
+  and 0xFF, within OptiX's limits on the device); under `OC_GPU_ACCEL_GAS` they are the
+  host's instance's. A lookup reaches the map only where its mask and the instance's
+  share a bit (`OptixLink.ThroughAnInstancesOffsetAndMask`).
+
+### Pipeline requirements
+
+- OptiX 7.0's headers or later for `optix_programs.h`, 7.1's or later for the runtime
+  (each release to 9.1 checked). With an OptiX context the device takes the host's
+  function table and `OPTIX_ABI_VERSION`, which must be the runtime's
+  (`OC_ERROR_VERSION_MISMATCH`). `gpu::DeviceDesc` fills both where OptiX 9's
+  `<optix.h>` is included first; before OptiX 9 the host passes `&g_optixFunctionTable`
+  and the version itself.
+- Custom primitives (`usesPrimitiveTypeFlags` 0, or with
+  `OPTIX_PRIMITIVE_TYPE_FLAGS_CUSTOM`), and `traversableGraphFlags` that allow the
+  handle: single-level instancing for an IAS, a single GAS for a bare GAS traced alone.
+- The GAS's flags (`OCGpuMapDesc::geometry_flags`): by default, a photon map's
+  `REQUIRE_SINGLE_ANYHIT_CALL`, without which OptiX may call a photon's any-hit more
+  than once, and a beam map's `DISABLE_ANYHIT`, for intersection programs that sum
+  (mr-sanders').
+- `numPayloadValues` at least the lookup's words, or, with payload types
+  (`OptixModuleCompileOptions::payloadTypes`, `numPayloadValues` 0), a type whose
+  semantics let the lookup's programs read and write those words; `numAttributeValues`
+  at least 1 (attribute 0), which OptiX's minimum of 2 covers.
+- A miss program, which may be empty; `maxTraceDepth` 2 where a closest-hit looks up.
+  Direct callables cannot trace, so a host that shades there or in plain kernels walks
+  `view<R>()` or drains a lookup queue in a raygen (PLAN.md 6).
+
+### Bits
+
+- OptiX calls any-hit programs in an unspecified order. Sum a gather's visits with
+  `FixedSum`. A pick's choice and its scale's bits follow that order (`StreamPick`), its
+  distribution does not (`OptixTest.IeeePicksAgreeAcrossLevelsAndFollowTheGather`).
+- In the tests, modules built with `-fmad=false` find each query's photons as
+  `oc::gather` does, their weights' `FixedSum` the CPU's bitwise, at OptiX's level 0 and
+  its default (`OptixLink.IeeeModules`, `OptixTest.DeviceBuildsFindAsTheCpuBuild`), for
+  queries whose squared distance to each photon is not within 1e-3 r² of its kernel's r².
+- Under `--use_fast_math` (mr-sanders' module flags), measured on driver 615.78.08 with
+  OptiX 9.1 (commits c42f0c8, 9c02ed6):
+  - fast math implies `-fmad=true`, and OptiX contracts differently at level 0 and at
+    its default: the guide's emission (`guide::sample`, `aim`) differs by 1-2 ulps in
+    3991 of 4096 photons' floats, and in no choice;
+  - OptiX's default level reassociates a product within one basic block, where nvcc's
+    PTX keeps the source's order: `HgMedium`'s `flux * (sigma_s * Tr * c)` became
+    `((sigma_s * flux) * Tr) * c`, 1-3 ulps off on 24159-24277 of 52411 hits per
+    channel. Across a branch's merge the order held, so a host that needs another
+    implementation's bits keeps the flux multiply after the branch, as mr-sanders does
+    (`beam_estimate`, then `beam_seen`); `oc::HgMedium` multiplies within its block
+    (`records.h`:83);
+  - given nvcc's PTX rather than OptiX-IR, OptiX compiled `div.approx(x, sqrt.approx(y))`
+    differently with the sqrt in another block (16604 of 52411 hits differ). Give OptiX
+    OptiX-IR, as mr-sanders does.
+
+  Fast math permits each of these.

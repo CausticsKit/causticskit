@@ -6,8 +6,10 @@ C5 and a fog scene (PLAN.md 11, M4 row). This report gives the milestone's stati
 the smaller checks, the measurement of per-node boxes for `gather_ray`, each tier's line
 count, and what departs from the plan.
 
-- **Source.** m4-lib 8bb442f. The commits since then change only unit tests, CI and
-  documentation, not the library or `ocref`, so the results hold for m4-lib's tip.
+- **Source.** m4-lib 8bb442f. Later M4 commits change only unit tests, CI and
+  documentation. The merge of m3-lib up to c233ed8 adds GL9's device build, the CPU map
+  clears and the GPU AUTO budget, which no check calls, and its gate reran every check at
+  CI's size, so the results hold for m4-lib's tip.
 - **Machine.** i7-13700H (20 threads), gcc 16.2.1, Release, warnings as errors, GPU off;
   GPU tests on an RTX 3090 (driver 615.78.08), CUDA 13.4.
 - **Plan.** plan-m4, M4's executable plan, kept outside the repository; its decisions
@@ -142,9 +144,9 @@ sphere 0.
 
 ## 5. The smaller checks
 
-At CI's size, gcc and clang Release. In the local gate (CI's sanitizer jobs skip the
-consistency label), the sanitizer builds run the seeded checks (`c1`'s three and `sppm`) at
-4 seeds, and the fog in smoke mode under ASan, not under TSan (§9).
+In the local gate (CI runs the consistency label in linux-gcc alone, PLAN.md 18), at CI's
+size: gcc and clang Release; the sanitizer builds run the seeded checks (`c1`'s three and
+`sppm`) at 4 seeds, and the fog in smoke mode under ASan, not under TSan (§9).
 
 | check | test | gate | result |
 |---|---|---|---|
@@ -279,7 +281,7 @@ Line counts against plan-m4 §10, from m3-lib's 3f3a43f:
   already has (§7);
 - the bench +375 (plan: about 150);
 - the docs: `conventions.md` +51/−2 (plan: about 50), the four tier pages 415 lines (plan:
-  about 150), and this report 311 lines (not estimated).
+  about 150), and this report 312 lines (not estimated).
 
 ## 9. Notes
 
@@ -298,14 +300,12 @@ Line counts against plan-m4 §10, from m3-lib's 3f3a43f:
   low at 64 times CI's photons (`ocref fog 64`) until `fog.cpp` scaled its terms by n.
   Changing it is a library and mr-sanders bitwise decision (M5).
 - The fog tests run only with beams on: TSan never runs them, and ASan runs them in smoke
-  mode in the local gate (CI's sanitizer jobs skip the consistency label).
+  mode (§5).
 
 ## 10. What did not run
 
 - CI has not yet run M4's commits; its first draft-PR run and the final all-platforms run
   come before the tag.
-- TSan, nvcc and clang CUDA were not rerun after 8bb442f: the commits since change no
-  library or device file.
 - The shaft's ABBA (§6): its setup takes 11 s a process, so 50 runs did not fit a 15-minute
   timing session. It moves to M6 with arm B.
 - The r/2 check on C5 and the fog (§3).

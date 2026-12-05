@@ -53,12 +53,19 @@ struct GpuMap {
     // photon_boxes or beam_boxes (kernels.h)
     using Boxes = int (*)(void const* items, uint32_t n, Box* boxes, void* stream);
 
+    // Refuses, with an accel, more items than OptiX's GAS holds (critic G15): OC_ERROR_CAPACITY,
+    // `what` (the entry point) and `item` naming them.
+    static void check_capacity(Gpu const& g, OCGpuMapDesc const& desc, char const* what,
+                               char const* item, uint32_t n);
     // Empty on entry: copies n items of item_bytes, their records and their times (if any),
-    // builds the accel over the boxes `boxes` makes, and waits if it copied. Throws a Failure,
-    // `what` (the entry point) and `item` naming it, and is left empty.
+    // then build. Throws a Failure, `what` and `item` naming it, and is left empty.
     void upload(OCDeviceImpl* d, OCGpuMapDesc const& desc, char const* what, char const* item,
                 void const* from, std::size_t item_bytes, void const* records_from,
                 uint32_t record_bytes, void const* times_from, uint32_t n, Boxes boxes);
+    // Over the n items it holds: the accel over the boxes `boxes` makes, then waits if n > 0.
+    // Throws a Failure, `what` naming it; the caller resets.
+    void build(OCDeviceImpl* d, OCGpuMapDesc const& desc, char const* what, uint32_t n,
+               Boxes boxes);
     void reset() noexcept {
         accel.reset();
         items.reset();

@@ -29,7 +29,8 @@ struct OCPhotonMapImpl : oc::detail::Object {
     void bounds(float lo[3], float hi[3]) const;
     // The core's gather over the nodes, for ocPhotonMapGather.
     void gather(OCQuery const& q, OCKernel k, OCGatherFunction visit, void* user) const;
-    // The last build's radius policy, which a GPU upload reads (plan-m3 graft 12).
+    // The last build's radius policy, which a GPU upload reads when the map has deposits
+    // (plan-m3 graft 12).
     OCRadiusPolicy policy() const { return policy_; }
 
   private:

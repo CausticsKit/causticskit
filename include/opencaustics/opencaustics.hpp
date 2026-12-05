@@ -259,7 +259,9 @@ class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonM
             [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->trace(a, b); },
             [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->use(a, b); }, &f);
     }
-    // Valid until the next build; R must be the pass's record.
+    // Empty, its memory freed, at a new generation, with no pass or radius (ocPhotonMapClear).
+    void clear() { ocPhotonMapClear(get()); }
+    // Valid until the next build or clear; R must be the pass's record.
     template <class R> PhotonMapView<R> view() const {
         static_assert(detail::is_record<R>());
         OCPhotonMapData const d = data();
@@ -417,6 +419,7 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     template <class R> bool build(BeamPass<R> const& pass, float max_radius) {
         return ocBeamMapBuild(get(), pass.get(), max_radius);
     }
+    void clear() { ocBeamMapClear(get()); }
     template <class R> BeamMapView<R> view() const {
         static_assert(detail::is_record<R>());
         OCBeamMapData const d = data();

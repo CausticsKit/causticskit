@@ -4,6 +4,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <string>
 #include <utility>
 
 #include "cull_mask.h"
@@ -92,12 +93,7 @@ template <class T> void retain(T* o) noexcept {
         o->refs.fetch_add(1, std::memory_order_relaxed);
 }
 
-// A photon map build's arguments, after emptying the map.
-void check_build(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) {
-    m->clear();
-    check(p != nullptr, "ocPhotonMapBuild: null pass");
-    check_device(m, p);
-    check(p->desc.kind == OC_PASS_PHOTONS, "ocPhotonMapBuild: not a photon pass");
+void check_radius(OCRadiusDesc const* r) {
     check_desc(r, "OCRadiusDesc: not initialized by ocRadiusDescInit");
     check(r->policy >= OC_RADIUS_KNN && r->policy <= OC_RADIUS_DEPOSITED,
           "OCRadiusDesc: unknown policy");
@@ -107,6 +103,30 @@ void check_build(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) {
                   (r->dims == 2 || r->dims == 3),
               "OCRadiusDesc: Global needs 0 < r0 < inf, 0 < alpha <= 1, dims 2 or 3");
 }
+
+// A photon map build's arguments, after emptying the map.
+void check_build(OCPhotonMap m, OCPass p, OCRadiusDesc const* r) {
+    m->clear();
+    check(p != nullptr, "ocPhotonMapBuild: null pass");
+    check_device(m, p);
+    check(p->desc.kind == OC_PASS_PHOTONS, "ocPhotonMapBuild: not a photon pass");
+    check_radius(r);
+}
+
+#if OC_ENABLE_GPU
+// A device build's arguments, after emptying the map: n deposits, timed or not (plan-m3 2.3).
+void check_build(char const* what, OCGpuPhotonMap m, uint32_t n, bool timed,
+                 OCRadiusDesc const* r) {
+    check_radius(r);
+    if (r->policy != OC_RADIUS_GLOBAL && r->policy != OC_RADIUS_DEPOSITED)
+        throw oc::detail::Failure(OC_ERROR_UNSUPPORTED,
+                                  std::string(what) + ": Knn and PerQuery radii need the CPU map");
+    if (timed) // PLAN.md 3.3, as ocPhotonMapBuild
+        throw oc::detail::Failure(OC_ERROR_UNSUPPORTED,
+                                  std::string(what) + ": timed deposits take the Knn policy only");
+    oc::detail::GpuMap::check_capacity(*m->device->gpu, m->desc(), what, "deposits", n);
+}
+#endif
 
 // The calling thread's last failed device creation, for ocGetDeviceError(NULL), and the one it
 // returned; a GPU device's messages are made at the failure, so they are copied. Trivially
@@ -199,8 +219,9 @@ OC_API bool ocDeviceSetMemoryBudget(OCDevice d, int64_t bytes) OC_NOEXCEPT {
     return guarded(d, false, [&] {
         check(bytes >= OC_MEMORY_BUDGET_AUTO, "ocDeviceSetMemoryBudget: bytes < -1");
 #if OC_ENABLE_GPU
+        // What the device holds is not free, and counts against the budget once.
         if (d->gpu && bytes == OC_MEMORY_BUDGET_AUTO)
-            bytes = oc::detail::automatic_gpu_budget(*d->gpu);
+            bytes = oc::detail::automatic_gpu_budget(*d->gpu) + d->bytes();
 #endif
         d->set_budget(bytes);
         return true;
@@ -517,6 +538,38 @@ OC_API bool ocGpuDepositsClear(OCGpuDeposits g) OC_NOEXCEPT {
         return true;
     });
 }
+
+OC_API bool ocGpuPhotonMapBuild(OCGpuPhotonMap m, OCGpuDepositArrays const* a,
+                                OCRadiusDesc const* r) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        oc::detail::Scope const s(*m->device->gpu);
+        m->clear();
+        check_desc(a, "OCGpuDepositArrays: size < sizeof(OCGpuDepositArrays)");
+        check(!a->count || (a->nodes && (a->records || !a->record_bytes)),
+              "ocGpuPhotonMapBuild: null arrays");
+        check_build("ocGpuPhotonMapBuild", m, a->count, a->times != nullptr, r);
+        m->build(*a, nullptr, *r);
+        return true;
+    });
+}
+
+OC_API bool ocGpuPhotonMapBuildDeposits(OCGpuPhotonMap m, OCGpuDeposits g,
+                                        OCRadiusDesc const* r) OC_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        oc::detail::Scope const s(*m->device->gpu);
+        m->clear();
+        check(g != nullptr, "ocGpuPhotonMapBuildDeposits: null deposits");
+        check_device(m, g);
+        OCGpuDepositArrays const a = g->arrays(); // a failed store's OC_ERROR_CAPACITY
+        check_build("ocGpuPhotonMapBuildDeposits", m, a.count, g->desc.timed, r);
+        m->build(a, g, *r);
+        return true;
+    });
+}
 #else
 OC_API OCGpuDeposits ocNewGpuDeposits(OCDevice d, OCGpuDepositsDesc const*) OC_NOEXCEPT {
     if (d)
@@ -538,6 +591,14 @@ OC_API bool ocGpuDepositsGetArrays(OCGpuDeposits, OCGpuDepositArrays*) OC_NOEXCE
     return false;
 }
 OC_API bool ocGpuDepositsClear(OCGpuDeposits) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocGpuPhotonMapBuild(OCGpuPhotonMap, OCGpuDepositArrays const*,
+                                OCRadiusDesc const*) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocGpuPhotonMapBuildDeposits(OCGpuPhotonMap, OCGpuDeposits,
+                                        OCRadiusDesc const*) OC_NOEXCEPT {
     return false;
 }
 #endif
@@ -626,6 +687,11 @@ OC_API bool ocPhotonMapRunPasses(OCPhotonMap m, OCPass p, OCRadiusDesc const* r,
         m->run(*p, *r, count, trace, use, user);
         return true;
     });
+}
+
+OC_API void ocPhotonMapClear(OCPhotonMap m) OC_NOEXCEPT {
+    if (m)
+        m->clear();
 }
 
 OC_API bool ocPhotonMapGetData(OCPhotonMap m, OCPhotonMapData* data) OC_NOEXCEPT {
@@ -843,6 +909,11 @@ OC_API bool ocBeamMapBuild(OCBeamMap m, OCPass p, float max_radius) OC_NOEXCEPT 
     });
 }
 
+OC_API void ocBeamMapClear(OCBeamMap m) OC_NOEXCEPT {
+    if (m)
+        m->clear();
+}
+
 OC_API bool ocBeamMapGetData(OCBeamMap m, OCBeamMapData* data) OC_NOEXCEPT {
     if (!m || !data)
         return false;
@@ -871,6 +942,7 @@ OC_API void ocReleaseBeamMap(OCBeamMap) OC_NOEXCEPT {}
 OC_API bool ocBeamMapBuild(OCBeamMap, OCPass, float) OC_NOEXCEPT {
     return false;
 }
+OC_API void ocBeamMapClear(OCBeamMap) OC_NOEXCEPT {}
 OC_API bool ocBeamMapGetData(OCBeamMap, OCBeamMapData*) OC_NOEXCEPT {
     return false;
 }

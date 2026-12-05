@@ -836,6 +836,69 @@ TEST(PhotonMap, EmptyMapFindsNothing) {
                           [](uint32_t) { return 1.0f; }));
 }
 
+// Clear empties a map with no pass or radius at a new generation, a new map's too, and frees
+// its bytes; a later build is a fresh map's. A null map is ignored.
+TEST(PhotonMap, ClearEmptiesTheMap) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    uint32_t generation = 0;
+    ocPhotonMapClear(map.get());
+    EXPECT_TRUE(newer(data(map.get()).generation, generation));
+    expect_empty(map.get());
+    Input const in = random_input(2000, 41, true);
+    OCRadiusDesc const r = knn();
+    auto const build = [&] {
+        Pass p = fill(d.get(), in);
+        EXPECT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+        EXPECT_TRUE(newer(data(map.get()).generation, generation));
+        return Built(map.get());
+    };
+    Built const built = build();
+    ASSERT_EQ(built.nodes.size(), in.size());
+    EXPECT_GT(stat(d.get(), "memory.bytes"), 0.0);
+    OCQuery q{};
+    std::memcpy(q.x, in.headers[0].pos, sizeof(q.x));
+    q.time = in.times[0].t;
+    auto const visits = [&] {
+        int n = 0;
+        EXPECT_TRUE(ocPhotonMapGather(
+            map.get(), &q, OC_KERNEL_UNIFORM,
+            [](void* u, uint32_t, float) { ++*static_cast<int*>(u); }, &n));
+        return n;
+    };
+    EXPECT_GT(visits(), 0);
+
+    ocPhotonMapClear(map.get());
+    EXPECT_TRUE(newer(data(map.get()).generation, generation));
+    expect_empty(map.get());
+    EXPECT_EQ(data(map.get()).record_bytes, 0u);
+    EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
+    float lo[3], hi[3];
+    ASSERT_TRUE(ocPhotonMapGetBounds(map.get(), lo, hi));
+    EXPECT_GT(lo[0], hi[0]);
+    EXPECT_EQ(visits(), 0);
+    EXPECT_TRUE(build() == built);
+    ocPhotonMapClear(nullptr);
+}
+
+TEST(PhotonMap, WrapperClears) {
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonMap map(dev);
+    {
+        oc::PhotonPass<oc::RgbPhoton> pass(dev, 0);
+        pass.block(0).push(oc::Deposit{oc::Vec3f{0.0f, 0.0f, 0.0f}}, oc::RgbPhoton{});
+        ASSERT_TRUE(map.build(pass, oc::Radius::knn(4, 1.0f)));
+    }
+    uint32_t generation = map.generation();
+    ASSERT_EQ(map.view<oc::RgbPhoton>().n, 1u);
+    map.clear();
+    EXPECT_TRUE(newer(map.generation(), generation));
+    EXPECT_EQ(map.size(), 0u);
+    EXPECT_EQ(map.view<oc::RgbPhoton>().n, 0u);
+    EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
+    oc::PhotonMap().clear();
+}
+
 // The documented names exist before anything counts; a failed build counts nothing but
 // its pass.
 char const* const kPhases[] = {"photon_map.take_seconds",    "photon_map.copy_seconds",

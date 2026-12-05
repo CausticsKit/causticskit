@@ -391,7 +391,8 @@ TEST(GpuBoxes, AreTheBeamsBounds) {
 }
 
 // Critic G15: a map with an acceleration structure holds at most OptiX's primitives a GAS, as
-// the device read it (here made 3); the arrays alone hold more. Beams likewise.
+// the device read it (here made 3); the arrays alone hold more. Beams likewise, and a build on
+// the device (plan-m3 GL9) over a store's arrays or the store, which a refusal leaves as it was.
 TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -418,6 +419,21 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
             return m;
         };
         oc::PhotonMap const three = cpu(3), four = cpu(4);
+        oc::gpu::Deposits<RgbPhoton> dep(g, 4);
+        {
+            gpu::DepositSlots<RgbPhoton> const s = dep.slots();
+            std::vector<PhotonNode> nodes(4);
+            for (uint32_t i = 0; i < 4; ++i)
+                nodes[i].pos.x = 0.1f * static_cast<float>(i);
+            std::vector<uint8_t> const stored(4, 1);
+            ASSERT_EQ(
+                cudaMemcpy(s.nodes, nodes.data(), 4 * sizeof(PhotonNode), cudaMemcpyHostToDevice),
+                cudaSuccess);
+            ASSERT_EQ(cudaMemset(s.records, 0, 4 * sizeof(RgbPhoton)), cudaSuccess);
+            ASSERT_EQ(cudaMemcpy(s.stored, stored.data(), 4, cudaMemcpyHostToDevice), cudaSuccess);
+            ASSERT_TRUE(dep.compact(4));
+        }
+        oc::Radius const deposited = oc::Radius::deposited();
         for (OCGpuAccel accel : {OC_GPU_ACCEL_IAS, OC_GPU_ACCEL_GAS, OC_GPU_ACCEL_NONE}) {
             oc::gpu::MapDesc md;
             md.accel = accel;
@@ -431,6 +447,12 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
             if (!none) {
                 EXPECT_NE(message.find("(3)"), std::string::npos) << message;
             }
+            EXPECT_EQ(m.build(dep.arrays(), deposited), none);
+            EXPECT_EQ(g.error(), none ? OC_ERROR_NONE : OC_ERROR_CAPACITY);
+            EXPECT_EQ(m.build(dep, deposited), none);
+            EXPECT_EQ(g.error(), none ? OC_ERROR_NONE : OC_ERROR_CAPACITY);
+            EXPECT_EQ(m.size(), none ? 4u : 0u);
+            EXPECT_EQ(dep.arrays().count, none ? 0u : 4u);
         }
         if (dev.supports("beams")) {
             auto const beams = [&](uint32_t n) {

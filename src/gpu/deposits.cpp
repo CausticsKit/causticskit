@@ -76,6 +76,11 @@ void OCGpuDepositsImpl::compact(uint32_t count) {
         return;
     oc::detail::Gpu const& g = *device->gpu;
     oc::detail::Scope const s(g);
+    if (!store_.nodes.get()) { // taken by a build
+        Arrays a;
+        allocate(a, desc.capacity, "a GPU deposits' store");
+        store_ = std::move(a);
+    }
     // CUB's scratch, asked of the current device at every call (CUB device_wide.rst).
     std::size_t bytes = 0;
     check_cuda(oc::detail::select_deposits_bytes(count, bytes), "cub::DeviceSelect::If");
@@ -142,6 +147,12 @@ void OCGpuDepositsImpl::clear() {
     check_cuda(cudaMemsetAsync(stored_.get(), 0, desc.slots, stream(g)), "cudaMemsetAsync");
     count_ = 0;
     failed_ = false;
+}
+
+void OCGpuDepositsImpl::take(oc::detail::DeviceMemory& nodes, oc::detail::DeviceMemory& records) {
+    nodes = std::move(store_.nodes);
+    records = std::move(store_.records);
+    count_ = 0;
 }
 
 OCGpuDepositSlots OCGpuDepositsImpl::slots() const {

@@ -7,6 +7,7 @@
 #include "../object.h"
 #include "../photon_map.h"
 #include "accel.h"
+#include "deposits.h"
 
 OC_API_NAMESPACE_BEGIN
 
@@ -15,8 +16,13 @@ struct OCGpuPhotonMapImpl : oc::detail::Object {
 
     // ocGpuPhotonMapUpload after its argument checks; a failure leaves the map empty.
     void upload(OCPhotonMapImpl const& cpu);
+    // ocGpuPhotonMapBuild (store null) and BuildDeposits after their argument checks, on the
+    // emptied map: over a's deposits, the store's taken or else a's copied; a failure leaves
+    // the map empty.
+    void build(OCGpuDepositArrays const& a, OCGpuDepositsImpl* store, OCRadiusDesc const& radius);
     void clear() noexcept;
     OCGpuPhotonMapData data() const { return data_; }
+    OCGpuMapDesc const& desc() const { return desc_; }
 
   private:
     OCGpuMapDesc desc_;

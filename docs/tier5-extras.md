@@ -84,10 +84,13 @@ oc::pick(view, {x, u_pick, footprint, u_camera}, oc::Kernel::Cone, weight);
 
 ## The GPU
 
-The GPU runtime copies a CPU-built map to a device and builds an OptiX acceleration
-structure over it, and the host's own OptiX programs call `oc::optix`'s bodies, one line
-each. `ocref` is CPU only, so the examples are the library's GPU tests in `tests/gpu/`
-(PLAN.md 18).
+The GPU runtime copies a CPU-built map to a device, or builds one there over the deposits
+the host's device code stores in an `oc::gpu::Deposits` (`gmap.build(deposits, radius)`),
+and builds an OptiX acceleration structure over it; the host's own OptiX programs call
+`oc::optix`'s bodies, one line each. `ocref` is CPU only, so the examples are the library's
+GPU tests in `tests/gpu/` (PLAN.md 18). `docs/conventions.md`'s GPU section gives the
+runtime's rules: devices and calls, views, the rays' payload words and hit groups, what the
+pipeline needs, and the bits a module's flags give its lookups.
 
 **Host side** (`tests/gpu/test_optix.cpp`):
 
@@ -123,16 +126,12 @@ extern "C" __global__ void __intersection__gather() {
 extern "C" __global__ void __anyhit__gather() { oc::optix::gather_anyhit<Sum>(); }
 ```
 
-- The pipeline needs custom primitives, the payload words `optix_programs.h`'s header
-  lists (6 for a pick, 2 for a gather), a miss program, which may be empty, and a trace
-  depth of 2 where a closest-hit looks up.
 - A gather's visitor is a named type, since `gather_anyhit<V>` instantiates it in another
-  program; OptiX visits in no fixed order, so it sums in fixed point (`tests/gpu/kd_walk.h`'s
-  `LinkVisit`, a `FixedSum<1>`), or is `oc::KList<K>`, unbiased in any order (`klist.cu`).
+  program. It sums in fixed point (`tests/gpu/kd_walk.h`'s `LinkVisit`, a `FixedSum<1>`),
+  or is `oc::KList<K>`, unbiased in any order (`klist.cu`).
 - Beam programs keep their own traversal. The intersection program sums through
   `oc::optix::fixed_sum_payload` and `set_fixed_sum_payload`; the raygen packs the six
   payload words itself (`tests/gpu/beam.cu`).
 - Without a ray-tracing pipeline, an uploaded map's `gmap.view<R>()` is a `PhotonMapView`
   over device memory, and `oc::pick` and `oc::gather` run in a plain CUDA kernel
   (`tests/gpu/kd_walk_kernel.cu`).
-- A module's flags set its lookups' bits (`docs/conventions.md`, Determinism).
