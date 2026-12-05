@@ -1,7 +1,7 @@
 // OptiX pipelines through the harness (optix_harness.h): two modules that both include the OC
 // headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
-// through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), beams through gpu::BeamMap's, and the
-// miscompile canary (critic G12).
+// through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), beams through gpu::BeamMap's, both on two
+// GPUs (GL12), and the miscompile canary (critic G12).
 #include "optix_harness.h"
 #include "programs.h"
 
@@ -14,6 +14,8 @@
 #include <optional>
 #include <random>
 #include <vector>
+
+#include "devices.h"
 
 using namespace oc;
 using octest::DeviceArray;
@@ -31,9 +33,11 @@ class OptixLink : public OptixTest {
     // harness's GAS over the CPU's boxes or, given an accel, a gpu::PhotonMap's upload,
     // whose 8 more photons of infinite radius every clipped query within reach finds. An
     // IAS's instance has the given SBT offset, the hit groups that many records up, and mask;
-    // the rays' mask culls it where they share no bit, and nothing is found.
+    // the rays' mask culls it where they share no bit, and nothing is found. Traced on CUDA
+    // devices 0 to devices - 1, each with its own copy of the one CPU map (plan-m3 GL12).
     void link(char const* raygen, char const* hit, bool ieee, OCGpuAccel accel = OC_GPU_ACCEL_NONE,
-              uint32_t sbt_offset = 0, uint32_t instance_mask = 0xFF, uint32_t ray_mask = 0xFF) {
+              uint32_t sbt_offset = 0, uint32_t instance_mask = 0xFF, uint32_t ray_mask = 0xFF,
+              int devices = 1) {
         bool const uploaded = accel != OC_GPU_ACCEL_NONE;
         bool const visible = (instance_mask & ray_mask) != 0;
         std::mt19937 rng(7);
@@ -79,82 +83,87 @@ class OptixLink : public OptixTest {
 
         uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
         LinkWeight const weight{{{0.2126f, 0.7152f, 0.0722f}}};
-        DeviceArray<PhotonNode> const nodes({v.nodes, v.nodes + v.n});
-        DeviceArray<RgbPhoton> const records({v.records, v.records + v.n});
-        DeviceArray<Query> const q(queries);
-        DeviceArray<Picked> picked(n);
-        DeviceArray<uint32_t> sets(std::size_t{n} * words);
-        DeviceArray<uint64_t> sums(n);
-        std::optional<octest::Gas> gas;
-        if (!uploaded)
-            gas.emplace(context, boxes);
-        oc::gpu::DeviceDesc gd;
-        gd.optix_context = context;
-        oc::gpu::Device const gdev(gd);
-        ASSERT_TRUE(gdev);
-        oc::gpu::MapDesc md;
-        md.accel = accel;
-        md.sbt_offset = sbt_offset;
-        md.visibility_mask = instance_mask;
-        oc::gpu::PhotonMap gmap(gdev, md);
-        if (uploaded) {
-            ASSERT_TRUE(gmap.upload(map));
-        }
-        octest::Programs p;
-        p.modules = {raygen, hit};
-        p.raygen = {0, "__raygen__link"};
-        p.hit = {{{1, "__intersection__pick"}, {1, "__anyhit__pick"}, {}},
-                 {{1, "__intersection__gather"}, {1, "__anyhit__gather"}, {}}};
-        p.hit.insert(p.hit.begin(), sbt_offset, octest::HitGroup{});
-        p.payload = 6;
-        octest::Pipeline const pipe(context, p);
-        ASSERT_TRUE(pipe);
-        LinkParams lp{};
-        lp.photons = uploaded ? gmap.photons<RgbPhoton>()
-                              : optix::Photons<RgbPhoton>{nodes.get(), records.get(), nullptr,
-                                                          gas->handle, v.n};
-        ASSERT_EQ(lp.photons.n, v.n);
-        lp.weight = weight;
-        lp.queries = q.get();
-        lp.picked = picked.get();
-        lp.sets = sets.get();
-        lp.sums = sums.get();
-        lp.words = words;
-        lp.mask = ray_mask;
-        pipe.launch(lp, n);
-
-        std::vector<Picked> const gpu_picked = picked.download();
-        std::vector<uint32_t> const gpu_sets = sets.download();
-        std::vector<uint64_t> const gpu_sums = sums.download();
-        uint32_t found = 0;
-        for (uint32_t i = 0; i < n; ++i) {
-            std::vector<uint32_t> set(words);
-            LinkVisit cpu{set.data(), {}};
-            float total = 0.0f;
-            if (visible)
-                gather(v, queries[i], Kernel::Cone, [&](uint32_t j, float w) {
-                    cpu(j, w);
-                    total += w * weight(v.records[j], 0);
-                });
-            found += total > 0.0f;
-            ASSERT_TRUE(std::equal(set.begin(), set.end(), gpu_sets.begin() + i * words))
-                << "query " << i;
-            FixedSum<1> gpu;
-            gpu.fx[0] = gpu_sums[i];
-            if (ieee)
-                EXPECT_EQ(gpu.fx[0], cpu.sum.fx[0]) << "query " << i;
-            else
-                EXPECT_NEAR(gpu.value(0), cpu.sum.value(0), 1e-4f * cpu.sum.value(0));
-            Picked const pk = gpu_picked[i];
-            ASSERT_EQ(bool(pk), total > 0.0f) << "query " << i;
-            if (pk) {
-                ASSERT_LT(pk.index, v.n);
-                EXPECT_TRUE(set[pk.index / 32] >> pk.index % 32 & 1) << "query " << i;
-                EXPECT_NEAR(pk.scale * weight(v.records[pk.index], 0), total, 1e-4f * total);
+        for (int d = 0; d < devices; ++d) {
+            SCOPED_TRACE(testing::Message() << "CUDA device " << d);
+            OptixDeviceContext const ctx = on(d);
+            DeviceArray<PhotonNode> const nodes({v.nodes, v.nodes + v.n});
+            DeviceArray<RgbPhoton> const records({v.records, v.records + v.n});
+            DeviceArray<Query> const q(queries);
+            DeviceArray<Picked> picked(n);
+            DeviceArray<uint32_t> sets(std::size_t{n} * words);
+            DeviceArray<uint64_t> sums(n);
+            std::optional<octest::Gas> gas;
+            if (!uploaded)
+                gas.emplace(ctx, boxes);
+            oc::gpu::DeviceDesc gd;
+            gd.optix_context = ctx;
+            gd.cuda_device = d;
+            oc::gpu::Device const gdev(gd);
+            ASSERT_TRUE(gdev);
+            oc::gpu::MapDesc md;
+            md.accel = accel;
+            md.sbt_offset = sbt_offset;
+            md.visibility_mask = instance_mask;
+            oc::gpu::PhotonMap gmap(gdev, md);
+            if (uploaded) {
+                ASSERT_TRUE(gmap.upload(map));
             }
-        }
-        if (visible) {
-            EXPECT_GT(found, n / 4);
+            octest::Programs p;
+            p.modules = {raygen, hit};
+            p.raygen = {0, "__raygen__link"};
+            p.hit = {{{1, "__intersection__pick"}, {1, "__anyhit__pick"}, {}},
+                     {{1, "__intersection__gather"}, {1, "__anyhit__gather"}, {}}};
+            p.hit.insert(p.hit.begin(), sbt_offset, octest::HitGroup{});
+            p.payload = 6;
+            octest::Pipeline const pipe(ctx, p);
+            ASSERT_TRUE(pipe);
+            LinkParams lp{};
+            lp.photons = uploaded ? gmap.photons<RgbPhoton>()
+                                  : optix::Photons<RgbPhoton>{nodes.get(), records.get(), nullptr,
+                                                              gas->handle, v.n};
+            ASSERT_EQ(lp.photons.n, v.n);
+            lp.weight = weight;
+            lp.queries = q.get();
+            lp.picked = picked.get();
+            lp.sets = sets.get();
+            lp.sums = sums.get();
+            lp.words = words;
+            lp.mask = ray_mask;
+            pipe.launch(lp, n);
+
+            std::vector<Picked> const gpu_picked = picked.download();
+            std::vector<uint32_t> const gpu_sets = sets.download();
+            std::vector<uint64_t> const gpu_sums = sums.download();
+            uint32_t found = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+                std::vector<uint32_t> set(words);
+                LinkVisit cpu{set.data(), {}};
+                float total = 0.0f;
+                if (visible)
+                    gather(v, queries[i], Kernel::Cone, [&](uint32_t j, float w) {
+                        cpu(j, w);
+                        total += w * weight(v.records[j], 0);
+                    });
+                found += total > 0.0f;
+                ASSERT_TRUE(std::equal(set.begin(), set.end(), gpu_sets.begin() + i * words))
+                    << "query " << i;
+                FixedSum<1> gpu;
+                gpu.fx[0] = gpu_sums[i];
+                if (ieee)
+                    EXPECT_EQ(gpu.fx[0], cpu.sum.fx[0]) << "query " << i;
+                else
+                    EXPECT_NEAR(gpu.value(0), cpu.sum.value(0), 1e-4f * cpu.sum.value(0));
+                Picked const pk = gpu_picked[i];
+                ASSERT_EQ(bool(pk), total > 0.0f) << "query " << i;
+                if (pk) {
+                    ASSERT_LT(pk.index, v.n);
+                    EXPECT_TRUE(set[pk.index / 32] >> pk.index % 32 & 1) << "query " << i;
+                    EXPECT_NEAR(pk.scale * weight(v.records[pk.index], 0), total, 1e-4f * total);
+                }
+            }
+            if (visible) {
+                EXPECT_GT(found, n / 4);
+            }
         }
     }
 };
@@ -188,8 +197,9 @@ TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
 
 // Plan-m3 GL5: a gpu::BeamMap's handle traced under IAS and GAS, beam.cu's intersection program
 // marking what beam::hit meets (IEEE arithmetic): each window's beams are the CPU map's
-// gather's, so no beam's box is missed, the box kernel's partial last block's included.
-static void beams(OptixDeviceContext context, OCGpuAccel accel) {
+// gather's, so no beam's box is missed, the box kernel's partial last block's included. Traced
+// on CUDA devices 0 to devices - 1, each with its own copy of the one CPU map (plan-m3 GL12).
+static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
     oc::Device dev(oc::DeviceDesc::defaults());
     if (!dev.supports("beams"))
         GTEST_SKIP() << "no beams";
@@ -218,44 +228,59 @@ static void beams(OptixDeviceContext context, OCGpuAccel accel) {
         q.t_far = 0.5f + 1.5f * u();
         q.u_width = u();
     }
-    oc::gpu::DeviceDesc gd;
-    gd.optix_context = context;
-    oc::gpu::Device const gdev(gd);
-    oc::gpu::MapDesc md;
-    md.accel = accel;
-    oc::gpu::BeamMap gmap(gdev, md);
-    ASSERT_TRUE(gmap.upload(map));
-    uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
-    DeviceArray<beam::Query> const q(queries);
-    DeviceArray<uint32_t> sets(std::size_t{n} * words);
-    octest::Programs p;
-    p.modules = {OC_IR_beam_ieee};
-    p.raygen = {0, "__raygen__beam"};
-    p.hit = {{{0, "__intersection__beam"}, {}, {}}};
-    octest::Pipeline const pipe(context, p);
-    ASSERT_TRUE(pipe);
-    BeamParams const bp{gmap.view<RgbBeam>().headers, q.get(), sets.get(), gmap.handle(), words};
-    pipe.launch(bp, n);
-    std::vector<uint32_t> const gpu_sets = sets.download();
-    uint32_t found = 0;
-    for (uint32_t i = 0; i < n; ++i) {
-        std::vector<uint32_t> set(words);
-        ASSERT_TRUE(map.gather(queries[i], [&](uint32_t j, beam::Hit const&, float) {
-            set[j / 32] |= 1u << j % 32;
-            ++found;
-        }));
-        ASSERT_TRUE(std::equal(set.begin(), set.end(), gpu_sets.begin() + i * words))
-            << "query " << i;
+    for (int d = 0; d < devices; ++d) {
+        SCOPED_TRACE(testing::Message() << "CUDA device " << d);
+        OptixDeviceContext const context = t.on(d);
+        oc::gpu::DeviceDesc gd;
+        gd.optix_context = context;
+        gd.cuda_device = d;
+        oc::gpu::Device const gdev(gd);
+        oc::gpu::MapDesc md;
+        md.accel = accel;
+        oc::gpu::BeamMap gmap(gdev, md);
+        ASSERT_TRUE(gmap.upload(map));
+        uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
+        DeviceArray<beam::Query> const q(queries);
+        DeviceArray<uint32_t> sets(std::size_t{n} * words);
+        octest::Programs p;
+        p.modules = {OC_IR_beam_ieee};
+        p.raygen = {0, "__raygen__beam"};
+        p.hit = {{{0, "__intersection__beam"}, {}, {}}};
+        octest::Pipeline const pipe(context, p);
+        ASSERT_TRUE(pipe);
+        BeamParams const bp{gmap.view<RgbBeam>().headers, q.get(), sets.get(), gmap.handle(),
+                            words};
+        pipe.launch(bp, n);
+        std::vector<uint32_t> const gpu_sets = sets.download();
+        uint32_t found = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            std::vector<uint32_t> set(words);
+            ASSERT_TRUE(map.gather(queries[i], [&](uint32_t j, beam::Hit const&, float) {
+                set[j / 32] |= 1u << j % 32;
+                ++found;
+            }));
+            ASSERT_TRUE(std::equal(set.begin(), set.end(), gpu_sets.begin() + i * words))
+                << "query " << i;
+        }
+        EXPECT_GT(found, n);
     }
-    EXPECT_GT(found, n);
 }
 
 TEST_F(OptixTest, BeamsThroughAnUploadedIas) {
-    beams(context, OC_GPU_ACCEL_IAS);
+    beams(*this, OC_GPU_ACCEL_IAS);
 }
 
 TEST_F(OptixTest, BeamsThroughAnUploadedGas) {
-    beams(context, OC_GPU_ACCEL_GAS);
+    beams(*this, OC_GPU_ACCEL_GAS);
+}
+
+// Plan-m3 GL12: one CPU photon map and one beam map, each uploaded to both GPUs, find alike on
+// each (IEEE modules: the CPU's candidate sets and sums bitwise).
+TEST_F(OptixLink, TwoGpusTraceOneMap) {
+    if (!two_gpus())
+        GTEST_SKIP() << "fewer than two CUDA devices";
+    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 0, 0xFF, 0xFF, 2);
+    beams(*this, OC_GPU_ACCEL_IAS, 2);
 }
 
 // Critic G12: mr-sanders' texture_lookup loop before 6585c76 (canary.cu) over a constant

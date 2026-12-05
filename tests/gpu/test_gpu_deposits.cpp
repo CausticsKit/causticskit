@@ -3,7 +3,7 @@
 // or none, downloaded into a CPU pass as the host's own pushes, the capacity's failure until
 // Clear, Clear after an abandoned wave, a Download whose copy fails keeping the store and one
 // the pass refuses dropping it (critic G16), the memory the device accounts for and the host
-// copy its parent does (critic G15), and refusals.
+// copy its parent does (critic G15), refusals, and two GPUs downloading into one pass (GL12).
 #include <opencaustics/opencaustics_gpu.hpp>
 
 #include <cmath>
@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "deposit.h"
+#include "devices.h"
 
 OC_NAMESPACE_USE
 using oc::PhotonNode;
@@ -28,29 +29,6 @@ using oc::RgbPhoton;
 using oc::gpu::DepositSlots;
 
 namespace {
-
-int cuda_devices() {
-    int n = 0;
-    if (cudaGetDeviceCount(&n) == cudaSuccess)
-        return n;
-    (void)cudaGetLastError();
-    return 0;
-}
-
-struct Stream {
-    Stream() { EXPECT_EQ(cudaStreamCreate(&s), cudaSuccess); }
-    ~Stream() { EXPECT_EQ(cudaStreamDestroy(s), cudaSuccess); }
-    Stream(Stream const&) = delete;
-    Stream& operator=(Stream const&) = delete;
-    cudaStream_t s = nullptr;
-};
-
-oc::gpu::Device on(Stream const& s, oc::Device const* parent = nullptr) {
-    oc::gpu::DeviceDesc gd;
-    gd.stream = s.s;
-    gd.memory_budget = 0;
-    return parent ? oc::gpu::Device(*parent, gd) : oc::gpu::Device(gd);
-}
 
 // n slots' deposits: about 3 in 4 stored, of which about 1 in 16 has a non-finite position, t
 // or h. With `all`, every slot stored and finite.
@@ -139,11 +117,13 @@ Store read(oc::gpu::Deposits<RgbPhoton> const& dep) {
             read<PhotonTime>(a.times, a.times ? a.count : 0)};
 }
 
-// Slots [0, n) of w stored on the device by s's stream, as the host's device code stores them.
+// Slots [0, n) of w stored on s's CUDA device, made current, by s's stream, as the host's device
+// code stores them.
 class OnDevice {
   public:
     OnDevice(oc::gpu::Deposits<RgbPhoton> const& dep, std::vector<Stored> const& w, uint32_t n,
              Stream const& s) {
+        EXPECT_EQ(cudaSetDevice(s.device), cudaSuccess);
         EXPECT_EQ(cudaMalloc(reinterpret_cast<void**>(&p_), w.size() * sizeof(Stored)),
                   cudaSuccess);
         EXPECT_EQ(cudaMemcpy(p_, w.data(), w.size() * sizeof(Stored), cudaMemcpyHostToDevice),
@@ -387,6 +367,50 @@ TEST(GpuDeposits, DownloadIsTheHostsPushes) {
     }
     EXPECT_EQ(gdev.error(), OC_ERROR_NONE);
     EXPECT_EQ(cpu.error(), OC_ERROR_NONE);
+}
+
+// Plan-m3 GL12: deposits on GPU devices on two CUDA devices, compacted and downloaded with the
+// other's context current, which every call leaves current, into one pass in either order: the
+// host's pushes of the same deposits into the same blocks, bit for bit. Each device holds its own.
+TEST(GpuDeposits, TwoGpusDownloadIntoOnePass) {
+    if (!two_gpus())
+        GTEST_SKIP() << "fewer than two CUDA devices";
+    oc::Device cpu(oc::DeviceDesc::defaults());
+    Stream const s[2] = {Stream(0), Stream(1)};
+    oc::gpu::Device const g[2] = {on(s[0], &cpu), on(s[1], &cpu)};
+    CUcontext primary[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(cudaSetDevice(i), cudaSuccess);
+        primary[i] = current();
+    }
+    uint32_t const slots = 1000;
+    oc::gpu::Deposits<RgbPhoton> dep[2] = {{g[0], slots}, {g[1], slots}};
+    EXPECT_EQ(current(), primary[1]);
+    oc::PhotonPass<RgbPhoton> from_gpu(cpu, 0), from_host(cpu, 0);
+    uint32_t block = 0;
+    for (int i : {0, 1, 1, 0}) {
+        std::vector<Stored> const w = wave(slots, 300 + block);
+        OnDevice const stored(dep[i], w, slots, s[i]);
+        ASSERT_EQ(cuCtxSetCurrent(primary[1 - i]), CUDA_SUCCESS);
+        ASSERT_TRUE(dep[i].compact(slots));
+        ASSERT_TRUE(dep[i].download(from_gpu, block));
+        EXPECT_EQ(current(), primary[1 - i]);
+        auto b = from_host.block(block++);
+        for (Stored const& d : w)
+            if (d.store)
+                b.push(d.d, d.record, d.t);
+    }
+    EXPECT_GT(from_host.count(), 2 * slots);
+    EXPECT_EQ(from_gpu.count(), from_host.count());
+    EXPECT_TRUE(built(cpu, from_gpu, false) == built(cpu, from_host, false));
+    double const held = g[1].stat("memory.bytes");
+    EXPECT_GT(g[0].stat("memory.bytes"), 0.0);
+    dep[0] = {}; // released with device 1's context current
+    EXPECT_EQ(current(), primary[1]);
+    EXPECT_EQ(g[0].stat("memory.bytes"), 0.0);
+    EXPECT_EQ(g[1].stat("memory.bytes"), held);
+    EXPECT_EQ(g[0].error(), OC_ERROR_NONE);
+    EXPECT_EQ(g[1].error(), OC_ERROR_NONE);
 }
 
 // Plan-m3 GL8: a compact past the capacity fails the store as a whole, its wave's flags zeroed;
