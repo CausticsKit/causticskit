@@ -1,17 +1,21 @@
 // gpu::Guide on a CUDA device: device credits collected into a CPU guide, discards, two devices
 // on one GPU and on two (GL12), uploads with nothing to copy (critic G9), the emission's arrays,
-// a refused upload over existing tables, the host copy the parent accounts for (critic G15), and
-// refusals.
+// a refused upload over existing tables, the host copy the parent accounts for (critic G15),
+// refusals, a host's CUDA error pending (plan-m5 GH3a), and collects from another thread
+// (GH3f).
 #include <opencaustics/opencaustics_gpu.hpp>
 
 #include <array>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <cuda_runtime_api.h>
 #include <limits>
+#include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -247,8 +251,7 @@ TEST(GpuGuide, UploadsWithNothingToCopyMakeNoCudaCall) {
     EXPECT_EQ(first.generation, data(g).generation);
     Credited const on_device(gg, {{oc::guide::Channel::Surface, 5, 1.0f}}, s);
 
-    void* p = nullptr;
-    ASSERT_EQ(cudaMalloc(&p, std::size_t{1} << 50), cudaErrorMemoryAllocation); // the host's
+    ASSERT_TRUE(host_error());
     EXPECT_TRUE(gg.upload(g));
     EXPECT_TRUE(none.collect(g));
     EXPECT_TRUE(none.discard());
@@ -422,34 +425,38 @@ TEST(GpuGuide, HostCopyIsTheParents) {
 
 // Plan-m3 GL11: each of an upload's allocations refused in turn (the emission, the tables' host
 // copy, the parent's, and the tables) leaves the guide empty, every byte returned on the device
-// and the host, and the next upload retries; Collect allocates nothing.
+// and the host, and the next upload retries; Collect allocates nothing. Then with every later
+// allocation refused too (plan-m5 GH3e).
 TEST(GpuGuide, EachRefusalLeavesItEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     oc::Device cpu(oc::DeviceDesc::defaults());
-    oc::Guide const g = built(cpu);
     Refuser r;
     oc::Device const parent = r.parent();
     Stream s;
     oc::gpu::Device const gdev = on(s, &parent, &r);
-    oc::gpu::Guide gg(gdev);
-    auto const empty = [&] {
-        EXPECT_EQ(data(gg).generation, 0u);
-        EXPECT_EQ(gg.view().pairs, nullptr);
-        EXPECT_EQ(gg.feedback().n, 0u);
-        EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
-        EXPECT_EQ(parent.stat("memory.bytes"), 0.0);
-        EXPECT_EQ(r.allocs, r.frees);
-    };
-    EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.upload(g); }, empty), 3);
-    EXPECT_EQ(data(gg).generation, data(g).generation);
-    EXPECT_EQ(gg.feedback().n, g.feedback().n);
-    std::vector<Credit> const c = credits(g.feedback().n, 1u << 12, 9);
-    Credited const on_device(gg, c, s);
-    EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.collect(g); }, [] {}), 0);
-    oc::Guide const want = built(cpu);
-    add(want, c);
-    EXPECT_EQ(differ(g, want), 0);
+    for (bool const persistent : {false, true}) {
+        r.persistent = persistent;
+        oc::Guide const g = built(cpu);
+        oc::gpu::Guide gg(gdev);
+        auto const empty = [&] {
+            EXPECT_EQ(data(gg).generation, 0u);
+            EXPECT_EQ(gg.view().pairs, nullptr);
+            EXPECT_EQ(gg.feedback().n, 0u);
+            EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
+            EXPECT_EQ(parent.stat("memory.bytes"), 0.0);
+            EXPECT_EQ(r.allocs, r.frees);
+        };
+        EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.upload(g); }, empty), 3);
+        EXPECT_EQ(data(gg).generation, data(g).generation);
+        EXPECT_EQ(gg.feedback().n, g.feedback().n);
+        std::vector<Credit> const c = credits(g.feedback().n, 1u << 12, 9);
+        Credited const on_device(gg, c, s);
+        EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.collect(g); }, [] {}), 0);
+        oc::Guide const want = built(cpu);
+        add(want, c);
+        EXPECT_EQ(differ(g, want), 0);
+    }
 }
 
 // Collect refuses a guide of other cells before it touches the tables, so their credits stay
@@ -479,5 +486,83 @@ TEST(GpuGuide, RefusesWhatItCannotCollect) {
     ASSERT_NE(beam, nullptr);
     EXPECT_EQ(beam[9], oc::guide::quantize(2.0f));
     EXPECT_TRUE(oc::gpu::Guide(gdev).collect(g)); // no tables: nothing to add
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Plan-m5 GH3a (gpu.h:9-11): with a CUDA error of the host's pending, a collect with tables and
+// channels does nothing and fails with OC_ERROR_DEVICE, leaving it pending, so the credits stay
+// for the next; with no channels it makes no CUDA call (gpu.h:204-205; no tables: gg:253).
+TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    oc::Device cpu(oc::DeviceDesc::defaults());
+    oc::Guide const g = built(cpu), want = built(cpu);
+    Stream s;
+    oc::gpu::Device const gdev = on(s);
+    oc::gpu::Guide gg(gdev);
+    ASSERT_TRUE(gg.upload(g));
+    std::vector<Credit> const c = credits(g.feedback().n, 1u << 12, 10);
+    Credited const on_device(gg, c, s);
+    ASSERT_TRUE(host_error());
+    EXPECT_TRUE(gg.collect(g, 0));
+    std::string m;
+    EXPECT_FALSE(gg.collect(g));
+    EXPECT_EQ(gdev.error(&m), OC_ERROR_DEVICE);
+    EXPECT_NE(m.find("pending"), std::string::npos) << m;
+    EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+    EXPECT_EQ(differ(g, want), 0);
+    EXPECT_TRUE(gg.collect(g));
+    add(want, c);
+    EXPECT_EQ(differ(g, want), 0);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Plan-m5 GH3f (gpu.h:200-206): collects from another thread while the stream runs credits. The
+// host orders each launch before or after each collect with a mutex, as the header asks, and
+// paces four launches a collect, so they interleave; the kernels stay asynchronous, so a collect
+// waits for those queued before it. With a final collect, the CPU guide has every credit, exactly.
+TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    oc::Device cpu(oc::DeviceDesc::defaults());
+    oc::Guide const got = built(cpu), want = built(cpu);
+    Stream s;
+    oc::gpu::Device const gdev = on(s);
+    oc::gpu::Guide gg(gdev);
+    ASSERT_TRUE(gg.upload(got));
+    oc::guide::FeedbackView const f = gg.feedback();
+    std::vector<Credit> const c = credits(f.n, 1u << 16, 11);
+    Credit* d = nullptr;
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d), c.size() * sizeof(Credit)), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(d, c.data(), c.size() * sizeof(Credit), cudaMemcpyHostToDevice),
+              cudaSuccess);
+    int const launches = 200, collects = 50;
+    std::mutex order;
+    std::condition_variable turn;
+    int launched = 0, collected = 0; // under order
+    std::thread render([&] {
+        EXPECT_EQ(cudaSetDevice(s.device), cudaSuccess);
+        for (int i = 0; i < launches; ++i) {
+            std::unique_lock<std::mutex> lock(order);
+            turn.wait(lock, [&] { return collected >= i / 4; });
+            queue_credits(f, d, static_cast<uint32_t>(c.size()), s.s);
+            ++launched;
+            turn.notify_one();
+        }
+        EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+    });
+    for (int i = 0; i < collects; ++i) {
+        std::unique_lock<std::mutex> lock(order);
+        turn.wait(lock, [&] { return launched >= 4 * i + 4; });
+        EXPECT_TRUE(gg.collect(got));
+        ++collected;
+        turn.notify_one();
+    }
+    render.join();
+    EXPECT_TRUE(gg.collect(got));
+    for (int i = 0; i < launches; ++i)
+        add(want, c);
+    EXPECT_EQ(differ(got, want), 0);
+    EXPECT_EQ(cudaFree(d), cudaSuccess);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

@@ -176,8 +176,7 @@ TEST(GpuMemory, ReleaseLeavesAnErrorNotItsOwn) {
         ASSERT_NE(d, nullptr);
         DeviceMemory m;
         m.allocate(d, 256, 128, "m");
-        void* p = nullptr;
-        ASSERT_EQ(cudaMalloc(&p, std::size_t{1} << 50), cudaErrorMemoryAllocation); // the host's
+        ASSERT_TRUE(host_error());
         m.reset();
         EXPECT_EQ(d->bytes(), 0);
         EXPECT_EQ(h.held, 0);

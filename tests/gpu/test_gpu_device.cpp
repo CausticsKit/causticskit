@@ -249,8 +249,7 @@ TEST(GpuDevice, LeavesAnErrorNotItsOwn) {
     oc::gpu::Device g{oc::gpu::DeviceDesc{}};
     ASSERT_TRUE(g);
     double const budget = g.stat("memory.budget");
-    void* p = nullptr;
-    ASSERT_EQ(cudaMalloc(&p, std::size_t{1} << 50), cudaErrorMemoryAllocation); // the host's
+    ASSERT_TRUE(host_error());
     std::string m;
     EXPECT_FALSE(g.set_memory_budget(OC_MEMORY_BUDGET_AUTO));
     EXPECT_EQ(g.error(&m), OC_ERROR_DEVICE);

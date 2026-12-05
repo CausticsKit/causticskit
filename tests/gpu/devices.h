@@ -37,6 +37,12 @@ inline bool two_gpus() {
     return true;
 }
 
+// Leaves a CUDA error of the host's pending: an allocation CUDA refuses.
+inline bool host_error() {
+    void* p = nullptr;
+    return cudaMalloc(&p, std::size_t{1} << 50) == cudaErrorMemoryAllocation;
+}
+
 inline CUcontext current() {
     CUcontext c = nullptr;
     EXPECT_EQ(cuCtxGetCurrent(&c), CUDA_SUCCESS);
@@ -57,14 +63,21 @@ struct Stream {
 };
 
 // Plan-m3 GL11's allocator: a GPU device's alloc and free (cudaMalloc, cudaFree) and a CPU
-// device's memory monitor, which refuse the refuse-th allocation from now (0: none).
+// device's memory monitor, which refuse the refuse-th allocation from now (0: none); persistent,
+// SQLite's second mode (plan-m5 GH3e), every one after it too, refuse -1 until it is reset.
 struct Refuser {
     int refuse = 0;
+    bool persistent = false;
     int allocs = 0, frees = 0;  // the GPU device's
     int64_t held = 0, peak = 0; // its bytes
     bool faulted = false;       // set after a sticky fault, whose error cudaFree returns
 
-    bool take() { return !(refuse && --refuse == 0); }
+    bool take() {
+        if (refuse == 0 || (refuse > 0 && --refuse > 0))
+            return true;
+        refuse = persistent ? -1 : 0;
+        return false;
+    }
     static void* alloc(void* u, void*, std::size_t bytes, std::size_t) {
         auto& r = *static_cast<Refuser*>(u);
         void* p = nullptr;
@@ -120,21 +133,23 @@ inline oc::gpu::Device on(Stream const& s, oc::Device const* parent = nullptr,
     return on(s.device, s.s, parent, r);
 }
 
-// Plan-m3 GL11: op with its k-th allocation refused, for k = 1, 2, ... until it makes fewer than
-// k, when it must succeed: each refusal fails it with OC_ERROR_OUT_OF_MEMORY and no CUDA error
-// pending, and refused() checks what it left, which the next k retries. The allocations refused.
+// Plan-m3 GL11: op with its k-th allocation refused (r.persistent: and every later one), for
+// k = 1, 2, ... until it makes fewer than k, when it must succeed: each refusal fails it with
+// OC_ERROR_OUT_OF_MEMORY and no CUDA error pending, and refused() checks what it left, which the
+// next k retries. The allocations refused.
 template <class Op, class Refused>
 int each_refusal(Refuser& r, oc::Device const& gdev, Op const& op, Refused const& refused) {
     for (int k = 1;; ++k) {
         r.refuse = k;
         bool const ok = op();
-        if (r.refuse) {
+        if (r.refuse > 0) {
             r.refuse = 0;
             EXPECT_TRUE(ok) << "with no allocation refused";
             EXPECT_EQ(gdev.error(), OC_ERROR_NONE);
             EXPECT_EQ(cudaGetLastError(), cudaSuccess);
             return k - 1;
         }
+        r.refuse = 0;
         EXPECT_FALSE(ok) << "allocation " << k;
         EXPECT_EQ(gdev.error(), OC_ERROR_OUT_OF_MEMORY) << "allocation " << k;
         EXPECT_EQ(cudaGetLastError(), cudaSuccess) << "allocation " << k;

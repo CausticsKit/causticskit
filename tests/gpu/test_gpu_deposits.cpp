@@ -3,7 +3,8 @@
 // or none, downloaded into a CPU pass as the host's own pushes, the capacity's failure until
 // Clear, Clear after an abandoned wave, a Download whose copy fails keeping the store and one
 // the pass refuses dropping it (critic G16), the memory the device accounts for and the host
-// copy its parent does (critic G15), refusals, and two GPUs downloading into one pass (GL12).
+// copy its parent does (critic G15), refusals, two GPUs downloading into one pass (GL12), and a
+// host's CUDA error pending (plan-m5 GH3a).
 #include <opencaustics/opencaustics_gpu.hpp>
 
 #include <cmath>
@@ -15,6 +16,7 @@
 #include <map>
 #include <random>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -551,7 +553,8 @@ TEST(GpuDeposits, FailedCopyKeepsTheStoreRefusedAppendDropsIt) {
 // time arrays, flags and index, CUB's scratch, and the store's arrays) fails it, holding nothing;
 // Compact allocates nothing (the creation's scratch serves any count up to the slots); a refused
 // host copy, the parent's, fails the Download and keeps the store, which the next Download
-// appends; a pass on the parent that refuses the append drops it (critic G16).
+// appends; a pass on the parent that refuses the append drops it (critic G16). Each with every
+// later allocation refused too (plan-m5 GH3e).
 TEST(GpuDeposits, EachRefusalCanBeRetried) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -559,7 +562,9 @@ TEST(GpuDeposits, EachRefusalCanBeRetried) {
     oc::Device const parent = r.parent(), cpu(oc::DeviceDesc::defaults());
     Stream s;
     oc::gpu::Device const gdev = on(s, &parent, &r);
-    for (bool const timed : {false, true}) {
+    for (int const mode : {0, 1, 2, 3}) {
+        bool const timed = mode & 1;
+        r.persistent = mode > 1;
         auto const make = [&] { return oc::gpu::Deposits<RgbPhoton>(gdev, 100, timed); };
         auto const none = [&] {
             EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
@@ -592,6 +597,7 @@ TEST(GpuDeposits, EachRefusalCanBeRetried) {
         EXPECT_EQ(dep.arrays().count, 0u);
         EXPECT_EQ(parent.stat("memory.bytes"), copy);
         EXPECT_EQ(refusing.count(), 0);
+        r.refuse = 0;
     }
     EXPECT_EQ(r.allocs, r.frees);
 }
@@ -699,4 +705,39 @@ TEST(GpuDeposits, RefusesWhatItCannotHold) {
     EXPECT_FALSE(ocGpuDepositsCompact(nullptr, 0));
     EXPECT_FALSE(ocGpuDepositsClear(nullptr));
     EXPECT_EQ(gdev.error(), OC_ERROR_NONE);
+}
+
+// Plan-m5 GH3a (gpu.h:9-11): with a CUDA error of the host's pending, a Compact of stored slots and
+// the Download of a non-empty store do nothing and fail with OC_ERROR_DEVICE, leaving it pending;
+// Compact(0) and an empty store's Download make no CUDA call (gpu.h:262, 270), so they succeed.
+TEST(GpuDeposits, LeavesAnErrorNotItsOwn) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Stream s;
+    oc::Device cpu(oc::DeviceDesc::defaults());
+    oc::gpu::Device gdev = on(s);
+    oc::gpu::Deposits<RgbPhoton> dep(gdev, 8);
+    oc::PhotonPass<RgbPhoton> pass(cpu);
+    OnDevice const stored(dep, wave(8, 10, true), 8, s);
+    auto const refused = [&](bool ok) {
+        EXPECT_FALSE(ok);
+        std::string m;
+        EXPECT_EQ(gdev.error(&m), OC_ERROR_DEVICE);
+        EXPECT_NE(m.find("pending"), std::string::npos) << m;
+        EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+    };
+    ASSERT_TRUE(host_error());
+    EXPECT_TRUE(dep.compact(0));
+    EXPECT_TRUE(dep.download(pass, 0));
+    refused(dep.compact(8));
+    EXPECT_EQ(dep.arrays().count, 0u);
+    EXPECT_TRUE(read<uint8_t>(dep.slots().stored, 8) == std::vector<uint8_t>(8, 1));
+    ASSERT_TRUE(dep.compact(8));
+    ASSERT_TRUE(host_error());
+    refused(dep.download(pass, 0));
+    EXPECT_EQ(dep.arrays().count, 8u);
+    EXPECT_EQ(pass.count(), 0);
+    ASSERT_TRUE(dep.download(pass, 0));
+    EXPECT_EQ(pass.count(), 8);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

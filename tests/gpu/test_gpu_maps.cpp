@@ -1,7 +1,7 @@
 // The GPU photon and beam maps (plan-m3 2.3-2.5, GL5): uploads byte-equal to the CPU map, the
 // generation skip, refusals, the memory an upload takes, what its builds pass OptiX, one CPU
-// map on two GPUs (GL12), and builds on the device over deposits there (GL9). The OptiX table
-// is test_gpu_device.cpp's.
+// map on two GPUs (GL12), builds on the device over deposits there (GL9), and separate objects
+// on separate threads (plan-m5 GH3d). The OptiX table is test_gpu_device.cpp's.
 #include <optix_stubs.h>
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.
 #include <opencaustics/opencaustics_gpu.hpp>
@@ -14,11 +14,13 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "credit.h"
 #include "deposit.h"
 #include "devices.h"
 #include "optix_harness.h"
@@ -223,8 +225,7 @@ TEST(GpuPhotonMap, SkipsTheGenerationItHolds) {
     ASSERT_TRUE(g.upload(m));
     int const allocs = h.allocs;
     uint32_t const first = m.generation();
-    void* p = nullptr;
-    ASSERT_EQ(cudaMalloc(&p, std::size_t{1} << 50), cudaErrorMemoryAllocation); // the host's
+    ASSERT_TRUE(host_error());
     EXPECT_TRUE(g.upload(m));
     EXPECT_EQ(h.allocs, allocs);
     m = cpu_map(dev, 500, oc::Radius::deposited()); // the same deposits, a new map
@@ -304,17 +305,19 @@ TEST(GpuPhotonMap, PeaksWithinOptixsSizing) {
 // generation, with every byte returned and no CUDA error pending, and a retry uploads; but a
 // refused compacted buffer keeps the structure uncompacted, as mr-sanders (accel.cpp:43), and
 // warns, which each_refusal would reject. Without compaction a build allocates no size word and
-// no compacted buffer.
+// no compacted buffer. Each with every later allocation refused too (plan-m5 GH3e), where a GAS's
+// refused compacted buffer warns and then fails an IAS at its instance.
 TEST(GpuPhotonMap, ARefusalLeavesItEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Optix const optix;
     oc::Device const dev(oc::DeviceDesc::defaults());
     oc::PhotonMap const m = cpu_map(dev, 2000, oc::Radius::knn(8, 0.1f), true);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 12; ++i) {
         OCGpuAccel const accel = kAccels[i % 3];
-        bool const compact = i < 3;
+        bool const compact = i % 6 < 3;
         Hook h;
+        h.persistent = i > 5;
         oc::gpu::Device const gd = gpu_device(optix.context, &h);
         oc::gpu::PhotonMap g(gd, with(accel, compact));
         ASSERT_TRUE(g.upload(m));
@@ -348,8 +351,8 @@ TEST(GpuPhotonMap, ARefusalLeavesItEmpty) {
         int const build = compact ? 3 : 2;
         EXPECT_EQ(refused, accel == OC_GPU_ACCEL_NONE  ? 3
                            : accel == OC_GPU_ACCEL_GAS ? 4 + build
-                                                       : 5 + 2 * build)
-            << accel << " compact " << compact;
+                                                       : 5 + 2 * build + (h.persistent && compact))
+            << accel << " compact " << compact << " persistent " << h.persistent;
         if (!compact) {
             EXPECT_EQ(refused, allocs);
         }
@@ -708,10 +711,9 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
         EXPECT_EQ(g.generation(), built);
         EXPECT_EQ(dep.arrays().count, n);
     };
-    void* host = nullptr;
-    ASSERT_EQ(cudaMalloc(&host, std::size_t{1} << 50), cudaErrorMemoryAllocation);
+    ASSERT_TRUE(host_error());
     pending(g.build(again, r));
-    ASSERT_EQ(cudaMalloc(&host, std::size_t{1} << 50), cudaErrorMemoryAllocation);
+    ASSERT_TRUE(host_error());
     pending(g.build(dep, r));
 
     w[n / 2].d.radius = std::numeric_limits<float>::quiet_NaN();
@@ -729,7 +731,8 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
 // the map empty, and a retry builds. Over arrays: the copies, the flag, then the boxes and
 // structures, with the store as it was; over a store: the flag on, with the store taken, every
 // byte of it returned; and the Compact after a take, whose store arrays a refusal leaves
-// unallocated, the wave in its slots for the retry.
+// unallocated, the wave in its slots for the retry. Each with every later allocation refused too
+// (plan-m5 GH3e).
 TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -747,8 +750,10 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
     double const held = gd.stat("memory.bytes"),
                  store = static_cast<double>(n * (sizeof(PhotonNode) + sizeof(RgbPhoton)));
     oc::Radius const r = oc::Radius::global(0.05f, 2.0f / 3.0f, 0);
-    for (OCGpuAccel accel : kAccels) {
-        SCOPED_TRACE(testing::Message() << "accel " << accel);
+    for (int i = 0; i < 6; ++i) {
+        OCGpuAccel const accel = kAccels[i % 3];
+        h.persistent = i > 2;
+        SCOPED_TRACE(testing::Message() << "accel " << accel << " persistent " << h.persistent);
         oc::gpu::PhotonMap g(gd, with(accel, false));
         auto const empty = [&] {
             EXPECT_EQ(g.size(), 0u);
@@ -871,8 +876,7 @@ TEST(GpuBeamMap, SkipsTheGenerationItHolds) {
     ASSERT_TRUE(g.upload(m));
     int const allocs = h.allocs;
     uint32_t const first = m.generation();
-    void* p = nullptr;
-    ASSERT_EQ(cudaMalloc(&p, std::size_t{1} << 50), cudaErrorMemoryAllocation); // the host's
+    ASSERT_TRUE(host_error());
     EXPECT_TRUE(g.upload(m));
     EXPECT_EQ(h.allocs, allocs);
     m = cpu_beams(dev, 500);
@@ -903,7 +907,8 @@ TEST(GpuBeamMap, SkipsTheGenerationItHolds) {
 }
 
 // Plan-m3 GL5 and GL11, as GpuPhotonMap.ARefusalLeavesItEmpty: each of an upload's allocations
-// refused in turn leaves the map empty, every byte returned, and a retry uploads.
+// refused in turn leaves the map empty, every byte returned, and a retry uploads; with every
+// later allocation refused too (plan-m5 GH3e).
 TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -912,10 +917,11 @@ TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
     if (!dev.supports("beams"))
         GTEST_SKIP() << "no beams";
     oc::BeamMap const m = cpu_beams(dev, 2000, true);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 12; ++i) {
         OCGpuAccel const accel = kAccels[i % 3];
-        bool const compact = i < 3;
+        bool const compact = i % 6 < 3;
         Hook h;
+        h.persistent = i > 5;
         oc::gpu::Device const gd = gpu_device(optix.context, &h);
         oc::gpu::BeamMap g(gd, with(accel, compact));
         ASSERT_TRUE(g.upload(m));
@@ -942,8 +948,8 @@ TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
         int const build = compact ? 3 : 2;
         EXPECT_EQ(refused, accel == OC_GPU_ACCEL_NONE  ? 3
                            : accel == OC_GPU_ACCEL_GAS ? 4 + build
-                                                       : 5 + 2 * build)
-            << accel << " compact " << compact;
+                                                       : 5 + 2 * build + (h.persistent && compact))
+            << accel << " compact " << compact << " persistent " << h.persistent;
         g.clear();
         EXPECT_EQ(h.held, 0);
         EXPECT_EQ(h.allocs, h.frees);
@@ -976,4 +982,97 @@ TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
     EXPECT_FALSE(ocGpuBeamMapUpload(g.get(), nullptr));
     EXPECT_EQ(with_optix.error(), OC_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+namespace {
+
+// What plan-m5 GH3d's work gives where it is documented in order: each store (gpu.h:257-258),
+// each download, as the CPU map it builds, and the credits' sums.
+struct Work {
+    std::vector<unsigned char> stores, maps;
+    std::vector<uint64_t> sums;
+};
+
+// 50 rounds on a GPU device, stream and objects of their own: n deposits stored and compacted, a
+// build over the store, its download built on the CPU and uploaded (a new generation, so it
+// copies), and credits, weighted by n, collected.
+Work work(OptixDeviceContext optix, uint32_t n) {
+    Stream s;
+    oc::gpu::DeviceDesc gdd;
+    gdd.stream = s.s;
+    gdd.optix_context = optix;
+    gdd.memory_budget = 0;
+    oc::gpu::Device const gd(gdd);
+    oc::Device const cpu(oc::DeviceDesc::defaults());
+    OCEmitter const em{7, 0};
+    OCCaster const ca{3, {0.0f, 0.0f, 0.0f}, 0.5f};
+    float const prior = 1.0f;
+    oc::Guide pairs(cpu);
+    EXPECT_TRUE(pairs.build(oc::GuideDesc::pairs(&em, 1, &ca, 1, &prior)));
+    uint32_t const cells = pairs.feedback().n;
+    std::vector<Credit> c(4 * cells);
+    for (uint32_t i = 0; i < c.size(); ++i)
+        c[i] = {static_cast<guide::Channel>(i & 1u), i % cells,
+                0.25f * static_cast<float>((i + n) % 7)};
+    DeviceArray<Stored> const stored(deposits(n));
+    DeviceArray<Credit> const credited(c);
+    oc::gpu::Deposits<RgbPhoton> dep(gd, n);
+    oc::gpu::PhotonMap g(gd);
+    oc::gpu::Guide gg(gd);
+    EXPECT_TRUE(gg.upload(pairs));
+    Work w;
+    auto const keep = [](std::vector<unsigned char>& to, std::vector<unsigned char> const& b) {
+        to.insert(to.end(), b.begin(), b.end());
+    };
+    for (int round = 0; round < 50; ++round) {
+        queue_stores(dep.slots(), stored.get(), n, s.s);
+        EXPECT_TRUE(dep.compact(n));
+        oc::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
+        EXPECT_EQ(a.count, n);
+        keep(w.stores, device_bytes(a.nodes, a.count));
+        keep(w.stores, device_bytes(a.records, a.count));
+        EXPECT_TRUE(g.build(a, oc::Radius::global(0.05f, 2.0f / 3.0f, 0)));
+        oc::PhotonPass<RgbPhoton> pass(cpu);
+        EXPECT_TRUE(dep.download(pass, 0));
+        oc::PhotonMap m(cpu);
+        EXPECT_TRUE(m.build(pass, oc::Radius::deposited()));
+        EXPECT_TRUE(g.upload(m));
+        OCPhotonMapData d{};
+        EXPECT_TRUE(ocPhotonMapGetData(m.get(), &d));
+        keep(w.maps, host_bytes(d.nodes, d.count));
+        keep(w.maps, host_bytes(static_cast<RgbPhoton const*>(d.records), d.count));
+        queue_credits(gg.feedback(), credited.get(), static_cast<uint32_t>(c.size()), s.s);
+        EXPECT_TRUE(gg.collect(pairs));
+    }
+    guide::FeedbackView const f = pairs.feedback();
+    w.sums.assign(f.surface, f.surface + f.n);
+    w.sums.insert(w.sums.end(), f.beam, f.beam + f.n);
+    EXPECT_EQ(gd.error(), OC_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+    return w;
+}
+
+} // namespace
+
+// Plan-m5 GH3d (gpu.h:18-19): separate objects may be used from separate threads. Two threads,
+// each with a GPU device, stream, OptiX context, objects and inputs of its own on one GPU, give
+// what each gives alone where that is documented in order; the inputs differ, so state the
+// objects share would show. The structures' bytes are not compared (PLAN.md 7). It finds
+// divergence and crashes, not races: TSan builds have no GPU.
+TEST(GpuThreads, SeparateObjectsWorkAlike) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix[2];
+    Work const want[2] = {work(optix[0].context, 1000), work(optix[1].context, 1001)};
+    Work got[2];
+    std::thread t[2];
+    for (uint32_t i = 0; i < 2; ++i)
+        t[i] = std::thread([&, i] { got[i] = work(optix[i].context, 1000 + i); });
+    for (std::thread& x : t)
+        x.join();
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_TRUE(got[i].stores == want[i].stores) << i;
+        EXPECT_TRUE(got[i].maps == want[i].maps) << i;
+        EXPECT_TRUE(got[i].sums == want[i].sums) << i;
+    }
 }
