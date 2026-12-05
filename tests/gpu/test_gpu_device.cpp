@@ -7,10 +7,13 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -284,6 +287,56 @@ TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     oc::gpu::DeviceDesc gd;
     gd.memory_budget = 0;
     EXPECT_EQ(oc::gpu::Device(gd).stat("memory.budget"), 0.0);
+}
+
+// Plan-m5 GH3c: where no more than 256 MiB is free, AUTO refuses with OC_ERROR_OUT_OF_MEMORY and
+// leaves no CUDA error pending (opencaustics.h:57-61, 112-114): set, the budget is left as it was;
+// at creation, no device. It takes the GPU's free memory, so it runs only where OC_TEST_MEMORY_HOG
+// is set, alone on its GPU.
+TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
+    if (!std::getenv("OC_TEST_MEMORY_HOG"))
+        GTEST_SKIP() << "takes the GPU's free memory: set OC_TEST_MEMORY_HOG";
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
+    oc::gpu::Device g{oc::gpu::DeviceDesc{}};
+    ASSERT_TRUE(g);
+    double const budget = g.stat("memory.budget");
+    std::size_t constexpr MiB = std::size_t{1} << 20;
+    struct Hog {
+        std::vector<void*> p;
+        ~Hog() {
+            for (void* q : p)
+                EXPECT_EQ(cudaFree(q), cudaSuccess);
+        }
+    } hog;
+    // In chunks, which fragmentation refuses less than one request, to about 64-128 MiB free;
+    // once more if memory is freed meanwhile (plan-m5 risk 8).
+    auto const take = [&] {
+        std::size_t f = 0, total = 0;
+        for (std::size_t chunk = 256 * MiB;; chunk /= 2) {
+            void* q = nullptr;
+            while (cudaMemGetInfo(&f, &total) == cudaSuccess && f > 128 * MiB &&
+                   cudaMalloc(&q, std::min(chunk, f - 64 * MiB)) == cudaSuccess)
+                hog.p.push_back(q);
+            (void)cudaGetLastError();
+            if (f <= 128 * MiB || chunk < MiB)
+                return f;
+        }
+    };
+    std::size_t f = take();
+    if (f > 256 * MiB && (f = take()) > 256 * MiB)
+        GTEST_SKIP() << f / MiB << " MiB free after the hog";
+    std::string m;
+    EXPECT_FALSE(g.set_memory_budget(OC_MEMORY_BUDGET_AUTO));
+    EXPECT_EQ(g.error(&m), OC_ERROR_OUT_OF_MEMORY);
+    std::printf("%s\n", m.c_str());
+    EXPECT_EQ(g.stat("memory.budget"), budget);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+    EXPECT_FALSE(oc::gpu::Device(oc::gpu::DeviceDesc{}));
+    EXPECT_EQ(oc::Device().error(&m), OC_ERROR_OUT_OF_MEMORY);
+    std::printf("%s\n", m.c_str());
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 // Plan-m3 GL12: GPU devices on two CUDA devices, each called with its own context current, the
