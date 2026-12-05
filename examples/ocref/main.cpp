@@ -1,0 +1,60 @@
+// ocref: OpenCaustics' minimal CPU host (PLAN.md 4.5, 4.6, 9).
+#include <cstdio>
+#include <cstring>
+
+#include "common.h"
+
+namespace ocref {
+int tier1(Args);
+int tier1_knn(Args);
+int tier2(Args);
+int tier3(Args);
+int c1(Args);
+int c1_pairs(Args);
+int c1_klist(Args);
+int s1(Args);
+int c2(Args);
+int c3(Args);
+int motion(Args);
+int sppm(Args);
+int fog(Args);
+} // namespace ocref
+
+int main(int argc, char** argv) {
+    using namespace ocref;
+    struct Mode {
+        char const* name;
+        char const* variant; // a second word, or none
+        int (*run)(Args);
+        char const* args;
+        char const* what;
+    };
+    static Mode const modes[] = {
+        {"tier1", "knn", tier1_knn, "[out.pfm]", "Jensen's caustic map, k nearest photons"},
+        {"tier1", nullptr, tier1, "[out.pfm]",
+         "tier 1, store and look up: a caustic map [Jen01c ch. 2]"},
+        {"tier2", nullptr, tier2, "[out.pfm] [passes]",
+         "tier 2, progressive with one global radius [KZ11]"},
+        {"tier3", nullptr, tier3, "", "tier 3, guided emission"},
+        {"c1", "pairs", c1_pairs, "", "C1 under tier 3's emission"},
+        {"c1", "klist", c1_klist, "", "C1 through oc::KList<3>"},
+        {"c1", nullptr, c1, "[seeds]", "C1: tier 2's convergence to the exact caustic"},
+        {"s1", nullptr, s1, "", "S1's self-checks and the A/A calibration"},
+        {"c2", nullptr, c2, "", "C2: an IOR-1 sphere leaves the hybrid's image unchanged"},
+        {"c3", nullptr, c3, "", "C3: tier 4's hybrid against path tracing"},
+        {"motion", nullptr, motion, "", "C5: motion blur against path tracing"},
+        {"sppm", nullptr, sppm, "", "SPPM, photon storing and classic"},
+        {"fog", nullptr, fog, "", "tier 5: volume points, beams and path tracing"},
+    };
+    for (Mode const& m : modes) {
+        int const words = m.variant ? 2 : 1;
+        if (argc > words && !std::strcmp(argv[1], m.name) &&
+            (!m.variant || !std::strcmp(argv[2], m.variant)))
+            return m.run({argc - 1 - words, argv + 1 + words});
+    }
+    std::fprintf(stderr, "usage:\n");
+    for (Mode const& m : modes)
+        std::fprintf(stderr, "  ocref %s%s%s%s%s\n      %s\n", m.name, m.variant ? " " : "",
+                     m.variant ? m.variant : "", *m.args ? " " : "", m.args, m.what);
+    return 2;
+}

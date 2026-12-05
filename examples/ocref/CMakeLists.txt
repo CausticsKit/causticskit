@@ -1,5 +1,6 @@
 # ocref, the reference host: a C++17 consumer of the public API only.
-add_executable(ocref ocref.cpp)
+add_executable(ocref main.cpp tier12.cpp s1.cpp hybrid.cpp motion.cpp guided.cpp sppm.cpp
+               flavours.cpp fog.cpp)
 target_link_libraries(ocref PRIVATE OpenCaustics::runtime oc_options)
 set_target_properties(ocref PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF) # the public headers' standard
 
@@ -17,4 +18,40 @@ if(OPENCAUSTICS_BUILD_TESTS)
     endif()
     add_test(NAME ocref_c1 COMMAND ocref c1 ${_oc_seeds})
     set_tests_properties(ocref_c1 PROPERTIES LABELS consistency)
+
+    add_executable(ocref_stats_tests test_stats.cpp)
+    target_link_libraries(ocref_stats_tests PRIVATE OpenCaustics::core GTest::gtest_main oc_options)
+    set_target_properties(ocref_stats_tests PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF)
+    add_test(NAME ocref_stats COMMAND ocref_stats_tests)
+    set_tests_properties(ocref_stats PROPERTIES LABELS examples)
+
+    # plan-m4's checks, each disabled until its item lands.
+    add_test(NAME ocref_s1 COMMAND ocref s1)
+    set_tests_properties(ocref_s1 PROPERTIES LABELS consistency DISABLED ON) # GM5
+
+    add_test(NAME ocref_c3 COMMAND ocref c3)
+    add_test(NAME ocref_c2 COMMAND ocref c2)
+    set_tests_properties(ocref_c3 ocref_c2 PROPERTIES LABELS consistency DISABLED ON) # GM6
+
+    add_test(NAME ocref_c5 COMMAND ocref motion)
+    add_test(NAME ocref_c5_static COMMAND ocref motion --static)
+    set_tests_properties(ocref_c5 ocref_c5_static PROPERTIES LABELS consistency DISABLED ON) # GM7
+
+    add_test(NAME ocref_tier3 COMMAND ocref tier3 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(ocref_tier3 PROPERTIES LABELS examples DISABLED ON) # GM8
+    add_test(NAME ocref_c1_pairs COMMAND ocref c1 pairs ${_oc_seeds})
+    set_tests_properties(ocref_c1_pairs PROPERTIES LABELS consistency DISABLED ON) # GM8
+
+    add_test(NAME ocref_sppm COMMAND ocref sppm)
+    set_tests_properties(ocref_sppm PROPERTIES LABELS consistency DISABLED ON) # GM9
+
+    add_test(NAME ocref_tier1_knn COMMAND ocref tier1 knn tier1_knn.pfm
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(ocref_tier1_knn PROPERTIES LABELS examples DISABLED ON) # GM10
+    add_test(NAME ocref_c1_klist COMMAND ocref c1 klist ${_oc_seeds})
+    set_tests_properties(ocref_c1_klist PROPERTIES LABELS consistency DISABLED ON) # GM10
+
+    add_test(NAME ocref_fog COMMAND ocref fog)
+    add_test(NAME ocref_fog_collision COMMAND ocref fog --collision)
+    set_tests_properties(ocref_fog ocref_fog_collision PROPERTIES LABELS consistency DISABLED ON) # GM11
 endif()

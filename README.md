@@ -48,8 +48,9 @@ oc::gather(view, oc::Query{x}, oc::Kernel::Cone, [&](uint32_t i, float w) {
 });
 ```
 
-`examples/ocref/ocref.cpp` is a complete CPU host to copy (PLAN.md 4.6's tiers 1 and 2),
-built as `build/bin/ocref`:
+`examples/ocref/` is a complete CPU host to copy (PLAN.md 4.6's tiers 1 and 2 in
+`tier12.cpp`; the scene, its photon walk, emission, lookup and passes in `s0.h`), built as
+`build/bin/ocref`:
 
 - `ocref tier1`: one pass from a `Power` guide (`trace`), the photon walk with roulette
   and the adjoint factor (`walk_photon`), a `Knn` map and a cone-filtered gather;
