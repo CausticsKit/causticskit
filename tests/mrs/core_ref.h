@@ -270,7 +270,7 @@ struct StreamPick {
     float sum = 0.0f;
     float u = 0.0f;
 
-    bool add(float w) {
+    MRS_HD bool add(float w) {
         if (!(w > 0.0f))
             return false;
         sum += w;
@@ -284,7 +284,7 @@ struct StreamPick {
     }
 };
 
-// ---- color/color.h; render_space().y is a variable here
+// ---- color/color.h; RenderSpace holds y alone
 struct Color3f {
     float r{}, g{}, b{};
 
@@ -292,9 +292,20 @@ struct Color3f {
     constexpr explicit Color3f(float v) : r(v), g(v), b(v) {}
     constexpr Color3f(float r_, float g_, float b_) : r(r_), g(g_), b(b_) {}
 };
-inline Vec3f render_space_y{0.2722f, 0.6741f, 0.0537f}; // kRenderAcescg, the default
-inline float luminance(Color3f c) {
-    Vec3f const y = render_space_y;
+struct RenderSpace {
+    Vec3f y; // luminance weights
+};
+#ifdef __CUDA_ARCH__
+// Each module answers from its own launch parameters.
+__device__ RenderSpace render_space();
+#else
+inline RenderSpace g_render_space{{0.2722f, 0.6741f, 0.0537f}}; // kRenderAcescg, the default
+inline RenderSpace const& render_space() {
+    return g_render_space;
+}
+#endif
+MRS_HD inline float luminance(Color3f c) {
+    Vec3f const y = render_space().y;
     return y.x * c.r + y.y * c.g + y.z * c.b;
 }
 
@@ -304,7 +315,7 @@ struct PhotonTime {
     float h = 1.0f;
 };
 
-inline float time_kernel(PhotonTime const* d, float u) {
+MRS_HD inline float time_kernel(PhotonTime const* d, float u) {
     if (!d || !(u >= 0.0f) || !(d->h > 0.0f && d->h < 1.0f))
         return 1.0f;
     int const n = (std::abs(u - d->t) < d->h) + (u + d->t < d->h) + (2.0f - u - d->t < d->h);
@@ -389,25 +400,25 @@ inline void walk_photons(PhotonMapView const& m, Vec3f x, Reach2&& reach2, Visit
     }
 }
 
-inline float seen_luminance(Color3f f, int32_t hero) {
+MRS_HD inline float seen_luminance(Color3f f, int32_t hero) {
     if (hero < 0)
         return luminance(f);
     return luminance(
         Color3f{hero == 0 ? f.r : 0.0f, hero == 1 ? f.g : 0.0f, hero == 2 ? f.b : 0.0f});
 }
 
-inline float photon_kernel_radius(float own, float r_g) {
+MRS_HD inline float photon_kernel_radius(float own, float r_g) {
     return r_g > 0.0f ? std::min(own, r_g) : own;
 }
 
-inline float photon_pick_weight(SurfacePhoton const& p, float d2, float r_g, int32_t hero) {
+MRS_HD inline float photon_pick_weight(SurfacePhoton const& p, float d2, float r_g, int32_t hero) {
     float const r = photon_kernel_radius(p.radius, r_g);
     if (!(d2 < r * r))
         return 0.0f;
     return seen_luminance(p.flux, hero) * 3.0f * (1.0f - std::sqrt(d2) / r) / (pi<float> * r * r);
 }
 
-inline PhotonQuery photon_picked(SurfacePhoton const& p, float sum, int32_t hero) {
+MRS_HD inline PhotonQuery photon_picked(SurfacePhoton const& p, float sum, int32_t hero) {
     float const s = sum / seen_luminance(p.flux, hero);
     PhotonQuery q;
     q.found = true;
@@ -443,11 +454,11 @@ inline PhotonQuery photon_query(PhotonMapView const& m, Vec3f x, float u_pick, f
 inline constexpr int kCausticNp = 16;
 inline constexpr int32_t kMaxCausticBounces = 16;
 
-inline float caustic_light_weight(float pb, float pl) {
+MRS_HD inline float caustic_light_weight(float pb, float pl) {
     return 1.0f / (1.0f + kCausticNp * pl / pb);
 }
 
-inline float caustic_photon_weight(float pb, float pl) {
+MRS_HD inline float caustic_photon_weight(float pb, float pl) {
     return 1.0f / (1.0f + pb / (kCausticNp * pl));
 }
 
@@ -480,7 +491,7 @@ inline void caustic_chain_step(CausticChain& c, bool has_nondelta, bool receives
                : CausticChain{pdf, has_nondelta && !is_delta ? 0 : -1, 0, 0, 0, receives};
 }
 
-inline float caustic_pl(float light_pdf, float bsdf_pdf, bool bsdf_delta) {
+MRS_HD inline float caustic_pl(float light_pdf, float bsdf_pdf, bool bsdf_delta) {
     return bsdf_delta || light_pdf < bsdf_pdf ? light_pdf : bsdf_pdf;
 }
 
@@ -511,7 +522,7 @@ struct CausticGuidingView {
     Distribution2DView table;
 };
 
-inline uint64_t quantize_visibility(float weight) {
+MRS_HD inline uint64_t quantize_visibility(float weight) {
     constexpr float kFix = 16777216.0f; // 2^24, so the product is exact in float
     if (!(weight > 0.0f))
         return 0;
@@ -615,10 +626,10 @@ MRS_HD inline std::optional<GuidedEmission> sample_guided_emission(CausticGuidin
 
 // ---- render/caustics/photon_kernel.h photon_scatter: the roulette's survival chance
 // (`scattered` is p.throughput * bsdf.f_over_pdf) and the adjoint's eta^2.
-inline float roulette_q(Vec3f throughput, Vec3f scattered) {
+MRS_HD inline float roulette_q(Vec3f throughput, Vec3f scattered) {
     return std::min(1.f, max_component(scattered) / max_component(throughput));
 }
-inline Vec3f adjoint_f_over_pdf(Vec3f f_over_pdf, float eta) {
+MRS_HD inline Vec3f adjoint_f_over_pdf(Vec3f f_over_pdf, float eta) {
     return f_over_pdf * (eta * eta);
 }
 
@@ -626,10 +637,10 @@ inline Vec3f adjoint_f_over_pdf(Vec3f f_over_pdf, float eta) {
 struct HGPhase {
     float g; // anisotropy in [-1, 1]; > 0 scatters forward
 
-    explicit HGPhase(float g_ = 0.0f) noexcept
+    MRS_HD explicit HGPhase(float g_ = 0.0f) noexcept
         : g(std::abs(g_) < 1e-3f ? 0.f : std::copysign(std::min(std::abs(g_), 1.f - 1e-3f), g_)) {}
 
-    float eval(Vec3f wi, Vec3f wo) const noexcept {
+    MRS_HD float eval(Vec3f wi, Vec3f wo) const noexcept {
         float const a = std::abs(g);
         float const den =
             (1.f - a) * (1.f - a) + a * length_squared(wi + std::copysign(1.f, g) * wo);
@@ -677,13 +688,13 @@ struct BeamTerm {
     float mis = 0.0f;
 };
 
-inline Color3f beam_seen(PhotonBeam const& b, BeamTerm const& t) {
+MRS_HD inline Color3f beam_seen(PhotonBeam const& b, BeamTerm const& t) {
     return {b.flux.r * t.scale.x, b.flux.g * t.scale.y, b.flux.b * t.scale.z};
 }
 
 template <class At>
-inline BeamTerm beam_estimate(PhotonBeam const& b, BeamQuery const& q,
-                              [[maybe_unused]] At const& at) {
+MRS_HD inline BeamTerm beam_estimate(PhotonBeam const& b, BeamQuery const& q,
+                                     [[maybe_unused]] At const& at) {
     constexpr bool uniform = std::is_null_pointer_v<At>;
     Vec3f const bdir = b.p1 - b.p0;
     float const blen = length(bdir);
@@ -739,7 +750,7 @@ struct BeamSum {
     static constexpr float kFix = 4294967296.0f; // 2^32, so the products are exact in float
     uint64_t fx[3] = {0, 0, 0};
 
-    void add(Color3f flux, float w) {
+    MRS_HD void add(Color3f flux, float w) {
         add_channel(fx[0], flux.r * w);
         add_channel(fx[1], flux.g * w);
         add_channel(fx[2], flux.b * w);
@@ -750,7 +761,7 @@ struct BeamSum {
     }
 
   private:
-    static void add_channel(uint64_t& acc, float val) {
+    MRS_HD static void add_channel(uint64_t& acc, float val) {
         if (val > 0.0f)
             acc += static_cast<uint64_t>(std::min(val, 1.0e6f) * kFix);
     }
@@ -758,7 +769,7 @@ struct BeamSum {
 
 // ---- render/medium_kernel.h beam_query: a uniform window's culled end before its clip
 // to t_exit.
-inline float beam_cull_end(float t_enter, float sigma_cull, float u_y) {
+MRS_HD inline float beam_cull_end(float t_enter, float sigma_cull, float u_y) {
     return t_enter - std::log(1.0f - std::clamp(u_y, 0.0f, 0.999999f)) / sigma_cull;
 }
 

@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include "mrs/core_ref.h"
+#include "support.h"
 
 OC_NAMESPACE_USE
 using namespace oc;
@@ -179,39 +180,16 @@ inline int SampleDiscrete(const Float* weights, int n, Float u, Float* pmf, Floa
 
 namespace {
 
-constexpr float kInf = std::numeric_limits<float>::infinity();
-constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
-
-// The same stream on every platform: an LCG's top bits.
-struct Rng {
-    uint64_t s;
-    uint32_t next() {
-        s = s * 6364136223846793005ull + 1442695040888963407ull;
-        return static_cast<uint32_t>(s >> 32);
-    }
-    float u() { return static_cast<float>(next() >> 8) * 0x1p-24f; } // [0, 1)
-    float in(float a, float b) { return a + (b - a) * u(); }
-    float log_in(float e0, float e1) { return std::exp2(in(e0, e1)); }
-    Vec3f box(float a, float b) { return {in(a, b), in(a, b), in(a, b)}; }
-    Vec3f unit() {
-        float const z = in(-1.0f, 1.0f), phi = in(0.0f, two_pi<float>);
-        float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
-        return {r * std::cos(phi), r * std::sin(phi), z};
-    }
-};
+using octest::beam_case;
+using octest::kInf;
+using octest::kNaN;
+using octest::Rng;
+using octest::same;
 
 long double ld(float f) {
     return static_cast<long double>(f);
 }
 
-uint32_t bits(float f) {
-    uint32_t u;
-    std::memcpy(&u, &f, sizeof u);
-    return u;
-}
-bool same(float a, float b) {
-    return bits(a) == bits(b);
-}
 bool same(Vec2f a, mrs::Vec2f b) {
     return same(a.x, b.x) && same(a.y, b.y);
 }
@@ -677,17 +655,6 @@ Approach closest(beam::Header const& seg, beam::Query const& q) {
             std::abs(dotl(w, n)) / std::sqrt(nn), std::sqrt(nn)};
 }
 
-// A random beam and a window of a camera ray, which is aimed near the beam when `aimed`.
-void beam_case(Rng& rng, bool aimed, beam::Header& b, beam::Query& q) {
-    b = {rng.box(-1.0f, 1.0f), rng.box(-1.0f, 1.0f), rng.in(0.01f, 0.3f)};
-    q.dir = rng.unit();
-    Vec3f const at = b.p0 + (b.p1 - b.p0) * rng.u() + rng.box(-0.3f, 0.3f);
-    q.origin = aimed ? at - q.dir * rng.in(0.0f, 3.0f) : rng.box(-2.0f, 2.0f);
-    q.t_near = rng.in(0.0f, 1.0f);
-    q.t_far = q.t_near + rng.in(0.0f, 4.0f);
-    q.u_width = rng.u();
-    q.w_pixel = rng.next() % 3 ? rng.in(0.0f, 0.2f) : 0.0f;
-}
 } // namespace
 
 TEST(Beam, HitMatchesTheClosestApproach) {
@@ -835,7 +802,8 @@ TEST(Records, PickMatchesMrs) {
     set_reach(nodes, 0, n);
     for (uint32_t i = 0; i < n; ++i)
         mp[i].reach = nodes[i].oc_reach;
-    Luminance const lum{{mrs::render_space_y.x, mrs::render_space_y.y, mrs::render_space_y.z}};
+    mrs::Vec3f const y = mrs::render_space().y;
+    Luminance const lum{{y.x, y.y, y.z}};
     int found = 0;
     for (int k = 0; k < 20000; ++k) {
         bool const timed = k % 4 < 2;
