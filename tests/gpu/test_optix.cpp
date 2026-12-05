@@ -1,7 +1,7 @@
 // OptiX pipelines through the harness (optix_harness.h): two modules that both include the OC
 // headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
 // through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), beams through gpu::BeamMap's, both on two
-// GPUs (GL12), and the miscompile canary (critic G12).
+// GPUs (GL12), KList as a gather's visitor (plan-m4 GM14), and the miscompile canary (critic G12).
 #include "optix_harness.h"
 #include "programs.h"
 
@@ -13,8 +13,10 @@
 #include <limits>
 #include <optional>
 #include <random>
+#include <set>
 #include <vector>
 
+#include "../stats.h"
 #include "devices.h"
 
 using namespace oc;
@@ -25,6 +27,54 @@ namespace {
 
 class OptixLink : public OptixTest {
   protected:
+    oc::Device dev{oc::DeviceDesc::defaults()};
+    oc::PhotonMap map{dev};
+    PhotonMapView<RgbPhoton> v;
+    std::vector<Query> queries;
+
+    // No query is within 1e-3 of a kernel radius (squared), where fast math may decide otherwise.
+    void build(int infinite) {
+        std::mt19937 rng(7);
+        std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+        auto const u = [&] { return u01(rng); };
+        oc::PhotonPass<RgbPhoton> pass(dev, 0);
+        {
+            auto block = pass.block(0);
+            for (int i = 0; i < 512 + infinite; ++i) {
+                Deposit const d{{u(), u(), u()},
+                                i < 512 ? 0.05f + 0.1f * u()
+                                        : std::numeric_limits<float>::infinity()};
+                block.push(d, {{0.0f, 0.0f, 1.0f}, {u(), u(), u()}});
+            }
+        }
+        ASSERT_TRUE(map.build(pass, oc::Radius::deposited()));
+        v = map.view<RgbPhoton>();
+        queries.clear();
+        while (queries.size() < 2048) {
+            Query q;
+            q.x = {1.2f * u() - 0.1f, 1.2f * u() - 0.1f, 1.2f * u() - 0.1f};
+            q.u = u();
+            q.r = queries.size() % 2 ? 0.08f : 0.0f;
+            bool near = false;
+            for (uint32_t i = 0; i < v.n; ++i) {
+                float const r = kernel_radius(v.nodes[i].radius, q.r);
+                near |= std::abs(length_squared(v.nodes[i].pos - q.x) - r * r) < 1e-3f * r * r;
+            }
+            if (!near)
+                queries.push_back(q);
+        }
+    }
+
+    std::vector<OptixAabb> boxes() const {
+        std::vector<OptixAabb> b;
+        for (uint32_t i = 0; i < v.n; ++i) {
+            Vec3f const p = v.nodes[i].pos;
+            float const r = v.nodes[i].radius;
+            b.push_back({p.x - r, p.y - r, p.z - r, p.x + r, p.y + r, p.z + r});
+        }
+        return b;
+    }
+
     // pick and gather over 512 photons through link_raygen.cu's raygen and link_hit.cu's hit
     // groups, against the CPU map's gather: the same candidate sets, and with IEEE modules
     // the same FixedSum. A pick's photon is a candidate, its scale x weight the gather's
@@ -40,46 +90,7 @@ class OptixLink : public OptixTest {
               int devices = 1) {
         bool const uploaded = accel != OC_GPU_ACCEL_NONE;
         bool const visible = (instance_mask & ray_mask) != 0;
-        std::mt19937 rng(7);
-        std::uniform_real_distribution<float> u01(0.0f, 1.0f);
-        auto const u = [&] { return u01(rng); };
-        oc::Device dev(oc::DeviceDesc::defaults());
-        oc::PhotonPass<RgbPhoton> pass(dev, 0);
-        {
-            auto block = pass.block(0);
-            for (int i = 0; i < (uploaded ? 520 : 512); ++i) {
-                Deposit const d{{u(), u(), u()},
-                                i < 512 ? 0.05f + 0.1f * u()
-                                        : std::numeric_limits<float>::infinity()};
-                block.push(d, {{0.0f, 0.0f, 1.0f}, {u(), u(), u()}});
-            }
-        }
-        oc::PhotonMap map(dev);
-        ASSERT_TRUE(map.build(pass, oc::Radius::deposited()));
-        PhotonMapView<RgbPhoton> const v = map.view<RgbPhoton>();
-        std::vector<OptixAabb> boxes;
-        for (uint32_t i = 0; i < v.n; ++i) {
-            Vec3f const p = v.nodes[i].pos;
-            float const r = v.nodes[i].radius;
-            boxes.push_back({p.x - r, p.y - r, p.z - r, p.x + r, p.y + r, p.z + r});
-        }
-
-        // Point queries and clipped ones, none within 1e-3 of a kernel radius (squared),
-        // where fast math may decide otherwise.
-        std::vector<Query> queries;
-        while (queries.size() < 2048) {
-            Query q;
-            q.x = {1.2f * u() - 0.1f, 1.2f * u() - 0.1f, 1.2f * u() - 0.1f};
-            q.u = u();
-            q.r = queries.size() % 2 ? 0.08f : 0.0f;
-            bool near = false;
-            for (uint32_t i = 0; i < v.n; ++i) {
-                float const r = kernel_radius(v.nodes[i].radius, q.r);
-                near |= std::abs(length_squared(v.nodes[i].pos - q.x) - r * r) < 1e-3f * r * r;
-            }
-            if (!near)
-                queries.push_back(q);
-        }
+        ASSERT_NO_FATAL_FAILURE(build(uploaded ? 8 : 0));
 
         uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
         LinkWeight const weight{{{0.2126f, 0.7152f, 0.0722f}}};
@@ -94,7 +105,7 @@ class OptixLink : public OptixTest {
             DeviceArray<uint64_t> sums(n);
             std::optional<octest::Gas> gas;
             if (!uploaded)
-                gas.emplace(ctx, boxes);
+                gas.emplace(ctx, boxes());
             oc::gpu::DeviceDesc gd;
             gd.optix_context = ctx;
             gd.cuda_device = d;
@@ -193,6 +204,61 @@ TEST_F(OptixLink, ThroughAnUploadedGas) {
 TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
     link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 1, 0x5A, 0x42);
     link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 1, 0x5A, 0x25);
+}
+
+// Plan-m4 GM14: KList<3> as oc::optix::gather's visitor (klist.cu): n <= 3 replays the gather's
+// pairs in OptiX's order; past 3, the mean over seeds is the gather's within 4 SE, as
+// KList.IsUnbiasedAndUniform (6e-5 a query).
+TEST_F(OptixLink, KListReplaysTheGatherUpTo3AndIsUnbiased) {
+    ASSERT_NO_FATAL_FAILURE(build(0));
+    uint32_t const n = 1024, seeds = 4096;
+    DeviceArray<PhotonNode> const nodes({v.nodes, v.nodes + v.n});
+    DeviceArray<Query> const q({queries.begin(), queries.begin() + n});
+    DeviceArray<KList<3>> lists(std::size_t{n} * seeds);
+    octest::Gas const gas(context, boxes());
+    octest::Programs p;
+    p.modules = {OC_IR_klist_ieee};
+    p.raygen = {0, "__raygen__klist"};
+    p.hit = {{{0, "__intersection__klist"}, {0, "__anyhit__klist"}, {}}};
+    octest::Pipeline const pipe(context, p);
+    ASSERT_TRUE(pipe);
+    KListParams const kp{{nodes.get(), nullptr, nullptr, gas.handle, v.n}, q.get(), lists.get()};
+    pipe.launch(kp, seeds, n);
+    std::vector<KList<3>> const gpu = lists.download();
+    int few = 0, many = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        std::vector<float> want(v.n, 0.0f);
+        uint32_t found = 0;
+        double full = 0.0, sum = 0.0, sum2 = 0.0;
+        gather(v, queries[i], Kernel::Cone, [&](uint32_t j, float w) {
+            want[j] = w;
+            ++found;
+            full += double(v.records[j].flux.x * w);
+        });
+        few += found > 0 && found <= 3;
+        many += found > 3;
+        for (uint32_t s = 0; s < seeds; ++s) {
+            KList<3> const& l = gpu[i * seeds + s];
+            ASSERT_EQ(l.n, found) << "query " << i;
+            uint32_t const m = std::min(l.n, 3u);
+            ASSERT_EQ(std::set<uint32_t>(l.index, l.index + m).size(), m) << "query " << i;
+            bool ok = true;
+            double e = 0.0;
+            l.replay([&](uint32_t j, float w) {
+                ok &= j < v.n && want[j] > 0.0f &&
+                      w == want[j] * (static_cast<float>(l.n) / static_cast<float>(m));
+                e += ok ? double(v.records[j].flux.x * w) : 0.0;
+            });
+            ASSERT_TRUE(ok) << "query " << i << ", seed " << s;
+            sum += e;
+            sum2 += e * e;
+        }
+        if (found > 3) {
+            EXPECT_TRUE(mean_test(sum, sum2, seeds, full, 4.0)) << "query " << i;
+        }
+    }
+    EXPECT_GE(few, 256);
+    EXPECT_GE(many, 32);
 }
 
 // Plan-m3 GL5: a gpu::BeamMap's handle traced under IAS and GAS, beam.cu's intersection program

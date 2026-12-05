@@ -5,6 +5,7 @@
 #include <opencaustics/beam.h>
 #include <opencaustics/gpu.h>
 #include <opencaustics/guide.h>
+#include <opencaustics/klist.h>
 
 #include <cstdint>
 
@@ -46,6 +47,13 @@ struct LinkParams {
     uint64_t* sums; // its gather's FixedSum
     uint32_t words;
     uint32_t mask; // the rays' visibility mask
+};
+
+// The KList test (klist.cu): query y's KList<3> seeded x, through oc::optix::gather.
+struct KListParams {
+    oc::optix::Photons<oc::RgbPhoton> photons;
+    oc::Query const* queries;
+    oc::KList<3>* lists;
 };
 
 // The beam test (beam.cu): each query's window traced through a gpu::BeamMap's handle, its

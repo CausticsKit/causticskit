@@ -33,8 +33,8 @@ endforeach()
 # OptiX pipelines over modules of OptiX-IR (optix_harness.h), where tests/cuda can compile them
 # (oc_optix_ir). The link test's two modules, the guide's and the pick test's under mr-sanders'
 # fast math and under IEEE arithmetic as the CPU's (-fmad=false), the canary and the parity
-# kernel under mr-sanders' flags, the beam test's under IEEE arithmetic. Each test runs at
-# OptiX's default optimization level, at level 0 (.O0) and in validation mode (.validation);
+# kernel under mr-sanders' flags, the beam and KList tests' under IEEE arithmetic. Each test runs
+# at OptiX's default optimization level, at level 0 (.O0) and in validation mode (.validation);
 # GuideEmissionMatchesTheCpuAndMrs and IeeePicksAgreeAcrossLevelsAndFollowTheGather build both
 # levels themselves, and skip .O0.
 if(COMMAND oc_optix_ir)
@@ -43,7 +43,7 @@ if(COMMAND oc_optix_ir)
     # mr-sanders' code (programs.h's core_ref.h) is C++20, as for oc_tests.
     target_compile_features(oc_optix_tests PRIVATE cxx_std_20)
     foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee canary_fast
-               beam_ieee guide_fast guide_ieee parity_fast pick_fast pick_ieee)
+               beam_ieee klist_ieee guide_fast guide_ieee parity_fast pick_fast pick_ieee)
         string(REGEX REPLACE "_(fast|ieee)$" "" source ${ir})
         set(math)
         if(ir MATCHES "_ieee$")
