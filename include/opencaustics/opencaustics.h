@@ -422,8 +422,9 @@ typedef struct OCGuideData {
     const uint32_t* lights;
     const uint8_t* infinite;
     uint32_t n_lights;
-    /* n_feedback cells each, credited with relaxed atomic adds that wrap at 2^64, as
-       mr-sanders' (PLAN.md 6) */
+    /* n_feedback cells each, credited with relaxed atomic adds that stop at 2^64 - 1
+       (oc::guide::credit, ocGuideAddFeedback), so a sum does not depend on its order;
+       mr-sanders' wrap at 2^64 (PLAN.md 6) */
     uint64_t* feedback_surface;
     uint64_t* feedback_beam;
     uint32_t n_feedback;
@@ -449,11 +450,12 @@ OC_API bool ocGuideBuild(OCGuide guide, const OCGuideDesc* desc) OC_NOEXCEPT;
 OC_API bool ocGuideUpdate(OCGuide guide, uint32_t pass) OC_NOEXCEPT;
 /* Forgets what was learned. */
 OC_API bool ocGuideReset(OCGuide guide) OC_NOEXCEPT;
-/* Adds a device's credits, already in fixed point (oc::guide::quantize), one per cell:
-   fixed holds n unsigned 64-bit integers, uint64_t or the unsigned long long of CUDA's
-   atomics, read as bytes; n is OCGuideData.n_feedback (else OC_ERROR_INVALID_ARGUMENT),
-   and the guide Pairs (else OC_ERROR_INVALID_OPERATION); a refusal adds nothing. Any
-   thread, as credits. */
+/* Adds, stopping at 2^64 - 1, a device's credits, already in fixed point
+   (oc::guide::quantize), one per cell: fixed holds n unsigned 64-bit integers, uint64_t or
+   the unsigned long long of CUDA's atomics, read as bytes; n is OCGuideData.n_feedback
+   (else OC_ERROR_INVALID_ARGUMENT), and the guide Pairs (else OC_ERROR_INVALID_OPERATION); a
+   refusal adds nothing. Any thread, as credits. A host's own table should stop at 2^64 - 1
+   the same way: an add that wraps stores 2^64 - 1 after it. */
 OC_API bool ocGuideAddFeedback(OCGuide guide, OCChannel channel, const void* fixed,
                                uint32_t n) OC_NOEXCEPT;
 OC_API bool ocGuideGetData(OCGuide guide, OCGuideData* data) OC_NOEXCEPT;

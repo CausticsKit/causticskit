@@ -11,13 +11,23 @@
 OC_NAMESPACE_BEGIN
 
 namespace detail {
+// Adds v to *p, stopping at UINT64_MAX: an add that wraps stores UINT64_MAX after it, as
+// Linux's refcount_t saturates without a compare-and-swap loop (v6.12
+// include/linux/refcount.h:8-17, "Saturation semantics"). A cell ends at min(sum, UINT64_MAX)
+// in any order: a store follows only a wrap, and an add after the last store would wrap again.
 OC_HD inline void atomic_add(uint64_t* p, uint64_t v) {
 #if defined(__CUDA_ARCH__)
-    atomicAdd(reinterpret_cast<unsigned long long*>(p), static_cast<unsigned long long>(v));
+    auto* const q = reinterpret_cast<unsigned long long*>(p);
+    if (atomicAdd(q, static_cast<unsigned long long>(v)) > ~0ull - v)
+        atomicExch(q, ~0ull);
 #elif defined(_MSC_VER)
-    _InterlockedExchangeAdd64(reinterpret_cast<long long volatile*>(p), static_cast<long long>(v));
+    auto* const q = reinterpret_cast<long long volatile*>(p);
+    if (static_cast<uint64_t>(_InterlockedExchangeAdd64(q, static_cast<long long>(v))) >
+        UINT64_MAX - v)
+        _InterlockedExchange64(q, -1);
 #else
-    __atomic_fetch_add(p, v, __ATOMIC_RELAXED);
+    if (__atomic_fetch_add(p, v, __ATOMIC_RELAXED) > UINT64_MAX - v)
+        __atomic_store_n(p, UINT64_MAX, __ATOMIC_RELAXED);
 #endif
 }
 } // namespace detail

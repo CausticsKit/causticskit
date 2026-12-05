@@ -96,7 +96,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                                  ocPassFailed(pass) && ocPassCount(pass) == 0);
 
     // A refused beam or a failed pass fails the build, which leaves the map empty
-    // (opencaustics.h:142-144, 541-546).
+    // (opencaustics.h:142-144, 543-548).
     bool const built = ocBeamMapBuild(map.get(), pass, max_radius);
     e = s.error();
     OCBeamMapData d{};
@@ -115,7 +115,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     OC_FUZZ_CHECK(e != OC_ERROR_INVALID_ARGUMENT || !(max_radius > 0.0f) || refused);
 
     // A query with a finite origin and dir and t_near, t_far >= 0 gathers; each visit is a
-    // beam with a time weight > 0 (opencaustics.h:509-535) and k = 1 / (2 wr), wr > 1e-7
+    // beam with a time weight > 0 (opencaustics.h:511-537) and k = 1 / (2 wr), wr > 1e-7
     // (beam.h hit), NaN where u_width is, which hit's clamp keeps.
     for (uint32_t q = 0; q < n_queries; ++q) {
         struct Visits {

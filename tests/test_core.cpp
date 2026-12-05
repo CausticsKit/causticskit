@@ -405,8 +405,8 @@ TEST(Credit, QuantizeMatchesMrsAndSaturates) {
             w > 0.0f ? static_cast<uint64_t>(std::ldexp(std::min(ld(w), 1e6L), 24)) : 0;
         ASSERT_EQ(q, expect) << w;
     }
-    // A credit saturates at 1e6, +Inf too as in mr-sanders, so a cell wraps only after
-    // about 10^6 such credits in one pass (PLAN.md 6).
+    // A credit saturates at 1e6, +Inf too as in mr-sanders, so a cell stops at 2^64 - 1 only
+    // after about 10^6 such credits in one pass (PLAN.md 6).
     uint64_t const max = guide::quantize(kInf);
     EXPECT_EQ(max, 1000000ull << 24);
     EXPECT_EQ(std::numeric_limits<uint64_t>::max() / max, 1099511u);
@@ -432,18 +432,36 @@ TEST(Credit, SumsDoNotDependOnOrderOrThreads) {
     guide::FeedbackView const f2{s2.data(), b2.data(), n}, f3{s3.data(), b3.data(), n};
     for (auto it = credits.rbegin(); it != credits.rend(); ++it)
         guide::credit(f2, it->c, it->id, it->w);
-    std::vector<std::thread> threads;
-    for (size_t t = 0; t < 4; ++t)
-        threads.emplace_back([&, t] {
-            for (size_t i = t; i < credits.size(); i += 4)
-                guide::credit(f3, credits[i].c, credits[i].id, credits[i].w);
-        });
-    for (std::thread& t : threads)
-        t.join();
+    auto const on_4_threads = [&](guide::FeedbackView const& f) {
+        std::vector<std::thread> threads;
+        for (size_t t = 0; t < 4; ++t)
+            threads.emplace_back([&, t] {
+                for (size_t i = t; i < credits.size(); i += 4)
+                    guide::credit(f, credits[i].c, credits[i].id, credits[i].w);
+            });
+        for (std::thread& t : threads)
+            t.join();
+    };
+    on_4_threads(f3);
     EXPECT_EQ(s1, s2);
     EXPECT_EQ(b1, b2);
     EXPECT_EQ(s1, s3);
     EXPECT_EQ(b1, b3);
+
+    // Started near 2^64 - 1, a cell ends at min(start + sum, 2^64 - 1) while the threads' adds
+    // cross it: a third of the cells end below it, a third at it, a third past it.
+    uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
+    std::vector<uint64_t> s4(n), b4(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        s4[i] = top - (i % 3 == 0 ? s1[i] + 1 : i % 3 == 1 ? s1[i] : s1[i] / 2);
+        b4[i] = top - (i % 3 == 0 ? b1[i] + 1 : i % 3 == 1 ? b1[i] : b1[i] / 2);
+    }
+    std::vector<uint64_t> const s0 = s4, b0 = b4;
+    on_4_threads({s4.data(), b4.data(), n});
+    for (uint32_t i = 0; i < n; ++i) {
+        EXPECT_EQ(s4[i], s0[i] > top - s1[i] ? top : s0[i] + s1[i]) << i;
+        EXPECT_EQ(b4[i], b0[i] > top - b1[i] ? top : b0[i] + b1[i]) << i;
+    }
 }
 
 // ---- radius

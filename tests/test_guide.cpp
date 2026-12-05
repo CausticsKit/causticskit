@@ -393,7 +393,7 @@ TEST(Guide, CreditOrderDoesNotMatter) {
     expect_same_state(get(a), get(b));
 }
 
-// A device's credits may be added from any thread (opencaustics.h:452-456): eight threads adding to
+// A device's credits may be added from any thread (opencaustics.h:453-458): eight threads adding to
 // one guide at once leave the serial adds' table, bit for bit.
 TEST(Guide, FeedbackFromAnyThread) {
     Rng rng(13);
@@ -429,12 +429,12 @@ TEST(Guide, FeedbackFromAnyThread) {
     expect_same_state(get(a), get(b));
 }
 
-// One credit saturates at 1e6 in 2^24 fixed point. A cell's sum wraps at 2^64, about
-// 1.1e6 maximal credits, as mr-sanders' does (PLAN.md 6), so a thread's credits and a
-// device's commute even there and the table stays mr-sanders'. A device's table adds the
-// same as uint64_t or as CUDA's unsigned long long, another type on LP64, through a const
-// guide.
-TEST(Guide, CreditsSaturateAndSumsWrap) {
+// One credit saturates at 1e6 in 2^24 fixed point. A cell's sum stops at 2^64 - 1, about
+// 1.1e6 maximal credits, where mr-sanders' wraps (PLAN.md 6), so this test has no mr-sanders
+// reference; MatchesMrsBitForBit holds the parity below it. A thread's credits and a device's
+// commute even there. A device's table adds the same as uint64_t or as CUDA's unsigned long
+// long, another type on LP64, through a const guide.
+TEST(Guide, CreditsAndSumsSaturate) {
     uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
     uint64_t constexpr one = 16777216, max_credit = 1000000 * one;
     float constexpr inf = std::numeric_limits<float>::infinity();
@@ -454,10 +454,8 @@ TEST(Guide, CreditsSaturateAndSumsWrap) {
     std::vector<float> const w{1.0f, 2.0f};
     oc::Device dev(oc::DeviceDesc::defaults());
     oc::Guide a(dev), b(dev);
-    mrs::CausticGuiding ref;
     ASSERT_TRUE(a.build(oc::GuideDesc::pairs(em.data(), 2, ca.data(), 1, w.data(), 0)));
     ASSERT_TRUE(b.build(oc::GuideDesc::pairs(em.data(), 2, ca.data(), 1, w.data(), 0)));
-    ref.build(mrs_emitters(em), mrs_casters(ca), w);
     uint32_t const n = 2 * mrs::kGuideCells;
     ASSERT_EQ(a.feedback().n, n);
     std::vector<uint64_t> f(n);
@@ -473,30 +471,31 @@ TEST(Guide, CreditsSaturateAndSumsWrap) {
 
     // a: the device's credits first, as uint64_t; b: the threads', then unsigned long long.
     for (Channel c : {Channel::Surface, Channel::Beam}) {
-        bool const beam = c == Channel::Beam;
         ASSERT_TRUE(a.add_feedback(c, f.data(), n));
         for (Credit const& k : credits) {
             oc::guide::credit(a.feedback(), c, k.id, k.w);
             oc::guide::credit(b.feedback(), c, k.id, k.w);
-            ref.record_visibility(k.id / mrs::kGuideCells, k.id % mrs::kGuideCells, k.w, beam);
         }
         ASSERT_TRUE(std::as_const(b).add_feedback(c, ull.data(), n));
-        ref.add_visibility(std::span<unsigned long long const>(ull), beam);
     }
     OCGuideData const d = get(a);
     for (uint64_t const* fb : {d.feedback_surface, d.feedback_beam}) {
-        EXPECT_EQ(fb[0], one - 6);
+        EXPECT_EQ(fb[0], top);
         EXPECT_EQ(fb[1], (uint64_t{1} << 40) + max_credit);
-        EXPECT_EQ(fb[300], max_credit + one / 2 - 1);
+        EXPECT_EQ(fb[300], top);
         EXPECT_EQ(fb[7], 3 * one);
     }
     expect_same_state(get(a), get(b));
-    expect_mrs(get(a), ref);
     ASSERT_TRUE(a.update(1));
     ASSERT_TRUE(b.update(1));
-    ref.update_from_feedback(0);
     expect_same_state(get(a), get(b));
-    expect_mrs(get(a), ref);
+    // The stopped cells stay the brightest of their pairs.
+    OCGuideData const u = get(a);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (i != 0 && i != 300) {
+            EXPECT_LT(u.table_func[i], u.table_func[i < mrs::kGuideCells ? 0 : 300]) << i;
+        }
+    }
 }
 
 // The table after a build is the priors, which a reset returns to; update and reset
@@ -662,7 +661,7 @@ TEST(Guide, StoreAndLoad) {
 
 // A refusal at any of the build's reservations, and at every later one when persistent, or by
 // the budget, leaves the guide empty and its bytes returned, Pairs' and Power's; the host then
-// falls back to Power (opencaustics.h:443-446).
+// falls back to Power (opencaustics.h:444-447).
 TEST(Guide, RefusedMemoryLeavesItEmpty) {
     Rng rng(8);
     Scene const sc = scene(rng, 3, 3);
@@ -866,7 +865,7 @@ TEST(Guide, PairsWithoutMassAreLeftOut) {
 // GH6-F3, found by fuzz_guide: t = 1 / (pass + 1) times a tiny pair's prior per cell flushes
 // to 0 under FTZ, so a late update leaves that pair's unseen cells without mass, which
 // sample() picks at u = 0 (PairsWithoutMassAreLeftOut) and ocGuideLoad refuses in the
-// guide's own state (opencaustics.h:460-466).
+// guide's own state (opencaustics.h:462-468).
 TEST(Guide, DISABLED_GH6F3_LateUpdatesKeepTheMass) {
     oc::Device dev(oc::DeviceDesc::defaults());
     std::vector<OCEmitter> const em{{1, 0}, {2, 1}};

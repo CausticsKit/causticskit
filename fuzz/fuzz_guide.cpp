@@ -51,7 +51,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
               : oc::GuideDesc::power(emitters.data(), static_cast<uint32_t>(emitters.size()),
                                      weights.data());
 
-    // A refused build leaves the guide empty, holding nothing (opencaustics.h:443-446).
+    // A refused build leaves the guide empty, holding nothing (opencaustics.h:444-447).
     oc::Guide g(s.device);
     bool const built = g.build(desc);
     OCError const e = s.error();
@@ -64,17 +64,19 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                               d.n_pairs == 0 && d.n_lights == 0 && d.n_feedback == 0 &&
                               s.device.stat("memory.bytes") == 0.0);
 
-    // Credits and added feedback sum exactly, mod 2^64 (opencaustics.h:425-426, 452-456; guide.h
-    // quantize). Only a Pairs guide takes feedback.
+    // Credits and added feedback sum exactly, stopping at 2^64 - 1 (opencaustics.h:425-427,
+    // 453-458; guide.h quantize). Only a Pairs guide takes feedback, here twice, so that cells
+    // from 2^63 stop.
     uint32_t const n = d.n_feedback;
     std::vector<uint64_t> want[2] = {std::vector<uint64_t>(n), std::vector<uint64_t>(n)};
+    auto const add = [](uint64_t& x, uint64_t v) { x = x > UINT64_MAX - v ? UINT64_MAX : x + v; };
     for (uint32_t k = p.ConsumeIntegralInRange<uint32_t>(0, 16); k > 0; --k) {
         auto const c = p.ConsumeBool() ? oc::guide::Channel::Beam : oc::guide::Channel::Surface;
         uint32_t const id = p.ConsumeIntegralInRange<uint32_t>(0, n); // n is past the end
         float const w = ocfuzz::any_float(p);
         oc::guide::credit(g.feedback(), c, id, w);
         if (id < n)
-            want[static_cast<int>(c)][id] += oc::guide::quantize(w);
+            add(want[static_cast<int>(c)][id], oc::guide::quantize(w));
     }
     uint64_t const a = p.ConsumeIntegral<uint64_t>(), b = p.ConsumeIntegral<uint64_t>();
     std::vector<uint64_t> fixed(n);
@@ -82,13 +84,15 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
         fixed[i] = a + b * i;
     auto const c = p.ConsumeBool() ? oc::guide::Channel::Beam : oc::guide::Channel::Surface;
     uint32_t const m = p.ConsumeBool() ? n : p.ConsumeIntegral<uint32_t>();
-    bool const added = g.add_feedback(c, fixed.data(), m);
+    bool const added = g.add_feedback(c, fixed.data(), m) && g.add_feedback(c, fixed.data(), m);
     OCError const fe = s.error();
     if (d.kind == OC_GUIDE_PAIRS) {
         OC_FUZZ_CHECK(added == (m == n) &&
                       fe == (added ? OC_ERROR_NONE : OC_ERROR_INVALID_ARGUMENT));
-        for (uint32_t i = 0; added && i < n; ++i)
-            want[static_cast<int>(c)][i] += fixed[i];
+        for (uint32_t i = 0; added && i < n; ++i) {
+            add(want[static_cast<int>(c)][i], fixed[i]);
+            add(want[static_cast<int>(c)][i], fixed[i]);
+        }
         OC_FUZZ_CHECK(!n ||
                       (!std::memcmp(d.feedback_surface, want[0].data(), n * sizeof(uint64_t)) &&
                        !std::memcmp(d.feedback_beam, want[1].data(), n * sizeof(uint64_t))));
@@ -97,14 +101,14 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                                  (m != n && fe == OC_ERROR_INVALID_ARGUMENT)));
     }
 
-    // Before photon pass k >= 1 (opencaustics.h:447-449).
+    // Before photon pass k >= 1 (opencaustics.h:448-450).
     uint32_t const pass = p.ConsumeIntegral<uint32_t>();
     bool const updated = g.update(pass);
     OC_FUZZ_CHECK(updated == (pass >= 1) &&
                   s.error() == (updated ? OC_ERROR_NONE : OC_ERROR_INVALID_ARGUMENT));
 
     // What a guide stores, it loads, and stores again as it was; a load refused changes
-    // nothing (opencaustics.h:460-466). Not where an update left a cell without mass (test_guide
+    // nothing (opencaustics.h:462-468). Not where an update left a cell without mass (test_guide
     // DISABLED_GH6F3), which the load refuses.
     std::vector<uint8_t> const blob = g.store();
     OC_FUZZ_CHECK(blob.empty() != built &&

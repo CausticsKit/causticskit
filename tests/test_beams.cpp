@@ -664,7 +664,7 @@ TEST(Beams, BudgetRefusesTheBuild) {
 // library's Embree device's monitor. Embree may call it from several threads at once
 // (rtcSetDeviceMemoryMonitorFunction.md), so the k-th differs from run to run, as in Embree's
 // own randomised sweep (verify.cpp:5417); every run's build succeeds, or fails with
-// OC_ERROR_OUT_OF_MEMORY, the map empty and the pass taken (opencaustics.h:541-546).
+// OC_ERROR_OUT_OF_MEMORY, the map empty and the pass taken (opencaustics.h:543-548).
 TEST(Beams, RefusalAnywhere) {
     Beams const b = random_beams(500, 0.05f, 7);
     for (bool const persistent : {false, true}) {

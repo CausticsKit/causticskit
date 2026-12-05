@@ -239,7 +239,7 @@ struct Aim { Vec3f origin, dir; float power_scale, cone_radius, cone_spread; };
 Aim aim(GuideView const&, Sample const&, Vec3f light_point);                   // Pairs, local light
 Aim aim_infinite(GuideView const&, Sample const&, Vec3f dir, Vec3f scene_center, float scene_radius);  // disk over the caster
 float ck20_prior(float omega, float p, float w);                               // [CK20 eqs. 1-2]
-void credit(FeedbackView const&, Channel, uint32_t id, float w);               // 2^24 fixed point, clamped per credit; sums wrap (§6)
+void credit(FeedbackView const&, Channel, uint32_t id, float w);               // 2^24 fixed point, clamped per credit; sums saturate (§6)
 }
 namespace mis {   // [CK20 eqs. 8-9]
 float light_weight(float pb, float pl, int np = 16);
@@ -459,7 +459,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 - **Wavefront hosts.** A renderer that shades in plain CUDA kernels and uses OptiX only to intersect (pbrt-v4's GPU path: every `optixTrace` sits in a raygen that drains a queue) can't call `oc::optix::pick` from its shading kernel. It has two routes, and the integration guide shows both on pbrt-v4:
   - a lookup queue drained by one more raygen, with the library's bodies in its hit group;
   - the `OC_HD` kd walk (§5, Q19) called inline, with no pipeline change.
-- **Feedback.** u64 fixed point (2^24 scale, 1e6 clamp), added with plain `atomicAdd` as MRS does; `collect()` adds in integers, so order doesn't matter. A cell overflows only after about 10^6 maximal credits in one pass. Saturating adds would close that gap, but they are a change from MRS, so they are measured in M5 and adopted only if the cost is within noise.
+- **Feedback.** u64 fixed point (2^24 scale, 1e6 clamp), added with relaxed atomic adds that saturate at 2^64 − 1; `collect()` adds in integers the same way, so order doesn't matter. A cell reaches 2^64 − 1 only after about 10^6 maximal credits between updates, where MRS's plain `atomicAdd` wraps. The add is MRS's with Linux `refcount_t`'s fix-up, not a compare-and-swap loop: an add that wraps stores 2^64 − 1 after it (Linux v6.12 `include/linux/refcount.h`, "Saturation semantics"), so a cell ends at min(sum, 2^64 − 1) in any order. Adopted in M5 (§19), because its cost is within noise on GH10's credit pattern (CPU 0.98x, GPU 1.00x).
 - **Host pipeline requirements:**
   - `usesPrimitiveTypeFlags` includes custom primitives.
   - The traversable graph flags allow a bare GAS or single-level instancing.
@@ -560,7 +560,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
   - chi-square tests of sampled ids against the table pdf, and of aim directions against the cone (Mitsuba-style χ² tests);
   - emitted power matches light power × target fraction within 3σ;
   - shuffled credit order gives a bitwise-identical table;
-  - a credit clamps at 1e6 and a cell's sum wraps at 2^64, as MRS's (§6).
+  - a credit clamps at 1e6 and a cell's sum stops at 2^64 − 1, where MRS's wraps (§6).
 - The time kernel integrates to 1 on the shutter, edges included.
 - Beam geometry matches the analytic result, and gather matches brute force (from the MRS beam test, which is disabled today and is rewritten).
 - `sppm_update` matches pbrt-v3 bitwise on pbrt-v3's inputs; `radius::global` matches the KZ11 product.
@@ -615,7 +615,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 | M3 | `oc::gpu` and the OptiX bodies, with mr-sanders gpu, xpu and multi-GPU on them, deleting its device-shared code (§10.1). It runs its own multi-GPU gate and GPU and xpu ABBA. The device-only build for `Global` and `Deposited` (§6), tested against the CPU map on the same photons. The `OC_HD` kd walk run on the device and tested against the GAS lookups (Q19). Deliverable: v0.3 plus report (the 4070 and a second local GPU) |
 | M4 | Remaining standalone flavours: PerQuery (CPU), GatherKnn, `Gather<K>`. Volume points (`gather_ray`, CPU) with a test against brute force and an `ocref` fog scene that must match its beam render and path tracing. `ocref` at tiers 3–5 with examples (hybrid, SPPM) and C2, C3, C5. Deliverable: v0.4 plus validation report. Done 2026-12-05 (§18; report `docs/validation-0.4.md`) except CI's runs, the bump to 0.4.0 and the tag; the last two wait for v0.3 (Q29) |
 | M5 | Hardening: fault injection, fuzzing, sanitizers, determinism suite, budget and failure-contract tests. Done 2026-12-05 (§19) except CI's draft-PR and all-platforms runs |
-| M6 | Measured improvements, each gated, only winners landing: SIMD leaves on Embree's SIMD (§5, Q23), SoA leaves, the tree's candidates (§5: leaf size, per-node boxes with the query's clip, measured in M4 (Q25), sliding midpoint), a payload-register `Gather<K>` on the GPU (Q26), guide atlas (Q4), CK20 departures (Q5), MRS's side tests before the pick (§3.1), record compression (Q8), device kNN radii and GPU query-kNN, and the cull mask on the GPU for the RTPM flavour [Kern23 §3.7] (on the CPU since M1b). From M5 (§19): saturating feedback adds, measured (§6); a fast-math raygen's kd walk at OptiX's level 0 against its default |
+| M6 | Measured improvements, each gated, only winners landing: SIMD leaves on Embree's SIMD (§5, Q23), SoA leaves, the tree's candidates (§5: leaf size, per-node boxes with the query's clip, measured in M4 (Q25), sliding midpoint), a payload-register `Gather<K>` on the GPU (Q26), guide atlas (Q4), CK20 departures (Q5), MRS's side tests before the pick (§3.1), record compression (Q8), device kNN radii and GPU query-kNN, and the cull mask on the GPU for the RTPM flavour [Kern23 §3.7] (on the CPU since M1b). From M5 (§19): a fast-math raygen's kd walk at OptiX's level 0 against its default |
 | M7 | The rest of the pbrt-v4 fork (M1b did CPU SPPM): the CK20 hybrid on the CPU, and SPPM (in both styles: recommended, pending the user, §6) and the hybrid on its wavefront GPU path by both lookup routes of §6. API fixes go back into the library. Deliverable: fork plus report |
 | M8 | v1.0: API and ABI freeze, integration guide (PG25 ch. 1-style checklist), release, public repository; the CPU AUTO budget off Linux (proposed, §19) |
 | M9 | After 1.0: Metropolis helpers and visibility map (§3.3), spectral wavelength kernel (Q11), Šik25 emission tree and photon count, LWPM weights |
@@ -692,7 +692,7 @@ Found by auditing the plan against mr-sanders 230e2ac and the cited texts.
 - `StreamPick` lives in `lights/reservoir.h` with OpenQMC includes; more of `math/` is needed than listed (§2).
 - MRS has three beam programs, not two (§2, §6).
 - The library's share of a GPU deposit slot is 113 B, not 225 B (§7).
-- MRS feedback adds are not saturating (§5, §6, §7).
+- MRS feedback adds are not saturating (§5, §6, §7); the library's saturate from M5 (§6).
 - Timed surface builds overwrite the spatial radius, and beams set time widths differently (§3.3).
 - More unsourced constants are listed, and S_lo is noted as kept (§2).
 - The moved code is C++20 where the public headers are C++17 (§2).
@@ -856,6 +856,10 @@ What M5 shipped, recorded. The plan was plan-m5 revision 2, kept outside the rep
 **The library fix** (plan-m5's D2: a test that finds a breach lands with its fix)
 - `ocPhotonMapRunPasses` kept the map of the range whose `use` threw, where `opencaustics.h` says the run ends as a failure with the map empty. `src/photon_map.cpp`'s run now clears the map before it rethrows. Only a throwing `use` takes that path, so mr-sanders' bits are unchanged.
 
+**Saturating feedback adds** (plan-m5 GH10; Q2, researched at the user's request)
+- "Bench: saturating feedback adds against the library's, on every CPU and a GPU" timed a compare-and-swap loop that stops at 2^64 − 1 against the plain add, on one credit a thread over 2^20 cells: 1.66x on the CPU (20 threads) and 37x on the RTX 3090.
+- "Core: feedback adds saturate at 2^64 - 1, by fetch-add and a fix-up": the library's add, so `oc::guide::credit`, `ocGuideAddFeedback` and `ocGpuGuideCollect`, saturates as Linux `refcount_t` does (§6), and every cell ends at min(sum, 2^64 − 1) in any order. On the same pattern it costs 0.98x on the CPU and 1.00x on the GPU, within noise, which is §6's adoption test; a credit-only kernel whose warps each credit one cell costs 1.13x. Its cost in a whole renderer is unmeasured. mr-sanders' cells wrapped instead, so its bits change only where a cell would have wrapped; the user put correctness first (12:05).
+
 **Every site** (plan-m5's D1)
 - §9's "every site" is every allocation the library makes, through its three hooks: reservations through `OCMemoryFunction` (Embree's BVH included, through its memory monitor), the C++ `operator new` (process-wide, so Embree's calls on the calling thread too), and `OCGpuAllocFunction`. `malloc`, `posix_memalign` and `mmap` inside TBB, Embree and the CUDA runtime are not hooked: an interposer is a full malloc replacement under glibc's rules, and cannot reach Embree's `mmap`.
 - Every failure Embree 4.4.1 reports is `RTC_ERROR_OUT_OF_MEMORY`, which the library maps to `OC_ERROR_OUT_OF_MEMORY`. It is not exception-safe for `operator new` failure (GH2-1 below).
@@ -877,7 +881,7 @@ What M5 shipped, recorded. The plan was plan-m5 revision 2, kept outside the rep
 - A collect's credits lost on `OC_ERROR_DEVICE`, which `opencaustics_gpu.h` allows, are what the GPU contract tests expect.
 
 **Cut** (plan-m5 §8)
-- The saturating-add measurement was not run. It moves to M6 as a measured candidate, and §6's "measured in M5" (Feedback) is a deviation until then.
+- **The saturating-add measurement**, cut, then run (GH10); the library's adds now saturate (Saturating feedback adds, above).
 - **compute-sanitizer over the OptiX tests**, cut, then run once later in the session on the RTX 3090, for information (OptiX 9.1 is not in its support table): 34 of the 36 GPU tests that make OptiX calls ran (two skip with one GPU). memcheck with its leak check: no memory error and 0 bytes leaked; its 12 reports are three map tests' deliberate host error. initcheck with `--check-optix`: its report on the compacted size OptiX writes and `Accel::build` reads back (2), and the tool's own failure in `GpuThreads.SeparateObjectsWorkAlike`, a hardware exception (Xid 13 and 43) even with no kernel checked; the test passes plain, under memcheck and under initcheck without the flag, so it is classified as the tool's, not a library defect (the trigger within the test was not isolated).
 - **Two GPUs**, the RTX 3090 and the 4070, cut, then run later in the session: the five two-GPU tests pass with either as device 0 (`OptixLink.TwoGpusTraceOneMap` at OptiX's default level, at level 0 and with validation), and `OptixTest.OneGpuRepeatsItsBits` passes on the 4070 at the same three; no Xid. The rest of the GPU suite was not in plan-m5's lane and did not run on the 4070: before v0.5, proposed.
 
@@ -886,7 +890,7 @@ What M5 shipped, recorded. The plan was plan-m5 revision 2, kept outside the rep
 - One run of M5's branch at the fuzzers' commit took 28.2 job-minutes on Linux and CUDA, against 21.2 for M5's base: 7.0 more, where plan-m5 estimated 4. `linux-gcc` +197 s (the six tests 103 s), `linux-asan` +148 s (the fuzz step 64 s), `linux-tsan` +63 s, `cuda` +32 s, `linux-clang` −23 s. At 40 runs a month, about 280 of GitHub Free's 2,000 minutes.
 
 **For the user**
-- plan-m5's Q1–Q9, taken as recommended while the user was away: the three hooks above (Q1); the saturating-add measurement cut (Q2); in CI, a blocking corpus replay and a non-blocking 20 s fuzz step (Q3); the corpus in the repository, at most 64 KiB (Q4); TSan without beams (Q5); no version bump or tag (Q6); GW7 left to mr-sanders (Q7); no pending decision taken (Q8); the RTX 3090 attached, so the GPU items ran on it (Q9).
+- plan-m5's Q1–Q9, taken as recommended while the user was away: the three hooks above (Q1); the saturating-add measurement cut (Q2), which GH10 then ran, and the library's adds now saturate (above); in CI, a blocking corpus replay and a non-blocking 20 s fuzz step (Q3); the corpus in the repository, at most 64 KiB (Q4); TSan without beams (Q5); no version bump or tag (Q6); GW7 left to mr-sanders (Q7); no pending decision taken (Q8); the RTX 3090 attached, so the GPU items ran on it (Q9).
 - **GH2-1, Embree 4.4.1 under `operator new` failure.** A `new` that fails inside `rtcCommitScene` leaves the thread's allocator cache bound to the scene's allocator, so a later beam build on that thread can crash; some sites of `rtcNewScene`, the BVH build and `rtcNewDevice` keep 1-10 allocations. Only the C++ allocator failing inside Embree reaches this, not budget or monitor refusals, and the library meets its contract at every site. Option: report the crash to Embree.
 - **GH6-F1, a weight of +inf.** Without FTZ/DAZ in the caller, a Deposited radius (or Global's r0) below about 5e-20 for the cone kernel, 3e-20 for the uniform, overflows the kernel's 1/(πr²), and a gather visits that deposit with weight +inf. mr-sanders runs under FTZ/DAZ, where the deposit is not visited. No header line is broken. Options: refuse such radii at the boundary (`opencaustics.h` text), map a non-finite weight to 0 in every lookup (a compare on the CPU's and the GPU's hot paths), or document it.
 - **GH6-F2, a NaN beam width.** An `OCBeamQuery` with a NaN `u_width` makes `ocBeamMapGather` visit beams with k = NaN. `opencaustics.h` leaves `u_width` unconstrained, and §7's validation at the boundary is the text it falls short of. Options: `if (!(wr > 1e-7f)) return false;` in `beam::hit`, which the GPU programs compile too, so their PTX changes; or the gather refuses a non-finite `u_width` (`opencaustics.h` text).

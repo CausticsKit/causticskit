@@ -1,12 +1,12 @@
 // test_gpu_guide.cpp's credits on the device: guide::credit, one a thread, in no set order, or
-// in its place plan-m5 GH10's saturating add.
+// in its place plan-m5 GH10's compare-and-swap add.
 #include "credit.h"
 
 namespace {
 
-// guide::credit with its atomicAdd a compare-and-swap loop that stops at UINT64_MAX, as Cycles
-// makes an atomic the hardware lacks (intern/cycles/util/atomic.h:63-80).
-__device__ void credit_saturating(oc::guide::FeedbackView const& f, Credit const& c) {
+// guide::credit with its add a compare-and-swap loop that stops at UINT64_MAX, as Cycles makes
+// an atomic the hardware lacks (intern/cycles/util/atomic.h:63-80).
+__device__ void credit_cas(oc::guide::FeedbackView const& f, Credit const& c) {
     if (c.id >= f.n)
         return;
     if (unsigned long long const q = oc::guide::quantize(c.w)) {
@@ -18,13 +18,13 @@ __device__ void credit_saturating(oc::guide::FeedbackView const& f, Credit const
     }
 }
 
-template <bool kSaturating>
+template <bool kCas>
 __global__ void credit_kernel(oc::guide::FeedbackView f, Credit const* c, uint32_t n) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n)
         return;
-    if constexpr (kSaturating)
-        credit_saturating(f, c[i]);
+    if constexpr (kCas)
+        credit_cas(f, c[i]);
     else
         oc::guide::credit(f, c[i].channel, c[i].id, c[i].w);
 }
@@ -32,7 +32,7 @@ __global__ void credit_kernel(oc::guide::FeedbackView f, Credit const* c, uint32
 } // namespace
 
 void queue_credits(oc::guide::FeedbackView const& f, Credit const* credits, uint32_t n,
-                   void* stream, bool saturating) {
-    auto const k = saturating ? credit_kernel<true> : credit_kernel<false>;
+                   void* stream, bool cas) {
+    auto const k = cas ? credit_kernel<true> : credit_kernel<false>;
     k<<<(n + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(f, credits, n);
 }

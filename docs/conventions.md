@@ -134,9 +134,11 @@ does, and then:
   `Beams.TimeWidthsMatchMrSandersOnAnyThreads`, whose dispatchers include one that runs
   the tasks last first and one that shuffles them; `fuzz_photon_map` builds each input's
   map again on four threads). So a host assigns photons to blocks by index, not by thread.
-- Credits add in fixed point, so the guide's update does not depend on their order or
-  threads (`Guide.CreditOrderDoesNotMatter`; `ocGuideAddFeedback` from eight threads,
-  `Guide.FeedbackFromAnyThread`).
+- Credits add in fixed point, stopping at 2^64 - 1, so the guide's update does not depend
+  on their order or threads (`Guide.CreditOrderDoesNotMatter`; `ocGuideAddFeedback` from
+  eight threads, `Guide.FeedbackFromAnyThread`; at 2^64 - 1,
+  `Credit.SumsDoNotDependOnOrderOrThreads`, `Guide.CreditsAndSumsSaturate` and
+  `GpuGuide.CreditsAndCollectsSaturate`).
 - Lookups are the core's templates compiled into the host, so their bits follow the
   host's flags (`-ffast-math`, FMA contraction) and the calling thread's floating-point
   mode (FTZ/DAZ), `ocPhotonMapGather`'s too (`PhotonMap.GatherRunsInTheCallersFpMode`).

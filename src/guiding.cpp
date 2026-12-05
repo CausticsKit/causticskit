@@ -248,7 +248,7 @@ void OCGuideImpl::reset() {
     generation_ = oc::detail::next_generation();
 }
 
-// mr-sanders add_visibility: a plain add, as credit()'s, so sums are exact mod 2^64 in any
+// mr-sanders add_visibility: credit()'s add, so sums are exact, or 2^64 - 1 past it, in any
 // order (PLAN.md 6). Each word is copied out as bytes: a uint64_t (unsigned long on LP64)
 // glvalue may not read an unsigned long long ([basic.lval] p11), but unsigned char may.
 void OCGuideImpl::add_feedback(OCChannel channel, void const* fixed, uint32_t n) {

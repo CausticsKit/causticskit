@@ -2,7 +2,7 @@
 // on one GPU and on two (GL12), uploads with nothing to copy (critic G9), the emission's arrays,
 // a refused upload over existing tables, the host copy the parent accounts for (critic G15),
 // refusals, a host's CUDA error pending (plan-m5 GH3a), collects from another thread (GH3f),
-// and saturating credits' cost (GH10).
+// credits and collects that stop at 2^64 - 1 (Q2), and a compare-and-swap add's cost (GH10).
 #include <opencaustics/opencaustics_gpu.hpp>
 
 #include <algorithm>
@@ -573,11 +573,51 @@ TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
+// Q2: credits that cross 2^64 - 1 from many warps at once, and a collect that crosses it again,
+// stop there (guide.h atomic_add); cells that do not reach it, and the others, stay exact.
+TEST(GpuGuide, CreditsAndCollectsSaturate) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
+    uint64_t const q = oc::guide::quantize(1e6f);
+    auto const add = [&](uint64_t a, uint64_t b) { return a > top - b ? top : a + b; };
+    oc::Device cpu(oc::DeviceDesc::defaults());
+    oc::Guide const g = built(cpu);
+    uint32_t const n = g.feedback().n;
+    Stream s;
+    oc::gpu::Device const gdev = on(s);
+    oc::gpu::Guide gg(gdev);
+    ASSERT_TRUE(gg.upload(g));
+    // 8192 credits of 1e6 to each of cells 0-7; on the device, cells 0-3 start 1000 to 4000
+    // credits below 2^64 - 1; on the host, the odd cells 0-15 one credit below it.
+    std::vector<Credit> c(1u << 16);
+    for (uint32_t k = 0; k < c.size(); ++k)
+        c[k] = {oc::guide::Channel::Surface, k % 8, 1e6f};
+    std::vector<uint64_t> dev(n), host(n), want(n);
+    for (uint32_t i = 0; i < 16; ++i) {
+        dev[i] = i < 4 ? top - (i + 1) * 1000 * q : 0;
+        host[i] = i % 2 ? top - q : 0;
+        want[i] = add(host[i], add(dev[i], i < 8 ? 8192 * q : 0));
+    }
+    EXPECT_EQ(
+        cudaMemcpy(gg.feedback().surface, dev.data(), n * sizeof(uint64_t), cudaMemcpyHostToDevice),
+        cudaSuccess);
+    EXPECT_TRUE(g.add_feedback(oc::guide::Channel::Surface, host.data(), n));
+    {
+        Credited const on_device(gg, c, s);
+        EXPECT_TRUE(gg.collect(g));
+    }
+    oc::guide::FeedbackView const f = g.feedback();
+    EXPECT_EQ(std::vector<uint64_t>(f.surface, f.surface + n), want);
+    EXPECT_EQ(std::vector<uint64_t>(f.beam, f.beam + n), std::vector<uint64_t>(n));
+}
+
 // Plan-m5 GH10, a measurement, so it runs only where OC_TEST_CREDIT_TIMING is set, to the rounds:
-// guide::credit's atomicAdd against credit.cu's saturating add, ABBA, by CUDA events. One credit
-// a thread, as mr-sanders' lookups make them (its src/sanders/gpu/kernel/shade.cu:855 at
-// 81275e4), drawn as bench/guide.cpp's on 2^20 cells. Checked first: from 0 both adds give the
-// same sums, and from UINT64_MAX - 1 the saturating one stops at UINT64_MAX.
+// guide::credit's add against credit.cu's compare-and-swap add, both stopping at UINT64_MAX,
+// ABBA, by CUDA events. One credit a thread, as mr-sanders' lookups make them (its
+// src/sanders/gpu/kernel/shade.cu:855 at 81275e4), drawn as bench/guide.cpp's on 2^20 cells.
+// Checked first: from 0 both adds give the same sums, and from UINT64_MAX - 1 the
+// compare-and-swap one stops at UINT64_MAX.
 TEST(GpuGuide, TimesSaturatingCredits) {
     char const* const rounds = std::getenv("OC_TEST_CREDIT_TIMING");
     if (!rounds)
@@ -598,7 +638,7 @@ TEST(GpuGuide, TimesSaturatingCredits) {
     ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d), m * sizeof(Credit)), cudaSuccess);
     EXPECT_EQ(cudaMemcpy(d, c.data(), m * sizeof(Credit), cudaMemcpyHostToDevice), cudaSuccess);
     EXPECT_EQ(cudaMemset(x, 0, 2 * n * sizeof(uint64_t)), cudaSuccess);
-    oc::guide::FeedbackView const wrap{x, x, n}, sat{x + n, x + n, n};
+    oc::guide::FeedbackView const lib{x, x, n}, cas{x + n, x + n, n};
     auto const read = [&](uint64_t const* p) {
         std::vector<uint64_t> v(n);
         EXPECT_EQ(cudaStreamSynchronize(s.s), cudaSuccess);
@@ -606,14 +646,14 @@ TEST(GpuGuide, TimesSaturatingCredits) {
                   cudaSuccess);
         return v;
     };
-    queue_credits(wrap, d, m, s.s);
-    queue_credits(sat, d, m, s.s, true);
+    queue_credits(lib, d, m, s.s);
+    queue_credits(cas, d, m, s.s, true);
     std::vector<uint64_t> const sum = read(x);
     EXPECT_EQ(read(x + n), sum);
     std::vector<uint64_t> near(n, UINT64_MAX - 1);
     EXPECT_EQ(cudaMemcpy(x + n, near.data(), n * sizeof(uint64_t), cudaMemcpyHostToDevice),
               cudaSuccess);
-    queue_credits(sat, d, m, s.s, true);
+    queue_credits(cas, d, m, s.s, true);
     near = read(x + n);
     uint32_t wrong = 0;
     for (uint32_t i = 0; i < n; ++i)
@@ -623,10 +663,10 @@ TEST(GpuGuide, TimesSaturatingCredits) {
     cudaEvent_t e[2];
     for (cudaEvent_t& k : e)
         EXPECT_EQ(cudaEventCreate(&k), cudaSuccess);
-    auto const ms = [&](bool saturating) {
+    auto const ms = [&](bool with_cas) {
         EXPECT_EQ(cudaEventRecord(e[0], s.s), cudaSuccess);
         for (uint32_t k = 0; k < launches; ++k)
-            queue_credits(wrap, d, m, s.s, saturating);
+            queue_credits(lib, d, m, s.s, with_cas);
         EXPECT_EQ(cudaEventRecord(e[1], s.s), cudaSuccess);
         EXPECT_EQ(cudaEventSynchronize(e[1]), cudaSuccess);
         float t = 0.0f;
