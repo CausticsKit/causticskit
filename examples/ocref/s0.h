@@ -83,13 +83,13 @@ inline std::vector<Vec3f> pixels() {
 // The photon walk, to be copied (PLAN.md 4.5). A photon bounces off specular surfaces and
 // is stored at the first diffuse one it reaches after one or more: the caustic map's LS+D
 // paths [Jen01c 2.1.5], which the host's path tracer then leaves to the map (PLAN.md 4.6).
-// beta is the photon's flux and cell its guide cell; at most 16 bounces, as mr-sanders'
-// kMaxCausticBounces. out takes the deposit as a Pass::Block does.
+// beta is the photon's flux and cell its guide cell; at most kMaxBounces bounces. out takes
+// the deposit as a Pass::Block does.
 template <class Out>
 inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, uint32_t cell, Rng& rng,
                         Out& out) {
     Surface from = Surface::None;
-    for (int bounce = 0; bounce < 16; ++bounce) {
+    for (int bounce = 0; bounce < kMaxBounces; ++bounce) {
         Hit const h = s.intersect(o, d, from);
         Vec3f const p = o + d * h.t;
         if (h.surface == Surface::None)

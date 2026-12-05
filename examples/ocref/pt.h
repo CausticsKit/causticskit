@@ -1,7 +1,8 @@
 // S1's path tracer (plan-m4 6.1): pbrt-v4's PathIntegrator::Li and SampleLd
 // (cpu/integrators.cpp), next-event estimation and BSDF sampling under the power heuristic,
-// restricted to the one light-transport component a check compares, and the fog's medium
-// vertex. It needs no roulette: a component's paths end within 16 casters.
+// restricted to the light-transport components a check compares, and the fog's medium
+// vertex. It needs no roulette: a component's paths end within kMaxBounces casters. Given a
+// photon map it is tier 4's hybrid (PLAN.md 4.3, 4.6).
 #pragma once
 
 #include <vector>
@@ -13,6 +14,7 @@ namespace ocref {
 enum class Component {
     Direct,  // sensor, floor, light
     Caustic, // sensor, floor, one or more casters, light
+    All,     // both
 };
 
 // How a light is reached from the vertex before it: by both techniques under the power
@@ -25,35 +27,54 @@ inline float mis_weight(Strategy st, Strategy own, float a, float b) {
 }
 
 // Next-event estimation at vertex p of part `at` (SampleLd): a uniform point of the light at
-// time u, Le f cos / pl under technique Light's weight; 0 where the light is hidden or shows
-// its back.
-template <class Bsdf>
+// time u, Le f cos / pl under technique Light's weight times w_l(pl, pf), pf the BSDF's pdf
+// toward it; 0 where the light is hidden or shows its back.
+template <class Bsdf, class Wl>
 Vec3f sample_ld(S1 const& s, Bsdf const& bsdf, Vec3f p, Vec3f n, Vec3f wo, S1::Part at, float u,
-                Strategy st, Rng& rng) {
+                Strategy st, Rng& rng, Wl const& w_l) {
     Quad const light = s.light_at(u);
     Vec3f const y = light.point({rng.uniform(), rng.uniform()}), wi = normalize(y - p);
     if (S1::Hit const h = s.intersect(p, wi, at, u); !(h.part == S1::Part::Light && h.front))
         return {};
-    float const pl = light.pdf(p, y);
-    float const w = mis_weight(st, Strategy::Light, pl, bsdf.pdf(wo, wi, n));
+    float const pl = light.pdf(p, y), pf = bsdf.pdf(wo, wi, n);
+    float const w = mis_weight(st, Strategy::Light, pl, pf) * w_l(pl, pf);
     return s.le * (bsdf.f(wo, wi, n) * dot(wi, n) / pl * w);
 }
 
-// Component c's radiance leaving floor point x at time u.
-inline Vec3f trace_path(S1 const& s, Vec3f x, float u, Component c, Strategy st, Rng& rng) {
+// The hybrid's photons: a map of the caustic component, each lookup clipped to the pixel's
+// footprint r (MRS integrator.cpp:836).
+struct Photons {
+    MapView view;
+    float r;
+};
+
+// Component c's radiance leaving floor point x at time u. With photons, the hybrid (CK20
+// 7.1; PLAN.md 4.3): a photon picked at the floor weighs W_p, and each light reached through
+// casters the photons hold W_l; `part` accumulates the photons' radiance.
+inline Vec3f trace_path(S1 const& s, Vec3f x, float u, Component c, Strategy st, Rng& rng,
+                        Photons const* photons = nullptr, Vec3f* part = nullptr) {
     Quad const light = s.light_at(u);
     Vec3f L{}, beta{1.0f}, o, d;
     S1::Part from = S1::Part::None;
     int casters = 0;
     float pb = 0.0f;    // the last BSDF sample's pdf
     bool delta = false; // a delta vertex since that sample
+    oc::mis::Chain chain;
     // Whether a light reached now is c's.
-    auto const lit = [&] { return (casters == 0) == (c == Component::Direct); };
+    auto const lit = [&] {
+        return c == Component::All || (casters == 0) == (c == Component::Direct);
+    };
+    // A light's W_l, bsdf_pdf the last vertex's toward it.
+    auto const w_l = [&](float light_pdf, float bsdf_pdf, bool bsdf_delta = false) {
+        return photons && oc::mis::lit(chain, kMaxBounces)
+                   ? oc::mis::light_weight(chain.pb, oc::mis::pl(light_pdf, bsdf_pdf, bsdf_delta))
+                   : 1.0f;
+    };
     // Vertex p of part `at`: next-event estimation (SampleLd), then the BSDF's sample, the
     // next ray; false if it carries nothing.
     auto const scatter = [&](auto const& bsdf, Vec3f p, Vec3f n, Vec3f wo, S1::Part at) {
         if (lit() && st != Strategy::Bsdf)
-            L = L + beta * sample_ld(s, bsdf, p, n, wo, at, u, st, rng);
+            L = L + beta * sample_ld(s, bsdf, p, n, wo, at, u, st, rng, w_l);
         Vec3f const wi = bsdf.sample(wo, n, {rng.uniform(), rng.uniform()});
         float const fc = bsdf.f(wo, wi, n) * dot(wi, n);
         if (!(fc > 0.0f))
@@ -68,14 +89,28 @@ inline Vec3f trace_path(S1 const& s, Vec3f x, float u, Component c, Strategy st,
     };
 
     Vec3f const up{0.0f, 0.0f, 1.0f};
+    if (photons) { // the floor's f over the photon's flux density [Jen01c eq. 2.8]
+        MapView const& m = photons->view;
+        if (oc::Picked const k = oc::pick(m, {x, rng.uniform(), photons->r, u}, oc::Kernel::Cone,
+                                          oc::FluxLuminance<oc::RgbPhoton>{m, kRec709})) {
+            oc::RgbPhoton const& ph = m[k.index];
+            float const w = oc::mis::photon_weight(s.floor.pdf(up, ph.dir, up), ph.light_pdf);
+            Vec3f const lp = ph.flux * (k.scale * s.floor.f(up, ph.dir, up) * w);
+            L = L + lp;
+            if (part)
+                *part = *part + lp;
+        }
+    }
     if (!scatter(s.floor, x, up, up, S1::Part::Floor))
         return L;
-    while (casters < 16) {
+    chain = oc::mis::receiver(pb, true, false);
+    while (casters < kMaxBounces) {
         S1::Hit const h = s.intersect(o, d, from, u);
         if (h.part == S1::Part::Light) {
             if (h.front && lit()) { // after a delta vertex only BSDF sampling finds it
                 float const pl = light.pdf(o, o + d * h.t);
-                L = L + beta * s.le * (delta ? 1.0f : mis_weight(st, Strategy::Bsdf, pb, pl));
+                float const w = delta ? 1.0f : mis_weight(st, Strategy::Bsdf, pb, pl);
+                L = L + beta * s.le * (w * w_l(pl, pb, delta));
             }
             return L;
         }
@@ -83,6 +118,7 @@ inline Vec3f trace_path(S1 const& s, Vec3f x, float u, Component c, Strategy st,
         if (c == Component::Direct || !(caster || h.part == S1::Part::Sphere))
             return L; // the floor's second vertex, a back face or nothing
         ++casters;
+        chain = oc::mis::through(chain);
         if (caster) {
             if (!scatter(s.phong, o + d * h.t, s.caster.normal(), -d, S1::Part::Caster))
                 return L;
@@ -114,22 +150,27 @@ inline Vec3f in_scatter(S1 const& s, Vec3f x, Vec3f d, Rng& rng) {
     float const phase = oc::hg_phase(s.medium.g, w, -d) * 2.0f * oc::pi<float> * (1.0f - cos_max);
     return transmittance(s.medium.sigma_t, s.in_medium(x, w).second) * phase *
            sample_ld(s, s.phong, x + w * h.t, s.caster.normal(), -w, S1::Part::Caster, 0.0f,
-                     Strategy::Light, rng);
+                     Strategy::Light, rng, [](float, float) { return 1.0f; });
 }
 
 // Component c's image: spp samples a pixel, each at a uniform point of the pixel and a
-// uniform time.
+// uniform time; with photons the hybrid's, its photons' part in `part`.
 inline std::vector<Vec3f> pt_image(S1 const& s, Component c, Strategy st, uint32_t spp,
-                                   uint32_t seed) {
+                                   uint32_t seed, Photons const* photons = nullptr,
+                                   std::vector<Vec3f>* part = nullptr) {
     std::vector<Vec3f> img(S1::kRes * S1::kRes);
+    if (part)
+        part->assign(img.size(), Vec3f{});
     parallel_for(static_cast<uint32_t>(img.size()), [&](uint32_t p) {
-        Vec3f sum{};
+        Vec3f sum{}, from_photons{};
         for (uint32_t k = 0; k < spp; ++k) {
             Rng rng(seed, 0, p * spp + k);
             Vec3f const x = s.pixel(p, {rng.uniform(), rng.uniform()});
-            sum = sum + trace_path(s, x, rng.uniform(), c, st, rng);
+            sum = sum + trace_path(s, x, rng.uniform(), c, st, rng, photons, &from_photons);
         }
         img[p] = sum / static_cast<float>(spp);
+        if (part)
+            (*part)[p] = from_photons / static_cast<float>(spp);
     });
     return img;
 }

@@ -169,8 +169,8 @@ struct S1 {
         return {t0, t1};
     }
 
-    // C3's (plan-m4 6.3): a light below and beside the caster faces up into it, away from the
-    // floor, and the caster mirrors its centre onto the floor below. The sensor holds the
+    // s1's caustic (s1.cpp): a light below and beside the caster faces up into it, away from
+    // the floor, and the caster mirrors its centre onto the floor below. The sensor holds the
     // caustic, still or moving 0.5 along x, down to 1e-4 of its peak (plan-m4 7).
     static S1 caustic() {
         S1 s;
@@ -184,8 +184,8 @@ struct S1 {
         return s;
     }
 
-    // C2's (plan-m4 6.3): the light faces down onto the floor through the sphere, whose shadow
-    // lies within 1.31 of the axis, inside the sensor (plan-m4 7).
+    // s1's sphere (s1.cpp): the light faces down onto the floor through it, whose shadow lies
+    // within 1.31 of the axis, inside the sensor (plan-m4 7).
     static S1 shadow() {
         S1 s;
         s.light = {{0.0f, 0.0f, 2.0f}, {0.0f, 0.5f, 0.0f}, {0.5f, 0.0f, 0.0f}};
@@ -194,6 +194,37 @@ struct S1 {
         s.radius = 0.3f;
         s.sensor = {-1.4f, -1.4f};
         s.sensor_size = 2.8f;
+        return s;
+    }
+
+    // C3's (plan-m4 6.3). Path tracing carries 20-80% of the hybrid's caustic only where
+    // pl <= pb / 4 <= 1 / (4 pi), pb the floor's cosine pdf (W_l >= 0.2, CK20 eqs. 8-9): a
+    // light this close and wide. It stands upright 0.25 beside the caster's centre, facing the
+    // caster, which is tilted 45 degrees down toward it. The sensor holds the caustic down to
+    // 1e-4 of its peak (plan-m4 7).
+    static S1 c3() {
+        S1 s;
+        s.light = {{-0.25f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 0.95f}};
+        s.has_caster = true;
+        Vec3f const u{0.0f, 0.3f, 0.0f};
+        s.caster = {{0.0f, 0.0f, 0.5f}, u, cross(normalize(Vec3f{-1.0f, 0.0f, -1.0f}), u)};
+        s.phong.e = 20.0f;
+        s.sensor = {-5.0f, -5.0f};
+        s.sensor_size = 10.0f;
+        return s;
+    }
+
+    // C2's (plan-m4 6.3): as C3's, a light so close and wide that path tracing carries 20-80%
+    // of the caustic in the sphere's shadow, 0.15 above the sphere and facing down through it.
+    // The sensor holds that caustic down to 1e-4 of its peak (plan-m4 7).
+    static S1 c2() {
+        S1 s;
+        s.light = {{0.0f, 0.0f, 0.85f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}};
+        s.has_sphere = true;
+        s.centre = {0.0f, 0.0f, 0.4f};
+        s.radius = 0.3f;
+        s.sensor = {-5.0f, -5.0f};
+        s.sensor_size = 10.0f;
         return s;
     }
 
@@ -214,6 +245,13 @@ struct S1 {
         s.sensor = {-0.85f, -0.85f};
         s.sensor_size = 1.7f;
         return s;
+    }
+
+    // The radius of the sphere's shadow from the light's centre right above it: where the
+    // cone from there tangent to the sphere meets the floor (our derivation; test_s1.cpp
+    // SphereShadowRadius).
+    float shadow_radius() const {
+        return light.c.z * std::tan(std::asin(radius / (light.c.z - centre.z)));
     }
 };
 
@@ -257,7 +295,7 @@ void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, O
                  Beams::Block* beams = nullptr) {
     S1::Part from = S1::Part::Light;
     float light_pdf = 0.0f;
-    for (int casters = 0; casters < 16; ++casters) {
+    for (int casters = 0; casters < kMaxBounces; ++casters) {
         S1::Hit const h = s.intersect(o, d, from, u);
         if (casters > 0 && s.has_medium)
             return walk_medium(s, o, d, h, beta, rng, out, beams);
@@ -330,6 +368,16 @@ inline Pass trace(oc::Device const& dev, S1 const& s, uint32_t n, uint32_t seed,
                   Beams const* beams = nullptr) {
     oc::Guide const guide = power_guide(dev, oc::pi<float> * s.light.area() * max_component(s.le));
     return guide ? trace(dev, guide.view(), s, n, seed, beams) : Pass();
+}
+
+// S1's photon map of n photons at `seed`, with the library's default radius; empty (false)
+// if a build failed.
+inline oc::PhotonMap photon_map(oc::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
+    Pass const pass = trace(dev, s, n, seed);
+    oc::PhotonMap map(dev);
+    if (pass && map.build(pass, oc::Radius::knn()))
+        return map;
+    return {};
 }
 
 } // namespace ocref

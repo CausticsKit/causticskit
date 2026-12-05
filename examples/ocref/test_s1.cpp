@@ -1,5 +1,5 @@
 // S1's Phong lobe, its samples against its pdf (plan-m4 8 "GM5"; PLAN.md 9's Mitsuba-style
-// chi^2), and its photons' light_pdf.
+// chi^2), its photons' light_pdf, and its sphere's shadow.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -71,14 +71,14 @@ TEST(S1, PhongReflectsKsAtNormalIncidence) {
 }
 
 // A photon's light_pdf is the pl a camera path computes at its last vertex, the photon's first
-// caster (CK20 7.1, eqs. 8-9), found from the deposit back along its dir: on C3's Phong caster,
-// and on C2's sphere, a delta vertex, where it is the light's pdf alone.
+// caster (CK20 7.1, eqs. 8-9), found from the deposit back along its dir: on a Phong caster,
+// and on the sphere, a delta vertex, where it is the light's pdf alone.
 TEST(S1, PhotonLightPdfIsTheCamerasPl) {
     struct Deposits {
         std::vector<std::pair<Vec3f, oc::RgbPhoton>> v;
         void push(oc::Deposit const& d, oc::RgbPhoton const& r) { v.push_back({d.pos, r}); }
     };
-    for (S1 const& s : {S1::caustic(), S1::shadow()}) {
+    for (S1 const& s : {S1::caustic(), S1::shadow(), S1::c3(), S1::c2()}) {
         Quad const light = s.light_at(0.0f);
         int checked = 0;
         for (uint32_t i = 0; i < 4096 && checked < 64; ++i) {
@@ -101,5 +101,23 @@ TEST(S1, PhotonLightPdfIsTheCamerasPl) {
             ++checked;
         }
         EXPECT_EQ(checked, 64);
+    }
+}
+
+// Seen from the light's centre, the sphere hides the floor just inside shadow_radius() and not
+// just outside it.
+TEST(S1, SphereShadowRadius) {
+    for (S1 const& s : {S1::shadow(), S1::c2()}) {
+        for (int k = 0; k < 8; ++k) {
+            float const phi = oc::pi<float> * static_cast<float>(k) / 4.0f;
+            for (float f : {0.999f, 1.001f}) {
+                float const r = f * s.shadow_radius();
+                Vec3f const x{s.centre.x + r * std::cos(phi), s.centre.y + r * std::sin(phi), 0.0f};
+                S1::Hit const h =
+                    s.intersect(s.light.c, normalize(x - s.light.c), S1::Part::Light, 0.0f);
+                EXPECT_TRUE(h.part == (f < 1.0f ? S1::Part::Sphere : S1::Part::Floor))
+                    << "at " << f << " of the radius, " << k << " eighths of a turn";
+            }
+        }
     }
 }

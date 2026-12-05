@@ -1,30 +1,24 @@
 // S1's self-checks (plan-m4 8 "GM5", 7): path tracing's next-event estimation against its
 // BSDF sampling and their MIS, on the direct and the caustic components, the photon walk's
-// caustic against path tracing, and their estimators' A/A calibration. Phong's chi^2 is a
-// unit test (test_s1.cpp).
+// caustic against path tracing, and their estimators' A/A calibration; and the runner every
+// S1 check shares (checks.h). Phong's chi^2 is a unit test (test_s1.cpp).
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <utility>
 #include <vector>
 
-#include "pt.h"
-#include "stats.h"
+#include "checks.h"
 
 namespace ocref {
 namespace {
-
-using stats::Estimator;
-using stats::Image;
 
 // The caustic as photons see it: a map with the library's default radius, clipped to the
 // pixel's footprint as a hybrid's lookup is (CK20 6.1; MRS integrator.cpp:836), so a kernel
 // stays within a pixel of its photon; looked up at one uniform point a pixel; empty if a
 // build failed.
 Image photon_image(oc::Device const& dev, S1 const& s, uint32_t photons, uint32_t seed) {
-    Pass const pass = trace(dev, s, photons, seed);
-    oc::PhotonMap map(dev);
-    if (!pass || !map.build(pass, oc::Radius::knn()))
+    oc::PhotonMap const map = photon_map(dev, s, photons, seed);
+    if (!map)
         return {};
     MapView const view = map.view<oc::RgbPhoton>();
     Image img(S1::kRes * S1::kRes);
@@ -36,14 +30,9 @@ Image photon_image(oc::Device const& dev, S1 const& s, uint32_t photons, uint32_
     return img;
 }
 
-// CI's samples a seed; the milestone runs multiply them (plan-m4 7, power).
-struct Sizes {
-    uint32_t spp_direct = 16, spp_caustic = 64, photons = 1u << 18;
-    Sizes scaled(uint32_t k) const { return {spp_direct * k, spp_caustic * k, photons * k}; }
-};
-
-// The estimators the checks compare, in the enum's order: on C2's scene its direct component,
-// on C3's, moving, its caustic, and on C2's again its caustic through the sphere.
+// The estimators the checks compare, in the enum's order: on shadow()'s scene its direct
+// component, on caustic()'s, moving, its caustic, and on shadow()'s again its caustic
+// through the sphere.
 enum : std::size_t {
     DirectNee,
     DirectBsdf,
@@ -79,14 +68,13 @@ std::vector<Estimator> estimators(Sizes z) {
     };
 }
 
-std::vector<stats::Region> const regions = stats::grid(S1::kRes, 8); // 16 px bins
-
 // An estimator's region sums over `seeds` seeds from `first`, and their mean image.
 struct Run {
     stats::Sums sums;
     Image mean = Image(S1::kRes * S1::kRes);
 };
-Run run(Estimator const& e, uint32_t first, uint32_t seeds) {
+Run run(Estimator const& e, std::vector<stats::Region> const& regions, uint32_t first,
+        uint32_t seeds) {
     Run r;
     auto const image = [&](uint32_t seed) {
         Image img = e.image(seed);
@@ -99,88 +87,93 @@ Run run(Estimator const& e, uint32_t first, uint32_t seeds) {
 }
 
 // pt_image's sample index p * spp + k stays below 2^32 up to 4096 times CI's samples.
-bool scale_ok(uint32_t scale) {
+bool scale_ok(char const* mode, uint32_t scale) {
     if (scale >= 1 && scale <= 4096)
         return true;
-    std::fprintf(stderr, "ocref s1: a scale from 1 to 4096\n");
+    std::fprintf(stderr, "ocref %s: a scale from 1 to 4096\n", mode);
     return false;
 }
 
-// Every pair's p over the regions, and its total's ratio of means.
-void compare(std::vector<double>& p, char const* a, stats::Sums const& sa, char const* b,
-             stats::Sums const& sb) {
+// Every pair's p over the regions, and the ratio of means of its total and c.report's regions.
+void compare(std::vector<double>& p, Check const& c, char const* a, stats::Sums const& sa,
+             char const* b, stats::Sums const& sb) {
     std::vector<double> const q = stats::welch_p(sa, sb);
     stats::Ratio const r = stats::ratio(sa[0], sb[0]);
     std::printf("  %s / %s: total %.4f +- %.4f, smallest p %.3g of %zu regions judged\n", a, b, r.r,
                 r.ci95, *std::min_element(q.begin(), q.end()), q.size());
+    for (auto [k, name] : c.report) {
+        stats::Ratio const rk = stats::ratio(sa[k], sb[k]);
+        std::printf("    %s: %.4f +- %.4f\n", name, rk.r, rk.ci95);
+    }
     p.insert(p.end(), q.begin(), q.end());
+}
+
+// The A/A calibration on `pairs` pairs of 32-seed sets at `scale` times CI's samples.
+int calibrate(char const* mode, Args args, std::vector<Estimator> (*estimators)(Sizes),
+              std::vector<stats::Region> const& regions) {
+    uint32_t const pairs = args.count(0, 100), scale = args.count(1, 1), seeds = 32;
+    if (!scale_ok(mode, scale))
+        return 2;
+    if (!pairs || pairs > stats::max_pairs(seeds)) {
+        std::fprintf(stderr, "ocref %s aa: from 1 to %u pairs\n", mode, stats::max_pairs(seeds));
+        return 2;
+    }
+    std::printf("%s, %ux CI's samples\n", mode, scale);
+    bool const ok = stats::aa_all(estimators(Sizes{}.scaled(scale)), args.at(2, ""), S1::kRes,
+                                  regions, pairs, seeds);
+    return ok ? 0 : 1;
 }
 
 } // namespace
 
-// The checks at 32 seeds an estimator, each its own, at `scale` times CI's samples;
-// `smoke` runs 2 seeds and gates nothing, for the sanitizers' builds. Against photons, the
-// path-traced image's edge must be at most 1e-4 of its peak, so the totals are exact.
-int s1(Args args) {
+int run_checks(char const* mode, Args args, std::vector<Estimator> (*estimators)(Sizes),
+               std::vector<Check> const& checks, std::vector<stats::Region> const& regions,
+               std::function<bool()> const& gate) {
+    if (!std::strcmp(args.at(0, ""), "aa"))
+        return calibrate(mode, {args.n - 1, args.v + 1}, estimators, regions);
     bool const smoke = !std::strcmp(args.at(0, ""), "smoke");
     uint32_t const seeds = smoke ? 2 : 32, scale = smoke ? 1 : args.count(0, 1);
-    if (!scale_ok(scale))
+    if (!scale_ok(mode, scale))
         return 2;
+    bool ok = !gate || gate();
     std::vector<Estimator> const e = estimators(Sizes{}.scaled(scale));
     std::vector<Run> r;
     for (std::size_t i = 0; i < e.size(); ++i)
-        r.push_back(run(e[i], 1 + static_cast<uint32_t>(i) * seeds, seeds));
-    struct Check {
-        char const* name;
-        std::vector<std::pair<std::size_t, std::size_t>> pairs;
-        bool photons; // its pairs are photons against path tracing
-    };
-    Check const checks[] = {
-        {"direct: NEE, BSDF sampling and MIS",
-         {{DirectNee, DirectBsdf}, {DirectMis, DirectNee}, {DirectMis, DirectBsdf}},
-         false},
-        {"caustic: NEE, BSDF sampling and MIS at the caster",
-         {{CausticNee, CausticBsdf}, {CausticMis, CausticNee}, {CausticMis, CausticBsdf}},
-         false},
-        {"caustics: photons against path tracing",
-         {{CausticPhotons, CausticMis}, {SpherePhotons, SpherePt}},
-         true},
-    };
-    bool ok = true;
+        r.push_back(run(e[i], regions, 1 + static_cast<uint32_t>(i) * seeds, seeds));
     for (Check const& c : checks) {
         std::printf("%s, %u seeds each\n", c.name, seeds);
         std::vector<double> p;
+        for (auto [a, b] : c.pairs)
+            compare(p, c, e[a].name, r[a].sums, e[b].name, r[b].sums);
         bool edges = true;
-        for (auto [a, b] : c.pairs) {
-            compare(p, e[a].name, r[a].sums, e[b].name, r[b].sums);
-            if (c.photons) {
-                double const ep = stats::edge_peak(r[b].mean, S1::kRes, S1::kRes / 8);
-                std::printf("    %s's edge: %.2g of its peak\n", e[b].name, ep);
-                edges = edges && ep <= 1e-4;
-            }
+        for (std::size_t k : c.edges) {
+            double const ep = stats::edge_peak(r[k].mean, S1::kRes, S1::kRes / 8);
+            std::printf("    %s's edge: %.2g of its peak\n", e[k].name, ep);
+            edges = edges && ep <= 1e-4;
         }
         bool const pass = stats::bonferroni(p) && edges;
         std::printf("  %s (Bonferroni over %zu regions, family alpha 0.01%s)\n",
-                    pass ? "passed" : "FAILED", p.size(), c.photons ? "; edges <= 1e-4" : "");
+                    pass ? "passed" : "FAILED", p.size(), c.edges.empty() ? "" : "; edges <= 1e-4");
         ok = ok && pass;
     }
     return ok || smoke ? 0 : 1;
 }
 
-// The A/A calibration of S1's estimators, or those whose names hold `only`, on `pairs` pairs
-// of 32-seed sets at `scale` times CI's samples.
-int s1_aa(Args args) {
-    uint32_t const pairs = args.count(0, 100), scale = args.count(1, 1), seeds = 32;
-    if (!scale_ok(scale))
-        return 2;
-    if (!pairs || pairs > stats::max_pairs(seeds)) {
-        std::fprintf(stderr, "ocref s1 aa: from 1 to %u pairs\n", stats::max_pairs(seeds));
-        return 2;
-    }
-    std::printf("S1, %ux CI's samples\n", scale);
-    bool const ok = stats::aa_all(estimators(Sizes{}.scaled(scale)), args.at(2, ""), S1::kRes,
-                                  regions, pairs, seeds);
-    return ok ? 0 : 1;
+int s1(Args args) {
+    return run_checks(
+        "s1", args, estimators,
+        {
+            {"direct: NEE, BSDF sampling and MIS",
+             {{DirectNee, DirectBsdf}, {DirectMis, DirectNee}, {DirectMis, DirectBsdf}},
+             {}},
+            {"caustic: NEE, BSDF sampling and MIS at the caster",
+             {{CausticNee, CausticBsdf}, {CausticMis, CausticNee}, {CausticMis, CausticBsdf}},
+             {}},
+            {"caustics: photons against path tracing",
+             {{CausticPhotons, CausticMis}, {SpherePhotons, SpherePt}},
+             {CausticMis, SpherePt}},
+        },
+        stats::grid(S1::kRes, 8)); // 16 px bins
 }
 
 } // namespace ocref

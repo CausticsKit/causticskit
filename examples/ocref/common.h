@@ -79,6 +79,10 @@ inline oc::Device new_device() {
     return oc::Device(d);
 }
 
+// A photon walk's bounces, and S1's path tracer's after the floor (MRS bounce_kernel.h:148
+// kMaxCausticBounces).
+inline constexpr int kMaxBounces = 16;
+
 using Pass = oc::PhotonPass<oc::RgbPhoton>;
 using MapView = oc::PhotonMapView<oc::RgbPhoton>;
 
@@ -90,19 +94,19 @@ inline oc::Guide power_guide(oc::Device const& dev, float power) {
     return g.build(oc::GuideDesc::power(&light, 1, &power)) ? g : oc::Guide();
 }
 
+inline constexpr oc::Luminance kRec709{{0.2126f, 0.7152f, 0.0722f}};
+
 // A camera vertex's lookup at x on a Lambertian floor: the radiance estimate [Jen01c eq.
 // 2.8], the kernel's weight standing for 1 / (pi r^2), every radius clipped to r > 0. A host
 // evaluates its BSDF f(wo, m[i].dir) per photon; the floor's is albedo / pi. Given a Pairs
-// guide's feedback, each photon credits its cell with the luminance it adds [CK20 5] (Rec.
-// 709's).
+// guide's feedback, each photon credits its cell with the luminance it adds [CK20 5].
 inline Vec3f radiance(MapView const& m, float albedo, Vec3f x, oc::Kernel k, float r = 0.0f,
                       oc::guide::FeedbackView const& feedback = {}) {
-    oc::Luminance const lum{{0.2126f, 0.7152f, 0.0722f}};
     float const f = albedo / oc::pi<float>;
     Vec3f L{};
     oc::gather(m, oc::Query{x, 0.0f, r}, k, [&](uint32_t i, float w) {
         Vec3f const c = m[i].flux * (f * w);
-        oc::guide::credit(feedback, oc::guide::Channel::Surface, m[i].guide, lum(c));
+        oc::guide::credit(feedback, oc::guide::Channel::Surface, m[i].guide, kRec709(c));
         L = L + c;
     });
     return L;

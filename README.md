@@ -56,12 +56,17 @@ oc::gather(view, oc::Query{x}, oc::Kernel::Cone, [&](uint32_t i, float w) {
   and the adjoint factor (`walk_photon`), a `Knn` map and a cone-filtered gather;
 - `ocref tier2`: progressive photon mapping, a new map each pass with `Radius::global`;
 - `ocref c1`: tier 2's convergence to an exact caustic (the test `ocref_c1`);
-- `ocref s1`: on S1, a quad light over a Phong caster or a sphere (`s1.h`), the path
+- `ocref s1`: on S1, a quad light and a Phong caster or a sphere (`s1.h`), the path
   tracer's (`pt.h`) next-event estimation, BSDF sampling and MIS against each other and the
-  photon walk against them (the test `ocref_s1`); `ocref s1 aa` calibrates those checks.
+  photon walk against them (the test `ocref_s1`);
+- `ocref c3`, `ocref c2`: tier 4, the path tracer and a photon map under CK20's MIS
+  (`pt.h`, `hybrid.cpp`), against path tracing on a glossy caster's caustic (C3), and with
+  an IOR-1 sphere that must change nothing (C2);
 - `ocref fog`: tier 5, S1's caster lighting a medium box, imaged by volume points
   (`oc::gather_ray`), beams and path tracing against each other (the tests `ocref_fog` and
   `ocref_fog_collision`, points stored at scatter events or at first collisions).
+
+S1's modes (`s1`, `c3`, `c2`, `fog`) take `aa`, which calibrates their checks.
 
 `docs/conventions.md` says what a deposit's flux, the kernel weights and `Picked::scale`
 mean, which side the cosine is on, what the walk owes adjoint scattering, and what is
