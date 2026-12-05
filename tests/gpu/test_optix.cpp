@@ -12,6 +12,7 @@
 #include <opencaustics/opencaustics_gpu.hpp>
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -699,6 +700,88 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
             expect("GAS bodies", o, true);
         }
     }
+}
+
+// GH6-F1 on the device: PhotonMap.NonFiniteWeightIsNotVisited's maps, uploaded and traced
+// through link's modules. A deposit whose weight is not finite is not reported, so neither
+// gathered nor picked, and a pick whose scale would not be finite picks nothing. The IEEE
+// modules see (a) a radius whose r^2 is subnormal, (c) two finite weights whose sum
+// overflows, gathering both, and (d) (a)'s deposit beside an ordinary one, which the pick
+// takes as the CPU's does; the fast-math ones (mr-sanders' FTZ), which flush those radii,
+// see (b) Knn time widths near 0, whose deposits each lookup finds without a camera time.
+TEST_F(OptixTest, NonFiniteWeightIsNotVisited) {
+    oc::Device const cpu(oc::DeviceDesc::defaults());
+    RgbPhoton const rec{{0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}};
+    auto const built = [&](std::vector<Deposit> const& d, std::vector<PhotonTime> const& t,
+                           oc::Radius const& r) {
+        oc::PhotonMap m(cpu);
+        oc::PhotonPass<RgbPhoton> pass(cpu, 0, !t.empty());
+        {
+            auto block = pass.block(0);
+            for (std::size_t i = 0; i < d.size(); ++i)
+                block.push(d[i], rec, t.empty() ? PhotonTime{} : t[i]);
+        }
+        EXPECT_TRUE(m.build(pass, r));
+        return m;
+    };
+    oc::PhotonMap const a = built({{{0.0f, 0.0f, 0.0f}, 0x1.3c3c3cp-67f}}, {}, Radius::deposited());
+    oc::PhotonMap const c = built({{{0.0f, 0.0f, 0.0f}, 6e-20f}, {{0.0f, 0.0f, 0.0f}, 6e-20f}}, {},
+                                  Radius::deposited());
+    oc::PhotonMap const dm =
+        built({{{0.0f, 0.0f, 0.0f}, 0x1.3c3c3cp-67f}, {{0.0f, 0.0f, 0.0f}, 1e-2f}}, {},
+              Radius::deposited());
+    std::vector<Deposit> d;
+    std::vector<PhotonTime> t;
+    for (int i = 0; i < 33; ++i) {
+        d.push_back({{2e-4f * float(i % 3), 2e-4f * float(i / 3 % 3), 2e-4f * float(i / 9)}, 1.0f});
+        t.push_back({float(i) * 1e-37f, 0.0f});
+    }
+    oc::PhotonMap const b = built(d, t, Radius::knn());
+
+    oc::gpu::DeviceDesc gd;
+    gd.optix_context = context;
+    oc::gpu::Device const gdev(gd);
+    octest::Pipeline const ieee(context,
+                                link_programs(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee)),
+        fast(context, link_programs(OC_IR_link_raygen_fast, OC_IR_link_hit_fast));
+    ASSERT_TRUE(gdev && ieee && fast);
+    Query origin;
+    origin.u = 0.5f;
+    Query timed = origin;
+    timed.x = {2e-4f, 2e-4f, 2e-4f};
+    timed.time = 1e-37f;
+    Query untimed = timed;
+    untimed.time = -1.0f;
+    struct Case {
+        char const* name;
+        oc::PhotonMap const& map;
+        octest::Pipeline const& pipe;
+        Query q;
+        uint32_t found; // the gather's deposits; 1: at least one, and a pick
+    };
+    for (Case const& k :
+         {Case{"(a) ieee", a, ieee, origin, 0}, Case{"(c) ieee", c, ieee, origin, 2},
+          Case{"(d) ieee", dm, ieee, origin, 1}, Case{"(b) fast", b, fast, timed, 0},
+          Case{"(b) ieee", b, ieee, timed, 0}, Case{"(b) fast, untimed", b, fast, untimed, 1}}) {
+        SCOPED_TRACE(k.name);
+        oc::gpu::PhotonMap g(gdev);
+        ASSERT_TRUE(g.upload(k.map));
+        Linked const l = link_launch(k.pipe, g.photons<RgbPhoton>(),
+                                     LinkWeight{{{0.2126f, 0.7152f, 0.0722f}}}, {k.q});
+        uint32_t found = 0;
+        for (uint32_t w : l.sets)
+            found += static_cast<uint32_t>(std::bitset<32>(w).count());
+        if (k.found == 1)
+            EXPECT_GT(found, 0u);
+        else
+            EXPECT_EQ(found, k.found);
+        EXPECT_EQ(bool(l.picked[0]), k.found == 1);
+        if (l.picked[0]) {
+            EXPECT_TRUE(std::isfinite(l.picked[0].scale));
+        }
+    }
+    EXPECT_EQ(gdev.error(), OC_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 // Critic G12: mr-sanders' texture_lookup loop before 6585c76 (canary.cu) over a constant

@@ -1286,6 +1286,122 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
     }
 }
 
+// A deposit whose weight is not finite is not visited, and pick picks nothing where its scale
+// would not be finite (PLAN.md 7: non-finite values become 0). Each case first checks that
+// what the guard drops overflows: (a) without FTZ, a radius whose r^2 is subnormal overflows
+// 1 / (pi r^2) (fuzz_photon_map's GH6-F1); (b) in either mode, a Knn time width near 0
+// overflows the time kernel n / 2h; (c) without FTZ, two finite weights overflow pick's sum.
+// (d) (a)'s deposit beside an ordinary one: each lookup, the pick included, takes the latter.
+TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
+    oc::Device dev(oc::DeviceDesc::defaults());
+    // q's gather, ocPhotonMapGather and gather_ray along +z through q.x; raw counts the
+    // deposits within reach whose weight is not finite.
+    struct Found {
+        int raw = 0, visits = 0;
+        oc::Picked picked;
+    };
+    auto const look = [](oc::PhotonMap const& map, oc::Query const& q, oc::Kernel k) {
+        oc::PhotonMapView<oc::RgbPhoton> const v = map.view<oc::RgbPhoton>();
+        Found f;
+        for (uint32_t i = 0; i < v.n; ++i) {
+            float const r = oc::kernel_radius(v.nodes[i].radius, q.r);
+            float const d2 = length_squared(v.nodes[i].pos - q.x);
+            float const w = oc::kernel(k, 1.0f, d2, r) *
+                            oc::time_kernel(v.times ? v.times + i : nullptr, q.time);
+            f.raw += d2 < r * r && !std::isfinite(w);
+        }
+        oc::gather(v, q, k, [&](uint32_t, float) { ++f.visits; });
+        OCQuery const cq{{q.x.x, q.x.y, q.x.z}, q.u, q.r, q.time};
+        EXPECT_TRUE(ocPhotonMapGather(
+            map.get(), &cq, k == oc::Kernel::Cone ? OC_KERNEL_CONE : OC_KERNEL_UNIFORM,
+            [](void* u, uint32_t, float) { ++*static_cast<int*>(u); }, &f.visits));
+        oc::RayQuery ray;
+        ray.o = q.x - oc::Vec3f{0.0f, 0.0f, 1.0f};
+        ray.d = {0.0f, 0.0f, 1.0f};
+        ray.time = q.time;
+        oc::gather_ray(v, ray, k, [&](uint32_t, float, float) { ++f.visits; });
+        f.picked = oc::pick(v, q, k, [](uint32_t) { return 1.0f; });
+        return f;
+    };
+    // Deposits at the origin of radii r.
+    auto const deposited = [&](std::vector<float> const& r) {
+        oc::PhotonMap m(dev);
+        oc::PhotonPass<oc::RgbPhoton> pass(dev, 0);
+        {
+            auto block = pass.block(0);
+            for (float ri : r)
+                block.push(oc::Deposit{{0.0f, 0.0f, 0.0f}, ri}, oc::RgbPhoton{});
+        }
+        EXPECT_TRUE(m.build(pass, oc::Radius::deposited()));
+        return m;
+    };
+    oc::PhotonMap const a = deposited({0x1.3c3c3cp-67f});
+    oc::PhotonMap const d = deposited({0x1.3c3c3cp-67f, 1e-2f});
+    oc::PhotonMap b(dev);
+    {
+        oc::PhotonPass<oc::RgbPhoton> pass(dev, 0, true);
+        {
+            auto block = pass.block(0);
+            for (int i = 0; i < 33; ++i)
+                block.push(oc::Deposit{{2e-4f * float(i % 3), 2e-4f * float(i / 3 % 3),
+                                        2e-4f * float(i / 9)},
+                                       1.0f},
+                           oc::RgbPhoton{}, {float(i) * 1e-37f, 0.0f});
+        }
+        ASSERT_TRUE(b.build(pass, oc::Radius::knn()));
+    }
+    oc::PhotonMapView<oc::RgbPhoton> const vb = b.view<oc::RgbPhoton>();
+    ASSERT_EQ(vb.n, 33u);
+    for (uint32_t i = 0; i < vb.n; ++i)
+        ASSERT_LT(vb.times[i].h, 1e-35f) << i;
+
+    for (oc::Kernel const k : {oc::Kernel::Cone, oc::Kernel::Uniform}) {
+        SCOPED_TRACE(testing::Message() << "kernel " << int(k));
+        oc::Query q;
+        q.u = 0.5f;
+        Found const fa = look(a, q, k);
+        EXPECT_EQ(fa.raw, 1);
+        EXPECT_EQ(fa.visits, 0);
+        EXPECT_FALSE(fa.picked);
+
+        Found const fd = look(d, q, k);
+        EXPECT_EQ(fd.raw, 1);
+        EXPECT_EQ(fd.visits, 1 + 1 + 1);
+        ASSERT_TRUE(fd.picked);
+        EXPECT_EQ(d.view<oc::RgbPhoton>().nodes[fd.picked.index].radius, 1e-2f);
+        EXPECT_EQ(fd.picked.scale, oc::kernel(k, 1.0f, 0.0f, 1e-2f));
+
+        // Each weight 2.6e38: 3 / (pi r^2) for the cone, 1 / (pi r^2) for the uniform.
+        float const huge = k == oc::Kernel::Cone ? 6e-20f : 3.5e-20f;
+        oc::PhotonMap const c = deposited({huge, huge});
+        Found const fc = look(c, q, k);
+        EXPECT_EQ(fc.raw, 0);
+        EXPECT_EQ(fc.visits, 2 + 2 + 2);
+        float sum = 0.0f;
+        oc::gather(c.view<oc::RgbPhoton>(), q, k, [&](uint32_t, float w) { sum += w; });
+        EXPECT_FALSE(std::isfinite(sum));
+        EXPECT_FALSE(fc.picked);
+
+        q.x = {2e-4f, 2e-4f, 2e-4f};
+        q.time = 1e-37f;
+#if defined(__x86_64__) || defined(_M_X64)
+        struct Csr {
+            unsigned const saved = _mm_getcsr();
+            ~Csr() { _mm_setcsr(saved); }
+        } const csr;
+        for (unsigned ftz : {0u, 1u}) {
+            _mm_setcsr(ftz ? csr.saved | 0x8040u : csr.saved & ~0x8040u); // FTZ | DAZ
+#else
+        for (unsigned ftz : {0u}) {
+#endif
+            Found const fb = look(b, q, k);
+            EXPECT_GT(fb.raw, 0) << "FTZ/DAZ " << ftz;
+            EXPECT_EQ(fb.visits, 0) << "FTZ/DAZ " << ftz;
+            EXPECT_FALSE(fb.picked) << "FTZ/DAZ " << ftz;
+        }
+    }
+}
+
 // ---- where a lookup starts and what it visits
 
 namespace {

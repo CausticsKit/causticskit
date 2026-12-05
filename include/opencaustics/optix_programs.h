@@ -64,8 +64,9 @@ template <class H> __forceinline__ __device__ decltype(auto) host() {
 }
 
 // Both lookups' intersection program: photon i's kernel x weight(i) x time kernel at the
-// ray's object-space origin, reported at tmax as attribute 0 if positive, as oc::pick's walk
-// weighs i (photon.h). Its record is read only inside its kernel radius (PLAN.md Q17).
+// ray's object-space origin, reported at tmax as attribute 0 if positive and finite, as
+// oc::pick's walk weighs i (photon.h). Its record is read only inside its kernel radius
+// (PLAN.md Q17).
 template <class R, class W, class A>
 __forceinline__ __device__ void report(Photons<R> const& m, Kernel k, float qr, float qt,
                                        W const& weight, A const& accept) {
@@ -76,7 +77,7 @@ __forceinline__ __device__ void report(Photons<R> const& m, Kernel k, float qr, 
     if (!(d2 < r * r) || !accept(i))
         return;
     float const w = kernel(k, weight(i), d2, r) * time_kernel(m.times ? m.times + i : nullptr, qt);
-    if (w > 0.0f)
+    if (w > 0.0f && oc::detail::is_finite(w))
         optixReportIntersection(optixGetRayTmax(), 0, __float_as_uint(w));
 }
 
@@ -114,7 +115,10 @@ __forceinline__ __device__ Picked pick(Photons<R> const& m, Query const& q,
     } else {
         detail::trace_pointer(m.handle, q.x, t, &host, sum, u, k, r, time);
     }
-    return k == kNone ? Picked{} : Picked{k, __uint_as_float(sum) / weight(m.records[k], host)};
+    if (k == kNone)
+        return {};
+    float const s = __uint_as_float(sum) / weight(m.records[k], host);
+    return oc::detail::is_finite(s) ? Picked{k, s} : Picked{};
 }
 
 // pick's intersection program, for its H: weight(R const&, H const&) and

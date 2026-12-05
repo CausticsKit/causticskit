@@ -199,8 +199,8 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                           ocPassCount(pass) == 0 && !ocPassFailed(pass));
     }
 
-    // Lookups find what brute force finds, each deposit once, with a weight > 0 (photon.h),
-    // +inf where a radius below about 5e-20 overflows the kernel without FTZ.
+    // Lookups find what brute force finds, each deposit once, with a finite weight > 0
+    // (photon.h).
     oc::PhotonMapView<uint8_t> v{reinterpret_cast<oc::PhotonNode const*>(m.nodes),
                                  static_cast<uint8_t const*>(m.records),
                                  reinterpret_cast<oc::PhotonTime const*>(m.times), m.count};
@@ -214,6 +214,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
         std::sort(got.begin(), got.end());
         for (size_t k = 0; k < got.size(); ++k)
             OC_FUZZ_CHECK(got[k].first < m.count && got[k].second > 0.0f &&
+                          std::isfinite(got[k].second) &&
                           (k == 0 || got[k].first != got[k - 1].first));
         if (m.count <= 256) {
             OCQuery const& x = queries[q];
@@ -238,7 +239,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
             std::isnan(ray.r0 + ray.dr) || (ray.dr > 0.0f && ray.r0 == 0.0f))
             continue;
         oc::gather_ray(v, ray, ray_kernels[q], [&](uint32_t i, float t, float w) {
-            OC_FUZZ_CHECK(i < m.count && t >= ray.t0 && t < ray.t1 && w > 0.0f);
+            OC_FUZZ_CHECK(i < m.count && t >= ray.t0 && t < ray.t1 && w > 0.0f && std::isfinite(w));
         });
     }
 

@@ -167,10 +167,10 @@ OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& re
 
 } // namespace detail
 
-// One photon chosen in proportion to kernel x weight(i) x time kernel, among those within
-// gather's open ball, and the scale that turns its flux into the gather's estimate: flux *
-// scale (Conty & Kulla 2020 sec. 6.1; weight per mr-sanders 2bdc5f3, e.g. the luminance a
-// camera path sees).
+// One photon chosen in proportion to kernel x weight(i) x time kernel, among those gather
+// would visit, the product finite, and the scale that turns its flux into the gather's
+// estimate: flux * scale (Conty & Kulla 2020 sec. 6.1; weight per mr-sanders 2bdc5f3, e.g.
+// the luminance a camera path sees); no photon where the scale would not be finite.
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;
@@ -196,13 +196,16 @@ OC_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&
             float const hw = weight(i);
             float const w =
                 kernel(k, hw, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
-            if (sp.add(w)) {
+            if (detail::is_finite(w) && sp.add(w)) {
                 chosen = i;
                 chosen_w = hw;
             }
         },
         detail::box_offset(q.x, m.lo, m.hi));
-    return chosen == kNone ? Picked{} : Picked{chosen, sp.sum / chosen_w};
+    if (chosen == kNone)
+        return {};
+    float const scale = sp.sum / chosen_w;
+    return detail::is_finite(scale) ? Picked{chosen, scale} : Picked{};
 }
 
 // Every photon within its kernel radius of q.x: visit(i, kernel x time kernel), the
@@ -211,7 +214,9 @@ OC_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&
 // query (q.r = 0) over a Deposited map finds every deposit whose own ball holds q.x: with
 // SPPM's visible points deposited at their pixels' radii, the pixels a photon at q.x
 // credits, the classic style's lookup [HJ09; pbrt-v3 16.2]. There a deposited radius of 0
-// holds nothing and one of +inf weighs 0, so neither is visited.
+// holds nothing and one of +inf weighs 0, so neither is visited. Nor is a photon whose weight
+// is not finite, e.g. from a radius below about 5e-20 without FTZ or a time width near 0:
+// non-finite values become 0 (PLAN.md 7).
 template <class R, class V, class A = AcceptAll>
 OC_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
                          A&& accept = {}) {
@@ -227,7 +232,7 @@ OC_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&
                 return;
             float const w =
                 kernel(k, 1.0f, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
-            if (w > 0.0f)
+            if (w > 0.0f && detail::is_finite(w))
                 visit(i, w);
         },
         detail::box_offset(q.x, m.lo, m.hi));
@@ -366,8 +371,8 @@ OC_HD inline void walk_ray(PhotonNode const* nodes, uint32_t n, Vec3f lo, Vec3f 
 // projection t_i = (x_i - o).d in [t0, t1), Jar08 eq. 18's cylinder, so segments tiling a
 // ray count it once, and its distance to the ray below r_i = kernel_radius(radius_i,
 // q.r(t_i)). visit(i, t_i, w), w the 2D kernel there [Jar08 eqs. 21-22] times the time
-// kernel; accept(i) runs first, as in gather. The estimate is the sum of w times the host's
-// functor, e.g. HgMedium's.
+// kernel, finite and > 0 as gather's; accept(i) runs first, as in gather. The estimate is the
+// sum of w times the host's functor, e.g. HgMedium's.
 template <class R, class V, class A = AcceptAll>
 OC_HD inline void gather_ray(PhotonMapView<R> const& m, RayQuery const& q, Kernel k, V&& visit,
                              A&& accept = {}) {
@@ -385,7 +390,7 @@ OC_HD inline void gather_ray(PhotonMapView<R> const& m, RayQuery const& q, Kerne
                 return;
             float const w =
                 kernel(k, 1.0f, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
-            if (w > 0.0f)
+            if (w > 0.0f && detail::is_finite(w))
                 visit(i, t, w);
         });
 }

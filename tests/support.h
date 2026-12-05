@@ -97,7 +97,7 @@ inline std::vector<std::pair<uint32_t, float>> brute_gather(oc::PhotonNode const
             continue;
         float const w =
             oc::kernel(k, 1.0f, d2, r) * oc::time_kernel(times ? times + i : nullptr, q.time);
-        if (w > 0.0f)
+        if (w > 0.0f && std::isfinite(w))
             found.push_back({i, w});
     }
     return found;
