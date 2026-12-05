@@ -26,6 +26,8 @@ build-bench/bin/oc_bench --benchmark_filter='^lookup/pick/' --benchmark_min_time
 | `sppm/<dump>/<point/deposited\|ball/per_query\|build/...>` | the same lookups and builds on an iteration pbrt-v4 dumped, with `OC_BENCH_SPPM_DIR` |
 | `guide/<build\|update\|sample>/lights:<L>/casters:<C>` | a Pairs guide with 256 cells a pair |
 | `beams/build/n:<N>/threads:<1\|all>`, `beams/gather/n:<N>` | a beam pass's BVH build, and one camera ray's gather through `oc::HgMedium` |
+| `gather_ray/<lib\|boxes>/<fog\|shaft>/<straight\|cone\|unclipped>` | a camera's rays' `gather_ray`s, through `oc::HgMedium`'s volume functor (`ray`: the time a ray): the library's (`lib`, arm A), or over Jar08's per-node boxes (`boxes`, arm B) |
+| `gather_ray/build/boxes/<fog\|shaft>` | arm B's boxes, built on one thread (`bytes`: 24 B a range) |
 
 The deposits lie on a plane. `caustic` is mr-sanders' map test input: two thirds in a
 Gaussian focus and a third uniform over the square. `uniform` covers the square. A lookup
@@ -101,6 +103,22 @@ finishes, wakes them. T is the number of CPUs the process may use. pbrt-v4 is Ap
 only, so the pool is written from that behaviour and contains none of pbrt's code. It
 only approximates pbrt's dispatch: timers inside pbrt remain the authority.
 
+**Volume points** (plan-m4 4.5) compare two walks for `gather_ray`. Arm A is the
+library's: implicit kd boxes grown by each range's reach, clipped to the query's radius
+r(t). Arm B is Jar08 Alg. 1: a 24 B box a range, over its balls, which no query radius
+narrows. At 8 photons a leaf that is about 6 B a node (Jar08 boxes every node: 24 B); the
+bench keeps the boxes sparse, at each range's middle. Both run the same photon test, and
+before timing every ray's (i, t, w) must be bitwise the same in both arms, or the map's
+benchmarks are skipped with an error. `shaft` is 2^20 photons in the unit cube under
+Knn(32): uniform, and a Gaussian shaft along x (sigma 0.05) whose axis is 10 times as
+dense; its shape is unsourced. `fog` is the map `ocref fog --dump <file>` writes (one
+seed's volume points, Knn(32)), with `OC_BENCH_FOG=<file>`. `straight` rays are an
+orthographic camera's 128^2, of half a pixel's radius (the fog's own, from the dump);
+`cone` rays a pinhole's, as far below the map as it is wide, widening by half a pixel's
+angle; `unclipped` the straight rays at the photons' own radii (r0 = 0), as Jar08's
+estimate and `ocref fog --progressive` query. Counters, per ray: `found` (photons),
+`pops` (box tests; arm A's calls to its reach) and `visits` (nodes distance-tested).
+
 **Library against mr-sanders:** `build/lib/<knn|timed_knn>/*/threads:1` against
 `build/mrs/*`, and `lookup/pick/lib/*` against `lookup/pick/mrs/*`. The reference build
 runs serially, so the builds are compared on one thread. Both builds' times include
@@ -156,6 +174,9 @@ run "$ONE" '^build/sppm/.*/threads:1/' sppm-build-1
 export OC_BENCH_SPPM_DIR=<dumps>  # optional
 run "$ONE" '^sppm/.*/(point|ball|build/.*/threads:1)/' sppm-dumps-1
 run "$ALL" '^sppm/.*/build/.*/threads:all/' sppm-dumps-all
+export OC_BENCH_FOG=<file>  # optional: ocref fog --dump <file>
+abba "$ONE" '^gather_ray/lib/' '^gather_ray/boxes/' gather-ray
+run "$ONE" '^gather_ray/build/' gather-ray-build
 ```
 
 `build-all` includes `build/sppm/*`, on both backends, and `sppm-build-1` the task-grain

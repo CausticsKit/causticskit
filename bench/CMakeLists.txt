@@ -12,7 +12,7 @@ set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(benchmark)
 
-add_executable(oc_bench photon_map.cpp guide.cpp)
+add_executable(oc_bench photon_map.cpp guide.cpp gather_ray.cpp)
 if(OPENCAUSTICS_ENABLE_BEAMS)
     target_sources(oc_bench PRIVATE beams.cpp)
 endif()
