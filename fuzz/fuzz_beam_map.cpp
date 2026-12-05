@@ -116,7 +116,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
 
     // A query with a finite origin and dir and t_near, t_far >= 0 gathers; each visit is a
     // beam with a time weight > 0 (opencaustics.h:511-537) and k = 1 / (2 wr), wr > 1e-7
-    // (beam.h hit), NaN where u_width is, which hit's clamp keeps.
+    // (beam.h hit).
     for (uint32_t q = 0; q < n_queries; ++q) {
         struct Visits {
             OCBeamQuery const& q;
@@ -129,8 +129,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
             map.get(), &x.q,
             [](void* u, uint32_t i, OCBeamHit const* h, float kt) {
                 Visits const& v = *static_cast<Visits const*>(u);
-                OC_FUZZ_CHECK(i < v.n && kt > 0.0f &&
-                              ((h->k > 0.0f && std::isfinite(h->k)) || std::isnan(v.q.u_width)));
+                OC_FUZZ_CHECK(i < v.n && kt > 0.0f && h->k > 0.0f && std::isfinite(h->k));
             },
             &x);
         OC_FUZZ_CHECK(ok == valid && s.error() == (ok ? OC_ERROR_NONE : OC_ERROR_INVALID_ARGUMENT));

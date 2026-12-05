@@ -204,6 +204,22 @@ TEST(PhotonBeams, ParallelAndMissedBeamsAddNothing) {
     EXPECT_TRUE(gather(m, query({0.f, -2.f, 1.f}, {0.f, 1.f, 0.f}, 4.f)).empty());
 }
 
+// A NaN u_width makes wr NaN, which counts as no width (PLAN.md 7: non-finite values become 0;
+// M5 GH6-F2).
+TEST(PhotonBeams, NanWidthVisitsNothing) {
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    Header const b{{-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.1f};
+    ASSERT_TRUE(m.build(fill(d, {b}), kInf));
+    auto q = query({0.f, -2.f, 0.f}, {0.f, 1.f, 0.f}, 4.f);
+    EXPECT_EQ(gather(m, q).size(), 1u);
+    q.u_width = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_TRUE(gather(m, q).empty());
+    EXPECT_EQ(d.error(), OC_ERROR_NONE);
+    oc::beam::Hit h;
+    EXPECT_FALSE(oc::beam::hit(b, q, h));
+}
+
 // Traversal visits every beam the window meets once, with beam::hit's values: what brute
 // force over all of them gives, untimed and timed (each with its time kernel).
 TEST(PhotonBeams, GatherMatchesBruteForce) {

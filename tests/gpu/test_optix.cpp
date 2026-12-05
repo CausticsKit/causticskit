@@ -480,6 +480,8 @@ static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
         q.t_far = 0.5f + 1.5f * u();
         q.u_width = u();
     }
+    for (std::size_t i = 7; i < queries.size(); i += 8) // no width: no visit, as the CPU's
+        queries[i].u_width = std::numeric_limits<float>::quiet_NaN();
     std::vector<uint64_t> seeds(3 * queries.size());
     for (uint64_t& s : seeds)
         s = uint64_t{rng()} << 32 | rng();
@@ -523,6 +525,7 @@ static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
             }));
             ASSERT_TRUE(std::equal(set.begin(), set.end(), gpu_sets.begin() + i * words))
                 << "query " << i;
+            ASSERT_TRUE(i % 8 != 7 || set == std::vector<uint32_t>(words)) << "query " << i;
             ASSERT_TRUE(std::equal(sum.fx, sum.fx + 3, gpu_sums.begin() + 3 * i)) << "query " << i;
         }
         EXPECT_GT(found, n);

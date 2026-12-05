@@ -75,7 +75,7 @@ OC_HD inline bool hit(Header const& b, Query const& q, Hit& h) {
     float const w = b.radius;
     float const wp = (detail::min)(q.w_pixel > 0.0f ? q.w_pixel : 0.05f * w, w);
     float const wr = wp + (w - wp) * std::sqrt(detail::clamp(q.u_width, 0.0f, 1.0f));
-    if (wr <= 1e-7f)
+    if (!(wr > 1e-7f)) // a NaN u_width too, which clamp keeps: no width
         return false;
     if (length((q.origin + u * tc) - (b.p0 + v * s)) >= wr)
         return false;
