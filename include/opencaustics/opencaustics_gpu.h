@@ -122,7 +122,7 @@ typedef struct OCGpuPhotonMapData {
     uint32_t generation; /* the CPU map's last uploaded, a device build's own, or 0 */
     uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
     uint32_t kd;         /* 1: kd order, a PhotonMapView's (uploaded); 0: built on the device */
-    float lo[3], hi[3];  /* an uploaded map's PhotonMapView box (ocPhotonMapGetBounds) */
+    float lo[3], hi[3];  /* an uploaded map's box (ocPhotonMapGetBounds); else lo > hi */
 } OCGpuPhotonMapData;
 
 /* An empty photon map on a GPU device. */
@@ -199,9 +199,10 @@ OC_API bool ocGpuGuideUpload(OCGpuGuide guide, OCGuide cpu, uint32_t parts) OC_N
 OC_API bool ocGpuGuideGetData(OCGpuGuide guide, OCGuideData* data) OC_NOEXCEPT;
 /* Adds the feedback tables of `channels`, a set of 1u << OCChannel, to cpu (ocGuideAddFeedback)
    and zeroes them, after the work queued on the stream before it, and syncs; credits from
-   other streams' work are the host's to have ordered before it. cpu has the tables' cell
-   count (else OC_ERROR_INVALID_ARGUMENT). Any thread, during rendering too. With no tables,
-   no CUDA call. */
+   other work (other streams', or the stream's queued during the call) are the host's to order
+   before or after it, else they may be zeroed uncollected. cpu has the tables' cell count (else
+   OC_ERROR_INVALID_ARGUMENT, with nothing changed). Any thread, during rendering too. With no
+   tables or no channels, no CUDA call. On OC_ERROR_DEVICE the credits collected may be lost. */
 OC_API bool ocGpuGuideCollect(OCGpuGuide guide, OCGuide cpu, uint32_t channels) OC_NOEXCEPT;
 /* Zeroes the feedback tables on the stream, adding nothing (a restart's); no sync. With no
    tables, no CUDA call. */

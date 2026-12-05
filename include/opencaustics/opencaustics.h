@@ -99,7 +99,8 @@ OC_API void ocReleaseDevice(OCDevice device) OC_NOEXCEPT;
 /* The calling thread's first error on the device since its last call, and the message,
    valid until the thread's next call on the device or the device's destruction; clears
    it. With a null device, the thread's last failed ocNewDevice or ocNewGpuDevice (Embree's
-   and OIDN's model). Out of memory, an error may have reached only desc->error. */
+   and OIDN's model), its message valid until the thread's next ocGetDeviceError(NULL). Out of
+   memory, an error may have reached only desc->error. */
 OC_API OCError ocGetDeviceError(OCDevice device, const char** message) OC_NOEXCEPT;
 
 /* Whether this build has a feature: "beams", "gpu", "tbb". */
