@@ -1,6 +1,5 @@
-// What the CPU and GPU tests and the fuzz targets share: random inputs, bitwise equality, a
-// host job system, brute-force gathers, chi-square and mean tests, and reservation refusal
-// sweeps.
+// What the CPU and GPU tests and the fuzz targets share: random inputs, bitwise equality, host
+// dispatchers, brute-force gathers, chi-square and mean tests, and reservation refusal sweeps.
 #pragma once
 
 #include <opencaustics/beam.h>
@@ -72,6 +71,15 @@ inline void pool_dispatch(void*, uint32_t count, OCTaskFunction task, void* task
             for (uint32_t i; (i = next++) < count;)
                 task(task_user, i);
         });
+    for (auto& t : ts)
+        t.join();
+}
+
+// A host job system of plain threads, one a task (the PxCpuDispatcher pattern).
+inline void threads_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+    std::vector<std::thread> ts;
+    for (uint32_t i = 0; i < count; ++i)
+        ts.emplace_back(task, task_user, i);
     for (auto& t : ts)
         t.join();
 }
@@ -219,8 +227,12 @@ int each_reservation_refusal(OCDevice d, Reservations& r, Op const& op, Refused 
     }
 }
 
-// Host dispatchers that run every task on the calling thread, last index first or in a seeded
-// shuffle: "The runtime never depends on the order" (opencaustics.h, OCDispatchFunction).
+// Host dispatchers that run every task on the calling thread, in index order, in reverse or in a
+// seeded shuffle: "The runtime never depends on the order" (opencaustics.h, OCDispatchFunction).
+inline void serial_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+    for (uint32_t i = 0; i < count; ++i)
+        task(task_user, i);
+}
 inline void reverse_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
     for (uint32_t i = count; i-- > 0;)
         task(task_user, i);

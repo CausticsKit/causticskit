@@ -150,7 +150,8 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
         return 0;
     }
     // A pass fails as a whole, past its capacity or the budget: every later append returns
-    // false and does nothing, and it holds the deposits of the appends before (oc.h:195-210).
+    // false and does nothing, and it holds the deposits of the appends before
+    // (opencaustics.h:195-210).
     int64_t held = 0;
     OCError failed = OC_ERROR_NONE;
     for (uint32_t b = 0; b < n_blocks; ++b) {
@@ -174,7 +175,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     }
 
     // A build takes the pass, or refuses its arguments and leaves it; either way a map that
-    // did not build is empty (oc.h:270-279).
+    // did not build is empty (opencaustics.h:270-279).
     oc::PhotonMap map(d);
     bool const built = ocPhotonMapBuild(map.get(), pass, &r);
     OCError const e = s.error();
@@ -182,7 +183,8 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     bool const left = ocPassCount(pass) == held && ocPassFailed(pass) == (failed != OC_ERROR_NONE);
     if (built) {
         OC_FUZZ_CHECK(e == OC_ERROR_NONE && !failed && !(pd.timed && r.policy != OC_RADIUS_KNN));
-        // Deposited: NaN or negative fails the build (oc.h:222-223), which compares under DAZ.
+        // Deposited: NaN or negative fails the build (opencaustics.h:222-223), which compares
+        // under DAZ.
         for (uint32_t i = 0; r.policy == OC_RADIUS_DEPOSITED && i < n; ++i)
             OC_FUZZ_CHECK(!finite(in, pd.timed, i, i + 1) || in.headers[i].radius > -FLT_MIN);
         OC_FUZZ_CHECK(m.count == held && ocPassCount(pass) == 0 && !ocPassFailed(pass));

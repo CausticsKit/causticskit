@@ -986,8 +986,8 @@ TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
 
 namespace {
 
-// What plan-m5 GH3d's work gives where it is documented in order: each store (gpu.h:257-258),
-// each download, as the CPU map it builds, and the credits' sums.
+// What plan-m5 GH3d's work gives where it is documented in order: each store
+// (opencaustics_gpu.h:257-258), each download, as the CPU map it builds, and the credits' sums.
 struct Work {
     std::vector<unsigned char> stores, maps;
     std::vector<uint64_t> sums;
@@ -1054,9 +1054,9 @@ Work work(OptixDeviceContext optix, uint32_t n) {
 
 } // namespace
 
-// Plan-m5 GH3d (gpu.h:18-19): separate objects may be used from separate threads. Two threads,
-// each with a GPU device, stream, OptiX context, objects and inputs of its own on one GPU, give
-// what each gives alone where that is documented in order; the inputs differ, so state the
+// Plan-m5 GH3d (opencaustics_gpu.h:18-19): separate objects may be used from separate threads. Two
+// threads, each with a GPU device, stream, OptiX context, objects and inputs of its own on one GPU,
+// give what each gives alone where that is documented in order; the inputs differ, so state the
 // objects share would show. The structures' bytes are not compared (PLAN.md 7). It finds
 // divergence and crashes, not races: TSan builds have no GPU.
 TEST(GpuThreads, SeparateObjectsWorkAlike) {

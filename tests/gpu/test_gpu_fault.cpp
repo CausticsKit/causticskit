@@ -19,14 +19,15 @@ using oc::RgbPhoton;
 void queue_fault(cudaStream_t stream);
 
 // After the fault, from a thread with no context current, each object's call that would do work
-// fails (plan-m5 GH3b; gpu.h:13-14: the fault returns at every later call): uploads of CPU photon
-// and beam maps of a new generation, a Compact, a non-empty store's Download, a build on the device
-// and a collect, with OC_ERROR_DEVICE, or OC_ERROR_OUT_OF_MEMORY where the host's allocator returns
-// null as its cudaMalloc meets the fault (gpu.h:11-12, 31-32). Then every GPU object, holding
-// device memory and, for the guide's tables and a download's copy, the parent's, then the GPU
-// devices, are released: each allocation is freed through the host's allocator or cudaFree, every
-// byte returns to its device, and no call throws (a throw out of the noexcept C ABI would end the
-// process). On the legacy stream, as the test could not destroy a stream of its own.
+// fails (plan-m5 GH3b; opencaustics_gpu.h:13-14: the fault returns at every later call): uploads of
+// CPU photon and beam maps of a new generation, a Compact, a non-empty store's Download, a build on
+// the device and a collect, with OC_ERROR_DEVICE, or OC_ERROR_OUT_OF_MEMORY where the host's
+// allocator returns null as its cudaMalloc meets the fault (opencaustics_gpu.h:11-12, 31-32). Then
+// every GPU object, holding device memory and, for the guide's tables and a download's copy, the
+// parent's, then the GPU devices, are released: each allocation is freed through the host's
+// allocator or cudaFree, every byte returns to its device, and no call throws (a throw out of the
+// noexcept C ABI would end the process). On the legacy stream, as the test could not destroy a
+// stream of its own.
 TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
     if (!std::getenv("OC_TEST_STICKY_FAULT"))
         GTEST_SKIP() << "faults the GPU on purpose: set OC_TEST_STICKY_FAULT";

@@ -930,8 +930,8 @@ namespace {
 
 // The input in one append and a build over it, with each reservation of the two refused in
 // turn and, when res is persistent, every later one too (plan-m5 D3): the map is left empty at a
-// new generation and the pass taken, so the device holds nothing (oc.h:270-280). The reservations
-// refused, and the map then built.
+// new generation and the pass taken, so the device holds nothing (opencaustics.h:270-280). The
+// reservations refused, and the map then built.
 std::pair<int, Built> each_build_refusal(Input const& in, OCRadiusDesc const& r,
                                          octest::Reservations& res) {
     OCDeviceDesc dd = device_desc();
@@ -1133,13 +1133,7 @@ TEST(PhotonMapBudget, KnnScratchFitsUpToKnn500) {
     uint32_t const n = 1025;
     OCDeviceDesc dd = device_desc();
     dd.memory_budget = 3 * 32 * n;
-    dd.dispatch = [](void*, uint32_t count, OCTaskFunction task, void* task_user) {
-        std::vector<std::thread> ts;
-        for (uint32_t i = 0; i < count; ++i)
-            ts.emplace_back(task, task_user, i);
-        for (auto& t : ts)
-            t.join();
-    };
+    dd.dispatch = octest::threads_dispatch;
     Device d = new_device(dd);
     Map map = new_map(d.get());
     Input in = random_input(n, 14, true);
@@ -2024,7 +2018,8 @@ TEST(PhotonPass, RecordsKeepTheirAlignment) {
 }
 
 // A refused append, one reservation each (pass.cpp), fails the pass as a whole: false with the
-// error set, the earlier appends' deposits kept, and every later append false (oc.h:195-212).
+// error set, the earlier appends' deposits kept, and every later append false
+// (opencaustics.h:195-212).
 TEST(PhotonPass, RefusedAppendFailsThePass) {
     Input const in = random_input(800, 15, false);
     for (bool const persistent : {false, true}) {
@@ -2288,8 +2283,8 @@ TEST(PhotonMapRun, Failures) {
 }
 
 // A trace or a use that throws ends the run as a failure: false with the error set and the
-// map empty (oc.h:295-300), and the device holds nothing once the objects are released. The
-// trace throws in the second range, after the first range's map was built and used.
+// map empty (opencaustics.h:295-300), and the device holds nothing once the objects are released.
+// The trace throws in the second range, after the first range's map was built and used.
 TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
     auto const photons = run_photons(300, 34);
     for (bool const in_use : {false, true}) {
@@ -2322,7 +2317,7 @@ TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
     }
 }
 
-// A run with a reservation refused, and every later one when persistent (oc.h:285-303). A
+// A run with a reservation refused, and every later one when persistent (opencaustics.h:285-303). A
 // split run retries the range over its first half: it succeeds with the pairs a run with room
 // finds, the retry a warning, once, and no thread's error. A Knn run is one build and fails as
 // a whole, as every run does with every later reservation refused: the map is left empty.

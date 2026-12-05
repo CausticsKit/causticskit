@@ -290,8 +290,8 @@ TEST(CullMask, CApiAndBudget) {
     EXPECT_EQ(small.error(), OC_ERROR_OUT_OF_MEMORY);
 }
 
-// The bits are against the budget (oc.h:338), and the host's memory callback refusing them fails
-// the mask's creation too.
+// The bits are against the budget (opencaustics.h:338), and the host's memory callback refusing
+// them fails the mask's creation too.
 TEST(CullMask, RefusedReservation) {
     for (bool const persistent : {false, true}) {
         SCOPED_TRACE(persistent ? "persistent" : "transient");

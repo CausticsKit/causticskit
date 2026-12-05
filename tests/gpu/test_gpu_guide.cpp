@@ -489,9 +489,10 @@ TEST(GpuGuide, RefusesWhatItCannotCollect) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m5 GH3a (gpu.h:9-11): with a CUDA error of the host's pending, a collect with tables and
-// channels does nothing and fails with OC_ERROR_DEVICE, leaving it pending, so the credits stay
-// for the next; with no channels it makes no CUDA call (gpu.h:204-205; no tables: gg:253).
+// Plan-m5 GH3a (opencaustics_gpu.h:9-11): with a CUDA error of the host's pending, a collect with
+// tables and channels does nothing and fails with OC_ERROR_DEVICE, leaving it pending, so the
+// credits stay for the next; with no channels it makes no CUDA call (opencaustics_gpu.h:204-205; no
+// tables: GpuGuide.UploadsWithNothingToCopyMakeNoCudaCall).
 TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -517,10 +518,11 @@ TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m5 GH3f (gpu.h:200-206): collects from another thread while the stream runs credits. The
-// host orders each launch before or after each collect with a mutex, as the header asks, and
-// paces four launches a collect, so they interleave; the kernels stay asynchronous, so a collect
-// waits for those queued before it. With a final collect, the CPU guide has every credit, exactly.
+// Plan-m5 GH3f (opencaustics_gpu.h:200-206): collects from another thread while the stream runs
+// credits. The host orders each launch before or after each collect with a mutex, as the header
+// asks, and paces four launches a collect, so they interleave; the kernels stay asynchronous, so a
+// collect waits for those queued before it. With a final collect, the CPU guide has every credit,
+// exactly.
 TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

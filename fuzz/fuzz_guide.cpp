@@ -51,12 +51,12 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
               : oc::GuideDesc::power(emitters.data(), static_cast<uint32_t>(emitters.size()),
                                      weights.data());
 
-    // A refused build leaves the guide empty, holding nothing (oc.h:443-446).
+    // A refused build leaves the guide empty, holding nothing (opencaustics.h:443-446).
     oc::Guide g(s.device);
     bool const built = g.build(desc);
     OCError const e = s.error();
     OCGuideData const d = data(g);
-    // Weights finite and >= 0 (oc.h:383-385), compared under DAZ as the build does.
+    // Weights finite and >= 0 (opencaustics.h:383-385), compared under DAZ as the build does.
     OC_FUZZ_CHECK(!built || std::all_of(weights.begin(), weights.end(),
                                         [](float w) { return std::isfinite(w) && w > -FLT_MIN; }));
     OC_FUZZ_CHECK(built ? e == OC_ERROR_NONE && !massless(d)
@@ -64,7 +64,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                               d.n_pairs == 0 && d.n_lights == 0 && d.n_feedback == 0 &&
                               s.device.stat("memory.bytes") == 0.0);
 
-    // Credits and added feedback sum exactly, mod 2^64 (oc.h:425-426, 452-456; guide.h
+    // Credits and added feedback sum exactly, mod 2^64 (opencaustics.h:425-426, 452-456; guide.h
     // quantize). Only a Pairs guide takes feedback.
     uint32_t const n = d.n_feedback;
     std::vector<uint64_t> want[2] = {std::vector<uint64_t>(n), std::vector<uint64_t>(n)};
@@ -97,14 +97,14 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                                  (m != n && fe == OC_ERROR_INVALID_ARGUMENT)));
     }
 
-    // Before photon pass k >= 1 (oc.h:447-449).
+    // Before photon pass k >= 1 (opencaustics.h:447-449).
     uint32_t const pass = p.ConsumeIntegral<uint32_t>();
     bool const updated = g.update(pass);
     OC_FUZZ_CHECK(updated == (pass >= 1) &&
                   s.error() == (updated ? OC_ERROR_NONE : OC_ERROR_INVALID_ARGUMENT));
 
     // What a guide stores, it loads, and stores again as it was; a load refused changes
-    // nothing (oc.h:460-466). Not where an update left a cell without mass (test_guide
+    // nothing (opencaustics.h:460-466). Not where an update left a cell without mass (test_guide
     // DISABLED_GH6F3), which the load refuses.
     std::vector<uint8_t> const blob = g.store();
     OC_FUZZ_CHECK(blob.empty() != built &&

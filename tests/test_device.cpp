@@ -47,7 +47,7 @@ TEST(Device, CreateAndSupports) {
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
 
-// "Unsupported without beams" (oc.h:537).
+// "Unsupported without beams" (opencaustics.h:537).
 TEST(Device, BeamMapsNeedBeams) {
     oc::Device d(oc::DeviceDesc::defaults());
     if (d.supports("beams"))

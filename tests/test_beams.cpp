@@ -144,15 +144,6 @@ Beams random_beams(uint32_t photons, float len, uint32_t seed) {
     return b;
 }
 
-// A host job system of plain threads.
-void threads_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
-    std::vector<std::thread> ts;
-    for (uint32_t i = 0; i < count; ++i)
-        ts.emplace_back(task, task_user, i);
-    for (auto& t : ts)
-        t.join();
-}
-
 struct Errors {
     std::atomic<int> n{0};
     std::atomic<int> last{OC_ERROR_NONE};
@@ -467,7 +458,7 @@ TEST(Beams, TimeWidthsMatchMrSandersOnAnyThreads) {
     EXPECT_GT(narrowed, 10000);
     EXPECT_GE(too_few, 200);
 
-    OCDispatchFunction const dispatch[] = {nullptr, nullptr, threads_dispatch,
+    OCDispatchFunction const dispatch[] = {nullptr, nullptr, octest::threads_dispatch,
                                            octest::reverse_dispatch, octest::shuffle_dispatch};
     for (int config = 0; config < 5; ++config) {
         oc::DeviceDesc dd;
@@ -673,7 +664,7 @@ TEST(Beams, BudgetRefusesTheBuild) {
 // library's Embree device's monitor. Embree may call it from several threads at once
 // (rtcSetDeviceMemoryMonitorFunction.md), so the k-th differs from run to run, as in Embree's
 // own randomised sweep (verify.cpp:5417); every run's build succeeds, or fails with
-// OC_ERROR_OUT_OF_MEMORY, the map empty and the pass taken (oc.h:540-546).
+// OC_ERROR_OUT_OF_MEMORY, the map empty and the pass taken (opencaustics.h:541-546).
 TEST(Beams, RefusalAnywhere) {
     Beams const b = random_beams(500, 0.05f, 7);
     for (bool const persistent : {false, true}) {
@@ -772,7 +763,7 @@ TEST(Beams, CommitIsALibraryTask) {
     oc::DeviceDesc dd;
     dd.dispatch = [](void* u, uint32_t count, OCTaskFunction task, void* task_user) {
         ++*static_cast<std::atomic<int>*>(u);
-        threads_dispatch(nullptr, count, task, task_user);
+        octest::threads_dispatch(nullptr, count, task, task_user);
     };
     dd.dispatch_user = &dispatches;
     oc::Device d(dd);
@@ -800,10 +791,7 @@ TEST(Beams, DispatcherHostConfinesTheBuildThroughItsDevice) {
         &seen);
     {
         oc::DeviceDesc dd;
-        dd.dispatch = [](void*, uint32_t count, OCTaskFunction task, void* task_user) {
-            for (uint32_t i = 0; i < count; ++i)
-                task(task_user, i);
-        };
+        dd.dispatch = octest::serial_dispatch;
         oc::Device d(dd);
         oc::BeamMap m(d, rtc);
         ASSERT_TRUE(m.build(fill(d, random_beams(100000, 0.01f, 12).h), kInf));

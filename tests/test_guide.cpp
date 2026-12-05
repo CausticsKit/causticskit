@@ -393,7 +393,7 @@ TEST(Guide, CreditOrderDoesNotMatter) {
     expect_same_state(get(a), get(b));
 }
 
-// A device's credits may be added from any thread (oc.h:452-456): eight threads adding to
+// A device's credits may be added from any thread (opencaustics.h:452-456): eight threads adding to
 // one guide at once leave the serial adds' table, bit for bit.
 TEST(Guide, FeedbackFromAnyThread) {
     Rng rng(13);
@@ -662,7 +662,7 @@ TEST(Guide, StoreAndLoad) {
 
 // A refusal at any of the build's reservations, and at every later one when persistent, or by
 // the budget, leaves the guide empty and its bytes returned, Pairs' and Power's; the host then
-// falls back to Power (oc.h:443-446).
+// falls back to Power (opencaustics.h:443-446).
 TEST(Guide, RefusedMemoryLeavesItEmpty) {
     Rng rng(8);
     Scene const sc = scene(rng, 3, 3);
@@ -866,7 +866,7 @@ TEST(Guide, PairsWithoutMassAreLeftOut) {
 // GH6-F3, found by fuzz_guide: t = 1 / (pass + 1) times a tiny pair's prior per cell flushes
 // to 0 under FTZ, so a late update leaves that pair's unseen cells without mass, which
 // sample() picks at u = 0 (PairsWithoutMassAreLeftOut) and ocGuideLoad refuses in the
-// guide's own state (oc.h:460-466).
+// guide's own state (opencaustics.h:460-466).
 TEST(Guide, DISABLED_GH6F3_LateUpdatesKeepTheMass) {
     oc::Device dev(oc::DeviceDesc::defaults());
     std::vector<OCEmitter> const em{{1, 0}, {2, 1}};

@@ -8,25 +8,17 @@
 #include <gtest/gtest.h>
 
 #include "device.h"
+#include "support.h"
 
 OC_NAMESPACE_USE
 
 namespace {
 
-// A host job system of plain threads (the PxCpuDispatcher pattern).
-void threads_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
-    std::vector<std::thread> ts;
-    for (uint32_t i = 0; i < count; ++i)
-        ts.emplace_back(task, task_user, i);
-    for (auto& t : ts)
-        t.join();
-}
-
 OCDeviceDesc desc(bool dispatcher) {
     OCDeviceDesc d;
     ocDeviceDescInit(&d);
     if (dispatcher)
-        d.dispatch = threads_dispatch;
+        d.dispatch = octest::threads_dispatch;
     return d;
 }
 

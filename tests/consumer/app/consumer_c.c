@@ -7,13 +7,15 @@
 
 typedef struct Found {
     const OCPhotonHeader* nodes;
-    unsigned bits; /* the sum of the host_bits visited: 3 is deposits 0 and 1, each once */
+    unsigned bits, visits; /* the sum of the host_bits visited, and the visits: 3 in 2 is
+                              deposits 0 and 1, each once */
 } Found;
 
 static void found(void* user, uint32_t index, float weight) {
     Found* f = (Found*)user;
     (void)weight;
     f->bits += f->nodes[index].host_bits;
+    ++f->visits;
 }
 
 /* Every entry point, from C99. */
@@ -85,8 +87,9 @@ int main(void) {
     ocReleasePass(pass);
     memset(&query, 0, sizeof query);
     f.nodes = data.nodes;
-    f.bits = 0;
-    if (!ocPhotonMapGather(map, &query, OC_KERNEL_UNIFORM, found, &f) || f.bits != 3u)
+    f.bits = f.visits = 0;
+    if (!ocPhotonMapGather(map, &query, OC_KERNEL_UNIFORM, found, &f) || f.bits != 3u ||
+        f.visits != 2u)
         return 1;
 
     /* A Pairs guide's credits, stored and loaded into a guide built from the same desc. */

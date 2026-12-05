@@ -1,5 +1,6 @@
-// The GPU tests' CUDA devices, streams, GPU devices on them, the calling thread's context and an
-// allocator that refuses. After OptiX's headers where a test has them (opencaustics_gpu.hpp).
+// The GPU tests' CUDA devices, streams, GPU devices on them, the calling thread's context, a CUDA
+// error of the host's pending, and an allocator that refuses with its sweep. After OptiX's headers
+// where a test has them (opencaustics_gpu.hpp).
 #pragma once
 
 #include <opencaustics/opencaustics_gpu.hpp>

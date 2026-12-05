@@ -11,6 +11,8 @@
 #include <fuzzer/FuzzedDataProvider.h>
 #include <utility>
 
+#include "support.h"
+
 // A broken contract aborts, so libFuzzer keeps the input (libxml2 fuzz/fuzz.c).
 #define OC_FUZZ_CHECK(c)                                                                           \
     ((c) ? void(0) : (std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c), std::abort()))
@@ -34,10 +36,7 @@ struct Serial {
 
     Serial() {
         oc::DeviceDesc d;
-        d.dispatch = [](void*, uint32_t n, OCTaskFunction task, void* task_user) {
-            for (uint32_t i = 0; i < n; ++i)
-                task(task_user, i);
-        };
+        d.dispatch = octest::serial_dispatch;
         d.memory = memory;
         d.memory_user = this;
         device = oc::Device(d);

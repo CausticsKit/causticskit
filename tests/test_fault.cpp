@@ -101,10 +101,7 @@ double stat_of(OCDevice d, char const* name) {
 OCDevice serial_device() {
     OCDeviceDesc desc;
     ocDeviceDescInit(&desc);
-    desc.dispatch = [](void*, uint32_t count, OCTaskFunction task, void* user) {
-        for (uint32_t i = 0; i < count; ++i)
-            task(user, i);
-    };
+    desc.dispatch = octest::serial_dispatch;
     return ocNewDevice(&desc);
 }
 
@@ -465,6 +462,8 @@ TEST(EveryNew, BeamMapBuild) {
     long const sites = each_new([&](long k, bool persistent) {
         bool hit = false;
         std::thread([&] {
+            // each_new's trace again: gtest keeps one stack per thread
+            SCOPED_TRACE(testing::Message() << "k " << k << (persistent ? ", persistent" : ""));
             EXPECT_EQ(warm(), 0);
             hit = each(k, persistent);
         }).join();
