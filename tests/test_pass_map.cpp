@@ -699,9 +699,10 @@ Map per_query_map(OCDevice d) {
     return map;
 }
 
-Pairs gathered(oc::PhotonMapView<Payload> const& m, oc::Query const& q) {
+Pairs gathered(oc::PhotonMapView<Payload> const& m, oc::Query const& q,
+               oc::Kernel k = oc::Kernel::Cone) {
     Pairs v;
-    oc::gather(m, q, oc::Kernel::Cone, [&](uint32_t i, float w) { v.push_back({i, w}); });
+    oc::gather(m, q, k, [&](uint32_t i, float w) { v.push_back({i, w}); });
     return v;
 }
 
@@ -1463,6 +1464,51 @@ TEST(PhotonMap, AbiGatherStartsFromTheBox) {
     uint32_t all = 0;
     oc::gather(v, q, oc::Kernel::Uniform, [&](uint32_t, float) { ++all; });
     EXPECT_EQ(all, v.n);
+}
+
+// A timed pass whose paths all met nothing that moves (every h = 1) is static: its map and
+// lookups are the untimed pass's bits (PLAN.md 9, C5; OCPhotonTime).
+TEST(PhotonMap, StaticTimedIsUntimed) {
+    Input timed = random_input(3000, 21, true);
+    // A tenth on the shutter's ends, where a reflected box of width 1 is 0 at the other end.
+    for (uint32_t i = 0; i < timed.size(); ++i)
+        timed.times[i] = {i < 300 ? std::round(timed.times[i].t) : timed.times[i].t, 1.0f};
+    Input untimed = timed;
+    untimed.times.clear();
+    Device d = new_device();
+    Map const maps[] = {new_map(d.get()), new_map(d.get())};
+    for (int m = 0; m < 2; ++m) {
+        Pass p = fill(d.get(), m ? untimed : timed);
+        OCRadiusDesc const r = knn();
+        ASSERT_TRUE(ocPhotonMapBuild(maps[m].get(), p.get(), &r));
+    }
+    Built a(maps[0].get());
+    ASSERT_EQ(a.times.size(), timed.size());
+    for (OCPhotonTime const& t : a.times)
+        ASSERT_EQ(bits(t.h), bits(1.0f));
+    a.times.clear();
+    ASSERT_TRUE(a == Built(maps[1].get())); // nodes (radii, reach, axes) and records
+
+    oc::PhotonMapView<Payload> const s = bounded_view(maps[0].get());
+    oc::PhotonMapView<Payload> const u = bounded_view(maps[1].get());
+    auto const weight = [&](uint32_t i) { return kLum(s[i].flux); };
+    std::mt19937 rng(22);
+    std::uniform_real_distribution<float> u01(0.f, 1.f);
+    std::size_t visits = 0;
+    for (oc::Vec3f const& x : queries(timed, 21))
+        for (float r : {0.0f, 0.004f, 0.03f, 1.0f})
+            for (float time : {-1.0f, 0.0f, 0.3f, 1.0f})
+                for (oc::Kernel k : {oc::Kernel::Cone, oc::Kernel::Uniform}) {
+                    oc::Query const q{x, u01(rng), r, time};
+                    Pairs const g = gathered(s, q, k);
+                    ASSERT_EQ(g, gathered(u, q, k));
+                    visits += g.size();
+                    oc::Picked const ps = oc::pick(s, q, k, weight);
+                    oc::Picked const pu = oc::pick(u, q, k, weight);
+                    ASSERT_EQ(ps.index, pu.index);
+                    ASSERT_EQ(bits(ps.scale), bits(pu.scale));
+                }
+    EXPECT_GT(visits, 10000u);
 }
 
 // What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
