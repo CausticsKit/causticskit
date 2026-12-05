@@ -10,6 +10,7 @@ struct Credit {
     uint32_t id;
     float w;
 };
-// Queues guide::credit of each credit, one a thread, on `stream` (a cudaStream_t).
+// Queues guide::credit of each credit, one a thread, on `stream` (a cudaStream_t); or, if
+// `saturating`, credit.cu's add that stops at UINT64_MAX.
 void queue_credits(oc::guide::FeedbackView const& f, Credit const* credits, uint32_t n,
-                   void* stream);
+                   void* stream, bool saturating = false);

@@ -1,14 +1,18 @@
 // gpu::Guide on a CUDA device: device credits collected into a CPU guide, discards, two devices
 // on one GPU and on two (GL12), uploads with nothing to copy (critic G9), the emission's arrays,
 // a refused upload over existing tables, the host copy the parent accounts for (critic G15),
-// refusals, a host's CUDA error pending (plan-m5 GH3a), and collects from another thread
-// (GH3f).
+// refusals, a host's CUDA error pending (plan-m5 GH3a), collects from another thread (GH3f),
+// and saturating credits' cost (GH10).
 #include <opencaustics/opencaustics_gpu.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cuda_runtime_api.h>
 #include <limits>
@@ -566,5 +570,80 @@ TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
         add(want, c);
     EXPECT_EQ(differ(got, want), 0);
     EXPECT_EQ(cudaFree(d), cudaSuccess);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Plan-m5 GH10, a measurement, so it runs only where OC_TEST_CREDIT_TIMING is set, to the rounds:
+// guide::credit's atomicAdd against credit.cu's saturating add, ABBA, by CUDA events. One credit
+// a thread, as mr-sanders' lookups make them (its src/sanders/gpu/kernel/shade.cu:855 at
+// 81275e4), drawn as bench/guide.cpp's on 2^20 cells. Checked first: from 0 both adds give the
+// same sums, and from UINT64_MAX - 1 the saturating one stops at UINT64_MAX.
+TEST(GpuGuide, TimesSaturatingCredits) {
+    char const* const rounds = std::getenv("OC_TEST_CREDIT_TIMING");
+    if (!rounds)
+        GTEST_SKIP() << "a measurement: set OC_TEST_CREDIT_TIMING to its rounds";
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    uint32_t constexpr n = 1u << 20, m = 1u << 22, launches = 10; // cells, credits a launch
+    std::mt19937 rng(2);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    std::vector<Credit> c(m);
+    for (Credit& k : c)
+        k = {oc::guide::Channel::Surface, static_cast<uint32_t>(std::pow(u(rng), 3.0f) * n),
+             3.0f * u(rng)};
+    Stream s;
+    uint64_t* x = nullptr;
+    Credit* d = nullptr;
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&x), 2 * n * sizeof(uint64_t)), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d), m * sizeof(Credit)), cudaSuccess);
+    EXPECT_EQ(cudaMemcpy(d, c.data(), m * sizeof(Credit), cudaMemcpyHostToDevice), cudaSuccess);
+    EXPECT_EQ(cudaMemset(x, 0, 2 * n * sizeof(uint64_t)), cudaSuccess);
+    oc::guide::FeedbackView const wrap{x, x, n}, sat{x + n, x + n, n};
+    auto const read = [&](uint64_t const* p) {
+        std::vector<uint64_t> v(n);
+        EXPECT_EQ(cudaStreamSynchronize(s.s), cudaSuccess);
+        EXPECT_EQ(cudaMemcpy(v.data(), p, n * sizeof(uint64_t), cudaMemcpyDeviceToHost),
+                  cudaSuccess);
+        return v;
+    };
+    queue_credits(wrap, d, m, s.s);
+    queue_credits(sat, d, m, s.s, true);
+    std::vector<uint64_t> const sum = read(x);
+    EXPECT_EQ(read(x + n), sum);
+    std::vector<uint64_t> near(n, UINT64_MAX - 1);
+    EXPECT_EQ(cudaMemcpy(x + n, near.data(), n * sizeof(uint64_t), cudaMemcpyHostToDevice),
+              cudaSuccess);
+    queue_credits(sat, d, m, s.s, true);
+    near = read(x + n);
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        wrong += near[i] != (sum[i] ? UINT64_MAX : UINT64_MAX - 1);
+    EXPECT_EQ(wrong, 0u);
+    // Each arm credits the same cells, nowhere near UINT64_MAX.
+    cudaEvent_t e[2];
+    for (cudaEvent_t& k : e)
+        EXPECT_EQ(cudaEventCreate(&k), cudaSuccess);
+    auto const ms = [&](bool saturating) {
+        EXPECT_EQ(cudaEventRecord(e[0], s.s), cudaSuccess);
+        for (uint32_t k = 0; k < launches; ++k)
+            queue_credits(wrap, d, m, s.s, saturating);
+        EXPECT_EQ(cudaEventRecord(e[1], s.s), cudaSuccess);
+        EXPECT_EQ(cudaEventSynchronize(e[1]), cudaSuccess);
+        float t = 0.0f;
+        EXPECT_EQ(cudaEventElapsedTime(&t, e[0], e[1]), cudaSuccess);
+        return double{t};
+    };
+    // One discarded A, B pair first: a process's first timed B arm has run about 10% slow.
+    ms(false);
+    ms(true);
+    for (int r = 0; r < std::max(1, std::atoi(rounds)); ++r) {
+        double const a1 = ms(false), b1 = ms(true), b2 = ms(true), a2 = ms(false);
+        std::printf("GH10 round %d, ms of %u launches: A1 %.4f B1 %.4f B2 %.4f A2 %.4f\n", r,
+                    launches, a1, b1, b2, a2);
+    }
+    for (cudaEvent_t k : e)
+        EXPECT_EQ(cudaEventDestroy(k), cudaSuccess);
+    EXPECT_EQ(cudaFree(d), cudaSuccess);
+    EXPECT_EQ(cudaFree(x), cudaSuccess);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

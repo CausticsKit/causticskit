@@ -1,13 +1,16 @@
 // The emission guide [CK20 4-5]: a Pairs guide's build, update and sampling at a scene's
-// sizes, 256 cells a pair (tile_res 16, the default).
+// sizes, 256 cells a pair (tile_res 16, the default), and its credits from every CPU.
 #include <opencaustics/opencaustics.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <benchmark/benchmark.h>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 OC_NAMESPACE_USE
@@ -107,6 +110,75 @@ void sample(benchmark::State& state, uint32_t lights, uint32_t casters) {
     }
 }
 
+// guide::credit with its add a compare-and-swap loop that stops at UINT64_MAX, as Cycles
+// makes an atomic the hardware lacks (intern/cycles/util/atomic.h:63-80): plan-m5 GH10.
+void credit_saturating(oc::guide::FeedbackView const& f, uint32_t id, float w) {
+    if (id >= f.n)
+        return;
+    if (uint64_t const q = oc::guide::quantize(w)) {
+        std::atomic_ref<uint64_t> a(f.surface[id]);
+        uint64_t s = a.load(std::memory_order_relaxed);
+        while (!a.compare_exchange_weak(s, s + q < s ? UINT64_MAX : s + q,
+                                        std::memory_order_relaxed)) {
+        }
+    }
+}
+
+// Credits drawn as Taught's, on 16 lights by 256 casters: 2^20 cells. Checked once: from 0 both
+// adds give the same sums, and from UINT64_MAX - 1 the saturating one stops at UINT64_MAX.
+struct Crediting {
+    oc::Device dev{oc::DeviceDesc{}};
+    oc::Guide g{dev};
+    std::vector<std::pair<uint32_t, float>> c;
+    std::string error;
+
+    Crediting() {
+        if (!g.build(Scene(16, 256).desc())) {
+            error = "the build failed";
+            return;
+        }
+        // The beam channel holds the saturating add's sums.
+        oc::guide::FeedbackView const f = g.feedback(), sat{f.beam, f.beam, f.n};
+        std::mt19937 rng(2);
+        std::uniform_real_distribution<float> u(0.f, 1.f);
+        for (uint32_t i = 0; i < kU; ++i) {
+            auto const id = static_cast<uint32_t>(std::pow(u(rng), 3.0f) * static_cast<float>(f.n));
+            float const w = 3.0f * u(rng);
+            c.emplace_back(id, w);
+            oc::guide::credit(f, oc::guide::Channel::Surface, id, w);
+            credit_saturating(sat, id, w);
+        }
+        bool same = std::equal(f.surface, f.surface + f.n, f.beam);
+        std::fill_n(f.beam, f.n, UINT64_MAX - 1);
+        for (auto const& [id, w] : c)
+            credit_saturating(sat, id, w);
+        for (uint32_t i = 0; i < f.n; ++i)
+            same = same && f.beam[i] == (f.surface[i] ? UINT64_MAX : UINT64_MAX - 1);
+        if (!same)
+            error = "the saturating add does not sum or stop as it should";
+    }
+};
+
+// Every thread credits from its own place in the credits, with the library's add, which
+// wraps, or the saturating one.
+template <bool kSaturating> void credit(benchmark::State& state) {
+    static Crediting const c;
+    if (!c.error.empty()) {
+        state.SkipWithError(c.error);
+        return;
+    }
+    oc::guide::FeedbackView const f = c.g.feedback();
+    auto i = static_cast<uint32_t>(state.thread_index()) * (kU / 64);
+    for (auto _ : state) {
+        auto const& [id, w] = c.c[i++ & (kU - 1)];
+        if constexpr (kSaturating)
+            credit_saturating(f, id, w);
+        else
+            oc::guide::credit(f, oc::guide::Channel::Surface, id, w);
+    }
+    state.SetItemsProcessed(state.iterations());
+}
+
 [[maybe_unused]] bool const registered = [] {
     uint32_t const sizes[][2] = {{2, 8}, {8, 64}, {16, 256}}; // lights, casters
     for (auto const& [lights, casters] : sizes) {
@@ -118,6 +190,12 @@ void sample(benchmark::State& state, uint32_t lights, uint32_t casters) {
             ->Unit(benchmark::kMillisecond);
         benchmark::RegisterBenchmark("guide/sample" + at, sample, lights, casters);
     }
+    benchmark::RegisterBenchmark("guide/credit/wrap/lights:16/casters:256", credit<false>)
+        ->ThreadPerCpu()
+        ->UseRealTime();
+    benchmark::RegisterBenchmark("guide/credit/saturate/lights:16/casters:256", credit<true>)
+        ->ThreadPerCpu()
+        ->UseRealTime();
     return true;
 }();
 

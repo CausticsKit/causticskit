@@ -25,6 +25,7 @@ build-bench/bin/oc_bench --benchmark_filter='^lookup/pick/' --benchmark_min_time
 | `lookup/ball/per_query/vps:<V>/photons:<P>` | SPPM's photon-storing style: one visible point's ball query over the P deposits |
 | `sppm/<dump>/<point/deposited\|ball/per_query\|build/...>` | the same lookups and builds on an iteration pbrt-v4 dumped, with `OC_BENCH_SPPM_DIR` |
 | `guide/<build\|update\|sample>/lights:<L>/casters:<C>` | a Pairs guide with 256 cells a pair |
+| `guide/credit/<wrap\|saturate>/lights:16/casters:256/real_time/threads:<CPUs>` | one credit, from every CPU at once, into that guide's 2^20 cells, drawn as `guide/update`'s: the library's add, which wraps, or a compare-and-swap loop that stops at UINT64_MAX (plan-m5 GH10), each checked first |
 | `beams/build/n:<N>/threads:<1\|all>`, `beams/gather/n:<N>` | a beam pass's BVH build, and one camera ray's gather through `oc::HgMedium` |
 | `gather_ray/<lib\|boxes>/<fog\|shaft>/<straight\|cone\|unclipped>` | a camera's rays' `gather_ray`s, through `oc::HgMedium`'s volume functor (`ray`: the time a ray): the library's (`lib`, arm A), or over Jar08's per-node boxes (`boxes`, arm B) |
 | `gather_ray/build/boxes/<fog\|shaft>` | arm B's boxes, built on one thread (`bytes`: 24 B a range) |
@@ -130,8 +131,9 @@ Measure with nothing else running on the machine, on AC power, and record the po
 profile. On this i7-13700H, `lscpu -e` shows the P-cores as CPUs 0-11 (MAXMHZ 4800-5000,
 two threads each) and the E-cores as 12-19 (3700). One-thread runs are pinned to one
 5.0 GHz P-core thread and all-thread runs to the P-cores, so no run lands on an E-core.
-Every run is its own process. The two halves of each A/B pair run in ABBA order, and the
-medians of A1+A2 are compared with those of B1+B2.
+`credit` runs a thread a CPU (ThreadPerCpu counts all 20), so it is unpinned and lands on
+the E-cores too. Every run is its own process. The two halves of each A/B pair run in ABBA
+order, and the medians of A1+A2 are compared with those of B1+B2.
 
 Two builds differ in code layout as well as in code, which can move a ratio by a few
 percent with no change in work [Mytkowicz et al. 2009, "Producing Wrong Data Without Doing
@@ -166,7 +168,9 @@ abba "$ALL" "$SPLIT12" '^q17/[a-z]+/interleaved/.*/threads:' q17-all 6s 2.4
 run "$ONE" '^build/lib/(global|deposited)/.*/threads:1/' build-1
 run "$ALL" '^build/.*/threads:all/' build-all
 run "$ONE" '^lookup/gather' gather
-run "$ONE" '^guide/' guide
+run "$ONE" '^guide/(build|update|sample)/' guide
+run "" '^guide/credit/wrap/' credit-soak 10s 4  # discarded
+abba "" '^guide/credit/wrap/' '^guide/credit/saturate/' credit 10s 4  # T = 20, unpinned
 run "$ONE" '^beams/(build/.*/threads:1/|gather/)' beams-1
 run "$ALL" '^beams/build/.*/threads:all/' beams-all
 run "$ONE" '^lookup/(point|ball)/' sppm-lookup
@@ -188,8 +192,9 @@ registration order, so do not pass `--benchmark_enable_random_interleaving`.
 google-benchmark holds a threaded benchmark's minimum time against its threads' times
 summed and aims at 1.4 times it (1.10 `benchmark_runner.cc`), so a repetition lasts at
 least min_time / T, about 1.4 min_time / T. `q17-all` therefore scales both times by
-T = 12, for at least 0.5 s a repetition. The discarded `q17-all-soak` run heats the
-package first. An A1 that starts cooler than the runs after it (44-65 °C at M1, against
-100 °C) runs its first minute at a higher clock, a step that ABBA does not cancel.
+T = 12, for at least 0.5 s a repetition, and `credit` by T = 20, a thread a CPU. The
+discarded `q17-all-soak` and `credit-soak` runs heat the package first. An A1 that starts
+cooler than the runs after it (44-65 °C at M1, against 100 °C) runs its first minute at a
+higher clock, a step that ABBA does not cancel.
 
 M1's results, and the SPPM cases' at 0.2, are in [BASELINE.md](BASELINE.md).
