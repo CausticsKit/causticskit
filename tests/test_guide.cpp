@@ -393,6 +393,42 @@ TEST(Guide, CreditOrderDoesNotMatter) {
     expect_same_state(get(a), get(b));
 }
 
+// A device's credits may be added from any thread (oc.h:452-456): eight threads adding to
+// one guide at once leave the serial adds' table, bit for bit.
+TEST(Guide, FeedbackFromAnyThread) {
+    Rng rng(13);
+    Scene const sc = scene(rng, 2, 3);
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::Guide a(dev), b(dev);
+    ASSERT_TRUE(a.build(sc.desc()));
+    ASSERT_TRUE(b.build(sc.desc()));
+    uint32_t const n = a.feedback().n;
+    int const rounds = 50;
+    std::vector<std::vector<uint64_t>> fixed(8, std::vector<uint64_t>(n));
+    for (auto& f : fixed)
+        for (auto& x : f)
+            x = oc::guide::quantize(100.0f * rng.u() * rng.u());
+
+    for (int k = 0; k < rounds; ++k)
+        for (auto const& f : fixed)
+            for (Channel c : {Channel::Surface, Channel::Beam})
+                ASSERT_TRUE(a.add_feedback(c, f.data(), n));
+    std::vector<std::thread> threads;
+    for (size_t t = 0; t < fixed.size(); ++t)
+        threads.emplace_back([&, t] {
+            for (int k = 0; k < rounds; ++k)
+                for (Channel c : {Channel::Beam, Channel::Surface})
+                    EXPECT_TRUE(b.add_feedback(c, fixed[t].data(), n));
+        });
+    for (auto& t : threads)
+        t.join();
+
+    expect_same_state(get(a), get(b));
+    ASSERT_TRUE(a.update(1));
+    ASSERT_TRUE(b.update(1));
+    expect_same_state(get(a), get(b));
+}
+
 // One credit saturates at 1e6 in 2^24 fixed point. A cell's sum wraps at 2^64, about
 // 1.1e6 maximal credits, as mr-sanders' does (PLAN.md 6), so a thread's credits and a
 // device's commute even there and the table stays mr-sanders'. A device's table adds the

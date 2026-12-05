@@ -47,6 +47,16 @@ TEST(Device, CreateAndSupports) {
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
 
+// "Unsupported without beams" (oc.h:537).
+TEST(Device, BeamMapsNeedBeams) {
+    oc::Device d(oc::DeviceDesc::defaults());
+    if (d.supports("beams"))
+        GTEST_SKIP() << "this build has beams";
+    oc::BeamMap const m(d);
+    EXPECT_FALSE(m);
+    EXPECT_EQ(d.error(), OC_ERROR_UNSUPPORTED);
+}
+
 TEST(Device, GpuNeedsTheGpuRuntime) {
     struct Seen {
         OCError code = OC_ERROR_NONE;
