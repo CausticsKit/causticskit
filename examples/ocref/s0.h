@@ -260,17 +260,21 @@ struct C1 {
         return b2;
     }
 
-    // The gate at alpha = 2/3: the RMSE's log-log slope over 1, 2, 4, ..., 256 passes, fitted
-    // by least squares from 4 on.
-    static bool slope_ok(double const* mse) {
+    // The RMSE's log-log slope over 1, 2, 4, ..., 256 passes, fitted by least squares from 4 on.
+    static double slope(double const* mse) {
         double sx = 0, sy = 0, sxx = 0, sxy = 0, m = 0;
         for (int j = 2; j < 9; ++j) {
             double const x = j * std::log(2.0), y = 0.5 * std::log(mse[j]);
             sx += x, sy += y, sxx += x * x, sxy += x * y, m += 1;
         }
-        double const slope = (m * sxy - sx * sy) / (m * sxx - sx * sx);
-        std::printf("alpha 2/3: slope %.3f, -1/3 +- 0.05 expected\n", slope);
-        return std::abs(slope + 1.0 / 3.0) <= 0.05;
+        return (m * sxy - sx * sy) / (m * sxx - sx * sx);
+    }
+
+    // The gate at alpha = 2/3.
+    static bool slope_ok(double const* mse) {
+        double const s = slope(mse);
+        std::printf("alpha 2/3: slope %.3f, -1/3 +- 0.05 expected\n", s);
+        return std::abs(s + 1.0 / 3.0) <= 0.05;
     }
 };
 

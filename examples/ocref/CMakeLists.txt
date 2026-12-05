@@ -47,9 +47,9 @@ if(OPENCAUSTICS_BUILD_TESTS)
 
     add_test(NAME ocref_tier1_knn COMMAND ocref tier1 knn tier1_knn.pfm
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(ocref_tier1_knn PROPERTIES LABELS examples DISABLED ON) # GM10
+    set_tests_properties(ocref_tier1_knn PROPERTIES LABELS examples)
     add_test(NAME ocref_c1_klist COMMAND ocref c1 klist ${_oc_seeds})
-    set_tests_properties(ocref_c1_klist PROPERTIES LABELS consistency DISABLED ON) # GM10
+    set_tests_properties(ocref_c1_klist PROPERTIES LABELS consistency)
 
     add_test(NAME ocref_fog COMMAND ocref fog)
     add_test(NAME ocref_fog_collision COMMAND ocref fog --collision)

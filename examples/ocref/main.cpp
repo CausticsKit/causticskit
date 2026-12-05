@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
          "tier 2, progressive with one global radius [KZ11]"},
         {"tier3", nullptr, tier3, "", "tier 3, guided emission"},
         {"c1", "pairs", c1_pairs, "", "C1 under tier 3's emission"},
-        {"c1", "klist", c1_klist, "", "C1 through oc::KList<3>"},
+        {"c1", "klist", c1_klist, "[seeds]", "C1 through oc::KList<3>"},
         {"c1", nullptr, c1, "[seeds]", "C1: tier 2's convergence to the exact caustic"},
         {"s1", nullptr, s1, "", "S1's self-checks and the A/A calibration"},
         {"c2", nullptr, c2, "", "C2: an IOR-1 sphere leaves the hybrid's image unchanged"},
