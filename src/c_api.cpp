@@ -2,6 +2,7 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <utility>
 
@@ -16,6 +17,7 @@
 #endif
 #include <opencaustics/opencaustics_gpu.h>
 #if OC_ENABLE_GPU
+#include "gpu/deposits.h"
 #include "gpu/guide.h"
 #include "gpu/photon_map.h"
 #if OC_ENABLE_BEAMS
@@ -439,6 +441,103 @@ OC_API bool ocGpuGuideCollect(OCGpuGuide, OCGuide, uint32_t) OC_NOEXCEPT {
     return false;
 }
 OC_API bool ocGpuGuideDiscard(OCGpuGuide) OC_NOEXCEPT {
+    return false;
+}
+#endif
+
+/* ------------------------------------------------------------ gpu deposits */
+
+#if OC_ENABLE_GPU
+OC_API OCGpuDeposits ocNewGpuDeposits(OCDevice d, OCGpuDepositsDesc const* desc) OC_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, OCGpuDeposits{}, [&] {
+        check(d->gpu != nullptr, "ocNewGpuDeposits: not a GPU device");
+        check_desc(desc, "OCGpuDepositsDesc: not initialized by ocGpuDepositsDescInit");
+        check(desc->slots >= 1 && desc->slots <= INT_MAX &&
+                  desc->capacity <= std::numeric_limits<uint32_t>::max(),
+              "OCGpuDepositsDesc: slots not in [1, INT_MAX], or capacity past 2^32 - 1");
+        OCGpuDepositsDesc dd = *desc;
+        if (dd.capacity == 0)
+            dd.capacity = dd.slots;
+        return new OCGpuDepositsImpl(d, dd);
+    });
+}
+
+OC_API void ocRetainGpuDeposits(OCGpuDeposits g) OC_NOEXCEPT {
+    retain(g);
+}
+OC_API void ocReleaseGpuDeposits(OCGpuDeposits g) OC_NOEXCEPT {
+    oc::detail::release_object(g);
+}
+
+OC_API bool ocGpuDepositsGetSlots(OCGpuDeposits g, OCGpuDepositSlots* slots) OC_NOEXCEPT {
+    if (!g || !slots)
+        return false;
+    *slots = g->slots();
+    return true;
+}
+
+OC_API bool ocGpuDepositsCompact(OCGpuDeposits g, uint32_t count) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(count <= g->desc.slots, "ocGpuDepositsCompact: count past the slots");
+        g->compact(count);
+        return true;
+    });
+}
+
+OC_API bool ocGpuDepositsDownload(OCGpuDeposits g, OCPass p, uint32_t block) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(p != nullptr, "ocGpuDepositsDownload: null pass");
+        check(p->desc.kind == OC_PASS_PHOTONS && p->desc.record_bytes == g->desc.record_bytes &&
+                  p->desc.timed == g->desc.timed,
+              "ocGpuDepositsDownload: not a photon pass of the deposits' record_bytes and timing");
+        return g->download(*p, block);
+    });
+}
+
+OC_API bool ocGpuDepositsGetArrays(OCGpuDeposits g, OCGpuDepositArrays* arrays) OC_NOEXCEPT {
+    if (!g || !arrays)
+        return false;
+    return guarded(g->device, false, [&] {
+        *arrays = g->arrays();
+        return true;
+    });
+}
+
+OC_API bool ocGpuDepositsClear(OCGpuDeposits g) OC_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        g->clear();
+        return true;
+    });
+}
+#else
+OC_API OCGpuDeposits ocNewGpuDeposits(OCDevice d, OCGpuDepositsDesc const*) OC_NOEXCEPT {
+    if (d)
+        d->record(OC_ERROR_UNSUPPORTED, "this build has no GPU runtime (OPENCAUSTICS_ENABLE_GPU)");
+    return nullptr;
+}
+OC_API void ocRetainGpuDeposits(OCGpuDeposits) OC_NOEXCEPT {}
+OC_API void ocReleaseGpuDeposits(OCGpuDeposits) OC_NOEXCEPT {}
+OC_API bool ocGpuDepositsGetSlots(OCGpuDeposits, OCGpuDepositSlots*) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocGpuDepositsCompact(OCGpuDeposits, uint32_t) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocGpuDepositsDownload(OCGpuDeposits, OCPass, uint32_t) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocGpuDepositsGetArrays(OCGpuDeposits, OCGpuDepositArrays*) OC_NOEXCEPT {
+    return false;
+}
+OC_API bool ocGpuDepositsClear(OCGpuDeposits) OC_NOEXCEPT {
     return false;
 }
 #endif

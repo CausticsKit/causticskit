@@ -482,7 +482,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 - The budget counts:
   - records and times;
   - build peaks (CPU measured; GPU via `optixAccelComputeMemoryUsage`);
-  - GPU deposit and compaction slots: 2 × record + 1 flag byte per slot (113 B for a 56 B record), plus 16 B when timed and the CUB scratch. MRS's 225 B per slot (ec10db5) also holds its 112 B `PhotonPath` walk state, which is the host's to count;
+  - GPU deposit and compaction slots: 2 × record + 1 flag byte + the select's 4 B index per slot (117 B for a 56 B record, with the store's default capacity of one wave), plus 16 B when timed and the CUB scratch. The index is the kept slots' list, from which one kernel copies records of any size into the store. MRS's 225 B per slot (ec10db5), which selects its typed 56 B photon directly, also holds its 112 B `PhotonPath` walk state, which is the host's to count;
   - beams by segment count;
   - guide cells: L·C·256 × ~45 B on the host, plus the table and feedback copies on each GPU.
 - Capacity is expressed in deposit records, because SPPM and global maps deposit at every bounce.

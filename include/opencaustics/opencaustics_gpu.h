@@ -12,9 +12,10 @@
    CUDA refuses gives OC_ERROR_OUT_OF_MEMORY, and any other failed CUDA or OptiX call of the
    library's OC_ERROR_DEVICE, naming the call and its result; the library consumes its CUDA
    error (cudaGetLastError), which a sticky fault returns again at every later call.
-   Uploads and collects that make a CUDA call wait for the stream (cudaStreamSynchronize)
-   before they return; discards and the GetData calls do not. Calls on one object must not
-   overlap; separate objects may be used from separate threads. */
+   Uploads, collects, compacts and downloads that make a CUDA call wait for the stream
+   (cudaStreamSynchronize) before they return; discards, clears and the Get calls do not.
+   Calls on one object must not overlap; separate objects may be used from separate
+   threads. */
 #pragma once
 
 #include <opencaustics/opencaustics.h>
@@ -202,6 +203,72 @@ OC_API bool ocGpuGuideCollect(OCGpuGuide guide, OCGuide cpu, uint32_t channels) 
 /* Zeroes the feedback tables on the stream, adding nothing (a restart's); no sync. With no
    tables, no CUDA call. */
 OC_API bool ocGpuGuideDiscard(OCGpuGuide guide) OC_NOEXCEPT;
+
+/* ---------------------------------------------------------------- deposits */
+
+typedef struct OCGpuDepositsDesc {
+    uint32_t size;
+    uint32_t slots;        /* a wave's photons, slot i photon i's: at most INT_MAX (CUB's) */
+    uint32_t record_bytes; /* the host's payload per deposit, as OCPassDesc's */
+    bool timed;            /* every deposit has an OCPhotonTime */
+    uint64_t capacity;     /* the store's deposits, at most 2^32 - 1; 0: slots */
+} OCGpuDepositsDesc;
+
+static inline void ocGpuDepositsDescInit(OCGpuDepositsDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+}
+
+/* Where the host's device code leaves a wave's deposits (oc::gpu::DepositSlots): slot i's
+   node, record and time, and stored[i] = 1 once it holds one. Device pointers. */
+typedef struct OCGpuDepositSlots {
+    OCPhotonHeader* nodes;
+    void* records;       /* NULL without records */
+    OCPhotonTime* times; /* a timed store's, else NULL */
+    uint8_t* stored;
+    uint32_t n;
+} OCGpuDepositSlots;
+
+/* The store: count deposits in compaction order. Device pointers. */
+typedef struct OCGpuDepositArrays {
+    uint32_t size;
+    const OCPhotonHeader* nodes;
+    const void* records;       /* NULL without records */
+    const OCPhotonTime* times; /* a timed store's, else NULL */
+    uint32_t count;
+    uint32_t record_bytes;
+} OCGpuDepositArrays;
+
+typedef struct OCGpuDepositsImpl* OCGpuDeposits;
+
+/* A wave's deposit slots, their flags zeroed, and the store Compact appends them to; the
+   device accounts for both and for CUB's scratch: per slot 29 B (node, flag and the select's
+   4 B index), the record and 8 B if timed; per deposit of the capacity 24 B, the record and
+   8 B if timed; and 4 B. Syncs. */
+OC_API OCGpuDeposits ocNewGpuDeposits(OCDevice gpu, const OCGpuDepositsDesc* desc) OC_NOEXCEPT;
+OC_API void ocRetainGpuDeposits(OCGpuDeposits deposits) OC_NOEXCEPT;
+OC_API void ocReleaseGpuDeposits(OCGpuDeposits deposits) OC_NOEXCEPT;
+/* The slots, which stay until the object's release. No CUDA call. */
+OC_API bool ocGpuDepositsGetSlots(OCGpuDeposits deposits, OCGpuDepositSlots* slots) OC_NOEXCEPT;
+/* Appends to the store, in slot order, the slots of [0, count) that are stored and whose
+   position (timed: and t and h) is finite, as ocPassAppend keeps them, then zeroes their
+   flags; after the work queued on the stream before it, and syncs. A wave abandoned before
+   its Compact leaves its flags set: ocGpuDepositsClear before the next wave. Past the
+   capacity the store fails as a whole (OC_ERROR_CAPACITY), that wave's flags zeroed, and
+   Compact, Download and GetArrays fail likewise until Clear. count 0 makes no CUDA call. */
+OC_API bool ocGpuDepositsCompact(OCGpuDeposits deposits, uint32_t count) OC_NOEXCEPT;
+/* Appends the store to block `block` of a photon pass of any CPU device with the store's
+   record_bytes and timing (ocPassAppend), through a host copy that the GPU device's parent,
+   if any, accounts for and keeps; syncs. Then empties the store. Where the copy fails (the
+   parent's budget, or CUDA), the store stays as it was, so a retry appends it. Where the
+   pass refuses the append (its capacity or budget) or has failed already (false at once,
+   without an error, as ocPassAppend), the store is dropped: a failed pass refuses every
+   later append until it is taken. An empty store makes no CUDA call. */
+OC_API bool ocGpuDepositsDownload(OCGpuDeposits deposits, OCPass pass, uint32_t block) OC_NOEXCEPT;
+/* The store, valid until the next Compact, Download or Clear. No CUDA call. */
+OC_API bool ocGpuDepositsGetArrays(OCGpuDeposits deposits, OCGpuDepositArrays* arrays) OC_NOEXCEPT;
+/* Empties the store, ends its failure and zeroes every slot's flag, on the stream; no sync. */
+OC_API bool ocGpuDepositsClear(OCGpuDeposits deposits) OC_NOEXCEPT;
 
 OC_API_NAMESPACE_END
 #if defined(__cplusplus) && !defined(OPENCAUSTICS_API_NAMESPACE)

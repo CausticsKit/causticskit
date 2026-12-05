@@ -7,7 +7,8 @@ if(OPENCAUSTICS_ENABLE_SANITIZERS)
     set(_oc_env ENVIRONMENT_MODIFICATION "ASAN_OPTIONS=string_append::protect_shadow_gap=0")
 endif()
 set(_oc_tests oc_gpu_tests)
-add_executable(oc_gpu_tests test_gpu_device.cpp test_gpu_guide.cpp test_gpu_maps.cpp credit.cu)
+add_executable(oc_gpu_tests test_gpu_device.cpp test_gpu_deposits.cpp test_gpu_guide.cpp
+                            test_gpu_maps.cpp credit.cu deposit.cu)
 set_target_properties(oc_gpu_tests PROPERTIES
     CUDA_ARCHITECTURES "${OPENCAUSTICS_CUDA_ARCHITECTURES}")
 # The device's internals, reachable only when the runtime is linked statically.

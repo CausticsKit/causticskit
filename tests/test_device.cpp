@@ -84,6 +84,14 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     OCError const want = OC_ENABLE_GPU ? OC_ERROR_INVALID_ARGUMENT : OC_ERROR_UNSUPPORTED;
     EXPECT_EQ(seen.code, want);
     EXPECT_EQ(d.error(), want);
+    // GPU deposits likewise.
+    seen = {};
+    OCGpuDepositsDesc deposits;
+    ocGpuDepositsDescInit(&deposits);
+    deposits.slots = 1;
+    EXPECT_EQ(ocNewGpuDeposits(d.get(), &deposits), nullptr);
+    EXPECT_EQ(seen.code, want);
+    EXPECT_EQ(d.error(), want);
 }
 
 TEST(Device, RefusesAnotherViewVersion) {
