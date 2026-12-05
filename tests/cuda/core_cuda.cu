@@ -21,6 +21,9 @@ __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* b
     q.time = 0.5f;
     Luminance const lum{{0.2126f, 0.7152f, 0.0722f}};
     gather(m, q, Kernel::Cone, [&](uint32_t i, float w) { s += w * m[i].flux.x; });
+    KList<3> list{threadIdx.x};
+    gather(m, q, Kernel::Cone, list);
+    list.replay([&](uint32_t i, float w) { s += w * m[i].flux.x; });
     Picked const p = pick(m, q, Kernel::Uniform, FluxLuminance<RgbPhoton>{m, lum},
                           [](uint32_t i) { return i % 2 == 0; });
     if (p)

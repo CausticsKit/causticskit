@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "mrs/photon_map_ref.h"
+#include "stats.h"
 
 OC_NAMESPACE_USE
 
@@ -683,6 +684,135 @@ TEST(PhotonMap, PickAveragesToTheGather) {
             }
             EXPECT_NEAR(mc / S, full, 1e-3 * full) << "r_g " << r_g << " reject " << reject;
         }
+}
+
+namespace {
+
+using Pairs = std::vector<std::pair<uint32_t, float>>;
+
+// A PerQuery map, where a query's radius sets how many photons it finds.
+Map per_query_map(OCDevice d) {
+    Map map = new_map(d);
+    Pass p = fill(d, random_input(3000, 41, false));
+    OCRadiusDesc const r = policy(OC_RADIUS_PER_QUERY);
+    EXPECT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+    return map;
+}
+
+Pairs gathered(oc::PhotonMapView<Payload> const& m, oc::Query const& q) {
+    Pairs v;
+    oc::gather(m, q, oc::Kernel::Cone, [&](uint32_t i, float w) { v.push_back({i, w}); });
+    return v;
+}
+
+// KList<K> over q's gather `want` counts its n photons and replays min(n, K) distinct ones at
+// their weights times n / min(n, K): the gather itself for n <= K.
+template <uint32_t K>
+void expect_replay(oc::PhotonMapView<Payload> const& m, oc::Query const& q, uint32_t seed,
+                   Pairs const& want) {
+    oc::KList<K> l{seed};
+    oc::gather(m, q, oc::Kernel::Cone, l);
+    ASSERT_EQ(l.n, want.size());
+    Pairs got;
+    l.replay([&](uint32_t i, float w) { got.push_back({i, w}); });
+    if (l.n <= K) {
+        EXPECT_EQ(got, want);
+        return;
+    }
+    ASSERT_EQ(got.size(), K);
+    for (auto const& [i, w] : got) {
+        auto const it =
+            std::find_if(want.begin(), want.end(), [&](auto const& p) { return p.first == i; });
+        ASSERT_NE(it, want.end());
+        EXPECT_EQ(w, it->second * (static_cast<float>(l.n) / static_cast<float>(K)));
+    }
+    std::sort(got.begin(), got.end());
+    EXPECT_EQ(std::adjacent_find(got.begin(), got.end(),
+                                 [](auto const& a, auto const& b) { return a.first == b.first; }),
+              got.end());
+}
+
+// Over 4096 seeds, KList<K>'s estimate has the gather's mean, within 4 standard errors (6e-5 of
+// a normal, 1% over 150 checks), and keeps each photon K / n of the time, by chi-square.
+template <uint32_t K>
+void expect_unbiased(oc::PhotonMapView<Payload> const& m, oc::Query const& q, Pairs const& want,
+                     int checks) {
+    uint32_t const seeds = 4096;
+    std::vector<uint32_t> at(m.n); // a photon's place in want
+    double full = 0.0;
+    for (uint32_t j = 0; j < want.size(); ++j) {
+        at[want[j].first] = j;
+        full += double(m[want[j].first].flux.x * want[j].second);
+    }
+    double sum = 0.0, sum2 = 0.0;
+    std::vector<double> kept(want.size(), 0.0);
+    for (uint32_t s = 0; s < seeds; ++s) {
+        oc::KList<K> l{s};
+        oc::gather(m, q, oc::Kernel::Cone, l);
+        double e = 0.0;
+        l.replay([&](uint32_t i, float w) {
+            e += double(m[i].flux.x * w);
+            ++kept[at[i]];
+        });
+        sum += e;
+        sum2 += e * e;
+    }
+    double const n = double(want.size());
+    EXPECT_TRUE(mean_test(sum, sum2, seeds, full, 4.0)) << "K " << K << ", n " << n;
+    EXPECT_TRUE(
+        chi2_test(kept, std::vector<double>(want.size(), seeds * K / n), checks, (n - K) / (n - 1)))
+        << "K " << K << ", n " << n;
+}
+
+} // namespace
+
+// Kern et al. 2023 sec. 3.8's list as gather's visitor, for any n against K.
+TEST(KList, ReplaysTheGatherUpToK) {
+    Device d = new_device();
+    Map const map = per_query_map(d.get());
+    oc::PhotonMapView<Payload> const m = view(data(map.get()));
+    std::mt19937 rng(9);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    int none = 0, few = 0, many = 0;
+    for (int t = 0; t < 300; ++t) {
+        oc::Query q;
+        q.x = t % 4 ? m.nodes[rng() % m.n].pos : oc::Vec3f{u(rng), u(rng), u(rng)};
+        q.r = 0.002f * static_cast<float>(1 + t % 10);
+        Pairs const want = gathered(m, q);
+        none += want.empty();
+        few += !want.empty() && want.size() <= 8;
+        many += want.size() > 8;
+        expect_replay<1>(m, q, static_cast<uint32_t>(rng()), want);
+        expect_replay<3>(m, q, static_cast<uint32_t>(rng()), want);
+        expect_replay<8>(m, q, static_cast<uint32_t>(rng()), want);
+    }
+    EXPECT_GE(none, 10);
+    EXPECT_GE(few, 30);
+    EXPECT_GE(many, 30);
+}
+
+// 50 queries of 20 to 200 photons, three lists each. Which photons a list keeps depends only on
+// (n, K, seed), so queries of equal n repeat a chi-square, and the checks are correlated: Sidak
+// over them is conservative.
+TEST(KList, IsUnbiasedAndUniform) {
+    int const queries = 50, checks = 3 * queries;
+    Device d = new_device();
+    Map const map = per_query_map(d.get());
+    oc::PhotonMapView<Payload> const m = view(data(map.get()));
+    std::mt19937 rng(10);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    for (int found = 0; found < queries;) {
+        oc::Query q;
+        q.x = m.nodes[rng() % m.n].pos;
+        q.r = 0.01f + 0.05f * u(rng);
+        Pairs const want = gathered(m, q);
+        if (want.size() < 20 || want.size() > 200)
+            continue;
+        ++found;
+        expect_unbiased<1>(m, q, want, checks);
+        expect_unbiased<3>(m, q, want, checks);
+        expect_unbiased<8>(m, q, want, checks);
+    }
 }
 
 // mr-sanders' EmptyMapFindsNothing, from an empty pass.

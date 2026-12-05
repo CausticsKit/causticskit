@@ -56,8 +56,14 @@ found by every query with r > 0, at radius r, and gets weight 0 from a query wit
   with d² < `r_max`², the search shrinking to the farthest kept one's distance once it
   holds k [Jen01c 2.3.4], visits each with its d², and returns the r² that holds them
   (`r_max`² with fewer than k), r being the radius of Jensen's estimate (eq. 2.8).
+- `oc::KList<K>{seed}`, as the visitor of `oc::gather` or `oc::optix::gather`, keeps
+  min(n, K) of the n photons visited, each with probability min(n, K) / n [Kern et al.
+  2023 sec. 3.8], and `replay(visit)` calls `visit(i, weight)` for each, the weight being
+  the gather's times n / min(n, K). The estimate Σ f · flux · weight over the replay has
+  the gather's as its mean, and is the gather's for n ≤ K (tests `KList.*`). `seed` is
+  the host's, distinct for each lookup, e.g. from its pixel and pass.
 - The candidate test `accept(i)` runs before a photon enters any of these, so a
-  rejection biases neither the pick's sum nor the k nearest.
+  rejection biases neither the pick's sum, the k nearest, nor a list's n.
 
 ## Adjoint scattering
 
@@ -93,5 +99,7 @@ does, and then:
   mode (FTZ/DAZ). The runtime's own tasks set FTZ/DAZ and restore the caller's mode.
 - A beam gather visits beams in Embree's order, which is unspecified. A host that sums
   with `oc::FixedSum` (fixed point) gets a sum that does not depend on it.
+- A `KList` is a function of its seed and the visit order: fixed on the CPU, and on the
+  GPU only as far as OptiX's any-hit order repeats.
 - GPU devices (M3): bitwise run to run will be a tested property, not a guarantee; xpu
   and multi-GPU results are statistical only (PLAN.md 7).

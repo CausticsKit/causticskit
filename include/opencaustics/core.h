@@ -6,6 +6,7 @@
 #include <opencaustics/cull.h>
 #include <opencaustics/gpu.h>
 #include <opencaustics/guide.h>
+#include <opencaustics/klist.h>
 #include <opencaustics/math.h>
 #include <opencaustics/mis.h>
 #include <opencaustics/photon.h>

@@ -1043,6 +1043,12 @@ TEST(Guide, Ck20PriorMatchesMrs) {
 
 // ---- math substrate
 
+// Jarzynski & Olano 2020's listing (supplement p. 49), evaluated outside the library.
+TEST(KList, PcgIsJarzynskiAndOlanos) {
+    EXPECT_EQ(detail::pcg(0u), 129708002u);
+    EXPECT_EQ(detail::pcg(1u), 2831084092u);
+}
+
 TEST(Math, FrameAndDisksMatchMrs) {
     Rng rng{19};
     Vec3f const axes[] = {{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {0, -1, 0}};
