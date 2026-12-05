@@ -57,6 +57,9 @@ if(_oc_type STREQUAL "STATIC_LIBRARY")
         endif()
         gtest_discover_tests(oc_${t}_tests DISCOVERY_MODE PRE_TEST)
     endforeach()
+    if(TARGET oc_fault_tests AND OPENCAUSTICS_ENABLE_BEAMS)
+        target_link_libraries(oc_fault_tests PRIVATE embree) # a host RTCDevice
+    endif()
 endif()
 
 # Install the library in several configurations and build hosts against each
