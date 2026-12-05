@@ -31,10 +31,14 @@ int tier2(Args args) {
     char const* const path = args.at(0, "tier2.pfm");
     uint32_t const passes = args.count(1, 64);
     oc::Device const dev = new_device();
+    Scene const s;
+    oc::Guide guide = power_guide(dev, s.power());
+    if (!guide)
+        return 1;
     std::vector<Vec3f> const xs = pixels();
     std::vector<Vec3f> img(xs.size());
-    bool const ok = progressive(dev, Scene{}, xs, 0.45f, 2.0f / 3.0f, passes, 1u << 16, 1,
-                                [&](uint32_t n, std::vector<Vec3f> const& sum) {
+    bool const ok = progressive(dev, guide, s, xs, 0.45f, 2.0f / 3.0f, passes, 1u << 16, 1,
+                                [&](uint32_t n, std::vector<Vec3f> const& sum, MapView const&) {
                                     for (std::size_t i = 0; i < img.size(); ++i)
                                         img[i] = sum[i] / static_cast<float>(n);
                                 });
@@ -43,7 +47,7 @@ int tier2(Args args) {
 }
 
 // C1 on tier 2, at alpha 2/3 and 1.
-int c1(Args args) {
+int c1(Args args, char const* name, oc::Guide (*guide)(oc::Device const&, Scene const&)) {
     uint32_t const seeds = args.count(0, 16);
     Scene const s;
     C1 const c(s);
@@ -51,15 +55,18 @@ int c1(Args args) {
     oc::Device const dev = new_device();
     float const alphas[2] = {2.0f / 3.0f, 1.0f};
     for (int a = 0; a < 2; ++a)
-        for (uint32_t seed = 1; seed <= seeds; ++seed)
-            if (!progressive(dev, s, c.xs, static_cast<float>(C1::r0), alphas[a], C1::passes,
-                             C1::photons, seed, [&](uint32_t n, std::vector<Vec3f> const& sum) {
-                                 c.checkpoint(mse[a], seeds, n, sum);
-                             }))
+        for (uint32_t seed = 1; seed <= seeds; ++seed) {
+            oc::Guide g = guide(dev, s);
+            if (!g || !progressive(dev, g, s, c.xs, static_cast<float>(C1::r0), alphas[a],
+                                   C1::passes, C1::photons, seed,
+                                   [&](uint32_t n, std::vector<Vec3f> const& sum, MapView const&) {
+                                       c.checkpoint(mse[a], seeds, n, sum);
+                                   }))
                 return 1;
+        }
 
-    std::printf("C1: %zu points, %u seeds, %u photons a pass, r0 %g\npasses  rmse(2/3)  rmse(1)\n",
-                c.xs.size(), seeds, C1::photons, C1::r0);
+    std::printf("%s: %zu points, %u seeds, %u photons a pass, r0 %g\npasses  rmse(2/3)  rmse(1)\n",
+                name, c.xs.size(), seeds, C1::photons, C1::r0);
     for (int j = 0; j < 9; ++j)
         std::printf("%6u  %9.5f  %7.5f\n", 1u << j, std::sqrt(mse[0][j]), std::sqrt(mse[1][j]));
     double const b2 = c.bias2(), plateau = std::sqrt(mse[1][8] / b2);
@@ -67,6 +74,11 @@ int c1(Args args) {
     std::printf("alpha 1: rmse %.5f over the kernel's bias %.5f: %.3f, 1 +- 0.1 expected\n%s\n",
                 std::sqrt(mse[1][8]), std::sqrt(b2), plateau, ok ? "passed" : "FAILED");
     return ok ? 0 : 1;
+}
+
+int c1(Args args) {
+    return c1(args, "C1",
+              [](oc::Device const& dev, Scene const& s) { return power_guide(dev, s.power()); });
 }
 
 } // namespace ocref

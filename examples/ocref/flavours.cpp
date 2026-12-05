@@ -60,10 +60,13 @@ int c1_klist(Args args) {
     float const f = s.albedo / oc::pi<float>;
     double mse[2][9] = {}; // the list's and the gather's after 1, 2, 4, ..., 256 passes
     oc::Device const dev = new_device();
+    oc::Guide guide = power_guide(dev, s.power());
+    if (!guide)
+        return 1;
     for (uint32_t seed = 1; seed <= seeds; ++seed) {
         std::vector<Vec3f> sum(points), gsum(points);
-        if (!ppm(dev, s, static_cast<float>(C1::r0), 2.0f / 3.0f, C1::passes, C1::photons, seed,
-                 [&](uint32_t k, MapView const& view) {
+        if (!ppm(dev, guide, s, static_cast<float>(C1::r0), 2.0f / 3.0f, C1::passes, C1::photons,
+                 seed, [&](uint32_t k, MapView const& view) {
                      for (uint32_t i = 0; i < points; ++i) {
                          oc::KList<3> list{((seed - 1) * C1::passes + k) * points + i};
                          oc::gather(view, oc::Query{c.xs[i]}, oc::Kernel::Cone, list);

@@ -45,10 +45,11 @@ if(OPENCAUSTICS_BUILD_TESTS)
     add_test(NAME ocref_c5_static COMMAND ocref motion --static)
     set_tests_properties(ocref_c5 ocref_c5_static PROPERTIES LABELS consistency DISABLED ON) # GM7
 
-    add_test(NAME ocref_tier3 COMMAND ocref tier3 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(ocref_tier3 PROPERTIES LABELS examples DISABLED ON) # GM8
+    add_test(NAME ocref_tier3 COMMAND ocref tier3 tier3.pfm 8
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(ocref_tier3 PROPERTIES LABELS examples)
     add_test(NAME ocref_c1_pairs COMMAND ocref c1 pairs ${_oc_seeds})
-    set_tests_properties(ocref_c1_pairs PROPERTIES LABELS consistency DISABLED ON) # GM8
+    set_tests_properties(ocref_c1_pairs PROPERTIES LABELS consistency)
 
     add_test(NAME ocref_sppm COMMAND ocref sppm)
     set_tests_properties(ocref_sppm PROPERTIES LABELS consistency DISABLED ON) # GM9

@@ -83,8 +83,10 @@ inline std::vector<Vec3f> pixels() {
 // The photon walk, to be copied (PLAN.md 4.5). A photon bounces off specular surfaces and
 // is stored at the first diffuse one it reaches after one or more: the caustic map's LS+D
 // paths [Jen01c 2.1.5], which the host's path tracer then leaves to the map (PLAN.md 4.6).
-// beta is the photon's flux; at most 16 bounces, as mr-sanders' kMaxCausticBounces.
-inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, Pass::Block& out) {
+// beta is the photon's flux and cell its guide cell; at most 16 bounces, as mr-sanders'
+// kMaxCausticBounces.
+inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, uint32_t cell, Rng& rng,
+                        Pass::Block& out) {
     Surface from = Surface::None;
     for (int bounce = 0; bounce < 16; ++bounce) {
         Hit const h = s.intersect(o, d, from);
@@ -93,7 +95,7 @@ inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, 
             return;
         if (h.surface == Surface::Floor) { // diffuse
             if (bounce > 0)
-                out.push({p}, {-d, beta});
+                out.push({p}, {-d, beta, cell});
             return;
         }
         // The mirror: wi is d reflected about the shading normal ns, as BSDFs sample in the
@@ -115,9 +117,11 @@ inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, 
     }
 }
 
-// Pass k's n photons [Jen01c 2.1.1]: the guide picks the light, a point light emits
-// uniformly over the sphere (pbrt-v4 SampleUniformSphere, pdf 1 / (4 pi)), and a photon
-// carries the light's power over its chance and n (eq. 2.1).
+// Pass k's n photons [Jen01c 2.1.1]. Power picks the light, a point light emits uniformly
+// over the sphere (pbrt-v4 SampleUniformSphere, pdf 1 / (4 pi)), and a photon carries the
+// light's power over its chance and n (eq. 2.1). Pairs aims it at the mirror's bounds and
+// scales the intensity [CK20 4.3]; the walk stores only photons whose first hit is the mirror,
+// as CK20 4.3 rejects the rest.
 inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, Scene const& s, uint32_t n,
                   uint32_t seed, uint32_t k) {
     Pass pass(dev);
@@ -131,29 +135,37 @@ inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, Scene co
             oc::guide::Sample const l = oc::guide::sample(g, i, u_point, u_dir);
             if (!l)
                 continue;
-            float const z = 1.0f - 2.0f * l.u_dir.x;
-            float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
-            float const phi = 2.0f * oc::pi<float> * l.u_dir.y;
-            float const flux = s.power() / (l.density * static_cast<float>(n));
-            walk_photon(s, s.light, {r * std::cos(phi), r * std::sin(phi), z}, Vec3f(flux), rng,
-                        out);
+            Vec3f d;
+            float flux;
+            if (g.kind == oc::guide::Kind::Pairs) {
+                oc::guide::Aim const a = oc::guide::aim(g, l, s.light);
+                d = a.dir;
+                flux = s.intensity * a.power_scale / static_cast<float>(n);
+            } else {
+                float const z = 1.0f - 2.0f * l.u_dir.x;
+                float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
+                float const phi = 2.0f * oc::pi<float> * l.u_dir.y;
+                d = {r * std::cos(phi), r * std::sin(phi), z};
+                flux = s.power() / (l.density * static_cast<float>(n));
+            }
+            walk_photon(s, s.light, d, Vec3f(flux), l.id, rng, out);
         }
     }
     return pass;
 }
 
 // Progressive photon mapping with one global radius [KZ11 Fig. 13]: pass k traces new photons
-// into a new map whose radius shrinks by KZ11 eq. 15 (alpha = 2/3 [KD13]; 1 keeps r0), and
-// `lookup(k, view)` reads it. A failed build would fail the render here; PLAN.md 7 lets a
-// standalone host skip the pass instead, not counting it.
+// from the guide into a new map whose radius shrinks by KZ11 eq. 15 (alpha = 2/3 [KD13]; 1
+// keeps r0), and `lookup(k, view)` reads it. Before pass k >= 1 the guide folds in the credits
+// so far (Pairs [CK20 eq. 7]; Power learns nothing). A failed build would fail the render here;
+// PLAN.md 7 lets a standalone host skip the pass instead, not counting it.
 template <class F>
-bool ppm(oc::Device const& dev, Scene const& s, float r0, float alpha, uint32_t passes,
-         uint32_t photons, uint32_t seed, F&& lookup) {
-    oc::Guide const guide = power_guide(dev, s.power());
-    if (!guide)
-        return false;
+bool ppm(oc::Device const& dev, oc::Guide& guide, Scene const& s, float r0, float alpha,
+         uint32_t passes, uint32_t photons, uint32_t seed, F&& lookup) {
     oc::PhotonMap map(dev);
     for (uint32_t k = 0; k < passes; ++k) {
+        if (k > 0 && !guide.update(k))
+            return false;
         if (!map.build(trace(dev, guide.view(), s, photons, seed, k),
                        oc::Radius::global(r0, alpha, k)))
             return false;
@@ -162,17 +174,21 @@ bool ppm(oc::Device const& dev, Scene const& s, float r0, float alpha, uint32_t 
     return true;
 }
 
-// Tier 2: a camera vertex's estimate is the passes' average [KZ11 eq. 7]; `done(n, sums)` sees
-// the sums after n passes.
+// Tier 2: a camera vertex's estimate is the passes' average [KZ11 eq. 7]; `done(n, sums, view)`
+// sees the sums after n passes and pass n's map.
 template <class F>
-bool progressive(oc::Device const& dev, Scene const& s, std::vector<Vec3f> const& xs, float r0,
-                 float alpha, uint32_t passes, uint32_t photons, uint32_t seed, F&& done) {
+bool progressive(oc::Device const& dev, oc::Guide& guide, Scene const& s,
+                 std::vector<Vec3f> const& xs, float r0, float alpha, uint32_t passes,
+                 uint32_t photons, uint32_t seed, F&& done) {
     std::vector<Vec3f> sum(xs.size());
-    return ppm(dev, s, r0, alpha, passes, photons, seed, [&](uint32_t k, MapView const& view) {
-        for (std::size_t i = 0; i < xs.size(); ++i)
-            sum[i] = sum[i] + radiance(view, s.albedo, xs[i], oc::Kernel::Uniform);
-        done(k + 1, sum);
-    });
+    return ppm(
+        dev, guide, s, r0, alpha, passes, photons, seed, [&](uint32_t k, MapView const& view) {
+            oc::guide::FeedbackView const feedback = guide.feedback();
+            for (std::size_t i = 0; i < xs.size(); ++i)
+                sum[i] =
+                    sum[i] + radiance(view, s.albedo, xs[i], oc::Kernel::Uniform, 0.0f, feedback);
+            done(k + 1, sum, view);
+        });
 }
 
 // C1 (PLAN.md 9): progressive estimates at points of the mirror's caustic against its exact
@@ -256,5 +272,8 @@ struct C1 {
         return std::abs(s + 1.0 / 3.0) <= 0.05;
     }
 };
+
+// C1 on tier 2's passes from `guide(dev, s)`'s emission, a new guide for each run (tier12.cpp).
+int c1(Args args, char const* name, oc::Guide (*guide)(oc::Device const&, Scene const&));
 
 } // namespace ocref
