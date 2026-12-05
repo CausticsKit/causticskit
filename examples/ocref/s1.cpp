@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <functional>
 #include <utility>
 #include <vector>
 
@@ -15,16 +14,17 @@
 namespace ocref {
 namespace {
 
-using Image = std::vector<Vec3f>;
+using stats::Estimator;
+using stats::Image;
 
 // The caustic as photons see it: a map with the library's default radius, clipped to the
 // pixel's footprint as a hybrid's lookup is (CK20 6.1; MRS integrator.cpp:836), so a kernel
 // stays within a pixel of its photon; looked up at one uniform point a pixel; empty if a
 // build failed.
 Image photon_image(oc::Device const& dev, S1 const& s, uint32_t photons, uint32_t seed) {
-    oc::Guide const guide = power_guide(dev, oc::pi<float> * s.light.area() * max_component(s.le));
+    Pass const pass = trace(dev, s, photons, seed);
     oc::PhotonMap map(dev);
-    if (!guide || !map.build(trace(dev, guide.view(), s, photons, seed), oc::Radius::knn()))
+    if (!pass || !map.build(pass, oc::Radius::knn()))
         return {};
     MapView const view = map.view<oc::RgbPhoton>();
     Image img(S1::kRes * S1::kRes);
@@ -35,11 +35,6 @@ Image photon_image(oc::Device const& dev, S1 const& s, uint32_t photons, uint32_
     });
     return img;
 }
-
-struct Estimator {
-    char const* name;
-    std::function<Image(uint32_t seed)> image;
-};
 
 // CI's samples a seed; the milestone runs multiply them (plan-m4 7, power).
 struct Sizes {
@@ -176,25 +171,15 @@ int s1(Args args) {
 // of 32-seed sets at `scale` times CI's samples.
 int s1_aa(Args args) {
     uint32_t const pairs = args.count(0, 100), scale = args.count(1, 1), seeds = 32;
-    uint32_t const most = ((1u << 16) - 1) / (2 * seeds); // the Rng's seeds stay below 2^16
-    char const* const only = args.at(2, "");
     if (!scale_ok(scale))
         return 2;
-    if (!pairs || pairs > most) {
-        std::fprintf(stderr, "ocref s1 aa: from 1 to %u pairs\n", most);
+    if (!pairs || pairs > stats::max_pairs(seeds)) {
+        std::fprintf(stderr, "ocref s1 aa: from 1 to %u pairs\n", stats::max_pairs(seeds));
         return 2;
     }
-    bool ok = true;
-    for (Estimator const& est : estimators(Sizes{}.scaled(scale))) {
-        if (!std::strstr(est.name, only))
-            continue;
-        stats::Calibration const c =
-            stats::aa(est.name, est.image, S1::kRes, regions, pairs, seeds);
-        std::printf("%s A/A, %ux CI's samples: %u pairs, %u red; Kolmogorov p %.3g over %zu "
-                    "p-values: %s\n",
-                    est.name, scale, pairs, c.red, c.ks, c.n, c.pass ? "passed" : "FAILED");
-        ok = ok && c.pass;
-    }
+    std::printf("S1, %ux CI's samples\n", scale);
+    bool const ok = stats::aa_all(estimators(Sizes{}.scaled(scale)), args.at(2, ""), S1::kRes,
+                                  regions, pairs, seeds);
     return ok ? 0 : 1;
 }
 

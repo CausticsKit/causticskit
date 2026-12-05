@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <functional>
 #include <limits>
 #include <vector>
 
@@ -19,13 +21,20 @@ OC_NAMESPACE_USE
 
 namespace ocref::stats {
 
+// An estimator: its image of a seed, empty where it failed.
+using Image = std::vector<oc::Vec3f>;
+struct Estimator {
+    char const* name;
+    std::function<Image(uint32_t seed)> image;
+};
+
 // Pixels [x0, x1) x [y0, y1) of a res x res image, its rows bottom to top.
 struct Region {
     int x0, y0, x1, y1;
 };
 
 // Channel c's sum over a region.
-inline double sum(std::vector<oc::Vec3f> const& img, int res, Region r, int c) {
+inline double sum(Image const& img, int res, Region r, int c) {
     double s = 0.0;
     for (int y = r.y0; y < r.y1; ++y)
         for (int x = r.x0; x < r.x1; ++x)
@@ -37,7 +46,7 @@ inline double sum(std::vector<oc::Vec3f> const& img, int res, Region r, int c) {
 // dividing res, over the largest pixel. A kernel's mass stays on a sensor whose edge is at
 // most 1e-4 of the peak (plan-m4 7); a mean over w pixels keeps a rare path in one pixel
 // from deciding it.
-inline double edge_peak(std::vector<oc::Vec3f> const& img, int res, int w, int c = 0) {
+inline double edge_peak(Image const& img, int res, int w, int c = 0) {
     auto const at = [&](int x, int y) {
         return static_cast<double>(img[static_cast<std::size_t>(y * res + x)][c]);
     };
@@ -76,7 +85,7 @@ Sums sums(F&& image, int res, std::vector<Region> const& regions, uint32_t first
           int c = 0) {
     Sums r(regions.size(), std::vector<double>(seeds));
     for (uint32_t s = 0; s < seeds; ++s) {
-        std::vector<oc::Vec3f> const img = image(first + s);
+        Image const img = image(first + s);
         for (std::size_t k = 0; k < regions.size(); ++k)
             r[k][s] = img.empty() ? std::numeric_limits<double>::quiet_NaN()
                                   : sum(img, res, regions[k], c);
@@ -112,13 +121,18 @@ inline T welch(Moments a, Moments b) {
             (va + vb) * (va + vb) / (va * va / (a.n - 1.0) + vb * vb / (b.n - 1.0))};
 }
 
-// The paired t of a_s - b_s, with S - 1 degrees of freedom (NIST/SEMATECH e-Handbook 7.3.1.1).
-inline T paired(std::vector<double> const& a, std::vector<double> const& b) {
+// The moments of a_s - b_s.
+inline Moments differences(std::vector<double> const& a, std::vector<double> const& b) {
     assert(a.size() == b.size());
     std::vector<double> d(a.size());
     for (std::size_t s = 0; s < d.size(); ++s)
         d[s] = a[s] - b[s];
-    Moments const m = moments(d);
+    return moments(d);
+}
+
+// The paired t of a_s - b_s, with S - 1 degrees of freedom (NIST/SEMATECH e-Handbook 7.3.1.1).
+inline T paired(std::vector<double> const& a, std::vector<double> const& b) {
+    Moments const m = differences(a, b);
     return {m.mean / std::sqrt(m.var / m.n), m.n - 1.0};
 }
 
@@ -173,14 +187,25 @@ inline std::vector<double> welch_p(Sums const& a, Sums const& b) {
     return p;
 }
 
+// Each judged region's p by the paired t, for two estimators whose seeds share samples.
+inline std::vector<double> paired_p(Sums const& a, Sums const& b) {
+    std::vector<double> p;
+    for (std::size_t k : judged(a, b))
+        p.push_back(p_value(paired(a[k], b[k])));
+    return p;
+}
+
 // Two estimators' ratio of means and its 95% half-width, by the normal approximation with
-// b's mean taken as exact.
+// b's mean taken as exact; `paired` where their seeds share samples.
 struct Ratio {
     double r, ci95;
 };
-inline Ratio ratio(std::vector<double> const& a, std::vector<double> const& b) {
+inline Ratio ratio(std::vector<double> const& a, std::vector<double> const& b,
+                   bool paired = false) {
     Moments const ma = moments(a), mb = moments(b);
-    return {ma.mean / mb.mean, 1.96 * std::sqrt(ma.var / ma.n + mb.var / mb.n) / mb.mean};
+    auto const se2 = [](Moments m) { return m.var / m.n; };
+    double const v = paired ? se2(differences(a, b)) : se2(ma) + se2(mb);
+    return {ma.mean / mb.mean, 1.96 * std::sqrt(v) / mb.mean};
 }
 
 // Kolmogorov's test of n values against the uniform distribution on [0, 1]: D_n, and its p by
@@ -249,6 +274,26 @@ Calibration aa(char const* name, F&& image, int res, std::vector<Region> const& 
     }
     double const ks = ks_p(p);
     return {red, ks, p.size(), ks > 0.01 && (red == 0 || binomial_tail(red, pairs, 0.01) > 0.01)};
+}
+
+// The most pairs aa takes of `seeds`-seed sets: its seeds stay below the Rng's 2^16.
+constexpr uint32_t max_pairs(uint32_t seeds) {
+    return ((1u << 16) - 1) / (2 * seeds);
+}
+
+// aa on each estimator whose name holds `only`, printed; whether all passed.
+inline bool aa_all(std::vector<Estimator> const& e, char const* only, int res,
+                   std::vector<Region> const& regions, uint32_t pairs, uint32_t seeds) {
+    bool ok = true;
+    for (Estimator const& est : e) {
+        if (!std::strstr(est.name, only))
+            continue;
+        Calibration const c = aa(est.name, est.image, res, regions, pairs, seeds);
+        std::printf("%s A/A: %u pairs, %u red; Kolmogorov p %.3g over %zu p-values: %s\n", est.name,
+                    pairs, c.red, c.ks, c.n, c.pass ? "passed" : "FAILED");
+        ok = ok && c.pass;
+    }
+    return ok;
 }
 
 } // namespace ocref::stats

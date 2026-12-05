@@ -32,9 +32,14 @@ TEST(Stats, WelchAndPaired) {
     EXPECT_NEAR(w.t, -1.4791660211635056026, 1e-14);
     EXPECT_NEAR(w.nu, 8.9757281553398058252, 1e-13);
     EXPECT_NEAR(p_value(w), 0.17331264150390659081, 1e-14);
-    T const d = paired({1.0, 2.5, 3.0, 4.5, 6.0}, {1.5, 2.0, 3.5, 5.5, 7.5});
+    std::vector<double> const a{1.0, 2.5, 3.0, 4.5, 6.0}, b{1.5, 2.0, 3.5, 5.5, 7.5};
+    T const d = paired(a, b);
     EXPECT_NEAR(d.t, -1.8090680674665817359, 1e-14);
     EXPECT_EQ(d.nu, 4.0);
+    EXPECT_NEAR(paired_p({a}, {b}).at(0), 0.14470399860633043,
+                1e-14); // ttest_rel's p, the total always judged
+    // 1.96 sd(D) / sqrt(5) / mean(b), where sd(D) / sqrt(5) = mean(D) / t = -0.6 / t
+    EXPECT_NEAR(ratio(a, b, true).ci95, 1.96 * 0.6 / 1.8090680674665817359 / 4.0, 1e-14);
 }
 
 TEST(Stats, BonferroniAndRegions) {

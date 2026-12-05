@@ -12,10 +12,13 @@ if(OPENCAUSTICS_BUILD_TESTS)
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(ocref_tier1 ocref_tier2 PROPERTIES LABELS examples)
     # 16 seeds hold the fitted slope's spread near 0.01 (12 s here); the sanitizers' builds,
-    # several times slower, run 4, whose fixed draw passes with less margin.
+    # several times slower, run 4, whose fixed draw passes with less margin, and plan-m4's
+    # checks in smoke mode.
     set(_oc_seeds 16)
+    set(_oc_smoke "")
     if(OPENCAUSTICS_ENABLE_SANITIZERS OR OPENCAUSTICS_ENABLE_TSAN)
         set(_oc_seeds 4)
+        set(_oc_smoke smoke)
     endif()
     add_test(NAME ocref_c1 COMMAND ocref c1 ${_oc_seeds})
     set_tests_properties(ocref_c1 PROPERTIES LABELS consistency)
@@ -29,11 +32,7 @@ if(OPENCAUSTICS_BUILD_TESTS)
     add_test(NAME ocref_units COMMAND ocref_tests)
     set_tests_properties(ocref_units PROPERTIES LABELS examples)
 
-    if(OPENCAUSTICS_ENABLE_SANITIZERS OR OPENCAUSTICS_ENABLE_TSAN)
-        add_test(NAME ocref_s1 COMMAND ocref s1 smoke)
-    else()
-        add_test(NAME ocref_s1 COMMAND ocref s1)
-    endif()
+    add_test(NAME ocref_s1 COMMAND ocref s1 ${_oc_smoke})
     set_tests_properties(ocref_s1 PROPERTIES LABELS consistency)
 
     # plan-m4's checks, each disabled until its item lands.
@@ -60,7 +59,9 @@ if(OPENCAUSTICS_BUILD_TESTS)
     add_test(NAME ocref_c1_klist COMMAND ocref c1 klist ${_oc_seeds})
     set_tests_properties(ocref_c1_klist PROPERTIES LABELS consistency)
 
-    add_test(NAME ocref_fog COMMAND ocref fog)
-    add_test(NAME ocref_fog_collision COMMAND ocref fog --collision)
-    set_tests_properties(ocref_fog ocref_fog_collision PROPERTIES LABELS consistency DISABLED ON) # GM11
+    if(OPENCAUSTICS_ENABLE_BEAMS) # the fog compares against beams
+        add_test(NAME ocref_fog COMMAND ocref fog ${_oc_smoke})
+        add_test(NAME ocref_fog_collision COMMAND ocref fog --collision ${_oc_smoke})
+        set_tests_properties(ocref_fog ocref_fog_collision PROPERTIES LABELS consistency)
+    endif()
 endif()

@@ -1,7 +1,7 @@
 // S1's path tracer (plan-m4 6.1): pbrt-v4's PathIntegrator::Li and SampleLd
 // (cpu/integrators.cpp), next-event estimation and BSDF sampling under the power heuristic,
-// restricted to the one light-transport component a check compares. It needs no roulette:
-// a component's paths end within 16 casters.
+// restricted to the one light-transport component a check compares, and the fog's medium
+// vertex. It needs no roulette: a component's paths end within 16 casters.
 #pragma once
 
 #include <vector>
@@ -24,6 +24,21 @@ inline float mis_weight(Strategy st, Strategy own, float a, float b) {
     return st == Strategy::Mis ? a * a / (a * a + b * b) : st == own ? 1.0f : 0.0f;
 }
 
+// Next-event estimation at vertex p of part `at` (SampleLd): a uniform point of the light at
+// time u, Le f cos / pl under technique Light's weight; 0 where the light is hidden or shows
+// its back.
+template <class Bsdf>
+Vec3f sample_ld(S1 const& s, Bsdf const& bsdf, Vec3f p, Vec3f n, Vec3f wo, S1::Part at, float u,
+                Strategy st, Rng& rng) {
+    Quad const light = s.light_at(u);
+    Vec3f const y = light.point({rng.uniform(), rng.uniform()}), wi = normalize(y - p);
+    if (S1::Hit const h = s.intersect(p, wi, at, u); !(h.part == S1::Part::Light && h.front))
+        return {};
+    float const pl = light.pdf(p, y);
+    float const w = mis_weight(st, Strategy::Light, pl, bsdf.pdf(wo, wi, n));
+    return s.le * (bsdf.f(wo, wi, n) * dot(wi, n) / pl * w);
+}
+
 // Component c's radiance leaving floor point x at time u.
 inline Vec3f trace_path(S1 const& s, Vec3f x, float u, Component c, Strategy st, Rng& rng) {
     Quad const light = s.light_at(u);
@@ -37,14 +52,8 @@ inline Vec3f trace_path(S1 const& s, Vec3f x, float u, Component c, Strategy st,
     // Vertex p of part `at`: next-event estimation (SampleLd), then the BSDF's sample, the
     // next ray; false if it carries nothing.
     auto const scatter = [&](auto const& bsdf, Vec3f p, Vec3f n, Vec3f wo, S1::Part at) {
-        if (lit() && st != Strategy::Bsdf) {
-            Vec3f const y = light.point({rng.uniform(), rng.uniform()}), wi = normalize(y - p);
-            if (S1::Hit const h = s.intersect(p, wi, at, u); h.part == S1::Part::Light && h.front) {
-                float const pl = light.pdf(p, y);
-                float const w = mis_weight(st, Strategy::Light, pl, bsdf.pdf(wo, wi, n));
-                L = L + beta * s.le * (bsdf.f(wo, wi, n) * dot(wi, n) / pl * w);
-            }
-        }
+        if (lit() && st != Strategy::Bsdf)
+            L = L + beta * sample_ld(s, bsdf, p, n, wo, at, u, st, rng);
         Vec3f const wi = bsdf.sample(wo, n, {rng.uniform(), rng.uniform()});
         float const fc = bsdf.f(wo, wi, n) * dot(wi, n);
         if (!(fc > 0.0f))
@@ -84,6 +93,28 @@ inline Vec3f trace_path(S1 const& s, Vec3f x, float u, Component c, Strategy st,
         }
     }
     return L;
+}
+
+// The fog's medium vertex (LGV): the radiance the medium at x scatters toward -d, per
+// sigma_s. A direction uniform in the cone toward the caster's bounding sphere (pbrt-v4
+// SampleUniformCone, UniformConePDF) is weighted HG over its pdf and the transmittance to the
+// box's exit; the caster reflects the light by NEE alone, unbiased as Phong is finite.
+inline Vec3f in_scatter(S1 const& s, Vec3f x, Vec3f d, Rng& rng) {
+    Vec3f const axis = s.caster.c - x;
+    float const l2 = dot(axis, axis);
+    float const cos_max =
+        std::sqrt(1.0f - (dot(s.caster.u, s.caster.u) + dot(s.caster.v, s.caster.v)) / l2);
+    float const u0 = rng.uniform(), phi = 2.0f * oc::pi<float> * rng.uniform();
+    float const ct = (1.0f - u0) + u0 * cos_max, st = std::sqrt(std::max(0.0f, 1.0f - ct * ct));
+    Vec3f const w =
+        oc::Frame(axis / std::sqrt(l2)).to_world({st * std::cos(phi), st * std::sin(phi), ct});
+    S1::Hit const h = s.intersect(x, w, S1::Part::None, 0.0f);
+    if (!(h.part == S1::Part::Caster && h.front))
+        return {};
+    float const phase = oc::hg_phase(s.medium.g, w, -d) * 2.0f * oc::pi<float> * (1.0f - cos_max);
+    return transmittance(s.medium.sigma_t, s.in_medium(x, w).second) * phase *
+           sample_ld(s, s.phong, x + w * h.t, s.caster.normal(), -w, S1::Part::Caster, 0.0f,
+                     Strategy::Light, rng);
 }
 
 // Component c's image: spp samples a pixel, each at a uniform point of the pixel and a

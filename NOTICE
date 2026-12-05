@@ -41,9 +41,11 @@ BSD-2-Clause license:
 
 pbrt-v4 (github.com/mmp/pbrt-v4 at 20e41fd): from util/sampling.h,
 SampleDiscrete in tests/test_core.cpp and SampleUniformSphere,
-SampleUniformDiskConcentric, SampleCosineHemisphere and PowerHeuristic in
-examples/ocref/, whose pt.h follows cpu/integrators.cpp's PathIntegrator::Li
-and SampleLd, under the Apache License, Version 2.0 (LICENSE-APACHE):
+SampleUniformDiskConcentric, SampleCosineHemisphere, PowerHeuristic,
+SampleExponential and SampleUniformCone in examples/ocref/, with
+util/vecmath.h's Bounds3::IntersectP, whose pt.h and fog.cpp follow
+cpu/integrators.cpp's PathIntegrator::Li, SampleLd and VolPathIntegrator,
+under the Apache License, Version 2.0 (LICENSE-APACHE):
 
   pbrt is Copyright(c) 1998-2020 Matt Pharr, Wenzel Jakob, and Greg Humphreys.
 

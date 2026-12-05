@@ -47,7 +47,9 @@ int main(int argc, char** argv) {
         {"c3", nullptr, c3, "", "C3: tier 4's hybrid against path tracing"},
         {"motion", nullptr, motion, "", "C5: motion blur against path tracing"},
         {"sppm", nullptr, sppm, "", "SPPM, photon storing and classic"},
-        {"fog", nullptr, fog, "", "tier 5: volume points, beams and path tracing"},
+        {"fog", nullptr, fog,
+         "[--collision] [scale | smoke | aa [pairs] [scale] [only] | --dump file]",
+         "tier 5: volume points, beams and path tracing"},
     };
     for (Mode const& m : modes) {
         int const words = m.variant ? 2 : 1;

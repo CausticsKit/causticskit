@@ -1,16 +1,20 @@
 // S1 (plan-m4 6.1): a Lambertian floor at z = 0 under a one-sided quad light, with a
-// modified-Phong caster or an IOR-1 sphere between them. The light and the caster may
-// translate rigidly over the shutter, time u in [0, 1). A sensor images the floor; the
-// photon walk deposits the caustic on it.
+// modified-Phong caster or an IOR-1 sphere between them, or a medium box. The light and the
+// caster may translate rigidly over the shutter, time u in [0, 1). A sensor images the floor;
+// the photon walk deposits the caustic on it, or in the medium.
 #pragma once
 
 #include <cmath>
+#include <limits>
+#include <optional>
+#include <utility>
 
 #include "common.h"
 
 namespace ocref {
 
 using oc::Vec2f;
+using Beams = oc::BeamPass<oc::RgbBeam>;
 
 // A rectangle: its centre and half edges, at right angles; its normal is u x v.
 struct Quad {
@@ -111,6 +115,11 @@ struct S1 {
     Lambert floor{0.5f};
     Vec2f sensor{};      // the floor square the sensor sees: its lowest corner
     float sensor_size{}; // and its edge
+    // The fog's: a homogeneous HG medium filling [lo, hi], its points stored at scatter events
+    // or, with `collisions`, at first collisions (walk_medium).
+    bool has_medium = false, collisions = false;
+    Vec3f lo{}, hi{};
+    oc::HgMedium medium{};
 
     Quad light_at(float u) const { return {light.c + velocity * u, light.u, light.v}; }
     Quad caster_at(float u) const { return {caster.c + velocity * u, caster.u, caster.v}; }
@@ -144,6 +153,21 @@ struct S1 {
         return {sensor.x + (static_cast<float>(p % kRes) + s.x) * w,
                 sensor.y + (static_cast<float>(p / kRes) + s.y) * w, 0.0f};
     }
+    float pixel_radius() const { return sensor_size / (2.0f * kRes); } // half a pixel's edge
+
+    // The part [t0, t1] of o + t d, t >= 0, in the medium's box, none where t0 > t1 (pbrt-v4
+    // Bounds3::IntersectP; its compares drop a NaN, 0 / 0).
+    std::pair<float, float> in_medium(Vec3f o, Vec3f d) const {
+        float t0 = 0.0f, t1 = std::numeric_limits<float>::infinity();
+        for (int a = 0; a < 3; ++a) {
+            float tn = (lo[a] - o[a]) / d[a], tf = (hi[a] - o[a]) / d[a];
+            if (tn > tf)
+                std::swap(tn, tf);
+            t0 = tn > t0 ? tn : t0;
+            t1 = tf < t1 ? tf : t1;
+        }
+        return {t0, t1};
+    }
 
     // C3's (plan-m4 6.3): a light below and beside the caster faces up into it, away from the
     // floor, and the caster mirrors its centre onto the floor below. The sensor holds the
@@ -172,19 +196,71 @@ struct S1 {
         s.sensor_size = 2.8f;
         return s;
     }
+
+    // The fog's (plan-m4 6.5): the light, beside the box, faces up into the caster, which faces
+    // down and mirrors the light's centre onto the box's. Photons cross the box about 45 degrees
+    // off z, the axis the sensor looks up along from the floor, where HG's two sides differ
+    // threefold. The sensor passes the box by 0.1 a side. sigma_t and the albedo differ per
+    // channel and from 1; the optical depth along z is about 1.
+    static S1 fog() {
+        S1 s;
+        s.light = {{3.0f, 0.0f, 0.5f}, {0.3f, 0.0f, 0.0f}, {0.0f, 0.3f, 0.0f}};
+        s.has_caster = true;
+        s.caster = {{1.5f, 0.0f, 2.0f}, {0.0f, 0.6f, 0.0f}, {0.6f, 0.0f, 0.0f}};
+        s.has_medium = true;
+        s.lo = {-0.75f, -0.75f, 0.1f};
+        s.hi = {0.75f, 0.75f, 0.9f};
+        s.medium = {{0.9f, 0.5f, 1.4f}, {1.3f, 0.8f, 1.7f}, 0.3f};
+        s.sensor = {-0.85f, -0.85f};
+        s.sensor_size = 1.7f;
+        return s;
+    }
 };
+
+// exp(-sigma t) a channel.
+inline Vec3f transmittance(Vec3f sigma, float t) {
+    return {std::exp(-sigma.x * t), std::exp(-sigma.y * t), std::exp(-sigma.z * t)};
+}
+
+// The walk's end in the fog (plan-m4 6.5), up to the next part hit: a beam across the medium,
+// and a point at its first scatter event [Sik25 4.2] or, with `collisions`, first collision.
+// Free flight and the scatter choice take channel 0's coefficients, the others' Tr_c / Tr_0
+// riding in the flux (pbrt-v4 VolPathIntegrator, SampleExponential). The point holds Phi / c,
+// c the channel-0 density it was stored at (conventions.md, Volume points).
+template <class Out>
+void walk_medium(S1 const& s, Vec3f o, Vec3f d, S1::Hit const& hit, Vec3f beta, Rng& rng, Out& out,
+                 Beams::Block* beams) {
+    auto [t0, t1] = s.in_medium(o, d);
+    if (hit.part != S1::Part::None)
+        t1 = std::min(t1, hit.t);
+    if (!(t0 < t1))
+        return;
+    oc::HgMedium const& m = s.medium;
+    if (beams)
+        beams->push({o + d * t0, o + d * t1, s.pixel_radius()}, {beta, m.sigma_t});
+    float const t = -std::log(1.0f - rng.uniform()) / m.sigma_t.x;
+    if (!(t < t1 - t0) || !(s.collisions || rng.uniform() < m.sigma_s.x / m.sigma_t.x))
+        return;
+    Vec3f const ratio = transmittance(m.sigma_t - Vec3f(m.sigma_t.x), t);
+    out.push({o + d * (t0 + t)},
+             {-d, beta * ratio / (s.collisions ? m.sigma_t.x : m.sigma_s.x), oc::kNone, 0.0f});
+}
 
 // S1's photon walk, s0.h's walk_photon with the Phong lobe and the sphere: from light point o
 // at time u, stored into out (a Pass::Block or any sink with its push) at the first floor hit
-// after one or more casters. Its light_pdf is CK20 7.1's pl at the first caster, the camera
-// path's last vertex: the light's pdf there, or the camera's Phong pdf toward the light where
-// smaller (eqs. 8-9; MRS photon_kernel.h:303-340).
+// after one or more casters, or in the medium (walk_medium), its beams into `beams`. Its
+// light_pdf is CK20 7.1's pl at the first caster, the camera path's last vertex: the light's
+// pdf there, or the camera's Phong pdf toward the light where smaller (eqs. 8-9; MRS
+// photon_kernel.h:303-340).
 template <class Out>
-void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, Out& out) {
+void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, Out& out,
+                 Beams::Block* beams = nullptr) {
     S1::Part from = S1::Part::Light;
     float light_pdf = 0.0f;
     for (int casters = 0; casters < 16; ++casters) {
         S1::Hit const h = s.intersect(o, d, from, u);
+        if (casters > 0 && s.has_medium)
+            return walk_medium(s, o, d, h, beta, rng, out, beams);
         if (h.part == S1::Part::Floor && casters > 0)
             out.push({o + d * h.t}, {-d, beta, oc::kNone, light_pdf});
         bool const caster = h.part == S1::Part::Caster && h.front;
@@ -220,13 +296,17 @@ void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, O
 
 // n photons of S1 [Jen01c 2.1.1], each at its own uniform time: the guide picks the light,
 // which emits from a uniform point a cosine-weighted direction (pbrt-v4 DiffuseAreaLight
-// SampleLe), so a photon carries pi A Le over its chance and n.
+// SampleLe), so a photon carries pi A Le over its chance and n. A medium's beams go into
+// `beams` where given.
 inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, S1 const& s, uint32_t n,
-                  uint32_t seed) {
+                  uint32_t seed, Beams const* beams = nullptr) {
     Pass pass(dev);
     uint32_t const block = 4096;
     parallel_for((n + block - 1) / block, [&](uint32_t b) {
         Pass::Block out = pass.block(b);
+        std::optional<Beams::Block> beam_out;
+        if (beams)
+            beam_out.emplace(beams->block(b));
         for (uint32_t i = b * block; i < std::min(n, (b + 1) * block); ++i) {
             Rng rng(seed, 1, i);
             Vec2f const u_point{rng.uniform(), rng.uniform()};
@@ -239,10 +319,17 @@ inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, S1 const
             Vec3f const flux =
                 s.le * (oc::pi<float> * light.area() / (l.density * static_cast<float>(n)));
             walk_photon(s, light.point(l.u_point), sample_cosine(light.normal(), l.u_dir), flux, u,
-                        rng, out);
+                        rng, out, beam_out ? &*beam_out : nullptr);
         }
     });
     return pass;
+}
+
+// trace under the light's power guide; an empty pass if the guide's build failed.
+inline Pass trace(oc::Device const& dev, S1 const& s, uint32_t n, uint32_t seed,
+                  Beams const* beams = nullptr) {
+    oc::Guide const guide = power_guide(dev, oc::pi<float> * s.light.area() * max_component(s.le));
+    return guide ? trace(dev, guide.view(), s, n, seed, beams) : Pass();
 }
 
 } // namespace ocref
