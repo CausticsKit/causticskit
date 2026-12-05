@@ -1594,6 +1594,241 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
         }
 }
 
+// ---- volume points: gather_ray
+
+namespace {
+
+struct RayCase {
+    oc::RayQuery q;
+    oc::Kernel k = oc::Kernel::Cone;
+    bool odd_out = false; // accept rejects odd i
+};
+
+// Rays from inside the deposits' box, from around it and from or toward deposits, some along an
+// axis with a -0 among their zeros (on the unbounded view, a corner's 0 * inf), some from a
+// root-box face they parallel; segments [0, inf), [a, b) and empty [a, a); radii, kernels, times
+// and accept tests drawn in turn. Every fifth grazes a deposit on a root-box face at its kernel
+// radius times 1 -+ 2^-23, off the face along its normal tilted up to 0.01.
+std::vector<RayCase> ray_cases(oc::PhotonMapView<Payload> const& v, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f), around(-1.f, 2.f);
+    std::normal_distribution<float> g;
+    auto const unit = [&] {
+        oc::Vec3f const x{g(rng), g(rng), g(rng)};
+        return x / length(x);
+    };
+    float const radii[][2] = {{0.0f, 0.0f},     {0.004f, 0.0f},   {0.03f, 0.0f}, {1.0f, 0.0f},
+                              {0.002f, 0.005f}, {0.0005f, 0.01f}, {kInf, 0.0f}};
+    oc::Kernel const kernels[] = {oc::Kernel::Cone, oc::Kernel::Uniform, oc::Kernel::Biweight};
+    oc::Vec3f const lo = v.n ? v.lo : oc::Vec3f(0.0f), size = v.n ? v.hi - v.lo : oc::Vec3f(1.0f);
+    std::vector<std::pair<uint32_t, oc::Vec3f>> faces; // a deposit and its face's normal
+    for (uint32_t i = 0; i < v.n; ++i)
+        for (int a = 0; a < 3; ++a)
+            if (v.nodes[i].pos[a] == v.lo[a] || v.nodes[i].pos[a] == v.hi[a]) {
+                oc::Vec3f n(0.0f);
+                n[a] = v.nodes[i].pos[a] == v.lo[a] ? -1.0f : 1.0f;
+                faces.emplace_back(i, n);
+            }
+    std::vector<RayCase> cases(200);
+    for (uint32_t c = 0; c < cases.size(); ++c) {
+        oc::RayQuery& q = cases[c].q;
+        oc::Vec3f const at = c % 3 == 0 ? oc::Vec3f{u(rng), u(rng), u(rng)}
+                                        : oc::Vec3f{around(rng), around(rng), around(rng)};
+        q.o = c % 3 == 2 && v.n ? v.nodes[rng() % v.n].pos : lo + size * at;
+        if (c % 4 == 0) {
+            int const a = static_cast<int>(c / 4 % 3), b = (a + 1) % 3;
+            q.d = {0.0f, 0.0f, 0.0f};
+            q.d[a] = c % 8 ? 1.0f : -1.0f;
+            q.d[b] = -0.0f;
+            if (c % 12 == 0 && v.n)
+                q.o[b] = c % 24 ? v.lo[b] : v.hi[b];
+        } else {
+            q.d = unit();
+        }
+        if (c % 6 == 5 && v.n)
+            q.o = q.o - q.d * (1.0f + u(rng)); // a cone meets the deposit grown
+        float const ta = u(rng);
+        q.t0 = c / 3 % 3 == 0 ? 0.0f : ta;
+        q.t1 = c / 3 % 3 == 0 ? kInf : c / 3 % 3 == 1 ? ta + 2.0f * u(rng) : ta;
+        float const* r = radii[rng() % 7];
+        q.r0 = r[0];
+        q.dr = r[1];
+        q.time = rng() % 2 ? -1.0f : 0.3f;
+        cases[c].k = kernels[rng() % 3];
+        cases[c].odd_out = rng() % 2;
+        if (c % 5 == 4 && !faces.empty()) {
+            auto const& [j, normal] = faces[rng() % faces.size()];
+            oc::Vec3f const p = cross(normal, unit()),
+                            n0 = normal + p * (0.01f * u(rng) / length(p));
+            oc::Vec3f const n = n0 / length(n0), d = cross(n, unit());
+            q.d = d / length(d);
+            q.t0 = 0.0f;
+            q.t1 = kInf;
+            q.r0 = 0.004f; // clips, so the deposit's radius is its box's
+            q.dr = 0.0f;
+            float const rj = oc::kernel_radius(v.nodes[j].radius, q.r0);
+            float const s = rj * (c % 10 == 4 ? 1.0f - 0x1p-23f : 1.0f + 0x1p-23f);
+            q.o = v.nodes[j].pos - q.d * (1.0f + u(rng)) + n * s;
+        }
+    }
+    return cases;
+}
+
+// (i, t, w) as bits, sorted.
+using RayHits = std::vector<std::tuple<uint32_t, uint32_t, uint32_t>>;
+
+RayHits ray_hits(oc::PhotonMapView<Payload> const& v, RayCase const& c) {
+    RayHits hits;
+    auto const visit = [&](uint32_t i, float t, float w) {
+        hits.emplace_back(i, bits(t), bits(w));
+    };
+    if (c.odd_out)
+        oc::gather_ray(v, c.q, c.k, visit, [](uint32_t i) { return i % 2 == 0; });
+    else
+        oc::gather_ray(v, c.q, c.k, visit);
+    std::sort(hits.begin(), hits.end());
+    return hits;
+}
+
+} // namespace
+
+// Every policy's gather_ray finds what brute force over Jar08's estimate finds, with the
+// same t and weight, from the root box and from none; a static pass's map (h = 1) finds the
+// untimed one's.
+TEST(PhotonMap, RayGatherIsBruteForce) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Input const timed = random_input(3000, 21, true), deposited = deposited_input(3000, 22),
+                small = random_input(5, 23, false), empty;
+    Input untimed = timed, still = timed, far = deposited;
+    untimed.times.clear();
+    for (OCPhotonTime& t : still.times)
+        t.h = 1.0f;
+    for (OCPhotonHeader& h : far.headers)
+        for (float& x : h.pos)
+            x += 10000.0f;
+    std::pair<Input const*, OCRadiusDesc> const builds[] = {
+        {&untimed, knn()},
+        {&still, knn()},
+        {&timed, knn()},
+        {&untimed, knn(4, 0.02f)},
+        {&untimed, policy(OC_RADIUS_GLOBAL)},
+        {&untimed, policy(OC_RADIUS_PER_QUERY)},
+        {&deposited, policy(OC_RADIUS_DEPOSITED)},
+        {&far, policy(OC_RADIUS_DEPOSITED)},
+        {&small, knn()},
+        {&empty, knn()}};
+    std::vector<RayHits> untimed_hits;
+    std::size_t found = 0, misses = 0;
+    for (auto const& [in, r] : builds) {
+        SCOPED_TRACE(testing::Message()
+                     << "policy " << r.policy << " n " << in->size() << " timed " << in->timed());
+        Pass p = fill(d.get(), *in);
+        ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+        oc::PhotonMapView<Payload> const v = bounded_view(map.get());
+        oc::PhotonMapView<Payload> unbounded = v;
+        unbounded.lo = oc::Vec3f(-kInf);
+        unbounded.hi = oc::Vec3f(kInf);
+        std::vector<RayCase> const cases = ray_cases(v, 9);
+        for (std::size_t c = 0; c < cases.size(); ++c) {
+            SCOPED_TRACE(testing::Message() << "ray " << c);
+            RayCase const& rc = cases[c];
+            oc::RayQuery const& q = rc.q;
+            RayHits want;
+            for (uint32_t i = 0; i < v.n; ++i) {
+                oc::Vec3f const x = v.nodes[i].pos - q.o;
+                float const t = dot(x, q.d);
+                float const rr =
+                    oc::kernel_radius(v.nodes[i].radius, q.dr > 0.0f ? q.r0 + q.dr * t : q.r0);
+                float const d2 = length_squared(x - q.d * t);
+                if (!(t >= q.t0 && t < q.t1 && d2 < rr * rr) || (rc.odd_out && i % 2))
+                    continue;
+                float const w = oc::kernel(rc.k, 1.0f, d2, rr) *
+                                oc::time_kernel(v.times ? v.times + i : nullptr, q.time);
+                if (w > 0.0f)
+                    want.emplace_back(i, bits(t), bits(w));
+            }
+            ASSERT_EQ(ray_hits(v, rc), want);
+            ASSERT_EQ(ray_hits(unbounded, rc), want);
+            found += want.size();
+            misses += want.empty();
+            if (in == &untimed && r.policy == OC_RADIUS_KNN && r.knn == 16)
+                untimed_hits.push_back(want);
+            if (in == &still) {
+                ASSERT_EQ(want, untimed_hits[c]);
+            }
+        }
+    }
+    EXPECT_GE(found, 10000u);
+    EXPECT_GT(misses, 0u);
+}
+
+// The walk visits the right photons, and the estimate is right: in a stationary process of
+// density rho, E[sum w] = rho (t1 - t0) along any segment whose kernels stay inside it, for
+// any 2D kernel and radius rule [Jar08 eq. 20; our derivation by Campbell's theorem]. Per
+// policy, kernel and query radius, a t-test over 32 maps' means of 64 rays, fixed seeds. Its
+// standard errors are 1-2%, so it resolves biases of about 7%; a kernel's norm is
+// Kernel.IntegratesToOneOverTheDisc's to check.
+TEST(PhotonMap, RayGatherIsUnbiased) {
+    oc::Device dev(oc::DeviceDesc::defaults());
+    oc::PhotonMap map(dev);
+    oc::Radius const policies[] = {oc::Radius::global(0.04f, 1.0f, 0), oc::Radius::knn(8, 0.08f),
+                                   oc::Radius::deposited()};
+    oc::Kernel const kernels[] = {oc::Kernel::Cone, oc::Kernel::Uniform, oc::Kernel::Biweight};
+    float const radii[][2] = {{0.0f, 0.0f}, {0.03f, 0.0f}, {0.01f, 0.1f}};
+    uint32_t const n = 16384, maps = 32, rays = 64;
+    float const t0 = 0.05f, t1 = 0.2f;
+    double const expect = n * (double{t1} - double{t0}); // the box's volume is 1
+    for (oc::Radius const& pol : policies) {
+        double sum[3][3] = {}, sum2[3][3] = {};
+        for (uint32_t s = 0; s < maps; ++s) {
+            std::mt19937 rng(s);
+            std::uniform_real_distribution<float> u(0.f, 1.f);
+            std::normal_distribution<float> g;
+            oc::PhotonPass<uint32_t> pass(dev);
+            auto block = pass.block(0);
+            for (uint32_t i = 0; i < n; ++i)
+                block.push({oc::Vec3f{u(rng), u(rng), u(rng)}, 0.02f + 0.04f * u(rng)}, i);
+            block.flush();
+            ASSERT_TRUE(map.build(pass, pol));
+            oc::PhotonMapView<uint32_t> const v = map.view<uint32_t>();
+            double mean[3][3] = {};
+            for (uint32_t j = 0; j < rays; ++j) {
+                // Segments within [0.2, 0.8]^3, so kernels (at most 0.08) and the Knn
+                // radii's neighbourhoods stay inside the box.
+                oc::RayQuery q;
+                q.o = {0.4f + 0.2f * u(rng), 0.4f + 0.2f * u(rng), 0.4f + 0.2f * u(rng)};
+                oc::Vec3f const x{g(rng), g(rng), g(rng)};
+                q.d = x / length(x);
+                q.t0 = t0;
+                q.t1 = t1;
+                for (int k = 0; k < 3; ++k)
+                    for (int r = 0; r < 3; ++r) {
+                        q.r0 = radii[r][0];
+                        q.dr = radii[r][1];
+                        double w = 0.0;
+                        oc::gather_ray(v, q, kernels[k],
+                                       [&](uint32_t, float, float wi) { w += double{wi}; });
+                        mean[k][r] += w / expect / rays;
+                    }
+            }
+            for (int k = 0; k < 3; ++k)
+                for (int r = 0; r < 3; ++r) {
+                    sum[k][r] += mean[k][r];
+                    sum2[k][r] += mean[k][r] * mean[k][r];
+                }
+        }
+        for (int k = 0; k < 3; ++k)
+            for (int r = 0; r < 3; ++r) {
+                double const m = sum[k][r] / maps;
+                double const se = std::sqrt((sum2[k][r] / maps - m * m) / (maps - 1));
+                EXPECT_LT(std::abs(m - 1.0) / se, 4.0)
+                    << "policy " << pol.desc.policy << " kernel " << k << " radius " << r << ": "
+                    << m << " +- " << se;
+            }
+    }
+}
+
 // ---- the C++ wrapper
 
 // A block takes its own kind's deposit, braced too, and not the other kind's.

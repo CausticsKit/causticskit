@@ -236,7 +236,7 @@ typedef struct OCRadiusDesc {
     float r0;         /* Global */
     float alpha;      /* Global (2/3) */
     uint32_t pass;    /* Global: 0 for the first */
-    uint32_t dims;    /* Global: 2 on surfaces, 3 in volumes */
+    uint32_t dims;    /* Global: 2 on surfaces and along rays [PPB11 4], 3 at points in volumes */
 } OCRadiusDesc;
 
 static inline void ocRadiusDescInit(OCRadiusDesc* d) {

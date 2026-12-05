@@ -64,9 +64,9 @@ OC_HD inline float hg_phase(float g, Vec3f wi, Vec3f wo) {
     return (1.f - a) * (1.f + a) / (4.0f * pi<float> * den * std::sqrt(den));
 }
 
-// A beam functor for a homogeneous medium with a constant HG phase: what one RgbBeam
-// adds to a window of the camera ray, the transmittance along both legs divided by the
-// cull's survival exp(-sigma_cull d_cam) [CK20 6.2.2].
+// The functor for a homogeneous medium with a constant HG phase: what one RgbBeam adds to
+// a window of the camera ray, the transmittance along both legs divided by the cull's
+// survival exp(-sigma_cull d_cam) [CK20 6.2.2], or one volume point to a RayQuery.
 struct HgMedium {
     Vec3f sigma_s, sigma_t;
     float g = 0.0f;
@@ -81,6 +81,17 @@ struct HgMedium {
                        leg(b.sigma_t.z, sigma_t.z)};
         // mr-sanders' order: flux x (beam_estimate's scale).
         return b.flux * (sigma_s * Tr * (p * h.k / h.sin_theta));
+    }
+
+    // What a volume point at gather_ray's t adds, besides its w [Jar08 eq. 21]: its record's
+    // flux, Phi / c (conventions.md, Volume points), times sigma_s, the camera leg's
+    // transmittance from q.t0 and the phase from its arrival to the camera. Nothing culls a
+    // RayQuery, so sigma_cull is the beams' alone.
+    OC_HD Vec3f operator()(RgbPhoton const& p, float t, RayQuery const& q) const {
+        float const s = t - q.t0;
+        Vec3f const Tr{std::exp(-sigma_t.x * s), std::exp(-sigma_t.y * s),
+                       std::exp(-sigma_t.z * s)};
+        return p.flux * (sigma_s * Tr * hg_phase(g, p.dir, -q.d));
     }
 };
 

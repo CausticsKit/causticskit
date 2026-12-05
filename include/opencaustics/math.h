@@ -53,8 +53,9 @@ template <typename T> struct Vec2 {
     OC_HD constexpr explicit Vec2(T s) : x(s), y(s) {}
     OC_HD constexpr Vec2(T x_, T y_) : x(x_), y(y_) {}
 
-    OC_HD constexpr T operator[](int i) const { return (&x)[i]; }
-    OC_HD constexpr T& operator[](int i) { return (&x)[i]; }
+    // Selects, as pbrt-v4's Tuple2 and Tuple3: (&x)[i] is undefined past x.
+    OC_HD constexpr T operator[](int i) const { return i == 0 ? x : y; }
+    OC_HD constexpr T& operator[](int i) { return i == 0 ? x : y; }
 };
 
 template <typename T> struct Vec3 {
@@ -64,8 +65,8 @@ template <typename T> struct Vec3 {
     OC_HD constexpr explicit Vec3(T s) : x(s), y(s), z(s) {}
     OC_HD constexpr Vec3(T x_, T y_, T z_) : x(x_), y(y_), z(z_) {}
 
-    OC_HD constexpr T operator[](int i) const { return (&x)[i]; }
-    OC_HD constexpr T& operator[](int i) { return (&x)[i]; }
+    OC_HD constexpr T operator[](int i) const { return i == 0 ? x : i == 1 ? y : z; }
+    OC_HD constexpr T& operator[](int i) { return i == 0 ? x : i == 1 ? y : z; }
 };
 
 using Vec2f = Vec2<float>;

@@ -53,6 +53,15 @@ __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* b
     }
     s += sum.value(0) + hg_phase(0.3f, bq.dir, -bq.dir);
 
+    // Volume points.
+    RayQuery rq;
+    rq.d = Vec3f{0.0f, 0.0f, 1.0f};
+    rq.r0 = 0.1f;
+    rq.dr = 0.01f;
+    gather_ray(
+        m, rq, Kernel::Biweight, [&](uint32_t i, float t, float w) { s += w * med(m[i], t, rq).x; },
+        [](uint32_t i) { return i % 2 == 0; });
+
     // Guiding.
     guide::Sample const gs = guide::sample(g, 7, {0.25f, 0.5f}, {0.5f, 0.75f});
     if (gs) {
