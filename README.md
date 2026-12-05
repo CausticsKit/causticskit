@@ -62,13 +62,17 @@ oc::gather(view, oc::Query{x}, oc::Kernel::Cone, [&](uint32_t i, float w) {
 - `ocref c3`, `ocref c2`: tier 4, the path tracer and a photon map under CK20's MIS
   (`pt.h`, `hybrid.cpp`), against path tracing on a glossy caster's caustic (C3), and with
   an IOR-1 sphere that must change nothing (C2);
+- `ocref motion`: C5, C3's light and caster moving under a sensor that tracks them, the
+  hybrid's timed photons against path tracing, moving and still (the test `ocref_c5`);
+  `--static`, C3's hybrid image bitwise through timed photons that met nothing moving
+  (`ocref_c5_static`);
 - `ocref fog`: tier 5, S1's caster lighting a medium box, imaged by volume points
   (`oc::gather_ray`), beams and path tracing against each other (the tests `ocref_fog` and
   `ocref_fog_collision`, points stored at scatter events or at first collisions);
   `ocref fog --progressive`, both converging under shrinking radii (the test
   `ocref_fog_progressive`).
 
-S1's modes (`s1`, `c3`, `c2`, `fog`) take `aa`, which calibrates their checks.
+S1's modes (`s1`, `c3`, `c2`, `motion`, `fog`) take `aa`, which calibrates their checks.
 
 `docs/conventions.md` says what a deposit's flux, the kernel weights and `Picked::scale`
 mean, which side the cosine is on, what the walk owes adjoint scattering, and what is

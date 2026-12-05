@@ -35,12 +35,10 @@ if(OPENCAUSTICS_BUILD_TESTS)
     add_test(NAME ocref_s1 COMMAND ocref s1 ${_oc_smoke})
     add_test(NAME ocref_c3 COMMAND ocref c3 ${_oc_smoke})
     add_test(NAME ocref_c2 COMMAND ocref c2 ${_oc_smoke})
-    set_tests_properties(ocref_s1 ocref_c3 ocref_c2 PROPERTIES LABELS consistency)
-
-    # plan-m4's checks, each disabled until its item lands.
-    add_test(NAME ocref_c5 COMMAND ocref motion)
+    add_test(NAME ocref_c5 COMMAND ocref motion ${_oc_smoke})
     add_test(NAME ocref_c5_static COMMAND ocref motion --static)
-    set_tests_properties(ocref_c5 ocref_c5_static PROPERTIES LABELS consistency DISABLED ON) # GM7
+    set_tests_properties(ocref_s1 ocref_c3 ocref_c2 ocref_c5 ocref_c5_static
+                         PROPERTIES LABELS consistency)
 
     add_test(NAME ocref_tier3 COMMAND ocref tier3 tier3.pfm 8
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

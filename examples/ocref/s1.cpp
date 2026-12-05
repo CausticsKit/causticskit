@@ -128,15 +128,16 @@ int calibrate(char const* mode, Args args, std::vector<Estimator> (*estimators)(
 
 int run_checks(char const* mode, Args args, std::vector<Estimator> (*estimators)(Sizes),
                std::vector<Check> const& checks, std::vector<stats::Region> const& regions,
-               std::function<bool()> const& gate) {
+               std::function<bool(Sizes)> const& gate) {
     if (!std::strcmp(args.at(0, ""), "aa"))
         return calibrate(mode, {args.n - 1, args.v + 1}, estimators, regions);
     bool const smoke = !std::strcmp(args.at(0, ""), "smoke");
     uint32_t const seeds = smoke ? 2 : 32, scale = smoke ? 1 : args.count(0, 1);
     if (!scale_ok(mode, scale))
         return 2;
-    bool ok = !gate || gate();
-    std::vector<Estimator> const e = estimators(Sizes{}.scaled(scale));
+    Sizes const z = Sizes{}.scaled(scale);
+    bool ok = !gate || gate(z);
+    std::vector<Estimator> const e = estimators(z);
     std::vector<Run> r;
     for (std::size_t i = 0; i < e.size(); ++i)
         r.push_back(run(e[i], regions, 1 + static_cast<uint32_t>(i) * seeds, seeds));

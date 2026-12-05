@@ -32,11 +32,28 @@ struct Check {
     std::vector<std::pair<std::size_t, char const*>> report = {};
 };
 
-// `[scale | smoke]`: `gate`, a deterministic check, then the checks at `scale` times CI's
-// samples, or at 2 seeds gating nothing for the sanitizers' builds. `aa [pairs] [scale]
-// [only]`: the A/A calibration of the estimators, or of those whose names hold `only`. s1.cpp.
+// A pass of tier 4's hybrid (hybrid.cpp): a fresh photon map, then the path tracer with it,
+// each lookup clipped to the pixel's footprint; `part` gets the photons' part. Empty if a build
+// failed.
+Image hybrid_image(oc::Device const& dev, S1 const& s, Component c, Sizes z, uint32_t seed,
+                   Image* part = nullptr);
+
+// Each MIS side must carry 20-80% of the hybrid's caustic in region r, or the check would
+// test photons against path tracing alone (plan-m4 6.3): the photons' share over 4 seeds.
+bool sides_carry(S1 const& s, stats::Region r);
+
+inline Estimator caustic_pt(char const* name, S1 const& s, Sizes z) {
+    return {name, [=](uint32_t seed) {
+                return pt_image(s, Component::Caustic, Strategy::Mis, z.spp_caustic, seed);
+            }};
+}
+
+// `[scale | smoke]`: `gate`, a deterministic check given the run's sizes, then the checks at
+// `scale` times CI's samples, or at 2 seeds gating nothing for the sanitizers' builds.
+// `aa [pairs] [scale] [only]`: the A/A calibration of the estimators, or of those whose names
+// hold `only`. s1.cpp.
 int run_checks(char const* mode, Args args, std::vector<Estimator> (*estimators)(Sizes),
                std::vector<Check> const& checks, std::vector<stats::Region> const& regions,
-               std::function<bool()> const& gate = {});
+               std::function<bool(Sizes)> const& gate = {});
 
 } // namespace ocref

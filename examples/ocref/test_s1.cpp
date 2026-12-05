@@ -76,7 +76,9 @@ TEST(S1, PhongReflectsKsAtNormalIncidence) {
 TEST(S1, PhotonLightPdfIsTheCamerasPl) {
     struct Deposits {
         std::vector<std::pair<Vec3f, oc::RgbPhoton>> v;
-        void push(oc::Deposit const& d, oc::RgbPhoton const& r) { v.push_back({d.pos, r}); }
+        void push(oc::Deposit const& d, oc::RgbPhoton const& r, oc::PhotonTime = {}) {
+            v.push_back({d.pos, r});
+        }
     };
     for (S1 const& s : {S1::caustic(), S1::shadow(), S1::c3(), S1::c2()}) {
         Quad const light = s.light_at(0.0f);

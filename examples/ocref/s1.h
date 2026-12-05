@@ -112,6 +112,8 @@ struct S1 {
     Vec3f centre{}; // the sphere's, which passes rays straight through (IOR 1)
     float radius = 0.0f;
     Vec3f velocity{}; // the light's and the caster's
+    // C5's (plan-m4 6.4): the sensor moves with them, and deposits carry their times.
+    bool tracking = false, timed = false;
     Lambert floor{0.5f};
     Vec2f sensor{};      // the floor square the sensor sees: its lowest corner
     float sensor_size{}; // and its edge
@@ -301,8 +303,11 @@ void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, O
         S1::Hit const h = s.intersect(o, d, from, u);
         if (casters > 0 && s.has_medium)
             return walk_medium(s, o, d, h, beta, rng, out, beams);
+        // h < 1, for the build to set, where the path met something moving: here the light
+        // (MRS photon_kernel.h:213-217).
         if (h.part == S1::Part::Floor && casters > 0)
-            out.push({o + d * h.t}, {-d, beta, oc::kNone, light_pdf});
+            out.push({o + d * h.t}, {-d, beta, oc::kNone, light_pdf},
+                     {u, s.velocity == Vec3f(0.0f) ? 1.0f : 0.0f});
         bool const caster = h.part == S1::Part::Caster && h.front;
         if (!caster && h.part != S1::Part::Sphere)
             return;
@@ -335,12 +340,12 @@ void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, O
 }
 
 // n photons of S1 [Jen01c 2.1.1], the seed's from photon `first` on, each at its own uniform
-// time: the guide picks the light, which emits from a uniform point a cosine-weighted direction
-// (pbrt-v4 DiffuseAreaLight SampleLe), so a photon carries pi A Le over its chance and n. A
-// medium's beams go into `beams` where given.
+// time, which a timed pass keeps: the guide picks the light, which emits from a uniform point a
+// cosine-weighted direction (pbrt-v4 DiffuseAreaLight SampleLe), so a photon carries pi A Le
+// over its chance and n. A medium's beams go into `beams` where given.
 inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, S1 const& s, uint32_t n,
                   uint32_t seed, Beams const* beams = nullptr, uint32_t first = 0) {
-    Pass pass(dev);
+    Pass pass(dev, 0, s.timed);
     uint32_t const block = 4096;
     parallel_for((n + block - 1) / block, [&](uint32_t b) {
         Pass::Block out = pass.block(b);

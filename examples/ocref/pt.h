@@ -154,7 +154,8 @@ inline Vec3f in_scatter(S1 const& s, Vec3f x, Vec3f d, Rng& rng) {
 }
 
 // Component c's image: spp samples a pixel, each at a uniform point of the pixel and a
-// uniform time; with photons the hybrid's, its photons' part in `part`.
+// uniform time, at which a tracking sensor has moved with the light; with photons the
+// hybrid's, its photons' part in `part`.
 inline std::vector<Vec3f> pt_image(S1 const& s, Component c, Strategy st, uint32_t spp,
                                    uint32_t seed, Photons const* photons = nullptr,
                                    std::vector<Vec3f>* part = nullptr) {
@@ -166,7 +167,9 @@ inline std::vector<Vec3f> pt_image(S1 const& s, Component c, Strategy st, uint32
         for (uint32_t k = 0; k < spp; ++k) {
             Rng rng(seed, 0, p * spp + k);
             Vec3f const x = s.pixel(p, {rng.uniform(), rng.uniform()});
-            sum = sum + trace_path(s, x, rng.uniform(), c, st, rng, photons, &from_photons);
+            float const u = rng.uniform();
+            sum = sum + trace_path(s, s.tracking ? x + s.velocity * u : x, u, c, st, rng, photons,
+                                   &from_photons);
         }
         img[p] = sum / static_cast<float>(spp);
         if (part)

@@ -33,12 +33,6 @@ struct Args {
     }
 };
 
-// A mode whose plan-m4 item has not landed.
-inline int pending(char const* mode, char const* item) {
-    std::fprintf(stderr, "ocref %s: lands with plan-m4 %s\n", mode, item);
-    return 2;
-}
-
 // SplitMix64 (Steele, Lea & Flood 2014, as Vigna's public-domain splitmix64.c): photon i of
 // pass k draws its own numbers, the same on every platform however the photons are split.
 // seed and k below 2^16.
