@@ -30,6 +30,11 @@ int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexce
 // The same for n > 0 beams (beam::Headers): beam::bounds, the box mr-sanders gives OptiX
 // (path_pool.cpp:914), unclamped: ocBeamMapBuild refuses a box past 1.844e18.
 int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept;
+// Queues a device build's radii for n > 0 deposits' PhotonNodes on `stream`: `radius` for each
+// (Global's) or, if it is negative, each one's own (Deposited's), and their reserved fields
+// zeroed; *refused = 1 where a radius is NaN or negative or a position is not finite. The
+// launch's cudaError_t.
+int deposit_radii(void* nodes, uint32_t n, float radius, uint32_t* refused, void* stream) noexcept;
 
 // A GPU deposits' slots or store (deposits.cu): nodes, records of record_bytes, times if timed,
 // and the slots' flags.

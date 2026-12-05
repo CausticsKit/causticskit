@@ -20,6 +20,9 @@ struct OCGpuDepositsImpl : oc::detail::Object {
     void compact(uint32_t count);
     bool download(OCPassImpl& pass, uint32_t block);
     void clear();
+    // A device build's (critic G17): the store's nodes and records moved into `nodes` and
+    // `records`, leaving it empty and without arrays, which the next compact allocates.
+    void take(oc::detail::DeviceMemory& nodes, oc::detail::DeviceMemory& records);
     OCGpuDepositSlots slots() const;
     OCGpuDepositArrays arrays() const;
 

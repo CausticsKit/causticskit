@@ -45,7 +45,11 @@ struct MapDesc : OCGpuMapDesc {
     MapDesc() { ocGpuMapDescInit(this); }
 };
 
-// A CPU map's copy on the device (ocGpuPhotonMapUpload), its records typed R where it is read.
+template <class R> struct DepositArrays;
+template <class R> class Deposits;
+
+// A CPU map's copy on the device (ocGpuPhotonMapUpload), or a map built there over deposits on
+// it (ocGpuPhotonMapBuild), its records typed R where it is read.
 class PhotonMap : public Handle<OCGpuPhotonMap, ocRetainGpuPhotonMap, ocReleaseGpuPhotonMap> {
   public:
     PhotonMap() = default;
@@ -54,6 +58,17 @@ class PhotonMap : public Handle<OCGpuPhotonMap, ocRetainGpuPhotonMap, ocReleaseG
 
     // Waits for the copy and the build; at the GPU map's generation, makes no CUDA call.
     bool upload(oc::PhotonMap const& m) { return ocGpuPhotonMapUpload(get(), m.get()); }
+    // Built on the device over a store's deposits, taking them, or a copy of the host's own
+    // arrays, with Global or Deposited radii; it waits. No kd order, so view() is empty.
+    template <class R> bool build(Deposits<R>& d, Radius const& r) {
+        return ocGpuPhotonMapBuildDeposits(get(), d.get(), &r.desc);
+    }
+    template <class R> bool build(DepositArrays<R> const& a, Radius const& r) {
+        auto const* const nodes = reinterpret_cast<OCPhotonHeader const*>(a.nodes);
+        auto const* const times = reinterpret_cast<OCPhotonTime const*>(a.times);
+        OCGpuDepositArrays const c{sizeof(c), nodes, a.records, times, a.count, sizeof(R)};
+        return ocGpuPhotonMapBuild(get(), &c, &r.desc);
+    }
     void clear() { ocGpuPhotonMapClear(get()); }
     // oc::optix's programs' map (IAS or GAS); empty if R is not the map's record.
     template <class R> optix::Photons<R> photons() const {

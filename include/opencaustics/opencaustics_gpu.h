@@ -12,8 +12,9 @@
    CUDA refuses gives OC_ERROR_OUT_OF_MEMORY, and any other failed CUDA or OptiX call of the
    library's OC_ERROR_DEVICE, naming the call and its result; the library consumes its CUDA
    error (cudaGetLastError), which a sticky fault returns again at every later call.
-   Uploads, collects, compacts and downloads that make a CUDA call wait for the stream
-   (cudaStreamSynchronize) before they return; discards, clears and the Get calls do not.
+   Uploads, builds, collects, compacts and downloads that make a CUDA call wait for the
+   stream (cudaStreamSynchronize) before they return; discards, clears and the Get calls do
+   not.
    Calls on one object must not overlap; separate objects may be used from separate
    threads. */
 #pragma once
@@ -118,10 +119,10 @@ typedef struct OCGpuPhotonMapData {
     const OCPhotonTime* times;
     uint32_t count;
     uint32_t record_bytes;
-    uint32_t generation; /* the CPU map's last uploaded, or 0 */
+    uint32_t generation; /* the CPU map's last uploaded, a device build's own, or 0 */
     uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
-    uint32_t kd;         /* 1: kd order, a PhotonMapView's (uploaded) */
-    float lo[3], hi[3];  /* PhotonMapView's box (ocPhotonMapGetBounds) */
+    uint32_t kd;         /* 1: kd order, a PhotonMapView's (uploaded); 0: built on the device */
+    float lo[3], hi[3];  /* an uploaded map's PhotonMapView box (ocPhotonMapGetBounds) */
 } OCGpuPhotonMapData;
 
 /* An empty photon map on a GPU device. */
@@ -143,7 +144,7 @@ OC_API bool ocGpuPhotonMapUpload(OCGpuPhotonMap map, OCPhotonMap cpu) OC_NOEXCEP
    itself; the free it calls may (cudaFree, the default, "may perform implicit
    synchronization"). */
 OC_API void ocGpuPhotonMapClear(OCGpuPhotonMap map) OC_NOEXCEPT;
-/* No CUDA call; valid until the next upload or clear. */
+/* No CUDA call; valid until the next upload, build or clear. */
 OC_API bool ocGpuPhotonMapGetData(OCGpuPhotonMap map, OCGpuPhotonMapData* data) OC_NOEXCEPT;
 
 typedef struct OCGpuBeamMapImpl* OCGpuBeamMap;
@@ -266,10 +267,36 @@ OC_API bool ocGpuDepositsCompact(OCGpuDeposits deposits, uint32_t count) OC_NOEX
    without an error, as ocPassAppend), the store is dropped: a failed pass refuses every
    later append until it is taken. An empty store makes no CUDA call. */
 OC_API bool ocGpuDepositsDownload(OCGpuDeposits deposits, OCPass pass, uint32_t block) OC_NOEXCEPT;
-/* The store, valid until the next Compact, Download or Clear. No CUDA call. */
+/* The store, valid until the next Compact, Download, Clear or build that takes it. No CUDA
+   call. */
 OC_API bool ocGpuDepositsGetArrays(OCGpuDeposits deposits, OCGpuDepositArrays* arrays) OC_NOEXCEPT;
 /* Empties the store, ends its failure and zeroes every slot's flag, on the stream; no sync. */
 OC_API bool ocGpuDepositsClear(OCGpuDeposits deposits) OC_NOEXCEPT;
+
+/* Builds the map on the device over arrays.count deposits that device code left in device
+   memory of the map's device, as a store holds them (ocGpuDepositsGetArrays, or the host's own
+   append), queued on the device's stream before it or finished; it copies them, so the arrays
+   stay the caller's, and waits for the work. The radius is the policy's: Global's
+   (oc::radius::global) for every deposit, or Deposited's, the deposit's own, where NaN or
+   negative fails the build (OC_ERROR_INVALID_ARGUMENT) and +inf finds within each query's
+   radius, its box clamped as ocGpuPhotonMapUpload's; a position that is not finite fails it
+   too. The map keeps the arrays' order, not a kd order (OCGpuPhotonMapData.kd 0), so it is
+   for oc::optix's programs, not the kd walk, and has a new generation of its own. Unless a
+   CUDA error not the library's is pending (when it does nothing), it first empties the map, so
+   the arrays must not be the map's own (ocGpuPhotonMapGetData's), and a refused or failed build
+   leaves it empty and without a generation. Knn and PerQuery radii and timed deposits are
+   refused (OC_ERROR_UNSUPPORTED: they need the CPU map), as are more deposits than OptiX's GAS
+   holds with an acceleration structure (OC_ERROR_CAPACITY). */
+OC_API bool ocGpuPhotonMapBuild(OCGpuPhotonMap map, const OCGpuDepositArrays* arrays,
+                                const OCRadiusDesc* radius) OC_NOEXCEPT;
+/* The same over the store of deposits on the map's device, taking its arrays instead of
+   copying them, as ocPhotonMapBuild takes its pass: the store is left empty, and the next
+   ocGpuDepositsCompact allocates its arrays again; to hold one store's memory, not two, clear
+   the map before it. Refused arguments leave the store as it was: those above, deposits of
+   another device, and a store that has failed (OC_ERROR_CAPACITY); a refused deposit or
+   allocation fails the build after the store is taken. */
+OC_API bool ocGpuPhotonMapBuildDeposits(OCGpuPhotonMap map, OCGpuDeposits deposits,
+                                        const OCRadiusDesc* radius) OC_NOEXCEPT;
 
 OC_API_NAMESPACE_END
 #if defined(__cplusplus) && !defined(OPENCAUSTICS_API_NAMESPACE)

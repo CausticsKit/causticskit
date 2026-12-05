@@ -28,6 +28,23 @@ __global__ void beam_boxes_kernel(beam::Header const* beams, uint32_t n, Box* bo
     boxes[i] = {{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}};
 }
 
+__global__ void deposit_radii_kernel(PhotonNode* nodes, uint32_t n, float radius,
+                                     uint32_t* refused) {
+    uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    PhotonNode p = nodes[i];
+    if (radius >= 0.0f)
+        p.radius = radius;
+    p.oc_reach = 0.0f;
+    p.oc_axis = 0;
+    nodes[i] = p;
+    // The CPU build's Deposited test (photon_map.cpp), and a finite box: OptiX documents none
+    // for a non-finite one.
+    if (!(p.radius >= 0.0f) || !is_finite(p.pos.x) || !is_finite(p.pos.y) || !is_finite(p.pos.z))
+        *refused = 1;
+}
+
 } // namespace
 
 int cuda_device_count(int& n) noexcept {
@@ -45,6 +62,13 @@ int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept
     uint32_t const block = 256;
     beam_boxes_kernel<<<(n + block - 1) / block, block, 0, static_cast<cudaStream_t>(stream)>>>(
         static_cast<beam::Header const*>(beams), n, boxes);
+    return cudaPeekAtLastError();
+}
+
+int deposit_radii(void* nodes, uint32_t n, float radius, uint32_t* refused, void* stream) noexcept {
+    uint32_t const block = 256;
+    deposit_radii_kernel<<<(n + block - 1) / block, block, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<PhotonNode*>(nodes), n, radius, refused);
     return cudaPeekAtLastError();
 }
 

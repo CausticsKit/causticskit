@@ -114,39 +114,47 @@ void BoxAccel::build(OCDeviceImpl* d, DeviceMemory boxes, uint32_t n, OCGpuMapDe
     ias_.build(d, ii, desc.compact);
 }
 
+void GpuMap::check_capacity(Gpu const& g, OCGpuMapDesc const& desc, char const* what,
+                            char const* item, uint32_t n) {
+    if (desc.accel != OC_GPU_ACCEL_NONE && n > g.max_primitives_per_gas)
+        throw Failure(OC_ERROR_CAPACITY, std::string(what) + ": " + std::to_string(n) + " " + item +
+                                             ", more than OptiX's GAS holds (" +
+                                             std::to_string(g.max_primitives_per_gas) + ")");
+}
+
 // mr-sanders AoPool::upload_caustics and upload_beams (path_pool.cpp:670-693, 903-925) after
 // their generation checks, less their interleave (the device reads the library's arrays) and
 // their host-side boxes.
 void GpuMap::upload(OCDeviceImpl* d, OCGpuMapDesc const& desc, char const* what, char const* item,
                     void const* from, std::size_t item_bytes, void const* records_from,
                     uint32_t record_bytes, void const* times_from, uint32_t n, Boxes boxes) {
-    Gpu const& g = *d->gpu;
     std::string const w = std::string(what) + ": ";
     try {
-        bool const build = desc.accel != OC_GPU_ACCEL_NONE;
-        if (build && n > g.max_primitives_per_gas) // critic G15
-            throw Failure(OC_ERROR_CAPACITY, w + std::to_string(n) + " " + item +
-                                                 ", more than OptiX's GAS holds (" +
-                                                 std::to_string(g.max_primitives_per_gas) + ")");
+        check_capacity(*d->gpu, desc, what, item, n);
         items.upload(d, from, n * item_bytes, (w + item).c_str());
         records.upload(d, records_from, std::size_t{n} * record_bytes, (w + "records").c_str());
         times.upload(d, times_from, times_from ? n * sizeof(PhotonTime) : 0, (w + "times").c_str());
-        if (build && n) {
-            std::string const box = w + "boxes";
-            DeviceMemory b;
-            b.allocate(d, n * sizeof(OptixAabb), OPTIX_AABB_BUFFER_BYTE_ALIGNMENT, box.c_str());
-            static_assert(sizeof(Box) == sizeof(OptixAabb));
-            check_cuda(boxes(items.get(), n, static_cast<Box*>(b.get()), g.desc.stream),
-                       box.c_str());
-            accel.build(d, std::move(b), n, desc);
-        }
-        if (n) // critic G9: only a call that copies waits
-            check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(g.desc.stream)),
-                       "cudaStreamSynchronize");
+        build(d, desc, what, n, boxes);
     } catch (...) {
         reset();
         throw;
     }
+}
+
+void GpuMap::build(OCDeviceImpl* d, OCGpuMapDesc const& desc, char const* what, uint32_t n,
+                   Boxes boxes) {
+    Gpu const& g = *d->gpu;
+    if (desc.accel != OC_GPU_ACCEL_NONE && n) {
+        std::string const box = std::string(what) + ": boxes";
+        DeviceMemory b;
+        b.allocate(d, n * sizeof(OptixAabb), OPTIX_AABB_BUFFER_BYTE_ALIGNMENT, box.c_str());
+        static_assert(sizeof(Box) == sizeof(OptixAabb));
+        check_cuda(boxes(items.get(), n, static_cast<Box*>(b.get()), g.desc.stream), box.c_str());
+        accel.build(d, std::move(b), n, desc);
+    }
+    if (n) // critic G9: only a call that copies waits
+        check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(g.desc.stream)),
+                   "cudaStreamSynchronize");
 }
 
 } // namespace detail
