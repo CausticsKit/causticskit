@@ -10,20 +10,12 @@
 #include <cstdint>
 
 #include "../mrs/core_ref.h"
+#include "kd_walk.h"
 
 OC_NAMESPACE_USE
 
-// The two-module link test: link_raygen.cu's raygen picks and gathers through link_hit.cu's
-// hit groups, pick's at SBT offset 0 and gather's at 1.
-struct LinkVisit {
-    uint32_t* set; // a bit per photon
-    oc::FixedSum<1> sum;
-    OC_HD void operator()(uint32_t i, float w) {
-        set[i / 32] |= 1u << i % 32;
-        sum.add(0, w);
-    }
-};
-
+// The two-module link test: link_raygen.cu's raygen picks and gathers (LinkVisit, kd_walk.h)
+// through link_hit.cu's hit groups, pick's at SBT offset 0 and gather's at 1.
 #ifdef __CUDACC__
 #define OC_TEST_NOINLINE __noinline__
 #else
