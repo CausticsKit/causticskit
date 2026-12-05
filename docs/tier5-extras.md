@@ -60,9 +60,8 @@ map.gather(q, [&](uint32_t i, oc::beam::Hit const& h, float kt) {
   beam's own radius.
 - A beam's progressive radius is the host's: `oc::radius::global(r0, alpha, pass, 1)`
   [PPB11 eqs. 16-17].
-- `FixedSum` truncates each term to 2⁻³², about −0.5 in its last place per add. A term
-  far below 1 loses relative precision, so `fog.cpp` sums n times each term (n photons)
-  and divides the total by n.
+- `FixedSum` rounds each term to the nearest 2⁻³², ties to even, so small terms sum without
+  bias; a term of at most 2⁻³³ adds nothing.
 
 ## Motion blur
 

@@ -108,14 +108,23 @@ template <class R> struct BeamMapView {
 // N channels summed in 32.32 fixed point, so a sum does not depend on the order the
 // traversal visits beams in (neither Embree's nor OptiX's is specified). As mr-sanders, a
 // term is clamped at 1e6, +Inf too, so a firefly cannot overflow; NaN and non-positive
-// terms add nothing.
+// terms add nothing. A term rounds to the nearest 2^-32, ties to even, as AMBER's SPFP
+// rounds forces (pmemd.cuda's fast_llrintf), so small terms sum without bias (mr-sanders
+// truncates: about half a unit low an add). The split into integer and fraction is exact,
+// so the bits are the same on a device and on a host in any rounding mode.
 template <std::size_t N> struct FixedSum {
     static constexpr float kFix = 4294967296.0f; // 2^32, so the products are exact in float
     uint64_t fx[N] = {};
 
     OC_HD void add(int c, float v) {
-        if (v > 0.0f)
-            fx[c] += static_cast<uint64_t>((detail::min)(v, 1.0e6f) * kFix);
+        // A guard, not an early return on !(v > 0), which GCC's -ffinite-math-only folds to
+        // v <= 0, letting a NaN in.
+        if (v > 0.0f) {
+            float const x = (detail::min)(v, 1.0e6f) * kFix;
+            uint64_t const i = static_cast<uint64_t>(x);
+            float const f = x - static_cast<float>(i);
+            fx[c] += i + uint64_t{f > 0.5f || (f == 0.5f && (i & 1u))};
+        }
     }
     OC_HD float value(int c) const { return static_cast<float>(fx[c]) / kFix; }
 };

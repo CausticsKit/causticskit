@@ -110,6 +110,7 @@ struct ParityInput {
     oc::RgbBeam rec;
     oc::HgMedium med;
     float sigma, u_cull; // the cull's
+    uint64_t sum;        // FixedSum's before its add, as a payload's
 };
 enum ParityCheck : uint32_t {
     kLightWeight,

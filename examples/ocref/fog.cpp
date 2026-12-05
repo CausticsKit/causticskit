@@ -94,21 +94,18 @@ Image points(oc::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
     return img;
 }
 
-// Ray q's beams [Jar11 7.3; CK20 6.2], of n photons, with HgMedium's beam functor, summed in
-// fixed point as Embree's order is unspecified (conventions.md, Determinism); false if the
-// gather failed. A term, about 7 / n at half a pixel's radius, is summed times n, as FixedSum
-// truncates each to 2^-32.
+// Ray q's beams [Jar11 7.3; CK20 6.2] with HgMedium's beam functor, summed in fixed point as
+// Embree's order is unspecified (conventions.md, Determinism); false if the gather failed.
 bool beams_on(oc::BeamMap const& map, oc::BeamMapView<oc::RgbBeam> const& view, S1 const& s,
-              oc::beam::Query const& q, uint32_t n, Windows& L) {
-    float const nf = static_cast<float>(n);
+              oc::beam::Query const& q, Windows& L) {
     oc::FixedSum<6> sum;
     bool const ok = map.gather(q, [&](uint32_t i, oc::beam::Hit const& h, float kt) {
-        Vec3f const v = s.medium(view[i], h, q) * (kt * nf);
+        Vec3f const v = s.medium(view[i], h, q) * kt;
         for (int c = 0; c < 3; ++c)
             sum.add(3 * static_cast<int>(window(s, h.tc)) + c, v[c]);
     });
-    L = {Vec3f{sum.value(0), sum.value(1), sum.value(2)} / nf,
-         Vec3f{sum.value(3), sum.value(4), sum.value(5)} / nf};
+    L = {Vec3f{sum.value(0), sum.value(1), sum.value(2)},
+         Vec3f{sum.value(3), sum.value(4), sum.value(5)}};
     return ok;
 }
 
@@ -125,8 +122,7 @@ Image beams(oc::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
         Rng rng(seed, 2, p);
         Vec3f const o = s.pixel(p, {rng.uniform(), rng.uniform()});
         Windows L;
-        if (!beams_on(map, view, s, {o, kUp, s.lo.z, s.hi.z, rng.uniform(), s.pixel_radius()}, n,
-                      L))
+        if (!beams_on(map, view, s, {o, kUp, s.lo.z, s.hi.z, rng.uniform(), s.pixel_radius()}, L))
             ok = false;
         img[p] = L[0];
         img[kPixels + p] = L[1];
@@ -273,7 +269,7 @@ int progressive(S1 s, Args args) {
                 Windows const P = points_on(pv, s, {o[j], kUp, s.lo.z, s.hi.z});
                 Windows B;
                 // u_width 1: each beam's own radius [CK20 6.2.1]
-                if (!beams_on(beams, bv, s, {o[j], kUp, s.lo.z, s.hi.z, 1.0f}, n, B))
+                if (!beams_on(beams, bv, s, {o[j], kUp, s.lo.z, s.hi.z, 1.0f}, B))
                     return 1;
                 sum[0][j] = sum[0][j] + P[0] + P[1];
                 sum[1][j] = sum[1][j] + B[0] + B[1];

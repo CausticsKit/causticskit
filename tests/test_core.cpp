@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -334,25 +335,30 @@ TEST(Mis, ChainMatchesMrs) {
 // ---- fixed point
 
 TEST(FixedSum, ExactWhateverTheOrder) {
-    // Each term truncated to 2^-32 and summed in integers [MRS BeamSum].
+    // Each term rounded to the nearest 2^-32, ties to even, and summed in integers.
     Rng rng{5};
     std::vector<float> terms(4000);
     for (float& t : terms)
         t = rng.next() % 16 ? rng.log_in(-40.0f, 21.0f) : -rng.u();
     uint64_t expect = 0;
-    FixedSum<2> a, b;
+    FixedSum<2> a;
     for (float const t : terms) {
         a.add(1, t);
         if (t > 0.0f)
-            expect += static_cast<uint64_t>(std::ldexp(std::min(ld(t), 1e6L), 32));
+            expect += static_cast<uint64_t>(std::nearbyint(std::ldexp(std::min(ld(t), 1e6L), 32)));
     }
-    std::reverse(terms.begin(), terms.end());
-    std::rotate(terms.begin(), terms.begin() + 1234, terms.end());
-    for (float const t : terms)
-        b.add(1, t);
     EXPECT_EQ(a.fx[0], 0u);
     EXPECT_EQ(a.fx[1], expect);
-    EXPECT_EQ(b.fx[1], expect);
+    std::reverse(terms.begin(), terms.end());
+    std::rotate(terms.begin(), terms.begin() + 1234, terms.end());
+    for (int const mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) { // beam.h
+        FixedSum<2> b;
+        std::fesetround(mode);
+        for (float const t : terms)
+            b.add(1, t);
+        std::fesetround(FE_TONEAREST);
+        EXPECT_EQ(b.fx[1], expect) << mode;
+    }
 }
 
 TEST(FixedSum, ClampsATermAtAMillion) {
@@ -377,21 +383,32 @@ TEST(FixedSum, ClampsATermAtAMillion) {
     EXPECT_EQ(s.value(0), 4294e6f);
 }
 
-TEST(FixedSum, MatchesMrsBeamSum) {
+// Terms k / 2^34, k = 1..2^16, sum to exactly 2^13 (2^16 + 1) units of 2^-32: their roundings
+// cancel over every 8 k, where truncation loses 1.5 units every 4, 3 2^13 in all.
+TEST(FixedSum, SmallTermsSumWithoutBias) {
+    constexpr uint64_t n = 1u << 16;
+    FixedSum<1> s;
+    for (uint64_t k = 1; k <= n; ++k)
+        s.add(0, std::ldexp(static_cast<float>(k), -34));
+    EXPECT_EQ(s.fx[0], n * (n + 1) / 8);
+}
+
+// mr-sanders' BeamSum truncates each term where FixedSum rounds it: MRS's or one unit more.
+TEST(FixedSum, RoundsWhereMrsBeamSumTruncates) {
     Rng rng{6};
-    FixedSum<3> s;
-    mrs::BeamSum m;
     for (int i = 0; i < 1000; ++i) {
         mrs::Color3f const flux{rng.log_in(-20.0f, 10.0f), rng.u() - 0.1f,
                                 rng.log_in(-20.0f, 20.0f)};
         float const w = rng.log_in(-10.0f, 10.0f);
+        FixedSum<3> s;
         s.add(0, flux.r * w);
         s.add(1, flux.g * w);
         s.add(2, flux.b * w);
+        mrs::BeamSum m;
         m.add(flux, w);
+        for (int c = 0; c < 3; ++c)
+            ASSERT_LE(s.fx[c] - m.fx[c], 1u) << i; // unsigned: below MRS's fails too
     }
-    EXPECT_EQ(std::memcmp(s.fx, m.fx, sizeof s.fx), 0);
-    EXPECT_TRUE(same(Vec3f{s.value(0), s.value(1), s.value(2)}, m.value()));
 }
 
 TEST(Credit, QuantizeMatchesMrsAndSaturates) {

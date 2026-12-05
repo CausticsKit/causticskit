@@ -50,6 +50,7 @@ std::vector<ParityInput> parity_inputs(uint32_t n) {
         p.med = {rng.box(0.0f, 1.0f), rng.box(0.0f, 2.0f), rng.in(-1.0f, 1.0f), rng.in(0.0f, 1.0f)};
         p.sigma = rng.log_in(-10.0f, 5.0f);
         p.u_cull = rng.in(-0.1f, 1.1f);
+        p.sum = uint64_t{rng.next()} << 32 | rng.next();
     }
     return in;
 }
@@ -246,7 +247,10 @@ void expect_gather_proportions(octest::Pipeline const& pipe, PickParams const& p
 
 } // namespace
 
-// Critic G11: each function bitwise as mr-sanders', 2^18 inputs.
+// Critic G11: each function bitwise as mr-sanders', 2^18 inputs, but FixedSum, which rounds where
+// BeamSum truncates: bitwise as the CPU's, added to a random sum. (Not as __float2ull_rn's: the
+// low word this kernel stored of it was wrong for 43% of inputs, though nvcc's PTX is right, M5
+// fixA-F1; BeamSum's PTX stores the same way.)
 TEST_F(OptixTest, CoreMatchesMrsUnderFastMath) {
     std::vector<ParityInput> const in = parity_inputs(1u << 18);
     DeviceArray<ParityInput> const d(in);
@@ -260,8 +264,14 @@ TEST_F(OptixTest, CoreMatchesMrsUnderFastMath) {
     std::vector<ParityPair> const r = out.download();
     uint32_t differ[kChecks] = {}, hits = 0;
     for (std::size_t i = 0; i < in.size(); ++i) {
-        for (uint32_t c = 0; c < kChecks; ++c)
+        for (uint32_t c = 0; c < kBeamSum; ++c)
             differ[c] += r[i * kChecks + c].lib != r[i * kChecks + c].mrs;
+        for (uint32_t c = kBeamSum; c < kChecks; c += 2) {
+            ParityPair const* w = &r[i * kChecks + c];
+            FixedSum<1> cpu{{in[i].sum}};
+            cpu.add(0, in[i].rec.flux[static_cast<int>(c - kBeamSum) / 2] * in[i].w);
+            differ[c] += (uint64_t{w[1].lib} << 32 | w[0].lib) != cpu.fx[0];
+        }
         hits += r[i * kChecks + kBeamHit].lib;
     }
     for (uint32_t c = 0; c < kChecks; ++c)
