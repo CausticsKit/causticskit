@@ -156,9 +156,12 @@ does, and then:
   OptiX lookups in IEEE and fast-math modules), not as a guarantee, since OptiX documents
   neither build determinism nor any-hit order; xpu and multi-GPU results are statistical
   only (PLAN.md 7).
-- Untested: whether a fast-math raygen's kd walk finds the same photons at OptiX's level 0
-  as at its default, the miscompile check that
-  `OptixTest.KdWalkOnTheDeviceMatchesTheCpuAndTheGas` makes in `-fmad=false` modules only.
+- The kd walk's miscompile check, `OptixTest.KdWalkOnTheDeviceMatchesTheCpuAndTheGas`,
+  runs at OptiX's level 0 and its default: `-fmad=false` modules find the CPU's photons
+  bitwise. A fast-math raygen finds them at both levels but pairs whose d² is within
+  24·2⁻²⁴ r² of r², which its contractions of d² and its approximate `sqrtf` and division
+  in the cone's weight may decide either way (the test derives the bound), and its picks
+  follow the gather's weights.
 
 ## GPU
 

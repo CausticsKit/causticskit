@@ -12,6 +12,7 @@
 #include <opencaustics/opencaustics_gpu.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <bitset>
 #include <cmath>
 #include <cstdio>
@@ -553,8 +554,11 @@ TEST_F(OptixLink, TwoGpusTraceOneMap) {
 // (kd_walk.h), in a plain CUDA kernel and in an OptiX raygen, find what the CPU finds, bitwise
 // under its arithmetic (-fmad=false); the raygen at OptiX's level 0 as at its default, since the
 // walk's leaf loop has a data-dependent trip count, as the loops driver 615.78 miscompiled
-// (mr-sanders 6585c76, 5dd3702). Through the IAS, the GAS bodies (link_raygen.cu, link_hit.cu)
-// find the same. Every route's picks follow the gather's weights x luminance (chi-squared).
+// (mr-sanders 6585c76, 5dd3702). Under fast math, whose contractions and approximate sqrtf and
+// division move pairs near the boundary, the raygen finds the CPU's photons at both levels but
+// pairs whose d^2 is within 24 * 2^-24 r^2 of r^2 (plan-m6 GI7). Through the IAS, the GAS bodies
+// (link_raygen.cu, link_hit.cu) find the same. Every route's picks follow the gather's weights x
+// luminance (chi-squared).
 TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
     if (octest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
         GTEST_SKIP() << "the test builds both levels itself";
@@ -619,6 +623,15 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
     std::printf("%u of %u queries found a photon\n", found, n);
     EXPECT_GT(found, n / 2);
 
+    // Whether the drawn queries' picks follow the gather's weights x luminance.
+    auto const follows = [&](std::vector<Picked> const& gp) {
+        std::vector<double> obs(points * v.n);
+        for (uint32_t i = drawn; i < n; ++i)
+            if (gp[i].index < v.n)
+                ++obs[(i - drawn) / draws * v.n + gp[i].index];
+        return octest::chi2_test(obs, expected, points);
+    };
+
     // A route's lookups: the CPU's bitwise or, through the GAS, its candidates and sums and a
     // pick among them whose scale x luminance is the CPU's sum of weight x luminance (to 1e-4,
     // as OptixLink).
@@ -636,7 +649,6 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
         std::vector<Picked> const gp = o.picked.download();
         std::vector<uint32_t> const gs = o.sets.download();
         std::vector<uint64_t> const gsum = o.sums.download();
-        std::vector<double> obs(points * v.n);
         auto const total = [&](Picked p) { return p.scale * lum(v.records[p.index].flux); };
         uint32_t differ = 0;
         for (uint32_t i = 0; i < n; ++i) {
@@ -654,11 +666,9 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
                 ADD_FAILURE() << "query " << i << ": pick " << p.index << " " << p.scale << ", sum "
                               << gsum[i] << "; the CPU's " << picked[i].index << " "
                               << picked[i].scale << ", " << sums[i];
-            if (i >= drawn && p.index < v.n)
-                ++obs[(i - drawn) / draws * v.n + p.index];
         }
         EXPECT_EQ(differ, 0u);
-        EXPECT_TRUE(octest::chi2_test(obs, expected, points));
+        EXPECT_TRUE(follows(gp));
     };
 
     octest::Programs walk;
@@ -667,7 +677,10 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
     octest::Pipeline const raygen(context, walk),
         raygen0(context, walk, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0),
         gas(context, link_programs(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee));
-    ASSERT_TRUE(raygen && raygen0 && gas);
+    walk.modules = {OC_IR_kd_walk_fast};
+    octest::Pipeline const fast(context, walk),
+        fast0(context, walk, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0);
+    ASSERT_TRUE(raygen && raygen0 && gas && fast && fast0);
     DeviceArray<Query> const dq(queries);
     oc::gpu::DeviceDesc gd;
     gd.optix_context = context;
@@ -694,6 +707,39 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
             Out const o = fresh();
             p->launch(walks(o), n);
             expect(p == &raygen ? "raygen" : "raygen at level 0", o, false);
+        }
+        // Fast math, at each level, finds the CPU's photons but pairs with |d^2 - r^2| <= 24u r^2
+        // (u = 2^-24), the most its arithmetic can move a decision (23u to first order): 6u from
+        // d^2, within 3u of exact on either side, fused or not (Higham 2002 3.1); 16u from the
+        // cone's weight > 0, i.e. sqrt(d^2) / r < 1, as sqrtf and x / y are within 1 and 2 ulp of
+        // the correctly rounded result (CUDA Programming Guide 13.5, 5.6.6 and 5.6.7), so 3u and
+        // 5u of exact; u from r^2's rounding. So the levels also agree but there.
+        for (octest::Pipeline const* p : {&fast, &fast0}) {
+            SCOPED_TRACE(p == &fast ? "fast math" : "fast math at level 0");
+            Out const o = fresh();
+            p->launch(walks(o), n);
+            std::vector<uint32_t> const s = o.sets.download();
+            float const u = 0x1p-24f;
+            uint32_t boundary = 0, other = 0;
+            for (uint32_t i = 0; i < n; ++i)
+                for (uint32_t w = 0; w < words; ++w) {
+                    std::size_t const k = std::size_t{i} * words + w;
+                    for (uint32_t x = s[k] ^ sets[k]; x; x &= x - 1) {
+                        uint32_t const j = w * 32 + static_cast<uint32_t>(std::countr_zero(x));
+                        float const r = kernel_radius(v.nodes[j].radius, queries[i].r), r2 = r * r;
+                        float const e = length_squared(v.nodes[j].pos - queries[i].x) - r2;
+                        bool const near = std::abs(e) <= 24 * u * r2;
+                        boundary += near;
+                        if (!near && other++ == 0)
+                            ADD_FAILURE() << "query " << i << " photon " << j << " only "
+                                          << (s[k] >> j % 32 & 1 ? "on the device" : "on the CPU")
+                                          << ", d^2 - r^2 = " << e / (u * r2) << "u r^2";
+                    }
+                }
+            std::printf("fast math: %u pairs within 24u r^2 of r^2 differ from the CPU's\n",
+                        boundary);
+            EXPECT_EQ(other, 0u);
+            EXPECT_TRUE(follows(o.picked.download()));
         }
         if (accel == OC_GPU_ACCEL_IAS) {
             Out const o = fresh();
