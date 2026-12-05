@@ -16,7 +16,7 @@ int tier1_knn(Args args) {
     char const* const path = args.at(0, "tier1_knn.pfm");
     oc::Device const dev = new_device();
     Scene const s;
-    oc::Guide const guide = power_guide(dev, s);
+    oc::Guide const guide = power_guide(dev, s.power());
     oc::PhotonMap map(dev);
     if (!guide || !map.build(trace(dev, guide.view(), s, 1u << 18, 1, 0), oc::Radius::per_query()))
         return 1;
@@ -70,7 +70,7 @@ int c1_klist(Args args) {
                          list.replay([&](uint32_t j, float w) {
                              sum[i] = sum[i] + view[j].flux * (f * w);
                          });
-                         gsum[i] = gsum[i] + radiance(view, s, c.xs[i], oc::Kernel::Cone);
+                         gsum[i] = gsum[i] + radiance(view, s.albedo, c.xs[i], oc::Kernel::Cone);
                      }
                      c.checkpoint(mse[0], seeds, k + 1, sum);
                      c.checkpoint(mse[1], seeds, k + 1, gsum);

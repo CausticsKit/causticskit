@@ -15,14 +15,14 @@ int tier1(Args args) {
     char const* const path = args.at(0, "tier1.pfm");
     oc::Device const dev = new_device();
     Scene const s;
-    oc::Guide const guide = power_guide(dev, s);
+    oc::Guide const guide = power_guide(dev, s.power());
     oc::PhotonMap map(dev);
     if (!guide || !map.build(trace(dev, guide.view(), s, 1u << 18, 1, 0), oc::Radius::knn()))
         return 1;
     MapView const view = map.view<oc::RgbPhoton>();
     std::vector<Vec3f> img = pixels();
     for (Vec3f& x : img)
-        x = radiance(view, s, x, oc::Kernel::Cone);
+        x = radiance(view, s.albedo, x, oc::Kernel::Cone);
     std::printf("tier 1: %u photons stored, %s\n", map.size(), path);
     return map.size() > 0 && write_pfm(path, img, kRes) ? 0 : 1; // the scene has a caustic
 }

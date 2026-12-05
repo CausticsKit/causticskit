@@ -1,0 +1,248 @@
+// S1 (plan-m4 6.1): a Lambertian floor at z = 0 under a one-sided quad light, with a
+// modified-Phong caster or an IOR-1 sphere between them. The light and the caster may
+// translate rigidly over the shutter, time u in [0, 1). A sensor images the floor; the
+// photon walk deposits the caustic on it.
+#pragma once
+
+#include <cmath>
+
+#include "common.h"
+
+namespace ocref {
+
+using oc::Vec2f;
+
+// A rectangle: its centre and half edges, at right angles; its normal is u x v.
+struct Quad {
+    Vec3f c, u, v;
+
+    Vec3f normal() const { return normalize(cross(u, v)); }
+    float area() const { return 4.0f * oc::length(u) * oc::length(v); }
+    Vec3f point(Vec2f s) const { return c + u * (2.0f * s.x - 1.0f) + v * (2.0f * s.y - 1.0f); }
+    // The solid-angle pdf at p of sampling y by point(s), s uniform (pbrt-v4 Triangle::PDF's
+    // d^2 / (|cos| A)).
+    float pdf(Vec3f p, Vec3f y) const {
+        Vec3f const w = y - p;
+        float const d2 = dot(w, w);
+        return d2 * std::sqrt(d2) / (std::abs(dot(w, normal())) * area());
+    }
+    // The t > 0 where o + t d crosses it, else 0.
+    float hit(Vec3f o, Vec3f d) const {
+        Vec3f const n = cross(u, v);
+        float const t = dot(c - o, n) / dot(d, n);
+        Vec3f const q = o + d * t - c;
+        return t > 0.0f && std::abs(dot(q, u)) <= dot(u, u) && std::abs(dot(q, v)) <= dot(v, v)
+                   ? t
+                   : 0.0f;
+    }
+};
+
+// pbrt-v4 SampleUniformDiskConcentric.
+inline Vec2f sample_disk(Vec2f u) {
+    float const a = 2.0f * u.x - 1.0f, b = 2.0f * u.y - 1.0f, quarter = oc::pi<float> / 4.0f;
+    if (a == 0.0f && b == 0.0f)
+        return {0.0f, 0.0f};
+    bool const x = std::abs(a) > std::abs(b);
+    float const r = x ? a : b, phi = x ? quarter * (b / a) : 2.0f * quarter - quarter * (a / b);
+    return {r * std::cos(phi), r * std::sin(phi)};
+}
+
+// pbrt-v4 SampleCosineHemisphere, about n.
+inline Vec3f sample_cosine(Vec3f n, Vec2f u) {
+    Vec2f const d = sample_disk(u);
+    float const z = std::sqrt(std::max(0.0f, 1.0f - d.x * d.x - d.y * d.y));
+    return oc::Frame(n).to_world({d.x, d.y, z});
+}
+
+// A BSDF's f, its sampling pdf over the sphere, and its sample, for wo and wi pointing away
+// from a vertex of normal n.
+struct Lambert {
+    float albedo;
+
+    float f(Vec3f, Vec3f wi, Vec3f n) const {
+        return dot(wi, n) > 0.0f ? albedo / oc::pi<float> : 0.0f;
+    }
+    float pdf(Vec3f, Vec3f wi, Vec3f n) const { return std::max(dot(wi, n), 0.0f) / oc::pi<float>; }
+    Vec3f sample(Vec3f, Vec3f n, Vec2f u) const { return sample_cosine(n, u); }
+};
+
+// The modified Phong lobe (Lawrence's notes, after Lafortune & Willems 1994; e is their n):
+// f = ks (e + 2) / (2 pi) cos^e a, a the angle between wi and wo's mirror direction (p. 1),
+// sampled by its pdf (e + 1) / (2 pi) cos^e a (p. 4). A sample below the surface carries
+// nothing.
+struct Phong {
+    float ks, e;
+
+    static Vec3f mirror(Vec3f wo, Vec3f n) { return n * (2.0f * dot(wo, n)) - wo; }
+    float lobe(Vec3f wo, Vec3f wi, Vec3f n) const { // cos^e a / (2 pi)
+        float const c = dot(wi, mirror(wo, n));
+        return c > 0.0f ? std::pow(c, e) / (2.0f * oc::pi<float>) : 0.0f;
+    }
+    float f(Vec3f wo, Vec3f wi, Vec3f n) const {
+        return dot(wi, n) > 0.0f ? ks * (e + 2.0f) * lobe(wo, wi, n) : 0.0f;
+    }
+    float pdf(Vec3f wo, Vec3f wi, Vec3f n) const { return (e + 1.0f) * lobe(wo, wi, n); }
+    Vec3f sample(Vec3f wo, Vec3f n, Vec2f u) const {
+        float const c = std::pow(u.x, 1.0f / (e + 1.0f));
+        float const s = std::sqrt(std::max(0.0f, 1.0f - c * c));
+        float const phi = 2.0f * oc::pi<float> * u.y;
+        return oc::Frame(mirror(wo, n)).to_world({s * std::cos(phi), s * std::sin(phi), c});
+    }
+};
+
+struct S1 {
+    enum class Part { None, Floor, Light, Caster, Sphere };
+    struct Hit {
+        Part part = Part::None;
+        float t = 0.0f;
+        bool front = false; // the light's or the caster's side its normal faces
+        float exit = 0.0f;  // the sphere's far side
+    };
+    static constexpr int kRes = 128; // the sensor's pixels a side
+
+    Quad light;
+    Vec3f le{1.0f}; // the light's radiance, on its front
+    bool has_caster = false, has_sphere = false;
+    Quad caster{};
+    Phong phong{0.9f, 50.0f};
+    Vec3f centre{}; // the sphere's, which passes rays straight through (IOR 1)
+    float radius = 0.0f;
+    Vec3f velocity{}; // the light's and the caster's
+    Lambert floor{0.5f};
+    Vec2f sensor{};      // the floor square the sensor sees: its lowest corner
+    float sensor_size{}; // and its edge
+
+    Quad light_at(float u) const { return {light.c + velocity * u, light.u, light.v}; }
+    Quad caster_at(float u) const { return {caster.c + velocity * u, caster.u, caster.v}; }
+
+    // The nearest part along o + t d, d unit, other than `from`, which the ray leaves.
+    Hit intersect(Vec3f o, Vec3f d, Part from, float u) const {
+        Hit h;
+        auto const nearer = [&](float t) { return t > 0.0f && (h.part == Part::None || t < h.t); };
+        if (from != Part::Floor && d.z < 0.0f)
+            h = {Part::Floor, -o.z / d.z};
+        for (Part p : {Part::Light, Part::Caster}) {
+            if (p == from || (p == Part::Caster && !has_caster))
+                continue;
+            Quad const q = p == Part::Light ? light_at(u) : caster_at(u);
+            if (float const t = q.hit(o, d); nearer(t))
+                h = {p, t, dot(d, cross(q.u, q.v)) < 0.0f};
+        }
+        if (has_sphere && from != Part::Sphere) {
+            Vec3f const oc = o - centre;
+            float const b = dot(oc, d), disc = b * b - (dot(oc, oc) - radius * radius);
+            float const root = disc > 0.0f ? std::sqrt(disc) : 0.0f;
+            if (disc > 0.0f && nearer(-b - root))
+                h = {Part::Sphere, -b - root, false, -b + root};
+        }
+        return h;
+    }
+
+    // Pixel p's floor point at s, uniform in [0, 1)^2 over the pixel; rows bottom to top.
+    Vec3f pixel(uint32_t p, Vec2f s) const {
+        float const w = sensor_size / kRes;
+        return {sensor.x + (static_cast<float>(p % kRes) + s.x) * w,
+                sensor.y + (static_cast<float>(p / kRes) + s.y) * w, 0.0f};
+    }
+
+    // C3's (plan-m4 6.3): a light below and beside the caster faces up into it, away from the
+    // floor, and the caster mirrors its centre onto the floor below. The sensor holds the
+    // caustic, still or moving 0.5 along x, down to 1e-4 of its peak (plan-m4 7).
+    static S1 caustic() {
+        S1 s;
+        s.light = {{-1.5f, 0.0f, 0.5f}, {0.3f, 0.0f, 0.0f}, {0.0f, 0.3f, 0.0f}};
+        s.has_caster = true;
+        Vec3f const c{0.0f, 0.0f, 2.0f}, u{0.0f, 0.6f, 0.0f};
+        Vec3f const n = normalize(normalize(s.light.c - c) + Vec3f{0.0f, 0.0f, -1.0f});
+        s.caster = {c, u, cross(n, u)};
+        s.sensor = {-3.9f, -3.6f};
+        s.sensor_size = 7.2f;
+        return s;
+    }
+
+    // C2's (plan-m4 6.3): the light faces down onto the floor through the sphere, whose shadow
+    // lies within 1.31 of the axis, inside the sensor (plan-m4 7).
+    static S1 shadow() {
+        S1 s;
+        s.light = {{0.0f, 0.0f, 2.0f}, {0.0f, 0.5f, 0.0f}, {0.5f, 0.0f, 0.0f}};
+        s.has_sphere = true;
+        s.centre = {0.0f, 0.0f, 1.0f};
+        s.radius = 0.3f;
+        s.sensor = {-1.4f, -1.4f};
+        s.sensor_size = 2.8f;
+        return s;
+    }
+};
+
+// S1's photon walk, s0.h's walk_photon with the Phong lobe and the sphere: from light point o
+// at time u, stored into out (a Pass::Block or any sink with its push) at the first floor hit
+// after one or more casters. Its light_pdf is CK20 7.1's pl at the first caster, the camera
+// path's last vertex: the light's pdf there, or the camera's Phong pdf toward the light where
+// smaller (eqs. 8-9; MRS photon_kernel.h:303-340).
+template <class Out>
+void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, Out& out) {
+    S1::Part from = S1::Part::Light;
+    float light_pdf = 0.0f;
+    for (int casters = 0; casters < 16; ++casters) {
+        S1::Hit const h = s.intersect(o, d, from, u);
+        if (h.part == S1::Part::Floor && casters > 0)
+            out.push({o + d * h.t}, {-d, beta, oc::kNone, light_pdf});
+        bool const caster = h.part == S1::Part::Caster && h.front;
+        if (!caster && h.part != S1::Part::Sphere)
+            return;
+        Vec3f const p = o + d * h.t;
+        if (casters == 0)
+            light_pdf = s.light_at(u).pdf(p, o);
+        if (!caster) { // the sphere: straight through
+            o = o + d * h.exit;
+            from = S1::Part::Sphere;
+            continue;
+        }
+        Vec3f const n = s.caster.normal();
+        Vec3f const wi = s.phong.sample(-d, n, {rng.uniform(), rng.uniform()});
+        float const fc = s.phong.f(-d, wi, n) * dot(wi, n);
+        if (!(fc > 0.0f))
+            return;
+        float const pdf = s.phong.pdf(-d, wi, n); // the camera's too: cos a is symmetric
+        if (casters == 0)
+            light_pdf = oc::mis::pl(light_pdf, pdf, false);
+        // A photon scatters by the adjoint BSDF; Phong's is itself (p. 4's reciprocity).
+        Vec3f const scattered = beta * (fc / pdf);
+        float const q = oc::roulette_survival(max_component(beta), max_component(scattered));
+        if (!(rng.uniform() < q))
+            return;
+        beta = scattered / q;
+        o = p;
+        d = wi;
+        from = S1::Part::Caster;
+    }
+}
+
+// n photons of S1 [Jen01c 2.1.1], each at its own uniform time: the guide picks the light,
+// which emits from a uniform point a cosine-weighted direction (pbrt-v4 DiffuseAreaLight
+// SampleLe), so a photon carries pi A Le over its chance and n.
+inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, S1 const& s, uint32_t n,
+                  uint32_t seed) {
+    Pass pass(dev);
+    uint32_t const block = 4096;
+    parallel_for((n + block - 1) / block, [&](uint32_t b) {
+        Pass::Block out = pass.block(b);
+        for (uint32_t i = b * block; i < std::min(n, (b + 1) * block); ++i) {
+            Rng rng(seed, 1, i);
+            Vec2f const u_point{rng.uniform(), rng.uniform()};
+            Vec2f const u_dir{rng.uniform(), rng.uniform()};
+            oc::guide::Sample const l = oc::guide::sample(g, i, u_point, u_dir);
+            if (!l)
+                continue;
+            float const u = rng.uniform();
+            Quad const light = s.light_at(u);
+            Vec3f const flux =
+                s.le * (oc::pi<float> * light.area() / (l.density * static_cast<float>(n)));
+            walk_photon(s, light.point(l.u_point), sample_cosine(light.normal(), l.u_dir), flux, u,
+                        rng, out);
+        }
+    });
+    return pass;
+}
+
+} // namespace ocref

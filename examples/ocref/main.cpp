@@ -13,6 +13,7 @@ int c1(Args);
 int c1_pairs(Args);
 int c1_klist(Args);
 int s1(Args);
+int s1_aa(Args);
 int c2(Args);
 int c3(Args);
 int motion(Args);
@@ -39,7 +40,9 @@ int main(int argc, char** argv) {
         {"c1", "pairs", c1_pairs, "", "C1 under tier 3's emission"},
         {"c1", "klist", c1_klist, "[seeds]", "C1 through oc::KList<3>"},
         {"c1", nullptr, c1, "[seeds]", "C1: tier 2's convergence to the exact caustic"},
-        {"s1", nullptr, s1, "", "S1's self-checks and the A/A calibration"},
+        {"s1", "aa", s1_aa, "[pairs] [scale] [only]", "the A/A calibration of S1's estimators"},
+        {"s1", nullptr, s1, "[scale | smoke]",
+         "S1's path tracer and photon walk against each other"},
         {"c2", nullptr, c2, "", "C2: an IOR-1 sphere leaves the hybrid's image unchanged"},
         {"c3", nullptr, c3, "", "C3: tier 4's hybrid against path tracing"},
         {"motion", nullptr, motion, "", "C5: motion blur against path tracing"},

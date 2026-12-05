@@ -1,6 +1,7 @@
 // ocref's statistical judgment (plan-m4 7): an estimator's seeds reduced to region sums, two
 // estimators compared region by region by Welch's t, or by a paired t where they share
-// photons, and a check failed by Bonferroni over its regions.
+// photons, a check failed by Bonferroni over the regions it judges, and the A/A calibration
+// of the rest by Kolmogorov's test.
 #pragma once
 
 #include <opencaustics/math.h>
@@ -9,6 +10,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <vector>
 
@@ -28,6 +31,57 @@ inline double sum(std::vector<oc::Vec3f> const& img, int res, Region r, int c) {
         for (int x = r.x0; x < r.x1; ++x)
             s += static_cast<double>(img[static_cast<std::size_t>(y * res + x)][c]);
     return s;
+}
+
+// A res x res image's edge over its peak: the largest mean of w border pixels in a row, w
+// dividing res, over the largest pixel. A kernel's mass stays on a sensor whose edge is at
+// most 1e-4 of the peak (plan-m4 7); a mean over w pixels keeps a rare path in one pixel
+// from deciding it.
+inline double edge_peak(std::vector<oc::Vec3f> const& img, int res, int w, int c = 0) {
+    auto const at = [&](int x, int y) {
+        return static_cast<double>(img[static_cast<std::size_t>(y * res + x)][c]);
+    };
+    double peak = 0.0, edge = 0.0;
+    for (oc::Vec3f const& v : img)
+        peak = std::max(peak, static_cast<double>(v[c]));
+    for (int i = 0; i < res; i += w) {
+        double s[4] = {}; // bottom, top, left, right
+        for (int j = i; j < i + w; ++j) {
+            s[0] += at(j, 0);
+            s[1] += at(j, res - 1);
+            s[2] += at(0, j);
+            s[3] += at(res - 1, j);
+        }
+        for (double v : s)
+            edge = std::max(edge, v / w);
+    }
+    return edge / peak;
+}
+
+// The image total, then a bins x bins grid of equal bins, bins dividing res.
+inline std::vector<Region> grid(int res, int bins) {
+    std::vector<Region> r{{0, 0, res, res}};
+    int const w = res / bins;
+    for (int j = 0; j < bins; ++j)
+        for (int i = 0; i < bins; ++i)
+            r.push_back({i * w, j * w, (i + 1) * w, (j + 1) * w});
+    return r;
+}
+
+// Each region's channel-c sum over an estimator's seeds: sums[k][s] from image(first + s),
+// s < seeds, a res x res image, or empty where it failed, which gives NaN.
+using Sums = std::vector<std::vector<double>>;
+template <class F>
+Sums sums(F&& image, int res, std::vector<Region> const& regions, uint32_t first, uint32_t seeds,
+          int c = 0) {
+    Sums r(regions.size(), std::vector<double>(seeds));
+    for (uint32_t s = 0; s < seeds; ++s) {
+        std::vector<oc::Vec3f> const img = image(first + s);
+        for (std::size_t k = 0; k < regions.size(); ++k)
+            r[k][s] = img.empty() ? std::numeric_limits<double>::quiet_NaN()
+                                  : sum(img, res, regions[k], c);
+    }
+    return r;
 }
 
 // A sample's mean and unbiased variance, of n >= 2 values.
@@ -96,12 +150,105 @@ inline double p_value(T s) {
                                          : 1.0 - beta_inc(t2 / (s.nu + t2), b, a);
 }
 
+// The regions a check judges: the total, region 0, and each other region holding at least
+// `share` of two estimators' pooled total, whose seed sums, of many samples' hits, are near
+// normal. For identically distributed normal seeds the pooled mean is independent of the t
+// statistic, so Bonferroni over the regions kept holds its level (Bourgon, Gentleman & Huber
+// 2010, PNAS 107(21), "Marginal Independence of Filter and Test Statistics" and "FWER:
+// Bonferroni and Holm Adjustments"). The share is ours; the A/A calibration checks it.
+inline std::vector<std::size_t> judged(Sums const& a, Sums const& b, double share = 1e-3) {
+    auto const pooled = [&](std::size_t k) { return moments(a[k]).mean + moments(b[k]).mean; };
+    std::vector<std::size_t> r{0};
+    for (std::size_t k = 1; k < a.size(); ++k)
+        if (pooled(k) >= share * pooled(0))
+            r.push_back(k);
+    return r;
+}
+
+// Each judged region's p by Welch's t between two estimators' sums.
+inline std::vector<double> welch_p(Sums const& a, Sums const& b) {
+    std::vector<double> p;
+    for (std::size_t k : judged(a, b))
+        p.push_back(p_value(welch(moments(a[k]), moments(b[k]))));
+    return p;
+}
+
+// Two estimators' ratio of means and its 95% half-width, by the normal approximation with
+// b's mean taken as exact.
+struct Ratio {
+    double r, ci95;
+};
+inline Ratio ratio(std::vector<double> const& a, std::vector<double> const& b) {
+    Moments const ma = moments(a), mb = moments(b);
+    return {ma.mean / mb.mean, 1.96 * std::sqrt(ma.var / ma.n + mb.var / mb.n) / mb.mean};
+}
+
+// Kolmogorov's test of n values against the uniform distribution on [0, 1]: D_n, and its p by
+// the limiting distribution L(x) of sqrt(n) D_n in either series, the second for small x
+// (Marsaglia, Tsang & Wang 2003, JSS 8(18), secs. 1 and 3); its error is at most about
+// 0.28 / sqrt(n), so n should be in the hundreds.
+inline double ks_p(std::vector<double> x) {
+    if (std::any_of(x.begin(), x.end(), [](double v) { return std::isnan(v); }))
+        return std::numeric_limits<double>::quiet_NaN();
+    std::sort(x.begin(), x.end());
+    double const n = static_cast<double>(x.size());
+    double d = 0.0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+        d = std::max(
+            {d, (static_cast<double>(i) + 1.0) / n - x[i], x[i] - static_cast<double>(i) / n});
+    double const t = std::sqrt(n) * d, pi = oc::pi<double>;
+    double s = 0.0; // L(t) sqrt(2 pi) / t below 1, 1 - L(t) above
+    for (int i = 1; i <= 10; ++i)
+        s += t < 1.0 ? std::exp(-(2 * i - 1) * (2 * i - 1) * pi * pi / (8.0 * t * t))
+                     : (i % 2 ? 2.0 : -2.0) * std::exp(-2.0 * i * i * t * t);
+    return t < 1.0 ? 1.0 - std::sqrt(2.0 * pi) / t * s : s;
+}
+
+// P(X >= k) for X ~ Binomial(n, x), k >= 1: I_x(k, n - k + 1) (DLMF 8.17.5), by 8.17.4
+// where the fraction would converge slowly.
+inline double binomial_tail(uint32_t k, uint32_t n, double x) {
+    double const a = k, b = static_cast<double>(n) - a + 1.0;
+    return x < (a + 1.0) / (a + b + 2.0) ? beta_inc(x, a, b) : 1.0 - beta_inc(1.0 - x, b, a);
+}
+
 // Bonferroni at family level alpha over a check's K regions: every p >= alpha / K. A check
 // without regions fails, as does a NaN p, which t = 0 / 0 gives where neither sample varies
 // (paired: where the differences do not): a check's regions must carry signal.
 inline bool bonferroni(std::vector<double> const& p, double alpha = 0.01) {
     double const level = alpha / static_cast<double>(p.size());
     return !p.empty() && std::all_of(p.begin(), p.end(), [&](double q) { return q >= level; });
+}
+
+// plan-m4 7's A/A calibration: image(seed)'s estimator against itself on `pairs` pairs of
+// disjoint sets of `seeds` seeds from 1, by welch_p and bonferroni, each red pair printed.
+// Calibrated, its p-values are uniform, Kolmogorov's p > 0.01, and its red pairs as rare as
+// alpha 0.01 makes them, P(Binomial(pairs, 0.01) >= red) > 0.01; plan-m4's "no family red"
+// would fail a calibrated test at 20 pairs 18% of the time.
+struct Calibration {
+    uint32_t red;
+    double ks;
+    std::size_t n; // p-values
+    bool pass;
+};
+template <class F>
+Calibration aa(char const* name, F&& image, int res, std::vector<Region> const& regions,
+               uint32_t pairs, uint32_t seeds) {
+    std::vector<double> p;
+    uint32_t red = 0;
+    for (uint32_t k = 0; k < pairs; ++k) {
+        Sums const a = sums(image, res, regions, 1 + 2 * k * seeds, seeds);
+        Sums const b = sums(image, res, regions, 1 + (2 * k + 1) * seeds, seeds);
+        std::vector<double> const q = welch_p(a, b);
+        if (!bonferroni(q)) {
+            auto const low = std::min_element(q.begin(), q.end());
+            std::printf("  %s: pair %u red, region %zu's p %.3g\n", name, k,
+                        judged(a, b)[static_cast<std::size_t>(low - q.begin())], *low);
+            ++red;
+        }
+        p.insert(p.end(), q.begin(), q.end());
+    }
+    double const ks = ks_p(p);
+    return {red, ks, p.size(), ks > 0.01 && (red == 0 || binomial_tail(red, pairs, 0.01) > 0.01)};
 }
 
 } // namespace ocref::stats

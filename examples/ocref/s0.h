@@ -12,7 +12,6 @@
 namespace ocref {
 
 using oc::Vec2f;
-using Pass = oc::PhotonPass<oc::RgbPhoton>;
 
 enum class Surface { None, Mirror, Floor };
 
@@ -23,7 +22,7 @@ struct Hit {
 
 struct Scene {
     Vec3f light{0.0f, 0.0f, 1.0f};
-    float intensity = 1.0f; // W/sr in every direction, so its power is 4 pi I
+    float intensity = 1.0f; // W/sr in every direction
     // The mirror: its centre and half edges, tilted by 10 degrees about y, and its reflectance.
     Vec3f centre{0.0f, 0.0f, 1.25f};
     Vec3f u{0.5f * std::cos(oc::pi<float> / 18.0f), 0.0f, 0.5f * std::sin(oc::pi<float> / 18.0f)};
@@ -35,6 +34,8 @@ struct Scene {
     // in the mirror's plane, weighted by the reflectance (the image method: Allen & Berkley
     // 1979 sec. I.A, eq. 10).
     Vec3f image = light - normal * (2.0f * dot(light - centre, normal));
+
+    float power() const { return 4.0f * oc::pi<float> * intensity; }
 
     // Whether p, in the mirror's plane, lies on the mirror.
     bool on_mirror(Vec3f p) const {
@@ -114,15 +115,6 @@ inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, 
     }
 }
 
-// Power emission [Jen96]: lights in proportion to their powers, here the one point light's.
-// An empty (false) handle if the build failed.
-inline oc::Guide power_guide(oc::Device const& dev, Scene const& s) {
-    OCEmitter const light{0, 0};
-    float const power = 4.0f * oc::pi<float> * s.intensity;
-    oc::Guide g(dev);
-    return g.build(oc::GuideDesc::power(&light, 1, &power)) ? g : oc::Guide();
-}
-
 // Pass k's n photons [Jen01c 2.1.1]: the guide picks the light, a point light emits
 // uniformly over the sphere (pbrt-v4 SampleUniformSphere, pdf 1 / (4 pi)), and a photon
 // carries the light's power over its chance and n (eq. 2.1).
@@ -142,25 +134,12 @@ inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, Scene co
             float const z = 1.0f - 2.0f * l.u_dir.x;
             float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
             float const phi = 2.0f * oc::pi<float> * l.u_dir.y;
-            float const flux =
-                4.0f * oc::pi<float> * s.intensity / (l.density * static_cast<float>(n));
+            float const flux = s.power() / (l.density * static_cast<float>(n));
             walk_photon(s, s.light, {r * std::cos(phi), r * std::sin(phi), z}, Vec3f(flux), rng,
                         out);
         }
     }
     return pass;
-}
-
-using MapView = oc::PhotonMapView<oc::RgbPhoton>;
-
-// A camera vertex's lookup at x on the floor: the radiance estimate [Jen01c eq. 2.8], the
-// kernel's weight standing for 1 / (pi r^2). A host evaluates its BSDF f(wo, m[i].dir) per
-// photon; the floor's is albedo / pi.
-inline Vec3f radiance(MapView const& m, Scene const& s, Vec3f x, oc::Kernel k) {
-    float const f = s.albedo / oc::pi<float>;
-    Vec3f L{};
-    oc::gather(m, oc::Query{x}, k, [&](uint32_t i, float w) { L = L + m[i].flux * (f * w); });
-    return L;
 }
 
 // Progressive photon mapping with one global radius [KZ11 Fig. 13]: pass k traces new photons
@@ -170,7 +149,7 @@ inline Vec3f radiance(MapView const& m, Scene const& s, Vec3f x, oc::Kernel k) {
 template <class F>
 bool ppm(oc::Device const& dev, Scene const& s, float r0, float alpha, uint32_t passes,
          uint32_t photons, uint32_t seed, F&& lookup) {
-    oc::Guide const guide = power_guide(dev, s);
+    oc::Guide const guide = power_guide(dev, s.power());
     if (!guide)
         return false;
     oc::PhotonMap map(dev);
@@ -191,7 +170,7 @@ bool progressive(oc::Device const& dev, Scene const& s, std::vector<Vec3f> const
     std::vector<Vec3f> sum(xs.size());
     return ppm(dev, s, r0, alpha, passes, photons, seed, [&](uint32_t k, MapView const& view) {
         for (std::size_t i = 0; i < xs.size(); ++i)
-            sum[i] = sum[i] + radiance(view, s, xs[i], oc::Kernel::Uniform);
+            sum[i] = sum[i] + radiance(view, s.albedo, xs[i], oc::Kernel::Uniform);
         done(k + 1, sum);
     });
 }

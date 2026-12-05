@@ -1,7 +1,8 @@
 # ocref, the reference host: a C++17 consumer of the public API only.
 add_executable(ocref main.cpp tier12.cpp s1.cpp hybrid.cpp motion.cpp guided.cpp sppm.cpp
                flavours.cpp fog.cpp)
-target_link_libraries(ocref PRIVATE OpenCaustics::runtime oc_options)
+find_package(Threads REQUIRED)
+target_link_libraries(ocref PRIVATE OpenCaustics::runtime Threads::Threads oc_options)
 set_target_properties(ocref PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF) # the public headers' standard
 
 if(OPENCAUSTICS_BUILD_TESTS)
@@ -19,16 +20,23 @@ if(OPENCAUSTICS_BUILD_TESTS)
     add_test(NAME ocref_c1 COMMAND ocref c1 ${_oc_seeds})
     set_tests_properties(ocref_c1 PROPERTIES LABELS consistency)
 
-    add_executable(ocref_stats_tests test_stats.cpp)
-    target_link_libraries(ocref_stats_tests PRIVATE OpenCaustics::core GTest::gtest_main oc_options)
-    set_target_properties(ocref_stats_tests PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF)
-    add_test(NAME ocref_stats COMMAND ocref_stats_tests)
-    set_tests_properties(ocref_stats PROPERTIES LABELS examples)
+    add_executable(ocref_tests test_stats.cpp test_s1.cpp)
+    # "tests/stats.h", as ocref has its own stats.h
+    target_include_directories(ocref_tests PRIVATE "${PROJECT_SOURCE_DIR}")
+    target_link_libraries(ocref_tests PRIVATE OpenCaustics::runtime Threads::Threads
+                          GTest::gtest_main oc_options)
+    set_target_properties(ocref_tests PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF)
+    add_test(NAME ocref_units COMMAND ocref_tests)
+    set_tests_properties(ocref_units PROPERTIES LABELS examples)
+
+    if(OPENCAUSTICS_ENABLE_SANITIZERS OR OPENCAUSTICS_ENABLE_TSAN)
+        add_test(NAME ocref_s1 COMMAND ocref s1 smoke)
+    else()
+        add_test(NAME ocref_s1 COMMAND ocref s1)
+    endif()
+    set_tests_properties(ocref_s1 PROPERTIES LABELS consistency)
 
     # plan-m4's checks, each disabled until its item lands.
-    add_test(NAME ocref_s1 COMMAND ocref s1)
-    set_tests_properties(ocref_s1 PROPERTIES LABELS consistency DISABLED ON) # GM5
-
     add_test(NAME ocref_c3 COMMAND ocref c3)
     add_test(NAME ocref_c2 COMMAND ocref c2)
     set_tests_properties(ocref_c3 ocref_c2 PROPERTIES LABELS consistency DISABLED ON) # GM6

@@ -1,12 +1,16 @@
-// What every ocref mode shares: its arguments, random numbers, a device and image output.
+// What every ocref mode shares: its arguments, random numbers, threads, a device, power
+// emission, the floor's photon lookup and image output.
 #pragma once
 
 #include <opencaustics/opencaustics.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 OC_NAMESPACE_USE
@@ -54,12 +58,47 @@ class Rng {
     uint64_t s_;
 };
 
+// f(i) for every i < n, on all the machine's threads.
+template <class F> void parallel_for(uint32_t n, F&& f) {
+    std::atomic<uint32_t> next{0};
+    std::vector<std::thread> threads(std::max(1u, std::thread::hardware_concurrency()));
+    for (std::thread& t : threads)
+        t = std::thread([&] {
+            for (uint32_t i; (i = next++) < n;)
+                f(i);
+        });
+    for (std::thread& t : threads)
+        t.join();
+}
+
 inline oc::Device new_device() {
     oc::DeviceDesc d;
     d.error = [](void*, OCError, OCSeverity, char const* m) {
         std::fprintf(stderr, "opencaustics: %s\n", m);
     };
     return oc::Device(d);
+}
+
+using Pass = oc::PhotonPass<oc::RgbPhoton>;
+using MapView = oc::PhotonMapView<oc::RgbPhoton>;
+
+// Power emission [Jen96]: lights in proportion to their powers, here one light's. An empty
+// (false) handle if the build failed.
+inline oc::Guide power_guide(oc::Device const& dev, float power) {
+    OCEmitter const light{0, 0};
+    oc::Guide g(dev);
+    return g.build(oc::GuideDesc::power(&light, 1, &power)) ? g : oc::Guide();
+}
+
+// A camera vertex's lookup at x on a Lambertian floor: the radiance estimate [Jen01c eq.
+// 2.8], the kernel's weight standing for 1 / (pi r^2), every radius clipped to r > 0. A host
+// evaluates its BSDF f(wo, m[i].dir) per photon; the floor's is albedo / pi.
+inline Vec3f radiance(MapView const& m, float albedo, Vec3f x, oc::Kernel k, float r = 0.0f) {
+    float const f = albedo / oc::pi<float>;
+    Vec3f L{};
+    oc::gather(m, oc::Query{x, 0.0f, r}, k,
+               [&](uint32_t i, float w) { L = L + m[i].flux * (f * w); });
+    return L;
 }
 
 // A little-endian PFM of a res x res image, its rows bottom to top.

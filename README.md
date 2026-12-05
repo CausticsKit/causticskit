@@ -55,7 +55,10 @@ oc::gather(view, oc::Query{x}, oc::Kernel::Cone, [&](uint32_t i, float w) {
 - `ocref tier1`: one pass from a `Power` guide (`trace`), the photon walk with roulette
   and the adjoint factor (`walk_photon`), a `Knn` map and a cone-filtered gather;
 - `ocref tier2`: progressive photon mapping, a new map each pass with `Radius::global`;
-- `ocref c1`: tier 2's convergence to an exact caustic (the test `ocref_c1`).
+- `ocref c1`: tier 2's convergence to an exact caustic (the test `ocref_c1`);
+- `ocref s1`: on S1, a quad light over a Phong caster or a sphere (`s1.h`), the path
+  tracer's (`pt.h`) next-event estimation, BSDF sampling and MIS against each other and the
+  photon walk against them (the test `ocref_s1`); `ocref s1 aa` calibrates those checks.
 
 `docs/conventions.md` says what a deposit's flux, the kernel weights and `Picked::scale`
 mean, which side the cosine is on, what the walk owes adjoint scattering, and what is
