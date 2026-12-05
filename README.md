@@ -122,6 +122,7 @@ cmake --install build --prefix <dir>
 | `OPENCAUSTICS_LIBRARY_NAME` | `opencaustics`, or `opencaustics_<namespace>` | the runtime's file name |
 | `OPENCAUSTICS_BUILD_TESTS`, `_BUILD_EXAMPLES`, `_INSTALL` | `ON` at top level, else `OFF` | tests, `ocref`, install rules |
 | `OPENCAUSTICS_BUILD_BENCHMARKS` | `OFF` | `oc_bench` (`bench/README.md`) |
+| `OPENCAUSTICS_BUILD_FUZZERS` | `OFF` | the libFuzzer targets, with the tests; clang only (`fuzz/README.md`) |
 | `OPENCAUSTICS_ENABLE_SANITIZERS`, `_ENABLE_TSAN`, `_WARNINGS_AS_ERRORS` | `OFF` | ASan and UBSan, TSan, warnings as errors |
 
 ## License

@@ -131,23 +131,32 @@ does, and then:
   are bitwise the same for any thread count and with a host dispatcher, whatever order it
   runs the tasks in, given the same deposits in the same blocks, each in the same order:
   a build joins blocks in increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
-  `Beams.TimeWidthsMatchMrSandersOnAnyThreads`). So a host assigns photons to blocks by
-  index, not by thread.
+  `Beams.TimeWidthsMatchMrSandersOnAnyThreads`, whose dispatchers include one that runs
+  the tasks last first and one that shuffles them; `fuzz_photon_map` builds each input's
+  map again on four threads). So a host assigns photons to blocks by index, not by thread.
 - Credits add in fixed point, so the guide's update does not depend on their order or
-  threads (`Guide.CreditOrderDoesNotMatter`).
+  threads (`Guide.CreditOrderDoesNotMatter`; `ocGuideAddFeedback` from eight threads,
+  `Guide.FeedbackFromAnyThread`).
 - Lookups are the core's templates compiled into the host, so their bits follow the
   host's flags (`-ffast-math`, FMA contraction) and the calling thread's floating-point
   mode (FTZ/DAZ), `ocPhotonMapGather`'s too (`PhotonMap.GatherRunsInTheCallersFpMode`).
-  The runtime's own tasks set FTZ/DAZ and restore the caller's mode.
+  The runtime's own tasks set FTZ/DAZ and restore the caller's mode
+  (`Device/Tasks.RunEveryIndexWithFtz`).
 - A beam gather visits beams in Embree's order, which is unspecified. A host that sums
-  with `oc::FixedSum` (fixed point) gets a sum that does not depend on it.
+  with `oc::FixedSum` (fixed point) gets a sum that does not depend on it
+  (`FixedSum.ExactWhateverTheOrder`).
 - A `KList` is a function of its seed and the visit order: fixed on the CPU, and on the
   GPU only as far as OptiX's any-hit order repeats.
 - On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread
   stored first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`); lookups are
-  under GPU's "Bits" below. OptiX documents neither build determinism nor any-hit order,
-  so one GPU's bits run to run are observed (M2's gates), not guaranteed; xpu and
-  multi-GPU results are statistical only (PLAN.md 7).
+  under GPU's "Bits" below. One GPU repeats its bits run to run in a test
+  (`OptixTest.OneGpuRepeatsItsBits`: Compact's store, device builds, the kd walk, and
+  OptiX lookups in IEEE and fast-math modules), not as a guarantee, since OptiX documents
+  neither build determinism nor any-hit order; xpu and multi-GPU results are statistical
+  only (PLAN.md 7).
+- Untested: whether a fast-math raygen's kd walk finds the same photons at OptiX's level 0
+  as at its default, the miscompile check that
+  `OptixTest.KdWalkOnTheDeviceMatchesTheCpuAndTheGas` makes in `-fmad=false` modules only.
 
 ## GPU
 
