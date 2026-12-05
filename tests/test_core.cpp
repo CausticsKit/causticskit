@@ -1184,6 +1184,16 @@ TEST(Math, Cdf1dMatchesMrs) {
             int o1, o2;
             float const x1 = detail::sample_cdf_1d(f.data(), c1.data(), n, i1, u, p1, o1);
             float const x2 = mrs::sample_cdf_1d(f.data(), c2.data(), n, i2, u, p2, o2);
+            // GH6-F3: at u = 0 mr-sanders returns bucket 0 with or without mass; the first
+            // with mass is taken instead, where the table has any.
+            int const first = static_cast<int>(
+                std::find_if(f.begin(), f.end(), [](float x) { return x > 0.0f; }) - f.begin());
+            if (u == 0.0f && first > 0 && first < n) {
+                ASSERT_EQ(o1, first);
+                ASSERT_TRUE(same(x1, static_cast<float>(first) / static_cast<float>(n)) &&
+                            same(p1, f[size_t(first)] / i1));
+                continue;
+            }
             ASSERT_TRUE(same(x1, x2) && same(p1, p2) && o1 == o2);
             ASSERT_EQ(detail::lower_bound_index(c1.data(), n + 1, u),
                       mrs::lower_bound_index(c2.data(), n + 1, u));

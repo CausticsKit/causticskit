@@ -347,16 +347,20 @@ void OCGuideImpl::load(void const* buffer, std::size_t size) {
         check(read<BlobId>(ids, i) == s.id(i), "ocGuideLoad: stored for other lights or casters");
     auto const* const p = ids + m * sizeof(BlobId);
     auto const* const p_seen = p + n * sizeof(float);
-    // A built guide has no cell without mass, which sample() could pick at u = 0; the values
-    // are checked under FTZ/DAZ, as the table's build sees them.
+    // A late update can flush a tiny pair's unseen cells to 0 (t u < FLT_MIN), which sample()
+    // never picks, but no guide is without mass; the values are checked under FTZ/DAZ, as the
+    // table's build sees them.
     oc::detail::FtzScope const ftz;
+    bool mass = n == 0;
     for (size_t i = 0; i < n; ++i) {
         float const f = read<float>(p, i);
         double const a = read<double>(p_seen, i), b = read<double>(p_seen, n + i);
-        check(oc::detail::is_finite(f) && f > 0.0f && std::isfinite(a) && a >= 0.0 &&
+        check(oc::detail::is_finite(f) && f >= 0.0f && std::isfinite(a) && a >= 0.0 &&
                   std::isfinite(b) && b >= 0.0,
-              "ocGuideLoad: a cell is not positive, or a sum negative, or not finite");
+              "ocGuideLoad: a cell or a sum is negative, or not finite");
+        mass = mass || f > 0.0f;
     }
+    check(mass, "ocGuideLoad: no cell has mass");
 
     if (n) {
         std::memcpy(s.table.func.data(), p, n * sizeof(float));

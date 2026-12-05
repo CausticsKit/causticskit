@@ -18,10 +18,15 @@ OCGuideData data(oc::Guide const& g) {
     return d;
 }
 
-// A cell without mass, which a build leaves out (test_guide PairsWithoutMassAreLeftOut).
-bool massless(OCGuideData const& d) {
-    return std::find(d.table_func, d.table_func + d.n_feedback, 0.0f) !=
-           d.table_func + d.n_feedback;
+// No Pairs sample, even at the ends of [0, 1), has density 0 (test_guide
+// PairsWithoutMassAreLeftOut).
+bool sampled_with_mass(oc::Guide const& g) {
+    float constexpr top = oc::detail::one_minus_epsilon;
+    for (float uy : {0.0f, top})
+        for (float ux : {0.0f, top})
+            if (!(oc::guide::sample(g.view(), 0, {0.5f, 0.5f}, {ux, uy}).density > 0.0f))
+                return false;
+    return true;
 }
 
 } // namespace
@@ -59,7 +64,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     // Weights finite and >= 0 (opencaustics.h:383-385), compared under DAZ as the build does.
     OC_FUZZ_CHECK(!built || std::all_of(weights.begin(), weights.end(),
                                         [](float w) { return std::isfinite(w) && w > -FLT_MIN; }));
-    OC_FUZZ_CHECK(built ? e == OC_ERROR_NONE && !massless(d)
+    OC_FUZZ_CHECK(built ? e == OC_ERROR_NONE && (d.kind != OC_GUIDE_PAIRS || sampled_with_mass(g))
                         : (e == OC_ERROR_INVALID_ARGUMENT || e == OC_ERROR_OUT_OF_MEMORY) &&
                               d.n_pairs == 0 && d.n_lights == 0 && d.n_feedback == 0 &&
                               s.device.stat("memory.bytes") == 0.0);
@@ -106,14 +111,14 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     bool const updated = g.update(pass);
     OC_FUZZ_CHECK(updated == (pass >= 1) &&
                   s.error() == (updated ? OC_ERROR_NONE : OC_ERROR_INVALID_ARGUMENT));
+    OC_FUZZ_CHECK(!updated || d.kind != OC_GUIDE_PAIRS || sampled_with_mass(g));
 
     // What a guide stores, it loads, and stores again as it was; a load refused changes
-    // nothing (opencaustics.h:462-468). Not where an update left a cell without mass (test_guide
-    // DISABLED_GH6F3), which the load refuses.
+    // nothing (opencaustics.h:462-468).
     std::vector<uint8_t> const blob = g.store();
     OC_FUZZ_CHECK(blob.empty() != built &&
                   s.error() == (built ? OC_ERROR_NONE : OC_ERROR_INVALID_OPERATION));
-    if (built && !massless(data(g)))
+    if (built)
         OC_FUZZ_CHECK(g.load(blob) && s.error() == OC_ERROR_NONE && g.store() == blob);
     auto const load = [&](std::vector<uint8_t> const& state) {
         std::vector<uint8_t> const before = g.store();

@@ -225,7 +225,10 @@ OC_HD inline int upper_bound_index(float const* v, int n, float x) {
 // Continuous offset in [0,1), its pdf and the bucket it landed in.
 OC_HD inline float sample_cdf_1d(float const* f, float const* cdf, int n, float func_int, float u,
                                  float& pdf_out, int& off) {
-    off = lower_bound_index(cdf, n + 1, u) - 1;
+    // u > 0 lands only in a bucket with mass; u = 0 (or NaN) takes the first with mass, as
+    // Mitsuba 3's DiscreteDistribution::sample searches from its first nonzero bin (mitsuba3
+    // include/mitsuba/core/distr_1d.h:116-134 at 6ef5ef7).
+    off = (u > 0.0f ? lower_bound_index(cdf, n + 1, u) : upper_bound_index(cdf, n + 1, 0.0f)) - 1;
     off = clamp(off, 0, n - 1);
     float const dv = (u - cdf[off]) / (cdf[off + 1] - cdf[off] + 1e-30f);
     pdf_out = (func_int > 0.0f) ? (f[off] / func_int) : (1.0f / static_cast<float>(n));
