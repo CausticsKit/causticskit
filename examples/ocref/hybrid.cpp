@@ -10,9 +10,16 @@ namespace ocref {
 
 Image hybrid_image(oc::Device const& dev, S1 const& s, Component c, Sizes z, uint32_t seed,
                    Image* part) {
-    oc::PhotonMap const map = photon_map(dev, s, z.photons, seed);
-    if (!map)
-        return {};
+    oc::PhotonMap const map = [&] {
+        Refusal const refusal(refused(seed)); // the seed's pass
+        return photon_map(dev, s, z.photons, seed);
+    }();
+    if (!map) { // PLAN.md 7: without photons, path tracing's MIS weight is 1 (MRS caustic_held)
+        if (OCError const e = dev.error(); e != OC_ERROR_OUT_OF_MEMORY && e != OC_ERROR_CAPACITY)
+            return {};
+        ++faults.failed;
+        return pt_image(s, c, Strategy::Mis, z.spp_caustic, seed, nullptr, part);
+    }
     Photons const photons{map.view<oc::RgbPhoton>(), s.sensor_size / S1::kRes};
     return pt_image(s, c, Strategy::Mis, z.spp_caustic, seed, &photons, part);
 }

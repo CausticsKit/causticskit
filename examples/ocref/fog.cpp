@@ -214,7 +214,8 @@ int dump(S1 const& s, char const* path) {
 // inset r0 from the box's sides (KZ11 5's edges), less the path-traced reference's variance.
 // The bias is negligible here (at fixed radii the RMSE falls as N^-1/2 to 256 passes), so each
 // RMSE slope follows the radii's variance ratio [PPB11 eq. 13]: -0.350 over 4..256 passes
-// (eq. 15 summed, our computation). `smoke` runs one seed and gates nothing.
+// (eq. 15 summed, our computation). A pass refused memory is not counted (not_counted).
+// `smoke` runs one seed and gates nothing.
 int progressive(S1 s, Args args) {
     constexpr uint32_t passes = 256, n = 1u << 16, grid = 12;
     constexpr float alpha = 2.0f / 3.0f, r0 = 0.15f;
@@ -252,13 +253,20 @@ int progressive(S1 s, Args args) {
         std::vector<Vec3f> sum[2] = {std::vector<Vec3f>(m), std::vector<Vec3f>(m)};
         oc::PhotonMap points(dev);
         oc::BeamMap beams(dev);
-        for (uint32_t k = 0; k < passes; ++k) {
+        for (uint32_t k = 0, a = 0; k < passes; ++a) { // a: passes run, failed ones included
             s.beam_radius = oc::radius::global(r0, alpha, k, 1); // [PPB11 eqs. 16-17]
             Beams const pass(dev);
-            if (!points.build(trace(dev, s, n, seed, &pass, k * n),
-                              oc::Radius::global(r0, alpha, k)) || // [PPB11 4]
-                !beams.build(pass, s.beam_radius))
+            bool const built = [&] {
+                Refusal const refusal(refused(a));
+                Pass const photons = trace(dev, s, n, seed, &pass, k * n);
+                return photons &&
+                       points.build(photons, oc::Radius::global(r0, alpha, k)) && // [PPB11 4]
+                       beams.build(pass, s.beam_radius);
+            }();
+            if (!built && !not_counted(dev))
                 return 1;
+            if (!built)
+                continue;
             MapView const pv = points.view<oc::RgbPhoton>();
             oc::BeamMapView<oc::RgbBeam> const bv = beams.view<oc::RgbBeam>();
             for (uint32_t j = 0; j < m; ++j) {
@@ -272,6 +280,7 @@ int progressive(S1 s, Args args) {
             }
             for (int e = 0; e < 2; ++e)
                 stats::checkpoint(mse[e], seeds, k + 1, sum[e], ref);
+            ++k;
         }
     }
 

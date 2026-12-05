@@ -50,8 +50,18 @@ int tier3(Args args) {
     return ok && (learnt || passes < 2) && write_pfm(path, img, kRes) ? 0 : 1;
 }
 
+// A Pairs guide refused memory falls back to Power (PLAN.md 7).
 int c1_pairs(Args args) {
-    return c1(args, "C1, Pairs", pairs_guide);
+    return c1(args, "C1, Pairs", [](oc::Device const& dev, Scene const& s) {
+        oc::Guide g = [&] {
+            Refusal const refusal(faults.guide);
+            return pairs_guide(dev, s);
+        }();
+        if (g || dev.error() != OC_ERROR_OUT_OF_MEMORY)
+            return g;
+        ++faults.failed;
+        return power_guide(dev, s.power());
+    });
 }
 
 } // namespace ocref

@@ -148,34 +148,66 @@ inline void emit(oc::guide::GuideView const& g, Scene const& s, uint32_t n, uint
     walk_photon(s, s.light, d, Vec3f(flux), l.id, rng, out);
 }
 
-// Pass k's n photons.
+// A walk's output that is not a pass: walk_photon calls out.push(deposit, record).
+template <class F> struct Sink {
+    F push;
+};
+template <class F> Sink(F) -> Sink<F>;
+
+// Pass k's n photons, in a pass of faults.capacity (0: derived); `offered` counts their
+// deposits.
 inline Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, Scene const& s, uint32_t n,
-                  uint32_t seed, uint32_t k) {
-    Pass pass(dev);
+                  uint32_t seed, uint32_t k, uint64_t* offered = nullptr) {
+    Pass pass(dev, faults.capacity);
     uint32_t const block = 4096;
+    uint64_t m = 0;
     for (uint32_t b = 0; b * block < n; ++b) { // blocks may be filled on any threads
         Pass::Block out = pass.block(b);
+        Sink counted{[&](oc::Deposit const& d, oc::RgbPhoton const& r) {
+            out.push(d, r);
+            ++m;
+        }};
         for (uint32_t i = b * block; i < std::min(n, (b + 1) * block); ++i)
-            emit(g, s, n, seed, k, i, out);
+            emit(g, s, n, seed, k, i, counted);
     }
+    if (offered)
+        *offered = m;
     return pass;
 }
 
 // Progressive photon mapping with one global radius [KZ11 Fig. 13]: pass k traces new photons
 // from the guide into a new map whose radius shrinks by KZ11 eq. 15 (alpha = 2/3 [KD13]; 1
 // keeps r0), and `lookup(k, view)` reads it. Before pass k >= 1 the guide folds in the credits
-// so far (Pairs [CK20 eq. 7]; Power learns nothing). A failed build would fail the render here;
-// PLAN.md 7 lets a standalone host skip the pass instead, not counting it.
+// so far (Pairs [CK20 eq. 7]; Power learns nothing). A pass that fails is not counted, as
+// PLAN.md 7 has a standalone host do: refused memory, it is traced again, its photons the
+// same; past its capacity, with n x capacity / needed photons, needed the deposits it offered.
+// Any other failure fails the render.
 template <class F>
 bool ppm(oc::Device const& dev, oc::Guide& guide, Scene const& s, float r0, float alpha,
          uint32_t passes, uint32_t photons, uint32_t seed, F&& lookup) {
     oc::PhotonMap map(dev);
+    uint32_t a = 0; // passes run, failed ones included
     for (uint32_t k = 0; k < passes; ++k) {
         if (k > 0 && !guide.update(k))
             return false;
-        if (!map.build(trace(dev, guide.view(), s, photons, seed, k),
-                       oc::Radius::global(r0, alpha, k)))
-            return false;
+        for (uint32_t n = photons;;) {
+            Refusal const refusal(refused(a++));
+            uint64_t needed = 0;
+            Pass const pass = trace(dev, guide.view(), s, n, seed, k, &needed);
+            if (map.build(pass, oc::Radius::global(r0, alpha, k)))
+                break;
+            OCError const e = dev.error();
+            if (e != OC_ERROR_OUT_OF_MEMORY && e != OC_ERROR_CAPACITY)
+                return false;
+            ++faults.failed;
+            if (e == OC_ERROR_CAPACITY) {
+                n = static_cast<uint32_t>(
+                    n * std::min<uint64_t>(static_cast<uint64_t>(pass.capacity()), UINT32_MAX) /
+                    needed);
+                if (n == 0) // no photon fits: a retry is pointless (PLAN.md 7)
+                    return false;
+            }
+        }
         lookup(k, map.view<oc::RgbPhoton>());
     }
     return true;

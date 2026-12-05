@@ -50,6 +50,19 @@ if(OPENCAUSTICS_BUILD_TESTS)
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(ocref_sppm PROPERTIES LABELS consistency)
 
+    # PLAN.md 7's failure contract, as each flavour's host meets it (plan-m5 GH8): every third
+    # pass refused memory (in S1, c3's and the fog's, the reservation refused is the pass's own
+    # guide's, so the pass never starts), passes of 4352 deposits (C1's hold about 4370), or the
+    # Pairs guide refused. Each check must still pass, and a run that met no failure fails.
+    add_test(NAME ocref_c1_refused COMMAND ocref c1 --refuse-passes 3 ${_oc_seeds})
+    add_test(NAME ocref_c1_capacity COMMAND ocref c1 --capacity 4352 ${_oc_seeds})
+    add_test(NAME ocref_c1_pairs_refused COMMAND ocref c1 pairs --refuse-guide ${_oc_seeds})
+    add_test(NAME ocref_c3_refused COMMAND ocref c3 --refuse-passes 3 ${_oc_smoke})
+    add_test(NAME ocref_sppm_refused COMMAND ocref sppm sppm_refused.pfm ${_oc_seeds}
+             --refuse-passes 3 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(ocref_c1_refused ocref_c1_capacity ocref_c1_pairs_refused
+                         ocref_c3_refused ocref_sppm_refused PROPERTIES LABELS consistency)
+
     add_test(NAME ocref_tier1_knn COMMAND ocref tier1 knn tier1_knn.pfm
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(ocref_tier1_knn PROPERTIES LABELS examples)
@@ -60,7 +73,9 @@ if(OPENCAUSTICS_BUILD_TESTS)
         add_test(NAME ocref_fog COMMAND ocref fog ${_oc_smoke})
         add_test(NAME ocref_fog_collision COMMAND ocref fog --collision ${_oc_smoke})
         add_test(NAME ocref_fog_progressive COMMAND ocref fog --progressive ${_oc_smoke})
-        set_tests_properties(ocref_fog ocref_fog_collision ocref_fog_progressive
+        add_test(NAME ocref_fog_refused COMMAND ocref fog --progressive --refuse-passes 3
+                                                ${_oc_smoke})
+        set_tests_properties(ocref_fog ocref_fog_collision ocref_fog_progressive ocref_fog_refused
                              PROPERTIES LABELS consistency)
     endif()
 endif()
