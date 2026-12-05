@@ -542,7 +542,12 @@ void OCPhotonMapImpl::run(OCPassImpl& pass, OCRadiusDesc const& radius, uint64_t
             pass.run_photons = (last - first) / 2;
             continue;
         }
-        use(user, first, last);
+        try {
+            use(user, first, last);
+        } catch (...) {
+            clear(); // a failed run leaves the map empty
+            throw;
+        }
         first = last;
     }
 }

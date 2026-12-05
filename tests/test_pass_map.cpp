@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <stdexcept>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -2176,4 +2177,39 @@ TEST(PhotonMapRun, Failures) {
     }
     EXPECT_FALSE(ocPhotonMapRunPasses(map.get(), nullptr, nullptr, 1, nullptr, nullptr, nullptr));
     EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
+}
+
+// A trace or a use that throws ends the run as a failure: false with the error set and the
+// map empty (oc.h:295-300), and the device holds nothing once the objects are released. The
+// trace throws in the second range, after the first range's map was built and used.
+TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
+    auto const photons = run_photons(300, 34);
+    for (bool const in_use : {false, true}) {
+        SCOPED_TRACE(in_use ? "use throws" : "trace throws");
+        oc::Device const dev(oc::DeviceDesc::defaults());
+        {
+            oc::PhotonMap map(dev);
+            oc::PhotonPass<uint32_t> const pass(dev, 150); // two ranges
+            int used = 0;
+            EXPECT_FALSE(map.run_passes(
+                pass, photons.size(), oc::Radius::per_query(),
+                [&](uint64_t first, uint64_t last) {
+                    auto block = pass.block(0);
+                    for (uint64_t i = first; i < last; ++i)
+                        for (oc::Vec3f const& x : photons[i])
+                            block.push({x, 0.0f}, static_cast<uint32_t>(i));
+                    if (!in_use && first > 0)
+                        throw std::runtime_error("trace");
+                },
+                [&](uint64_t, uint64_t) {
+                    ++used;
+                    if (in_use)
+                        throw std::runtime_error("use");
+                }));
+            EXPECT_NE(dev.error(), OC_ERROR_NONE);
+            EXPECT_EQ(used, 1);
+            EXPECT_EQ(map.size(), 0u);
+        }
+        EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
+    }
 }
