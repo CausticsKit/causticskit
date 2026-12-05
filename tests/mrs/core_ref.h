@@ -1,7 +1,8 @@
 // Verbatim copies of the mr-sanders code (230e2ac, src/sanders/) that the core was moved
 // from, for test_core.cpp's bit-for-bit parity tests. Changes: namespace mrs, SANDERS_HD
-// and asserts dropped, members the core does not use left out, and the host's light and
-// colour-space queries turned into arguments where marked; [[maybe_unused]] for MSVC.
+// dropped but where a device test needs it (MRS_HD), asserts dropped, members the core does
+// not use left out, and the host's light and colour-space queries turned into arguments where
+// marked; [[maybe_unused]] for MSVC.
 #pragma once
 
 #include <algorithm>
@@ -12,6 +13,12 @@
 #include <optional>
 #include <type_traits>
 #include <vector>
+
+#ifdef __CUDACC__
+#define MRS_HD __host__ __device__
+#else
+#define MRS_HD
+#endif
 
 namespace mrs {
 
@@ -77,7 +84,7 @@ template <typename T> constexpr T dot(Vec3<T> a, Vec3<T> b) {
 template <typename T> constexpr T length_squared(Vec3<T> a) {
     return dot(a, a);
 }
-template <typename T> inline T length(Vec3<T> a) {
+template <typename T> MRS_HD inline T length(Vec3<T> a) {
     using std::sqrt;
     return sqrt(length_squared(a));
 }
@@ -103,7 +110,7 @@ struct Frame {
 
     Frame() = default;
 
-    explicit Frame(Vec3f normal) : n(normal) {
+    MRS_HD explicit Frame(Vec3f normal) : n(normal) {
         float sign = std::copysign(1.0f, n.z);
         float a = -1.0f / (sign + n.z);
         float c = n.x * n.y * a;
@@ -113,7 +120,7 @@ struct Frame {
 
     Vec3f to_local(Vec3f v) const { return {dot(v, t), dot(v, b), dot(v, n)}; }
 
-    Vec3f to_world(Vec3f v) const { return v.x * t + v.y * b + v.z * n; }
+    MRS_HD Vec3f to_world(Vec3f v) const { return v.x * t + v.y * b + v.z * n; }
 };
 
 // ---- math/bounds.h
@@ -146,7 +153,7 @@ inline Vec2f uniform_disk_sample(Vec2f u) {
     return {r * std::cos(phi), r * std::sin(phi)};
 }
 
-inline Vec2f concentric_disk_sample(Vec2f u) {
+MRS_HD inline Vec2f concentric_disk_sample(Vec2f u) {
     // Remap from [0,1) to [-1,1)
     float a = 2.0f * u.x - 1.0f;
     float b = 2.0f * u.y - 1.0f;
@@ -176,7 +183,7 @@ inline void build_cdf_1d(float const* f, int n, float* cdf, float& func_int) {
             cdf[i] = static_cast<float>(i) / static_cast<float>(n);
 }
 
-inline int lower_bound_index(float const* v, int n, float x) {
+MRS_HD inline int lower_bound_index(float const* v, int n, float x) {
     int lo = 0, hi = n;
     while (lo < hi) {
         int const mid = lo + (hi - lo) / 2;
@@ -200,8 +207,8 @@ inline int upper_bound_index(float const* v, int n, float x) {
     return lo;
 }
 
-inline float sample_cdf_1d(float const* f, float const* cdf, int n, float func_int, float u,
-                           float& pdf_out, int& off) {
+MRS_HD inline float sample_cdf_1d(float const* f, float const* cdf, int n, float func_int, float u,
+                                  float& pdf_out, int& off) {
     off = lower_bound_index(cdf, n + 1, u) - 1;
     off = std::clamp(off, 0, n - 1);
     float const dv = (u - cdf[off]) / (cdf[off + 1] - cdf[off] + 1e-30f);
@@ -217,15 +224,15 @@ struct Distribution2DView {
     float marg_int = 0.0f;
     int nu = 0, nv = 0;
 
-    float const* row(int v) const {
+    MRS_HD float const* row(int v) const {
         return func + static_cast<size_t>(v) * static_cast<size_t>(nu);
     }
-    float const* row_cdf(int v) const {
+    MRS_HD float const* row_cdf(int v) const {
         return cdf + static_cast<size_t>(v) * static_cast<size_t>(nu + 1);
     }
 
     // UV in [0,1)^2, the joint pdf w.r.t. [0,1]^2 area, and its cell row * nu + col.
-    Vec2f sample(Vec2f u, float& pdf_out, int& cell) const {
+    MRS_HD Vec2f sample(Vec2f u, float& pdf_out, int& cell) const {
         float pdf_v, pdf_u;
         int r, col;
         float const v = sample_cdf_1d(row_int, marg_cdf, nv, marg_int, u.y, pdf_v, r);
@@ -546,10 +553,10 @@ struct GuidedEmission {
     float cone_spread;
 };
 
-inline std::optional<GuidedEmission> sample_guided_emission(CausticGuidingView const& gv,
-                                                            SceneSphere const& scene_sphere,
-                                                            Vec2f u_table, Vec3f light_dir,
-                                                            Vec3f light_point) {
+MRS_HD inline std::optional<GuidedEmission> sample_guided_emission(CausticGuidingView const& gv,
+                                                                   SceneSphere const& scene_sphere,
+                                                                   Vec2f u_table, Vec3f light_dir,
+                                                                   Vec3f light_point) {
     if (gv.n_pairs == 0)
         return std::nullopt;
 

@@ -7,6 +7,7 @@
 #include <opencaustics/beam.h>
 #include <opencaustics/photon.h>
 
+#include <cstddef>
 #include <cstdint>
 
 OC_NAMESPACE_BEGIN
@@ -29,6 +30,26 @@ int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexce
 // The same for n > 0 beams (beam::Headers): beam::bounds, the box mr-sanders gives OptiX
 // (path_pool.cpp:914), unclamped: ocBeamMapBuild refuses a box past 1.844e18.
 int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept;
+
+// A GPU deposits' slots or store (deposits.cu): nodes, records of record_bytes, times if timed,
+// and the slots' flags.
+struct DepositArrays {
+    PhotonNode* nodes = nullptr;
+    unsigned char* records = nullptr;
+    PhotonTime* times = nullptr;
+    uint8_t* stored = nullptr;
+};
+
+// select_deposits' scratch for n slots, from CUB (a cudaError_t).
+int select_deposits_bytes(uint32_t n, std::size_t& bytes) noexcept;
+// Queues on `stream` the indices of the slots of [0, n > 0) that are stored and finite into
+// index, in slot order, and their number into *kept (a cudaError_t).
+int select_deposits(DepositArrays const& slots, uint32_t n, void* scratch, std::size_t bytes,
+                    uint32_t* index, uint32_t* kept, void* stream) noexcept;
+// Queues the copy of the slots index[0, n > 0) to the store's [at, at + n).
+int gather_deposits(DepositArrays const& slots, uint32_t const* index, uint32_t n,
+                    DepositArrays const& store, uint32_t at, uint32_t record_bytes,
+                    void* stream) noexcept;
 
 } // namespace detail
 OC_NAMESPACE_END

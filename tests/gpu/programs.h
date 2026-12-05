@@ -1,11 +1,14 @@
-// The launch params of test_optix.cpp's pipelines and what their modules share, for the host
+// The launch params of the OptiX tests' pipelines and what their modules share, for the host
 // and the device.
 #pragma once
 
 #include <opencaustics/beam.h>
 #include <opencaustics/gpu.h>
+#include <opencaustics/guide.h>
 
 #include <cstdint>
+
+#include "../mrs/core_ref.h"
 
 OC_NAMESPACE_USE
 
@@ -67,4 +70,24 @@ struct CanaryParams {
     int wrap;
     CanaryLookup const* lookups;
     float* out; // 4 a lookup
+};
+
+// test_optix_guide.cpp's photons (guide.cu): photon i's guide::sample and aim, and mr-sanders'
+// sample_guided_emission of the same uniforms and light where the guide has pairs.
+struct GuideInput {
+    oc::Vec2f u_point, u_dir;
+    oc::Vec3f light_point, light_dir;
+};
+struct GuideOutput {
+    oc::guide::Sample s;
+    oc::guide::Aim a;
+    uint32_t mrs_found;
+    mrs::GuidedEmission mrs;
+};
+struct GuideParams {
+    oc::guide::GuideView view;
+    mrs::CausticGuidingView mrs; // the same arrays but the pairs, mr-sanders' copy of them
+    mrs::SceneSphere sphere;
+    GuideInput const* in;
+    GuideOutput* out;
 };

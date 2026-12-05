@@ -121,6 +121,92 @@ class BeamMap : public Handle<OCGpuBeamMap, ocRetainGpuBeamMap, ocReleaseGpuBeam
     }
 };
 
+// A CPU guide's copy on the device (ocGpuGuideUpload): views for the host's device code.
+class Guide : public Handle<OCGpuGuide, ocRetainGpuGuide, ocReleaseGpuGuide> {
+  public:
+    static constexpr uint32_t kBothChannels = 1u << OC_CHANNEL_SURFACE | 1u << OC_CHANNEL_BEAM;
+
+    Guide() = default;
+    explicit Guide(Device const& d) : Handle(ocNewGpuGuide(d.get())) {}
+
+    bool upload(oc::Guide const& g,
+                uint32_t parts = OC_GPU_GUIDE_EMISSION | OC_GPU_GUIDE_FEEDBACK) {
+        return ocGpuGuideUpload(get(), g.get(), parts);
+    }
+    // Device pointers, valid until the next upload.
+    guide::GuideView view() const {
+        OCGuideData d{};
+        return ocGpuGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};
+    }
+    guide::FeedbackView feedback() const {
+        OCGuideData d{};
+        return ocGpuGuideGetData(get(), &d) ? detail::feedback_view(d) : guide::FeedbackView{};
+    }
+    bool collect(oc::Guide const& g, uint32_t channels = kBothChannels) {
+        return ocGpuGuideCollect(get(), g.get(), channels);
+    }
+    bool discard() { return ocGpuGuideDiscard(get()); }
+};
+
+// A gpu::Deposits<R>'s store: count deposits in compaction order. Device pointers.
+template <class R> struct DepositArrays {
+    PhotonNode const* nodes = nullptr;
+    R const* records = nullptr;
+    PhotonTime const* times = nullptr; // a timed store's
+    uint32_t count = 0;
+};
+
+// A wave's deposit slots of the host's record R, which its device code fills through slots(),
+// and the store compact() keeps them in (ocNewGpuDeposits).
+template <class R>
+class Deposits : public Handle<OCGpuDeposits, ocRetainGpuDeposits, ocReleaseGpuDeposits> {
+    static_assert(detail::is_record<R>());
+
+  public:
+    Deposits() = default;
+    // capacity: the store's deposits; 0: slots.
+    Deposits(Device const& d, uint32_t slots, bool timed = false, uint64_t capacity = 0)
+        : Handle(make(d, slots, timed, capacity)) {}
+
+    // Device pointers, for the host's launch params.
+    DepositSlots<R> slots() const {
+        OCGpuDepositSlots s{};
+        DepositSlots<R> v;
+        if (ocGpuDepositsGetSlots(get(), &s)) {
+            v.nodes = reinterpret_cast<PhotonNode*>(s.nodes);
+            v.records = static_cast<R*>(s.records);
+            v.times = reinterpret_cast<PhotonTime*>(s.times);
+            v.stored = s.stored;
+            v.n = s.n;
+        }
+        return v;
+    }
+    bool compact(uint32_t count) { return ocGpuDepositsCompact(get(), count); }
+    // Where the copy fails, the store is kept for a retry; where the pass refuses it, dropped.
+    bool download(PhotonPass<R> const& pass, uint32_t block) {
+        return ocGpuDepositsDownload(get(), pass.get(), block);
+    }
+    // The store; empty while it has failed.
+    DepositArrays<R> arrays() const {
+        OCGpuDepositArrays a{};
+        ocGpuDepositsGetArrays(get(), &a);
+        return {reinterpret_cast<PhotonNode const*>(a.nodes), static_cast<R const*>(a.records),
+                reinterpret_cast<PhotonTime const*>(a.times), a.count};
+    }
+    bool clear() { return ocGpuDepositsClear(get()); }
+
+  private:
+    static OCGpuDeposits make(Device const& d, uint32_t slots, bool timed, uint64_t capacity) {
+        OCGpuDepositsDesc dd;
+        ocGpuDepositsDescInit(&dd);
+        dd.slots = slots;
+        dd.record_bytes = sizeof(R);
+        dd.timed = timed;
+        dd.capacity = capacity;
+        return ocNewGpuDeposits(d.get(), &dd);
+    }
+};
+
 } // namespace gpu
 OC_NAMESPACE_END
 

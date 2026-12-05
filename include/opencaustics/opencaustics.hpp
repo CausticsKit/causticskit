@@ -326,6 +326,29 @@ struct GuideDesc : OCGuideDesc {
     }
 };
 
+namespace detail {
+// A guide's views over its data, on the host or a device (gpu::Guide).
+inline guide::GuideView guide_view(OCGuideData const& d) {
+    guide::GuideView v;
+    v.kind = static_cast<guide::Kind>(d.kind);
+    v.pairs = reinterpret_cast<guide::Pair const*>(d.pairs);
+    v.n_pairs = d.n_pairs;
+    v.cells = d.cells;
+    v.table = {d.table_func,     d.table_cdf, d.table_row_int, d.table_marg_cdf,
+               d.table_marg_int, d.table_nu,  d.table_nv};
+    v.power = d.power;
+    v.power_cdf = d.power_cdf;
+    v.power_int = d.power_int;
+    v.lights = d.lights;
+    v.infinite = d.infinite;
+    v.n_lights = d.n_lights;
+    return v;
+}
+inline guide::FeedbackView feedback_view(OCGuideData const& d) {
+    return {d.feedback_surface, d.feedback_beam, d.n_feedback};
+}
+} // namespace detail
+
 class Guide : public Handle<OCGuide, ocRetainGuide, ocReleaseGuide> {
   public:
     Guide() = default;
@@ -345,28 +368,11 @@ class Guide : public Handle<OCGuide, ocRetainGuide, ocReleaseGuide> {
     // Valid until the next build, update, reset or load.
     guide::GuideView view() const {
         OCGuideData d{};
-        if (!ocGuideGetData(get(), &d))
-            return {};
-        guide::GuideView v;
-        v.kind = static_cast<guide::Kind>(d.kind);
-        v.pairs = reinterpret_cast<guide::Pair const*>(d.pairs);
-        v.n_pairs = d.n_pairs;
-        v.cells = d.cells;
-        v.table = {d.table_func,     d.table_cdf, d.table_row_int, d.table_marg_cdf,
-                   d.table_marg_int, d.table_nu,  d.table_nv};
-        v.power = d.power;
-        v.power_cdf = d.power_cdf;
-        v.power_int = d.power_int;
-        v.lights = d.lights;
-        v.infinite = d.infinite;
-        v.n_lights = d.n_lights;
-        return v;
+        return ocGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};
     }
     guide::FeedbackView feedback() const {
         OCGuideData d{};
-        if (!ocGuideGetData(get(), &d))
-            return {};
-        return {d.feedback_surface, d.feedback_beam, d.n_feedback};
+        return ocGuideGetData(get(), &d) ? detail::feedback_view(d) : guide::FeedbackView{};
     }
     std::vector<uint8_t> store() const {
         std::vector<uint8_t> b(ocGuideStore(get(), nullptr, 0));

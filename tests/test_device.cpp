@@ -78,6 +78,20 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     OCGpuBeamMapData beams;
     EXPECT_FALSE(ocGpuBeamMapGetData(nullptr, &beams));
 #endif
+    // A GPU guide needs a GPU device, which only the GPU runtime makes.
+    seen = {};
+    EXPECT_EQ(ocNewGpuGuide(d.get()), nullptr);
+    OCError const want = OC_ENABLE_GPU ? OC_ERROR_INVALID_ARGUMENT : OC_ERROR_UNSUPPORTED;
+    EXPECT_EQ(seen.code, want);
+    EXPECT_EQ(d.error(), want);
+    // GPU deposits likewise.
+    seen = {};
+    OCGpuDepositsDesc deposits;
+    ocGpuDepositsDescInit(&deposits);
+    deposits.slots = 1;
+    EXPECT_EQ(ocNewGpuDeposits(d.get(), &deposits), nullptr);
+    EXPECT_EQ(seen.code, want);
+    EXPECT_EQ(d.error(), want);
 }
 
 TEST(Device, RefusesAnotherViewVersion) {
