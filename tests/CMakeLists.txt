@@ -97,6 +97,7 @@ add_test(NAME consumer
         "-DOC_CUDA_MAJOR=${CUDAToolkit_VERSION_MAJOR}"
         "-DOC_OPTIX_INCLUDE=${OC_OPTIX_INCLUDE}"
         "-DOC_NM=${CMAKE_NM}"
+        "-DOC_READELF=${CMAKE_READELF}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/consumer/run.cmake")
 set(_oc_labels consumer)
 if(OPENCAUSTICS_ENABLE_GPU)
