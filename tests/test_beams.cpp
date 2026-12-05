@@ -431,8 +431,8 @@ TEST(Beams, BoundsAreMrSanders) {
 // ---------------------------------------------------------------------- time widths
 
 // mr-sanders' set_time_radii_ bit for bit, with M past 2 Np (the cube root of the timed
-// count) and isolated beams that see too few, on the library's arena at any width and on a
-// host's dispatcher.
+// count) and isolated beams that see too few, on the library's arena at any width and on
+// host dispatchers, in any order (opencaustics.h, OCDispatchFunction).
 TEST(Beams, TimeWidthsMatchMrSandersOnAnyThreads) {
     Beams b = random_beams(24000, 0.02f, 5);
     for (int i = 0; i < 200; ++i) {
@@ -467,10 +467,12 @@ TEST(Beams, TimeWidthsMatchMrSandersOnAnyThreads) {
     EXPECT_GT(narrowed, 10000);
     EXPECT_GE(too_few, 200);
 
-    for (int config = 0; config < 3; ++config) {
+    OCDispatchFunction const dispatch[] = {nullptr, nullptr, threads_dispatch,
+                                           octest::reverse_dispatch, octest::shuffle_dispatch};
+    for (int config = 0; config < 5; ++config) {
         oc::DeviceDesc dd;
         dd.threads = config == 1 ? 1 : 0;
-        dd.dispatch = config == 2 ? threads_dispatch : nullptr;
+        dd.dispatch = dispatch[config];
         oc::Device d(dd);
         oc::BeamMap m(d);
         ASSERT_TRUE(m.build(fill(d, b.h, &b.t, 7), max_radius));

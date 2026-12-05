@@ -355,9 +355,13 @@ TEST(PhotonMapParity, DroppedDeposits) {
     expect_parity(Built(map.get()), reference(kept, kMax));
 }
 
+// The arena at one thread and at all, and host dispatchers in any order (opencaustics.h,
+// OCDispatchFunction), build the same map.
 TEST(PhotonMap, SameMapWhateverTheThreads) {
     // 12000 splits in tasks (kTreeTask 2^10) and copies serially (kSerialRange 2^14);
     // 300000 splits its root and level 1 by all threads (kWide 2^17), but for Knn.
+    OCDispatchFunction const dispatch[] = {nullptr, nullptr, pool_dispatch,
+                                           octest::reverse_dispatch, octest::shuffle_dispatch};
     for (uint32_t n : {12000u, 40000u, 300000u})
         for (OCRadiusDesc const& r : {knn(), policy(OC_RADIUS_DEPOSITED), policy(OC_RADIUS_GLOBAL),
                                       policy(OC_RADIUS_PER_QUERY)}) {
@@ -365,18 +369,18 @@ TEST(PhotonMap, SameMapWhateverTheThreads) {
                 continue;
             Input input = random_input(n, 3, r.policy == OC_RADIUS_KNN);
             std::vector<Built> maps;
-            for (int v = 0; v < 3; ++v) {
+            for (int v = 0; v < 5; ++v) {
                 OCDeviceDesc dd = device_desc();
                 dd.threads = v == 0 ? 1 : 0; // the TBB arena's
-                dd.dispatch = v == 2 ? pool_dispatch : nullptr;
+                dd.dispatch = dispatch[v];
                 Device d = new_device(dd);
                 Map map = new_map(d.get());
                 Pass p = fill(d.get(), input);
                 ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
                 maps.emplace_back(map.get());
             }
-            EXPECT_TRUE(maps[0] == maps[1]) << n << " policy " << r.policy;
-            EXPECT_TRUE(maps[0] == maps[2]) << n << " policy " << r.policy;
+            for (size_t v = 1; v < maps.size(); ++v)
+                EXPECT_TRUE(maps[0] == maps[v]) << n << " policy " << r.policy << " v " << v;
         }
 }
 

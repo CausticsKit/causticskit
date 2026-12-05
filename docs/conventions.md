@@ -128,9 +128,9 @@ does, and then:
 ## Determinism
 
 - Photon map builds (node order, radii, reach, time widths) and beam maps' time widths
-  are bitwise the same for any thread count and with a host dispatcher, given the same
-  deposits in the same blocks, each in the same order: a build joins blocks in
-  increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
+  are bitwise the same for any thread count and with a host dispatcher, whatever order it
+  runs the tasks in, given the same deposits in the same blocks, each in the same order:
+  a build joins blocks in increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
   `Beams.TimeWidthsMatchMrSandersOnAnyThreads`). So a host assigns photons to blocks by
   index, not by thread.
 - Credits add in fixed point, so the guide's update does not depend on their order or

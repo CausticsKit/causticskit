@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -181,6 +182,20 @@ int each_reservation_refusal(OCDevice d, Reservations& r, Op const& op, Refused 
         EXPECT_EQ(bytes, 0.0);
         EXPECT_EQ(r.net.load(), 0);
     }
+}
+
+// Host dispatchers that run every task on the calling thread, last index first or in a seeded
+// shuffle: "The runtime never depends on the order" (opencaustics.h, OCDispatchFunction).
+inline void reverse_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+    for (uint32_t i = count; i-- > 0;)
+        task(task_user, i);
+}
+inline void shuffle_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+    std::vector<uint32_t> order(count);
+    std::iota(order.begin(), order.end(), 0u);
+    std::shuffle(order.begin(), order.end(), std::mt19937(count));
+    for (uint32_t i : order)
+        task(task_user, i);
 }
 
 } // namespace octest
