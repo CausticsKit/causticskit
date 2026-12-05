@@ -1,6 +1,6 @@
 # OpenCaustics: plan for v1
 
-Revision 7, 2026-12-04. Revision 2 incorporated an independent review and the questions on motion blur, wavelengths and Metropolis; revision 3 is a second review against the mr-sanders code and the cited papers (changes listed in §13); revision 4 is a third review of the architecture and of the literature (changes in §14), and its three questions (Q17–Q19, §12) were decided the same day as recommended. Revision 5 records what M1 shipped (§15), revision 6 what M1b shipped (§16), and revision 7 what M2 shipped (§17). Sources are in §1 and cited as `[key §section]`; "unsourced (MRS)" marks a heuristic taken from mr-sanders without external backing.
+Revision 8, 2026-12-05. Revision 2 incorporated an independent review and the questions on motion blur, wavelengths and Metropolis; revision 3 is a second review against the mr-sanders code and the cited papers (changes listed in §13); revision 4 is a third review of the architecture and of the literature (changes in §14), and its three questions (Q17–Q19, §12) were decided the same day as recommended. Revision 5 records what M1 shipped (§15), revision 6 what M1b shipped (§16), revision 7 what M2 shipped (§17), and revision 8 what M4 shipped (§18). Sources are in §1 and cited as `[key §section]`; "unsourced (MRS)" marks a heuristic taken from mr-sanders without external backing.
 
 ## 0. Decisions at a glance
 
@@ -119,8 +119,8 @@ The moved code uses C++20 (bit-field default initialisers, `std::span`); the pub
 |---|---|---|
 | **E. Emission guide.** `sample(path, u_point, u_dir)` returns {light, id, u′_point, u′_dir, density, target}; plus `credit(id, w)` and `update(k)` | `Power`: light ∝ host power, chosen with u_point.x remapped as in pbrt-v4 `SampleDiscrete`; direction samples pass through. `Pairs`: CK20 pair and cell table, cone toward the caster sphere, first-hit rejection; u_point passes through | Jen96, pbrt4; CK20 §4.1–4.3, §5 |
 | **R. Radius policy** (what the build writes into each photon's radius) | `Knn(Np)`; `Global(r0, α)`, where α = 1 means fixed; `PerQuery`, with the radius supplied per query (CPU only, §6); `Deposited`: the build keeps the radius the host wrote at the deposit, e.g. CK20's emission footprint (`Aim::cone_radius + cone_spread × distance`) or a photon ray differential | Jar08 §4, BMP77, Sil86 §2.6; KZ11, KD13; HOJ08, HJ09, pbrt3; CK20 §4.3 eq. 5 and §6.1 |
-| **K. Kernel** | `Cone`, `Uniform` | Jen01c §2.3.2; HJ09 |
-| **X. Estimator** | `Pick`: one photon ∝ kernel × host weight. `Gather`: radius-bounded visitor. `GatherKnn(k)`: query-centred k nearest by max-heap (CPU). GPU `Gather<K>`: K-photon reservoir weighted n/K | CK20 §6.1 (weight per MRS 2bdc5f3); Jen01 §7; Jen01 §6.4, §7.3; Kern23 §3.8, Vit85 |
+| **K. Kernel** | `Cone`, `Uniform`; `Biweight` in the core, for volume points | Jen01c §2.3.2; HJ09; Jar08 eq. 22 |
+| **X. Estimator** | `Pick`: one photon ∝ kernel × host weight. `Gather`: radius-bounded visitor. `GatherKnn(k)`: query-centred k nearest by max-heap (CPU). `Gather<K>`: K-photon reservoir weighted n / min(n, K), the visitor `oc::KList<K>` of `gather` on the CPU and of `oc::optix::gather` on the GPU | CK20 §6.1 (weight per MRS 2bdc5f3); Jen01 §7; Jen01 §6.4, §7.3; Kern23 §3.8, Vit85 |
 | **M. Combination** | `None`: standalone, the host stops at the first non-specular vertex or suppresses caustic paths. `ApproxMis`: eqs. 8–9 with chain state | pbrt3; CK20 §7 |
 
 **Why `Deposited` is in v1.** It is the radius CK20 itself uses: a photon's footprint comes from its emission cell's density (eq. 5), and the lookup clips it to the pixel footprint (§6.1). MRS replaced it with `Knn`, which stays the migration's policy. `Deposited` is also the cheapest policy, since the build writes nothing, and with `Global` it is one of the two that need no neighbour search, so device-traced photons can stay on the device (§6).
@@ -613,9 +613,9 @@ A tier whose example needs a custom record, functor or allocator fails this test
 | M1b | pbrt-v4 CPU SPPM on the library (Q18), in the private fork github.com/OpenCaustics/pbrt-v4 (setup below the table). Its `SPPMIntegrator` keeps its camera pass and photon walk. Part 1 made its grid, gather and per-pixel update `oc::` calls (`PerQuery`, `Gather`, `sppm_update`, a spectral payload). Part 2 makes the lookup a parameter with three values (§3.2, §4.3, Q21): `grid`, pbrt's own code kept verbatim; `visiblepoints`, the classic style on the library (a `Deposited` map of the visible points, point-queried during the walk); and `photons`, photon storing with Kern23's cull mask. The library work they need comes first: the SPPM API fixes, `run_passes`, the cull mask, build statistics, the root box, walk cuts and the build grain (§5, §7). Gates: C4 against the unmodified integrator for each library style; `grid` bitwise with upstream at one thread; the two library styles within 1e-5 per pixel of each other, since they accept the same pairs. API fixes go back into the library before M2 starts. Deliverable: fork branch plus report (the styles, their timings against `grid`, the code each replaces). The library ends M1b at 0.2 (§7) |
 | M2 | mr-sanders' host on the library: its CPU photon map, guide, beam BVH and CPU lookups, with its host-only code deleted (§10.1), bitwise on the CPU and one GPU and statistical on xpu. Deliverable: branch plus report (`migration/mr-sanders/M2-REPORT.md`). Done 2026-12-04 (§17): every §10 gate passed except the 168-file AOV gate (not run); multi-GPU bitwise on the 4070 and an RTX 3090 eGPU |
 | M3 | `oc::gpu` and the OptiX bodies, with mr-sanders gpu, xpu and multi-GPU on them, deleting its device-shared code (§10.1). It runs its own multi-GPU gate and GPU and xpu ABBA. The device-only build for `Global` and `Deposited` (§6), tested against the CPU map on the same photons. The `OC_HD` kd walk run on the device and tested against the GAS lookups (Q19). Deliverable: v0.3 plus report (the 4070 and a second local GPU) |
-| M4 | Remaining standalone flavours: PerQuery (CPU), GatherKnn, `Gather<K>`. Volume points (`gather_ray`, CPU) with a test against brute force and an `ocref` fog scene that must match its beam render and path tracing. `ocref` at tiers 3–5 with examples (hybrid, SPPM) and C2, C3, C5. Deliverable: v0.4 plus validation report |
+| M4 | Remaining standalone flavours: PerQuery (CPU), GatherKnn, `Gather<K>`. Volume points (`gather_ray`, CPU) with a test against brute force and an `ocref` fog scene that must match its beam render and path tracing. `ocref` at tiers 3–5 with examples (hybrid, SPPM) and C2, C3, C5. Deliverable: v0.4 plus validation report. Done 2026-12-05 (§18; report `docs/validation-0.4.md`) except CI's runs, the bump to 0.4.0 and the tag; the last two wait for v0.3 (Q29) |
 | M5 | Hardening: fault injection, fuzzing, sanitizers, determinism suite, budget and failure-contract tests |
-| M6 | Measured improvements, each gated, only winners landing: SIMD leaves on Embree's SIMD (§5, Q23), SoA leaves, the tree's candidates (§5: leaf size, per-node boxes, sliding midpoint), guide atlas (Q4), CK20 departures (Q5), MRS's side tests before the pick (§3.1), record compression (Q8), device kNN radii and GPU query-kNN, and the cull mask on the GPU for the RTPM flavour [Kern23 §3.7] (on the CPU since M1b) |
+| M6 | Measured improvements, each gated, only winners landing: SIMD leaves on Embree's SIMD (§5, Q23), SoA leaves, the tree's candidates (§5: leaf size, per-node boxes with the query's clip, measured in M4 (Q25), sliding midpoint), a payload-register `Gather<K>` on the GPU (Q26), guide atlas (Q4), CK20 departures (Q5), MRS's side tests before the pick (§3.1), record compression (Q8), device kNN radii and GPU query-kNN, and the cull mask on the GPU for the RTPM flavour [Kern23 §3.7] (on the CPU since M1b) |
 | M7 | The rest of the pbrt-v4 fork (M1b did CPU SPPM): the CK20 hybrid on the CPU, and SPPM (in both styles: recommended, pending the user, §6) and the hybrid on its wavefront GPU path by both lookup routes of §6. API fixes go back into the library. Deliverable: fork plus report |
 | M8 | v1.0: API and ABI freeze, integration guide (PG25 ch. 1-style checklist), release, public repository |
 | M9 | After 1.0: Metropolis helpers and visibility map (§3.3), spectral wavelength kernel (Q11), Šik25 emission tree and photon count, LWPM weights |
@@ -642,7 +642,7 @@ Q1–Q13 were decided on 2026-12-01: Q2–Q13 as recommended, and Q1 with the re
 | Q12 | Naming | `oc::`, the `oc`/`OC` C prefix, `include/opencaustics/` |
 | Q13 | Metropolis timing | M9 after v1.0, with host-owned random numbers (§3.3). The alternative is before the freeze, costing one milestone and requiring replayable photon walks from every host that uses it |
 | Q15 | Milestone order changed in revision 3: `ocref` tiers 1–2 move from M4 into M1 | Accepted. It adds the four simplest pieces to M1 and tests the API on a host that is not mr-sanders before two bit-exact migrations are built on it. The alternative keeps M1 smaller and finds API problems at M4 |
-| Q16 | Point-based volume caustics as in Corona 2025 | Accepted: in v1 on the CPU (M4), GPU as an M6 experiment. It reuses the photon map and records, adds one query, and gives hosts a much simpler route to volume caustics than beams. I read Šik25 §4 for this but not Jar08 itself, so the estimator's details are to be checked against that paper at M4 |
+| Q16 | Point-based volume caustics as in Corona 2025 | Accepted: in v1 on the CPU (M4), GPU as an M6 experiment. It reuses the photon map and records, adds one query, and gives hosts a much simpler route to volume caustics than beams. I read Šik25 §4 for this but not Jar08 itself, so the estimator's details are to be checked against that paper at M4. Closed at M4: Jar08 read, and the estimator follows it (§18) |
 
 Q17–Q19, raised by revision 4, were decided on 2026-12-01 as recommended.
 
@@ -667,6 +667,20 @@ Q21–Q23 come from M1b. Q21 and Q23 were decided by the user; Q22 is settled by
 | Q21 | SPPM's styles in the pbrt-v4 fork (M1b) | Both on the CPU, beside pbrt's grid kept verbatim: classic (`visiblepoints`) and photon storing (`photons`), on one kd-tree, with no hash grid in the library (§5). The docs give the user's advice for the hybrid case, a path tracer's caustics solver that deposits photons on surfaces only after specular events: store photons rather than camera positions, since photons land on only a few surfaces. On the GPU (M7): both styles recommended, pending the user (§6) |
 | Q22 | The fork's default lookup | `grid` stays the default unless `visiblepoints` is faster than or equal to it in every configuration of M1b's final resolution and photon-density sweeps (its other timings are reported, not gated). The fork's OPENCAUSTICS.md records the outcome, and the user confirms it |
 | Q23 | The SIMD library for leaf kernels (M6) | Embree's, vendored as Open PGL vendors it, not MRS `simd.h` (§5); mr-sanders moves onto it too. Decided on 2026-12-02 |
+
+Q24–Q32 come from M4 (plan-m4 §13, its numbers in brackets). The user was away, so the answers below were taken as plan-m4 recommended; they are the user's to confirm.
+
+| # | Question | Answer taken |
+|---|---|---|
+| Q24 [Q1] | A C entry for `gather_ray` (`ocPhotonMapGatherRay`) | None until a binding asks; a C host reaches `gather_ray` through the C++ core, as it reaches `pick` (D6, §18) |
+| Q25 [Q2] | Per-node boxes for `gather_ray` [Jar08 Alg. 1] | Not in M4. On the fog's own rays they test 4.8–5.5 times the nodes and run 2.3–2.7 times slower, since no query radius narrows them; only at the photons' own radii are they faster (0.78). M6 at the earliest, with the query's clip applied to the boxes (`docs/validation-0.4.md` §6) |
+| Q26 [Q4] | `Gather<K>` on the GPU, and its name | The visitor `oc::KList<K>` (Kern23's "list") through M3's pointer-carrier `oc::optix::gather`, so no new OptiX body; tested on an RTX 3090. A payload-register body of K + 5 words is an M6 candidate |
+| Q27 [Q5] | `ocref`'s glossy caster | Modified Phong, about 20 lines from Lawrence's notes, which cite Lafortune and Willems 1994 (not read), not pbrt-v4's Trowbridge-Reitz conductor |
+| Q28 [Q6] | Volume points in the hybrid's MIS (`mis::scatter`) | No: no source weighs points against medium scatters (mr-sanders weighs beams). M7, or with a source |
+| Q29 [Q7] | Release order | v0.4 waits for v0.3: the version stays 0.2.0 until M3's release, then becomes 0.4.0 (`v0_4`) and is tagged |
+| Q30 [Q9] | The consistency checks' statistics | Welch's t with Welch-Satterthwaite degrees of freedom, Bonferroni at family α = 0.01, calibrated by A/A runs at 1x, 4x and 16x. An A/A passes on Kolmogorov p > 0.01 and red pairs within Binomial(pairs, 0.01) at 0.01, not plan-m4 §7's "no family red", which a calibrated test fails 18% of the time at 20 pairs; at 16x, the fog's beams, C5's hybrid and C2's caustic path tracing had 1, 1 and 2 red pairs. Every A/A passed by this rule, so MRS 38805f4's block fraction plus KS, plan-m4's fallback, was not needed |
+| Q31 [Q10] | Where the validation report lives | `docs/validation-0.4.md` |
+| Q32 [Q11] | `RayQuery`'s [t0, t1) against `beam::Query`'s closed window | Both kept, documented in `docs/conventions.md`: the beams' window is mr-sanders', which M2 gates bitwise |
 
 ## 13. Revision 3 changes
 
@@ -770,3 +784,55 @@ What M2 shipped, recorded (report: `migration/mr-sanders/M2-REPORT.md`):
   - the automatic budget clamping a pass (§7), where mr-sanders had none;
   - the CMake floor of 3.25 in mr-sanders;
   - the chunks' system time.
+
+## 18. Revision 8 changes
+
+What M4 shipped, recorded. The validation report is `docs/validation-0.4.md`; the plan was plan-m4 revision 2, kept outside the repository. Nothing was cut.
+
+**Shipped**
+- **Core** (+206/−16 lines). `oc::gather_ray` with `RayQuery`, the beam radiance estimate of volume points over the photon kd tree [Jar08 eqs. 18–22]; `Kernel::Biweight`; `HgMedium`'s volume-point overload; `oc::KList<K>` and `detail::pcg` [Kern23 §3.8, JO20]; `radius::global`'s `dims = 1`, the beams' radius sequence [PPB11 eqs. 16–17]. No C ABI change but a comment, `OC_VIEW_VERSION` stays 2, and the OptiX programs' PTX is unchanged.
+- **Tests.** `gather_ray` against brute force, unbiased, and counting a photon once over tiling segments; `KList` exact up to K, unbiased and uniform, on the CPU and through `oc::optix::gather` on an RTX 3090; a timed build whose every h is 1 bitwise as an untimed one, photons and beams (C5's second sentence, §9).
+- **`ocref`**, a file per mode family: `tier1 knn` (`gather_knn`), `c1 klist`, `tier3` and `c1 pairs`, `sppm` in both styles, S1 with a path tracer (`s1`), tier 4's hybrid with C3 and C2, C5 (`motion`, `--static`), and the fog (volume points, beams and path tracing; `--collision`, `--progressive`).
+- **Statistics** (Q30). Every check passes at 16 times CI's samples with SE ≤ 0.22% of the total, and every A/A run passes by Q30's rule. Halving the kernel radius moves no hybrid bin by more than 0.21 of the gate's SE.
+- **Bench.** `bench/gather_ray.cpp`: the library's walk against Jar08's per-node boxes (Q25).
+- **Docs.** `docs/conventions.md`'s volume points and `KList`; integration pages for tiers 3–5 and SPPM (`docs/tier3-guided.md`, `tier4-hybrid.md`, `sppm.md`, `tier5-extras.md`); the validation report.
+- **CI.** The consistency checks (label `consistency`) run in the linux-gcc job only, for plan-m4 §9's CI budget.
+
+**Decisions D1–D11** (plan-m4 §3; the user's to confirm, with Q24–Q32)
+- D1. `gather_ray` walks the existing kd tree: each range's implicit box, grown by its scalar reach and clipped to the query's radius. This is Jar08 §4's ray-BBH traversal, with this plan's scalar reach (§5) in place of Alg. 1's boxes, so no node field is added.
+- D2. `Kernel::Biweight` is in the core enum only, with no `OC_KERNEL_BIWEIGHT` until a binding asks.
+- D3. A segment is the cylinder t0 ≤ tᵢ < t1 [Jar08 eq. 18], not a capsule, so segments that tile a ray count each photon once.
+- D4. The query radius is r(t) = r0 + dr·t with dr ≥ 0 [Šik25 §4.1's conical beams], clipping each photon's radius as `Query::r` does; dr > 0 needs r0 > 0.
+- D5. A volume-point record holds Φ/c, Jar08 eq. 21's αᵢ/N, with c the density at which the walk deposits: σ_s at scatter events (Šik25's recipe), σ_t at every collision, channel 0's for a chromatic walk. The functor multiplies by σ_s·Tr·p.
+- D6. No C entry for `gather_ray` (Q24).
+- D7. `Gather<K>` is a visitor, `oc::KList<K>`, in its own header (Q26).
+- D8. Per-node boxes are measured in M4 and adopted no earlier than M6 (Q25).
+- D9. `ocref` is split into files and gains one scene family, S1, with options: a quad light, a modified-Phong caster (Q27), an IOR-1 sphere, a homogeneous medium box and rigid motion.
+- D10. The statistical gates of Q30, with exact regions, a paired test where estimators share photons, and a power requirement (SE ≤ 0.25% at the milestone size).
+- D11. M4's lanes are CPU-only, and its one GPU item waited for the GPU.
+
+**Q16 closed.** Jar08 was read for M4, and the estimator follows it:
+- "the kernel in the beam estimate is normalized for 2D" (§3.4): `gather_ray`'s kernels are 2D, and its progressive radius is `Global`'s `dims = 2` [PPB11 §4];
+- eq. 21, (1/N) Σ Kᵢ Tr(x↔x′ᵢ) σs(x′ᵢ) p αᵢ with x′ᵢ = x + tᵢω and tᵢ = (xᵢ − x)·ω: `visit(i, tᵢ, w)` and the functor's terms at tᵢ;
+- eq. 22, "Silverman's two-dimensional biweight kernel": `Kernel::Biweight`;
+- §4, each photon's radius the distance to its nth nearest photon, and the kd tree reused as a bounding-box hierarchy over the photon discs, traversed by "a standard ray-BBH intersection traversal": `Knn` and D1;
+- §3.3, ∆Φᵢ = αᵢ/N, with σs at the upstream vertex (eq. 9), and Šik25 p. 78, "volume photons are the vertices of the photon path that correspond to scattering events": D5.
+
+**Deviations**
+- **Tier 5's GPU example.** `ocref` is CPU-only (§9), so tier 5's page (§4.6) takes M3's `tests/gpu` programs as the GPU part's example, not an `ocref` one.
+- **Per item** (`docs/validation-0.4.md` §8): the A/A pass rule, red pairs within Binomial(pairs, 0.01) rather than none (Q30); `gather_ray`'s box step |x|·2⁻²³ in place of `nextafter`, with a 2⁻²¹ rounding margin no test isolates; `KList`'s slot by Lemire's multiply-shift; C3's caustic narrower than 16 px; C5 gated on strips along v and the total, its time blur being several pixels; `c1 klist` gated on two slopes, the gather's and the list's excess; no `ck20_prior` on S0, which has one pair; `c1 pairs` at 36.6 s, over plan-m4's 30 s a check; the SPPM bias bound at r0²; the bench at about 300 lines against 150.
+- **The kernel's bias in bins.** Plan-m4 estimated it at ≤ 10⁻³ relative. Halving the radius at 16x moves C3's bright bins by at most 0.054%, but a bin holding 0.13% of the total by −0.49% ± 0.30%, about 0.16 of the gate's SE there.
+
+**Moved to M6** (M6 row, §11)
+- the shaft's ABBA for per-node boxes, which did not fit a 15-minute timing session, with arm B;
+- an arm B that applies the query's clip to its boxes, which has no source and was not measured;
+- the payload-register `Gather<K>` (Q26).
+
+**`ocref`'s size against plan-m4's risk 7.** `ocref` is 2,854 lines (2,546 of host code, 242 of unit tests, 66 of CMake), against plan-m4's estimate of about 1,350 and risk 7's about 1,600. Most of it is the scene, path tracer and medium walk a renderer already has. What §4.6 measures is the library-facing code per tier: 26 lines for tier 1, 16 for tier 3, 15 for tier 4 on top of the photon side's 12 (27 for the hybrid, against risk 7's alarm at about 40), 25 for tier 5's volumes, and none for motion blur beyond three arguments.
+
+**For the user**
+- Q24–Q32 (§12) and D1–D11, taken while the user was away.
+- A candidate API finding under §4.6's "functor": `oc::optix::gather_anyhit<V>()` needs a named visitor type, and the library ships none for a deterministic full sum (only `KList<K>`), so a GPU host writes one, as the tests' 6-line `LinkVisit`. A library `FixedSum` or flux visitor would close it before v0.4.
+- SPPM's classic style deposits pixel indices, `oc::PhotonPass<uint32_t>`, by design (Q21's classic style); not counted as an API finding.
+- `oc::FixedSum` truncates every term, about −0.5 in the last place per add; the fog's beams ran −0.15% low at 64 times CI's photons (`ocref fog 64`, p 3.9e-7) until `ocref` scaled its terms. Changing it is a library and mr-sanders bitwise decision (M5).
+- The v0.4 tag waits for v0.3 (Q29), and CI's draft-PR and all-platforms runs come before it.
