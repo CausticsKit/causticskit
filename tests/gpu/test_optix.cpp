@@ -2,7 +2,8 @@
 // headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
 // through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), uploaded or built on the device (GL9),
 // beams through gpu::BeamMap's, both on two GPUs (GL12), KList as a gather's visitor (plan-m4
-// GM14), the kd walk on the device (GL10) and the miscompile canary (critic G12).
+// GM14), the kd walk on the device (GL10), the miscompile canary (critic G12) and one GPU's bits
+// run to run (plan-m5 GH5b).
 #include "kd_walk.h"
 #include "optix_harness.h"
 #include "programs.h"
@@ -19,6 +20,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "../support.h"
@@ -759,4 +761,128 @@ TEST_F(OptixTest, MiscompileCanary) {
     for (int probe : {0, 1})
         EXPECT_EQ(cudaDestroyTextureObject(cp.tex[probe][0]), cudaSuccess);
     EXPECT_EQ(cudaFreeArray(array), cudaSuccess);
+}
+
+// Plan-m5 GH5b (PLAN.md 7: one GPU's bits run to run are "a *tested* property, not a
+// guarantee"). Twice in one process, every object and buffer made afresh: device code stores a
+// wave that Compact keeps, the device builds Global and Deposited maps over the store's arrays
+// and taking the store, and a CPU Knn map of the wave is uploaded; link's IEEE modules and its
+// fast-math ones (oc_optix_ir's default flags) trace each map's IAS, and the kd walk runs over the
+// upload in a plain kernel and in a raygen. The second run's stores, maps' nodes and records, and
+// each lookup's pick, candidates and sum are the first's, bitwise. The structures' bytes are not
+// compared: OptiX documents no build determinism.
+TEST_F(OptixTest, OneGpuRepeatsItsBits) {
+    octest::Rng rng{37};
+    uint32_t const slots = 4104;
+    std::vector<Stored> wave(slots);
+    oc::Device const cpu(oc::DeviceDesc::defaults());
+    oc::PhotonPass<RgbPhoton> pass(cpu);
+    {
+        auto block = pass.block(0);
+        for (uint32_t i = 0; i < slots; ++i) {
+            Stored& s = wave[i];
+            s.d = {rng.box(0.0f, 1.0f), i < 8 ? octest::kInf : rng.in(0.02f, 0.07f)};
+            s.record = {rng.unit(), rng.box(0.0f, 1.0f), i};
+            s.store = i < 8 || rng.next() % 8 != 0;
+            if (s.store)
+                block.push(s.d, s.record);
+        }
+    }
+    oc::PhotonMap map(cpu);
+    ASSERT_TRUE(map.build(pass, oc::Radius::knn(16, 0.3f)));
+    std::vector<Query> queries(4096);
+    for (Query& q : queries) {
+        q.x = rng.box(-0.1f, 1.1f);
+        q.u = rng.u();
+        q.r = rng.next() % 2 ? 0.0f : rng.in(0.01f, 0.1f);
+    }
+    auto const n = static_cast<uint32_t>(queries.size());
+    Luminance const lum{{0.2126f, 0.7152f, 0.0722f}};
+
+    using Bits = std::map<std::string, std::vector<unsigned char>>;
+    auto const run = [&](Bits& bits) {
+        auto const host = [&](std::string const& key, auto const& v) {
+            auto const* p = reinterpret_cast<unsigned char const*>(v.data());
+            bits[key].assign(p, p + v.size() * sizeof v[0]);
+        };
+        auto const device = [&](std::string const& key, void const* p, std::size_t bytes) {
+            std::vector<unsigned char>& b = bits[key];
+            b.resize(bytes);
+            EXPECT_EQ(cudaMemcpy(b.data(), p, bytes, cudaMemcpyDeviceToHost), cudaSuccess);
+        };
+        oc::gpu::DeviceDesc gd;
+        gd.optix_context = context;
+        oc::gpu::Device const gdev(gd);
+        octest::Programs walk;
+        walk.modules = {OC_IR_kd_walk_ieee};
+        walk.raygen = {0, "__raygen__walk"};
+        octest::Pipeline const raygen(context, walk),
+            ieee(context, link_programs(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee)),
+            fast(context, link_programs(OC_IR_link_raygen_fast, OC_IR_link_hit_fast));
+        ASSERT_TRUE(gdev && raygen && ieee && fast);
+        auto const traced = [&](std::string const& key, oc::gpu::PhotonMap const& g) {
+            optix::Photons<RgbPhoton> const ph = g.photons<RgbPhoton>();
+            device(key + " nodes", ph.nodes, ph.n * sizeof(PhotonNode));
+            device(key + " records", ph.records, ph.n * sizeof(RgbPhoton));
+            for (octest::Pipeline const* p : {&ieee, &fast}) {
+                std::string const k = key + (p == &ieee ? " ieee" : " fast");
+                Linked const l = link_launch(*p, ph, LinkWeight{lum}, queries);
+                host(k + " picks", l.picked);
+                host(k + " sets", l.sets);
+                host(k + " sums", l.sums);
+                EXPECT_GT(std::count_if(l.picked.begin(), l.picked.end(),
+                                        [](Picked pk) { return bool(pk); }),
+                          n / 4)
+                    << k;
+            }
+        };
+        DeviceArray<Stored> const stored(wave);
+        oc::gpu::Deposits<RgbPhoton> dep(gdev, slots);
+        for (oc::Radius const& r :
+             {oc::Radius::global(0.05f, 2.0f / 3.0f, 3), oc::Radius::deposited()}) {
+            std::string const key = r.desc.policy == OC_RADIUS_DEPOSITED ? "deposited" : "global";
+            queue_stores(dep.slots(), stored.get(), slots, nullptr);
+            ASSERT_TRUE(dep.compact(slots)); // refills the store the take below emptied
+            oc::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
+            device(key + " store nodes", a.nodes, a.count * sizeof(PhotonNode));
+            device(key + " store records", a.records, a.count * sizeof(RgbPhoton));
+            oc::gpu::PhotonMap copied(gdev), taken(gdev);
+            ASSERT_TRUE(copied.build(a, r));
+            ASSERT_TRUE(taken.build(dep, r));
+            traced(key + " copied", copied);
+            traced(key + " taken", taken);
+        }
+        oc::gpu::PhotonMap up(gdev);
+        ASSERT_TRUE(up.upload(map));
+        traced("upload", up);
+        PhotonMapView<RgbPhoton> const v = up.view<RgbPhoton>();
+        uint32_t const words = (v.n + 31) / 32;
+        DeviceArray<Query> const dq(queries);
+        for (bool const kernel : {true, false}) {
+            DeviceArray<Picked> picked(n);
+            DeviceArray<uint32_t> sets(std::size_t{n} * words);
+            DeviceArray<uint64_t> sums(n);
+            Walks const w{v, lum, dq.get(), picked.get(), sets.get(), sums.get(), words};
+            if (kernel) {
+                queue_walks(w, n, nullptr);
+                EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            } else {
+                raygen.launch(w, n);
+            }
+            std::string const k = kernel ? "walk kernel" : "walk raygen";
+            host(k + " picks", picked.download());
+            host(k + " sets", sets.download());
+            host(k + " sums", sums.download());
+        }
+        EXPECT_EQ(gdev.error(), OC_ERROR_NONE);
+        EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+    };
+    Bits first, second;
+    ASSERT_NO_FATAL_FAILURE(run(first));
+    // Held through the second run, so its buffers do not land where the first's did.
+    DeviceArray<unsigned char> const shift(std::size_t{1} << 16);
+    ASSERT_NO_FATAL_FAILURE(run(second));
+    ASSERT_EQ(first.size(), second.size());
+    for (auto const& [key, b] : first)
+        EXPECT_TRUE(b == second[key]) << key;
 }
