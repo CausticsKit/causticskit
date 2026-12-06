@@ -4,6 +4,10 @@ add_executable(ocref main.cpp tier12.cpp s1.cpp hybrid.cpp motion.cpp guided.cpp
 find_package(Threads REQUIRED)
 target_link_libraries(ocref PRIVATE OpenCaustics::runtime Threads::Threads oc_options)
 set_target_properties(ocref PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF) # the public headers' standard
+# s1.h's slab test divides by a direction's zero components, as pbrt-v4's Bounds3::IntersectP
+# does (IEEE 754 infinities; its compares drop 0 / 0's NaN). MSVC flags that where fog.cpp
+# passes its constant kUp. It also hides any such warning from photon.h's walk_ray along kUp.
+set_source_files_properties(fog.cpp PROPERTIES COMPILE_OPTIONS $<$<CXX_COMPILER_ID:MSVC>:/wd4723>)
 
 if(OPENCAUSTICS_BUILD_TESTS)
     add_test(NAME ocref_tier1 COMMAND ocref tier1 tier1.pfm
