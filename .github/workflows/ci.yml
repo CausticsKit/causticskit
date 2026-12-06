@@ -116,10 +116,12 @@ jobs:
           "-Dembree_DIR=$pwd/deps/embree-4.4.1.x64.windows/lib/cmake/embree-4.4.1"
           "-DTBB_DIR=$pwd/deps/oneapi-tbb-2022.3.0/lib/cmake/tbb"
           -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON
-      - run: cmake --build build --config RelWithDebInfo
+      # Release, as hosts ship: /Ob2 lets MSVC inline any function, RelWithDebInfo's /Ob1 only those
+      # marked inline or defined in-class, and C4723 comes after inlining, so the two can differ.
+      - run: cmake --build build --config Release
       - run: |
           $env:PATH = "$pwd\deps\oneapi-tbb-2022.3.0\redist\intel64\vc14;$pwd\deps\embree-4.4.1.x64.windows\bin;$env:PATH"
-          ctest --test-dir build -C RelWithDebInfo --output-on-failure -LE consistency
+          ctest --test-dir build -C Release --output-on-failure -LE consistency
 
   macos:
     if: github.event_name == 'workflow_dispatch' && inputs.all_platforms
