@@ -110,3 +110,39 @@ TEST(Pass, RefusedChunkFailsThePass) {
     ocReleasePass(p);
     ocReleaseDevice(d);
 }
+
+// A run table whose chunk cannot be allocated returns its bytes, and the deposits stay
+// charged until they are freed. A budget of their one segment leaves its chunk no room.
+TEST(Pass, RefusedRunTableReturnsItsBytes) {
+    double const held = 16.0 + 100 * sizeof(OCPhotonHeader);
+    OCDeviceDesc desc;
+    ocDeviceDescInit(&desc);
+    desc.memory_budget = static_cast<int64_t>(held);
+    OCDevice const d = ocNewDevice(&desc);
+    OCPassDesc pd;
+    ocPassDescInit(&pd);
+    pd.capacity = 100;
+    OCPass const p = ocNewPass(d, &pd);
+    std::vector<OCPhotonHeader> const h(100);
+    ASSERT_TRUE(ocPassAppend(p, 0, h.data(), nullptr, nullptr, 100));
+    ASSERT_TRUE(ocDeviceSetMemoryBudget(d, 0));
+    double bytes = 0.0;
+    {
+        OCPassImpl::Taken t = p->take();
+        bool refused = false;
+        t_fail_new = true;
+        try {
+            t.index();
+        } catch (std::bad_alloc const&) {
+            refused = true;
+        }
+        t_fail_new = false;
+        EXPECT_TRUE(refused);
+        ASSERT_TRUE(ocDeviceGetStat(d, "memory.bytes", &bytes));
+        EXPECT_EQ(bytes, held);
+    }
+    ASSERT_TRUE(ocDeviceGetStat(d, "memory.bytes", &bytes));
+    EXPECT_EQ(bytes, 0.0);
+    ocReleasePass(p);
+    ocReleaseDevice(d);
+}

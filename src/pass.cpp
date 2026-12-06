@@ -35,8 +35,9 @@ constexpr std::size_t kChunk = std::size_t{32} << 20;
 oc::detail::Failure const kOutOfMemory(OC_ERROR_OUT_OF_MEMORY, "ocPassAppend: out of memory");
 
 // PLAN.md 7: the headroom over a deposit's peak, 3 deposits' bytes: the pass holds under
-// twice its bytes (a segment's header), and the join adds its copy. At most the 2^32 - 1
-// deposits take() joins, so a pass filled to it can build.
+// twice its bytes (a segment's header), and its photon build adds the map it makes
+// (Taken::index). At most the 2^32 - 1 deposits take() takes, so a pass filled to it can
+// build.
 int64_t derived_capacity(OCDeviceImpl const& d, OCPassDesc const& desc, uint32_t header_bytes) {
     int64_t const budget = d.budget();
     if (budget == 0)
@@ -164,58 +165,143 @@ bool OCPassImpl::append(uint32_t block, void const* headers, void const* records
     return true;
 }
 
-oc::detail::Joined OCPassImpl::take() {
-    Segment* head = nullptr;
-    Region region(device); // freed, and its charge released, when take() returns
+OCPassImpl::Taken::Taken(OCPassImpl& pass)
+    : pass_(pass), hb_(pass.header_bytes), tb_(pass.desc.timed ? sizeof(OCPhotonTime) : 0),
+      rb_(pass.desc.record_bytes), region_(pass.device), one_(pass.device) {
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(pass.mutex_);
         // The blocks' segments chained in block order, and the map cleared: a new map to swap
         // with may allocate (MSVC's sentinel node), which could throw before the pass empties.
-        Segment** tail = &head;
-        for (auto const& kv : blocks_)
+        Segment** tail = &head_;
+        for (auto const& kv : pass.blocks_)
             if (kv.second.head) {
                 *tail = kv.second.head;
                 tail = &kv.second.tail->next;
             }
-        blocks_.clear();
-        region.swap(region_);
-        count_.store(0, std::memory_order_relaxed);
-        if (failed_.exchange(false, std::memory_order_relaxed))
-            throw oc::detail::Failure(std::exchange(failure_code_, OC_ERROR_NONE),
-                                      std::exchange(failure_message_, {}));
+        pass.blocks_.clear();
+        region_.swap(pass.region_);
+        pass.count_.store(0, std::memory_order_relaxed);
+        if (pass.failed_.exchange(false, std::memory_order_relaxed))
+            throw oc::detail::Failure(std::exchange(pass.failure_code_, OC_ERROR_NONE),
+                                      std::exchange(pass.failure_message_, {}));
     }
-    std::size_t n = 0;
-    for (Segment const* s = head; s; s = s->next)
-        n += s->n;
-    if (n > std::numeric_limits<uint32_t>::max())
+    std::size_t count = 0;
+    segments([&](uint8_t*, uint32_t m) { count += m; });
+    if (count > std::numeric_limits<uint32_t>::max())
         throw oc::detail::Failure(OC_ERROR_CAPACITY, "a pass holds more than 2^32 - 1 deposits");
+    n = static_cast<uint32_t>(count);
+}
 
-    std::size_t const hb = header_bytes, rb = desc.record_bytes;
-    oc::detail::Joined j(device);
-    j.n = static_cast<uint32_t>(n);
-    j.headers.reserve(n * hb, "pass headers");
-    j.records.reserve(n * rb, "pass records");
-    if (desc.timed)
+// f(p, m) for each segment's m deposits at p, in join order (MRS photon_tracer.cpp join()).
+template <class F> void OCPassImpl::Taken::segments(F const& f) const {
+    for (Segment* s = head_; s; s = s->next)
+        f(reinterpret_cast<uint8_t*>(s + 1), s->n);
+}
+
+oc::detail::Joined OCPassImpl::Taken::join() const {
+    oc::detail::Joined j(pass_.device);
+    j.n = n;
+    j.headers.reserve(n * hb_, "pass headers");
+    j.records.reserve(n * rb_, "pass records");
+    if (tb_)
         j.times.reserve(n, "pass times");
-    // MRS photon_tracer.cpp join(): each block's segments in append order.
-    for (Segment const* s = head; s; s = s->next) {
-        auto const* p = reinterpret_cast<uint8_t const*>(s + 1);
-        j.headers.append(p, s->n * hb, "pass headers");
-        p += s->n * hb;
-        if (desc.timed) {
-            j.times.append(static_cast<oc::PhotonTime const*>(static_cast<void const*>(p)), s->n,
+    segments([&](uint8_t const* p, uint32_t m) {
+        j.headers.append(p, m * hb_, "pass headers");
+        p += m * hb_;
+        if (tb_) {
+            j.times.append(static_cast<oc::PhotonTime const*>(static_cast<void const*>(p)), m,
                            "pass times");
-            p += s->n * sizeof(OCPhotonTime);
+            p += m * tb_;
         }
-        j.records.append(p, s->n * rb, "pass records");
+        j.records.append(p, m * rb_, "pass records");
+    });
+    return j;
+}
+
+void OCPassImpl::Taken::index() {
+    if (n == 0)
+        return;
+    std::size_t runs = 0;
+    segments([&](uint8_t*, uint32_t) { ++runs; });
+    std::size_t const dirs = (std::size_t{n} >> kDir) + 2;
+    // PLAN.md 7: read in place, the build holds the pass, the table and its own bytes a
+    // deposit: max(d, a node and the split's buffers, under a byte a deposit).
+    auto const d = static_cast<int64_t>(hb_ + tb_ + rb_);
+    auto const own = std::max(d, static_cast<int64_t>(hb_) + 1);
+    auto const table = [&] { return runs * (sizeof(uint8_t*) + 4) + 4 * (1 + dirs); };
+    if (region_.bytes() + static_cast<int64_t>(table()) + own * n > 3 * d * n) {
+        one_.resize_for_overwrite(n * (hb_ + tb_ + rb_), "pass deposits");
+        uint8_t* h = one_.data();
+        uint8_t* t = h + n * hb_;
+        uint8_t* r = t + n * tb_;
+        segments([&](uint8_t const* p, uint32_t m) {
+            std::memcpy(h, p, m * hb_);
+            std::memcpy(t, p + m * hb_, m * tb_);
+            std::memcpy(r, p + m * (hb_ + tb_), m * rb_);
+            h += m * hb_;
+            t += m * tb_;
+            r += m * rb_;
+        });
+        free_chunks();
+        runs = 1;
     }
+    // The table dies with the chunks, so it is claimed from their region [Hanson 1990]: from
+    // the current chunk's room past the last segment, pages the pass keeps for its next fill,
+    // else as a chunk of its own. reset() gives the current chunk back to the pass after the
+    // table's last read.
+    std::size_t const bytes = table();
+    pass_.device->reserve(static_cast<int64_t>(bytes), "pass runs");
+    std::byte* t;
+    try {
+        t = region_.claim(bytes, bytes);
+    } catch (...) {
+        pass_.device->release(static_cast<int64_t>(bytes));
+        throw;
+    }
+    at_ = reinterpret_cast<uint8_t**>(t); // 8-aligned: chunks are new's, segments 8 B multiples
+    first_ = reinterpret_cast<uint32_t*>(at_ + runs);
+    dir_ = first_ + runs + 1;
+    std::size_t r = 0;
+    auto const add = [&](uint8_t* p, uint32_t m) {
+        at_[r] = p;
+        first_[r + 1] = first_[r] + m;
+        ++r;
+    };
+    first_[0] = 0;
+    if (one_.empty())
+        segments(add);
+    else
+        add(one_.data(), n);
+    r = 0;
+    for (std::size_t j = 0; j < dirs; ++j) {
+        auto const i = static_cast<uint32_t>(std::min<std::size_t>(j << kDir, n - 1));
+        while (first_[r + 1] <= i)
+            ++r;
+        dir_[j] = static_cast<uint32_t>(r);
+    }
+}
+
+void OCPassImpl::Taken::free_chunks() noexcept {
+    // No pointer outlives the chunks: a table read after reset() faults, where one into the
+    // kept chunk would read the pass's next fill unnoticed.
+    head_ = nullptr;
+    at_ = nullptr;
+    first_ = dir_ = nullptr;
     // The pass keeps the chunk it claimed from last, at most 32 MiB, for its next fill, as
     // Embree's FastAllocator::reset keeps its blocks: a pass refilled every iteration (as
     // pbrt-v4's SPPM refills its two) writes pages it already has instead of new ones,
     // which the kernel must zero. They are freed with the pass.
-    std::lock_guard<std::mutex> lock(mutex_);
-    region_.keep(region);
-    return j;
+    {
+        std::lock_guard<std::mutex> lock(pass_.mutex_);
+        pass_.region_.keep(region_);
+    }
+    Region freed(pass_.device);
+    freed.swap(region_);
+}
+
+void OCPassImpl::Taken::reset() noexcept {
+    free_chunks();
+    one_.reset();
 }
 
 std::byte* OCPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
@@ -245,13 +331,13 @@ std::byte* OCPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
     charged_ += static_cast<int64_t>(bytes);
 #ifdef MADV_POPULATE_WRITE
     // With THP, a chunk's fresh pages are zeroed at their first write, a 2 MiB page at a
-    // time; tracing threads writing them at once cost ~4x one thread's system time. Under the
-    // pass's lock the claim faults them in up to the 2 MiB boundary past next_, so one thread
-    // zeroes at a time [madvise(2) MADV_POPULATE_WRITE, Linux 5.14]. Only with huge pages:
-    // 4 KiB faults under the lock cost more wall time than the copies' faults in parallel.
-    // An older kernel fails it with EINVAL, remembered, and the pages fault in as written. An
-    // arena chunk (under a budget) shares its last page, whose contents populating leaves as
-    // they are.
+    // time; tracing threads writing them at once cost ~4x one thread's system time. The claim,
+    // made under the pass's lock or by a build in its own Taken, faults them in up to the 2 MiB
+    // boundary past next_, so one thread zeroes at a time [madvise(2) MADV_POPULATE_WRITE,
+    // Linux 5.14]. Only with huge pages: 4 KiB faults under the lock cost more wall time than
+    // the copies' faults in parallel. An older kernel fails it with EINVAL, remembered, and the
+    // pages fault in as written. An arena chunk (under a budget) shares its last page, whose
+    // contents populating leaves as they are.
     static auto const page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
     auto const up = [](std::uintptr_t a, std::uintptr_t m) { return (a + m - 1) & ~(m - 1); };
     auto const begin = reinterpret_cast<std::uintptr_t>(current_.get());

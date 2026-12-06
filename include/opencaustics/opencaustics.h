@@ -111,11 +111,11 @@ OC_API bool ocDeviceSetMemoryBudget(OCDevice device, int64_t bytes) OC_NOEXCEPT;
    default backend), "pass.failed" (passes that failed), and of the builds that succeeded,
    "photon_map.deposits", "beam_map.beams", "beam_map.build_seconds",
    "guide.build_seconds" and "photon_map.build_seconds", the sum of its phases'
-   "photon_map.<phase>_seconds": take (joining the pass's blocks), copy (deposits into
-   nodes, with a Global or PerQuery radius), top (the parallel split levels), bottom (the
-   subtrees below them, with their records and times in node order and, but for Knn,
-   their reach), payload (the top levels' records and times), radius (Knn's) and reach
-   (the rest of it). False for another name. */
+   "photon_map.<phase>_seconds": take (the pass's segments indexed, or copied where its run
+   table would not fit), copy (deposits into nodes, with a Global or PerQuery radius), top
+   (the parallel split levels), bottom (the subtrees below them, with their records and
+   times in node order and, but for Knn, their reach), payload (the top levels' records and
+   times), radius (Knn's) and reach (the rest of it). False for another name. */
 OC_API bool ocDeviceGetStat(OCDevice device, const char* name, double* value) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------------ passes */
@@ -162,7 +162,7 @@ typedef struct OCPassDesc {
     /* Deposits (beams: segments), or 0 to derive it once, at ocNewPass, so that the pass and
        its photon build fit in the budget's headroom then (budget - "memory.bytes"): the
        headroom over 3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak: the
-       pass holds under twice its bytes (16 B an append), and the join adds its copy. At most
+       pass holds under twice its bytes (16 B an append), and its build adds the map. At most
        2^32 - 1, the most a build takes. A photon build's later steps peak lower, Knn's
        scratch included up to knn 500 (PLAN.md 7). Not set aside: memory the device takes
        after ocNewPass, Knn's scratch past knn 500, and a beam map's BVH and time widths. The
@@ -185,7 +185,7 @@ OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
 
 /* Appends n deposits to block `block`: n headers (OCPhotonHeader or OCBeamHeader), n
    records of record_bytes, and n times for a timed pass. Any thread, one at a time per
-   block; a build joins the blocks in increasing index order, so the result does not
+   block; a build takes the blocks in increasing index order, so the result does not
    depend on threads. Deposits with a non-finite position (a beam: either end) or, in a
    timed pass, a non-finite t or h are dropped. Past the capacity or the memory budget
    the pass fails as a whole (PLAN.md 7): false, the error set unless

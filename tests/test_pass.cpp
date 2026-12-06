@@ -1,5 +1,5 @@
 // Passes: dropped deposits, the failure contract, and (OC_TEST_INTERNAL, which reaches
-// take()) the join in block order whatever the threads.
+// take()) the taken deposits in block order whatever the threads, as join() copies them.
 #include <opencaustics/opencaustics.h>
 
 #include <algorithm>
@@ -464,7 +464,7 @@ TEST(PassJoin, IndependentOfSchedule) {
             }
             EXPECT_EQ(ocPassCount(p.get()),
                       int64_t(expected.headers.size() / header_bytes(s.kind)));
-            expect_joined(p->take(), expected, s);
+            expect_joined(p->take().join(), expected, s);
             EXPECT_EQ(ocPassCount(p.get()), 0);
             EXPECT_EQ(memory_bytes(d.get()), 0.0);
         }
@@ -476,7 +476,7 @@ TEST(PassJoin, ReuseAfterTake) {
     Spec const s{OC_PASS_PHOTONS, 8, true};
     Pass p = new_pass(d.get(), s.kind, s.record_bytes, s.timed);
     {
-        oc::detail::Joined const j = p->take(); // empty
+        oc::detail::Joined const j = p->take().join(); // empty
         EXPECT_EQ(j.n, 0u);
         EXPECT_TRUE(j.headers.empty() && j.records.empty() && j.times.empty());
     }
@@ -487,7 +487,7 @@ TEST(PassJoin, ReuseAfterTake) {
         EXPECT_TRUE(append_range(p.get(), s, 9 + round, b, 0, 30));
         EXPECT_TRUE(append_range(p.get(), s, 5 + round, a, 0, 50));
         {
-            oc::detail::Joined const j = p->take();
+            oc::detail::Joined const j = p->take().join();
             expect_joined(j, expected, s);
             EXPECT_EQ(ocPassCount(p.get()), 0);
             EXPECT_GT(memory_bytes(d.get()), 0.0); // the joined deposits are charged
@@ -527,8 +527,8 @@ TEST(PassJoin, FailedPassThrowsAfterEmptying) {
     }
 }
 
-// The pass holds its deposits and 16 B an append; take() holds the pass and its copy until
-// it returns, then the copy alone.
+// The pass holds its deposits and 16 B an append; a join holds the pass and its copy until
+// the taken pass is gone, then the copy alone.
 TEST(PassJoin, PeakIsThePassAndItsCopy) {
     constexpr uint32_t kBlocks = 100, kN = 100, kRecord = 40;
     int64_t const held = int64_t(kBlocks) * kN * (sizeof(OCPhotonHeader) + kRecord);
@@ -542,12 +542,12 @@ TEST(PassJoin, PeakIsThePassAndItsCopy) {
             ASSERT_TRUE(ocPassAppend(p.get(), b, h.data(), r.data(), nullptr, kN));
         EXPECT_EQ(memory_bytes(d.get()), double(pass));
         if (budget == pass + held) {
-            oc::detail::Joined const j = p->take();
+            oc::detail::Joined const j = p->take().join();
             EXPECT_EQ(j.n, kBlocks * kN);
             EXPECT_EQ(memory_bytes(d.get()), double(held));
         } else {
             try {
-                p->take();
+                p->take().join();
                 ADD_FAILURE() << "joined over the budget";
             } catch (oc::detail::Failure const& f) {
                 EXPECT_EQ(f.code, OC_ERROR_OUT_OF_MEMORY);
@@ -601,7 +601,7 @@ TEST(PassJoin, SegmentsSpanChunks) {
     for (auto& t : ts)
         t.join();
 
-    oc::detail::Joined const j = p->take();
+    oc::detail::Joined const j = p->take().join();
     OCPhotonHeader h;
     std::vector<uint8_t> r(kRecord);
     uint32_t at = 0;
@@ -662,7 +662,8 @@ int deposits_stay_out() {
     struct mallinfo2 const before = mallinfo2();
     bool ok = fill();
     struct mallinfo2 const held = mallinfo2();
-    ok = p->take().n == kBlocks * kN && ok && fill();
+    ok = p->take().n == kBlocks * kN && ok;
+    ok = fill() && ok;
     struct mallinfo2 const again = mallinfo2();
     ok = p->take().n == kBlocks * kN && ok;
     p.reset();
