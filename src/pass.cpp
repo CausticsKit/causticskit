@@ -9,6 +9,18 @@
 #include <new>
 #include <utility>
 
+#ifdef __linux__
+#include <cerrno>
+#include <fstream>
+#include <string>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+#ifndef MADV_POPULATE_WRITE // glibc's headers before 2.35; the kernel's value on every arch
+#define MADV_POPULATE_WRITE 23
+#endif
+#endif
+
 OC_API_NAMESPACE_BEGIN
 
 namespace {
@@ -34,6 +46,21 @@ int64_t derived_capacity(OCDeviceImpl const& d, OCPassDesc const& desc, uint32_t
     return std::min<int64_t>(std::max(budget - d.bytes(), int64_t{0}) / (3 * deposit),
                              std::numeric_limits<uint32_t>::max());
 }
+
+#ifdef MADV_POPULATE_WRITE
+constexpr std::uintptr_t kHuge = std::uintptr_t{2} << 20;
+
+// Whether a chunk's 2 MiB steps fault in as huge pages: THP "always" with 2 MiB pages, read
+// as glibc's malloc reads them [malloc-hugepages.c], and not disabled for the process [prctl(2)].
+bool huge_pages() {
+    std::ifstream enabled("/sys/kernel/mm/transparent_hugepage/enabled"),
+        pmd("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size");
+    std::string mode;
+    std::uintptr_t size = 0;
+    return prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) == 0 && std::getline(enabled, mode) &&
+           mode.find("[always]") != std::string::npos && pmd >> size && size == kHuge;
+}
+#endif
 
 } // namespace
 
@@ -192,6 +219,9 @@ oc::detail::Joined OCPassImpl::take() {
 }
 
 std::byte* OCPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
+#ifdef MADV_POPULATE_WRITE
+    static std::atomic<bool> populate{huge_pages()}; // before any change: it may throw
+#endif
     std::byte* p;
     if (bytes > room_) {
         std::unique_ptr<std::byte[]> c(new std::byte[std::max(bytes, chunk)]);
@@ -201,6 +231,7 @@ std::byte* OCPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
                 full_.push_back(std::move(current_));
             current_ = std::move(c);
             next_ = p + bytes;
+            touched_ = 0;
             room_ = chunk - bytes;
             size_ = chunk;
         } else { // its own, and the current chunk keeps its room
@@ -212,6 +243,28 @@ std::byte* OCPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
         room_ -= bytes;
     }
     charged_ += static_cast<int64_t>(bytes);
+#ifdef MADV_POPULATE_WRITE
+    // With THP, a chunk's fresh pages are zeroed at their first write, a 2 MiB page at a
+    // time; tracing threads writing them at once cost ~4x one thread's system time. Under the
+    // pass's lock the claim faults them in up to the 2 MiB boundary past next_, so one thread
+    // zeroes at a time [madvise(2) MADV_POPULATE_WRITE, Linux 5.14]. Only with huge pages:
+    // 4 KiB faults under the lock cost more wall time than the copies' faults in parallel.
+    // An older kernel fails it with EINVAL, remembered, and the pages fault in as written. An
+    // arena chunk (under a budget) shares its last page, whose contents populating leaves as
+    // they are.
+    static auto const page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
+    auto const up = [](std::uintptr_t a, std::uintptr_t m) { return (a + m - 1) & ~(m - 1); };
+    auto const begin = reinterpret_cast<std::uintptr_t>(current_.get());
+    std::uintptr_t const from = touched_ ? touched_ : up(begin, page);
+    std::uintptr_t const to =
+        std::min(up(reinterpret_cast<std::uintptr_t>(next_), kHuge), begin + size_);
+    if (to > from && populate.load(std::memory_order_relaxed)) {
+        if (madvise(reinterpret_cast<void*>(from), to - from, MADV_POPULATE_WRITE) != 0 &&
+            errno == EINVAL)
+            populate.store(false, std::memory_order_relaxed);
+        touched_ = to;
+    }
+#endif
     return p;
 }
 
@@ -222,6 +275,7 @@ void OCPassImpl::Region::swap(Region& o) noexcept {
     std::swap(next_, o.next_);
     std::swap(room_, o.room_);
     std::swap(size_, o.size_);
+    std::swap(touched_, o.touched_);
     std::swap(charged_, o.charged_);
 }
 
@@ -231,6 +285,7 @@ void OCPassImpl::Region::keep(Region& o) noexcept {
     current_ = std::move(o.current_);
     next_ = current_.get();
     room_ = size_ = o.size_;
+    touched_ = 0;
     o.next_ = nullptr;
     o.room_ = 0;
 }

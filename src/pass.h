@@ -93,6 +93,7 @@ struct OCPassImpl : oc::detail::Object {
         std::unique_ptr<std::byte[]> current_;
         std::byte* next_ = nullptr;
         std::size_t room_ = 0, size_ = 0; // current_'s
+        std::uintptr_t touched_ = 0;      // current_ is populated (or tried) below it; 0: none
         int64_t charged_ = 0;
     };
     // Keeps f if the pass has not failed yet and throws it unless retrying; else false.

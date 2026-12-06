@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -22,6 +24,15 @@
 #if __GLIBC_PREREQ(2, 33)
 #include <malloc.h>
 #define OC_TEST_MALLINFO2 1
+#endif
+#endif
+#if defined(__linux__)
+#include <fstream>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+#ifndef MADV_POPULATE_WRITE // as src/pass.cpp
+#define MADV_POPULATE_WRITE 23
 #endif
 #endif
 #endif
@@ -678,6 +689,113 @@ TEST(PassMemory, DepositsStayOutOfTheArenas) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(std::exit(deposits_stay_out()), testing::ExitedWithCode(0), "");
 }
+
+#ifdef MADV_POPULATE_WRITE
+namespace {
+
+using Ranges = std::vector<std::pair<std::uintptr_t, std::uintptr_t>>;
+
+Ranges mappings() {
+    Ranges r;
+    if (FILE* f = std::fopen("/proc/self/maps", "r")) {
+        unsigned long s, e;
+        while (std::fscanf(f, "%lx-%lx%*[^\n]", &s, &e) == 2)
+            r.emplace_back(s, e);
+        std::fclose(f);
+    }
+    return r;
+}
+
+// A range of at least `min` bytes mapped in b and not in a.
+std::pair<std::uintptr_t, std::uintptr_t> new_mapping(Ranges const& a, Ranges const& b,
+                                                      std::uintptr_t min) {
+    for (auto [s, e] : b) {
+        for (auto const& [as, ae] : a) {
+            if (ae <= s || as >= e)
+                continue;
+            if (as > s && as - s >= min)
+                return {s, as};
+            s = std::max(s, ae);
+        }
+        if (e > s && e - s >= min)
+            return {s, e};
+    }
+    return {0, 0};
+}
+
+// One thread fills a pass's first chunk, starts a second, and appends to 1 MiB short of a
+// 2 MiB boundary in it, with 4 KiB faults (THP off) after the first claim, which reads THP's
+// state. 0 if the pages from past its next free byte to that boundary are resident where
+// THP was in effect (only the claim's populate faults them in) and missing where not, and
+// none past it are. glibc maps the chunk, after its 16 B header.
+int claimed_pages_resident() {
+    constexpr std::uintptr_t kHuge = std::uintptr_t{2} << 20, kMiB = std::uintptr_t{1} << 20;
+    bool const thp = [] { // as src/pass.cpp's huge_pages()
+        std::ifstream enabled("/sys/kernel/mm/transparent_hugepage/enabled"),
+            pmd("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size");
+        std::string mode;
+        std::uintptr_t size = 0;
+        return prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) == 0 && std::getline(enabled, mode) &&
+               mode.find("[always]") != std::string::npos && pmd >> size && size == kHuge;
+    }();
+    auto const page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
+    auto const up = [](std::uintptr_t a, std::uintptr_t m) { return (a + m - 1) & ~(m - 1); };
+    Device d = new_device();
+    Pass p = new_pass(d.get(), OC_PASS_PHOTONS, 0, false);
+    // A segment is 16 B and its headers: 1398100 leave 16 B of the first chunk.
+    std::vector<OCPhotonHeader> const h(1398100, photon(1, 2, 3));
+    bool ok = ocPassAppend(p.get(), 0, h.data(), nullptr, nullptr, 1398100);
+    if (prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) != 0)
+        return 2;
+    Ranges const before = mappings();
+    ok = ok && ocPassAppend(p.get(), 0, h.data(), nullptr, nullptr, 10);
+    auto const [m0, m1] = new_mapping(before, mappings(), std::uintptr_t{32} << 20);
+    if (!ok || m0 == 0)
+        return 3;
+    std::uintptr_t const at = up(m0, kHuge) + kMiB;
+    std::uintptr_t const next = m0 + 16 + 16 + 10 * sizeof(OCPhotonHeader);
+    auto const n = static_cast<uint32_t>((at - next - 16) / sizeof(OCPhotonHeader));
+    if (!ocPassAppend(p.get(), 0, h.data(), nullptr, nullptr, n))
+        return 4;
+    std::vector<unsigned char> in((m1 - m0) / page);
+    if (mincore(reinterpret_cast<void*>(m0), m1 - m0, in.data()) != 0)
+        return 5;
+    // Pages to the boundary, those of them missing, and those past it resident.
+    std::size_t pages = 0, below = 0, past = 0;
+    for (std::uintptr_t x = up(at, page) + page; x < m1; x += page) {
+        bool const resident = in[(x - m0) / page] & 1;
+        if (x < at + kMiB) {
+            ++pages;
+            below += !resident;
+        } else {
+            past += resident;
+        }
+    }
+    std::fprintf(stderr,
+                 "THP %s, chunk at %#lx: %zu of %zu pages to the boundary missing, %zu past it "
+                 "resident\n",
+                 thp ? "in effect" : "off", static_cast<unsigned long>(m0), below, pages, past);
+    return below == (thp ? 0 : pages) && past == 0 ? 0 : 1;
+}
+
+} // namespace
+
+// Where THP is in effect, the claim faults its chunk's pages in under the pass's lock, up to
+// the 2 MiB boundary past its claimed bytes and no further; elsewhere it leaves them. In a
+// second chunk: each chunk starts its own populate.
+TEST(PassMemory, ClaimedPagesAreResident) {
+    if (!glibc_malloc())
+        GTEST_SKIP() << "not glibc's malloc";
+    void* const q = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool const populate = q != MAP_FAILED && madvise(q, 4096, MADV_POPULATE_WRITE) == 0;
+    if (q != MAP_FAILED)
+        munmap(q, 4096);
+    if (!populate)
+        GTEST_SKIP() << "no MADV_POPULATE_WRITE (Linux 5.14)";
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(std::exit(claimed_pages_resident()), testing::ExitedWithCode(0), "");
+}
+#endif
 #endif
 
 #endif
