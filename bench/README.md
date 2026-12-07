@@ -16,7 +16,7 @@ build-bench/bin/oc_bench --benchmark_filter='^lookup/pick/' --benchmark_min_time
 | `build/lib/<policy>/<dist>/n:<N>/threads:<1\|all>` | `PhotonMap::build` of a pass already filled, by policy: `knn` (16), `global`, `deposited`, `timed_knn` |
 | `build/sppm/<deposited\|per_query>/n:<N>/threads:<1\|all>[/pbrt_pool]` | SPPM's visible points (Deposited, an 8 B record) or deposits (PerQuery, 28 B), N = 16384, 32768 or 262144, on the default backend or the pbrt-like pool |
 | `build/sppm/<deposited\|per_query>/n:<M>/threads:1` | the same builds of M = 512, 1024, ..., 8192, with new data every build, for the tree's task grain (`kTreeTask`) |
-| `push/lib/knn/caustic/n:<N>/threads:all`, `push/sppm/<deposited\|per_query>/n:<N>/threads:all` | the same builds' deposits pushed by the host's tasks, a block each on every CPU through the pbrt-like pool, then built: the pass's appends, its join and the build, timed together (`push_ms` is the push's part). Blocks of 4096 deposits, or for SPPM a pbrt-v4 `ParallelFor` range, max(1, N / 8T) |
+| `push/lib/knn/caustic/n:<N>/threads:all`, `push/sppm/<deposited\|per_query>/n:<N>/threads:all` | the same builds' deposits pushed by the host's tasks, a block each on every CPU through the pbrt-like pool, then built: the pass's appends, its take and the build, timed together (`push_ms` is the push's part). Blocks of 4096 deposits, or for SPPM a pbrt-v4 `ParallelFor` range, max(1, N / 8T) |
 | `build/mrs/<knn\|timed_knn>/...` | mr-sanders' build (`tests/mrs/photon_map_ref.h`) of the same deposits |
 | `lookup/<pick\|gather\|gather_knn>/lib/<dist>/n:<N>/density:<K>` | one lookup; `found` is the mean number of photons in a query's kernel |
 | `lookup/pick/mrs/...` | mr-sanders' `photon_query` on the same tree |
@@ -104,7 +104,8 @@ only approximates pbrt's dispatch: timers inside pbrt remain the authority.
 **Library against mr-sanders:** `build/lib/<knn|timed_knn>/*/threads:1` against
 `build/mrs/*`, and `lookup/pick/lib/*` against `lookup/pick/mrs/*`. The reference build
 runs serially, so the builds are compared on one thread. Both builds' times include
-joining the host's blocks and freeing them, as mr-sanders' `photon_tracer.cpp` does.
+taking the host's blocks and freeing them: the reference joins them, as mr-sanders'
+`photon_tracer.cpp` does, and the library reads them in place.
 
 ## Baseline
 

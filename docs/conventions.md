@@ -82,7 +82,7 @@ does, and then:
 
 - Photon map builds (node order, radii, reach, time widths) and beam maps' time widths
   are bitwise the same for any thread count and with a host dispatcher, given the same
-  deposits in the same blocks, each in the same order: a build joins blocks in
+  deposits in the same blocks, each in the same order: a build takes blocks in
   increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
   `Beams.TimeWidthsMatchMrSandersOnAnyThreads`). So a host assigns photons to blocks by
   index, not by thread.

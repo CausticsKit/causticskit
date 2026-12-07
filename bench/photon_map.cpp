@@ -146,8 +146,9 @@ void build_counters(benchmark::State& state, oc::Device const& dev) {
     state.counters["dispatches"] = dev.stat("device.dispatches") / n;
 }
 
-// A build, its deposits already pushed by the host's tasks: it joins their blocks (the
-// pass's take, which frees them), then builds.
+// A build, its deposits already pushed by the host's tasks: it takes their blocks (the
+// pass's take), builds from them in place, and frees them but for the chunk the pass keeps
+// for its next fill.
 void build_lib(benchmark::State& state, Dist dist, uint32_t n, Policy policy, uint32_t threads) {
     Deposits const& in = last<Deposits>(dist, n);
     oc::DeviceDesc dd;
@@ -185,8 +186,8 @@ std::vector<T> join(std::vector<std::vector<T>> const& blocks) {
 // clang-format on
 
 // mr-sanders' build of the same deposits (Knn(16), its only policy) as photon_tracer.cpp
-// runs it, in kBlock blocks: joined, built, and the blocks freed, the library's work above.
-// Its reference runs serially.
+// runs it, in kBlock blocks: joined, built, and the blocks freed, where the library's build
+// above reads its blocks in place. Its reference runs serially.
 void build_mrs(benchmark::State& state, Dist dist, uint32_t n, Policy policy) {
     Deposits const& in = last<Deposits>(dist, n);
     std::vector<std::vector<mrs::SurfacePhoton>> photons((n + kBlock - 1) / kBlock);
@@ -599,9 +600,9 @@ void build_sppm(benchmark::State& state, uint32_t threads, bool pool, bool fresh
 }
 
 // A pass pushed by the host's tasks, a block each on every CPU through the pbrt-like pool,
-// then built on the default backend, timed together: the pass's appends into fresh storage,
-// its join and the build. build/lib and build/sppm time the build alone, after one
-// thread's fill(). push_ms is the push's part.
+// then built on the default backend, timed together: the pass's appends, its take and the
+// build. build/lib and build/sppm time the build alone, after one thread's fill(). push_ms
+// is the push's part.
 template <class R, class D>
 void push(benchmark::State& state, D const& d, uint32_t n, uint32_t size, bool timed,
           Policy policy) {
