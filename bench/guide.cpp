@@ -1,6 +1,6 @@
 // The emission guide [CK20 4-5]: a Pairs guide's build, update and sampling at a scene's
 // sizes, 256 cells a pair (tile_res 16, the default), and its credits from every CPU.
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
@@ -22,8 +22,8 @@ constexpr uint32_t kU = 1u << 16; // uniforms a sampling benchmark cycles throug
 // The guide tests' scene: the first emitter infinite, casters over a 4 x 4 x 1 box, and
 // positive priors.
 struct Scene {
-    std::vector<OCEmitter> emitters;
-    std::vector<OCCaster> casters;
+    std::vector<CSKEmitter> emitters;
+    std::vector<CSKCaster> casters;
     std::vector<float> priors;
 
     Scene(uint32_t lights, uint32_t n_casters) {
@@ -36,27 +36,27 @@ struct Scene {
         for (uint32_t i = 0; i < lights * n_casters; ++i)
             priors.push_back(0.1f + 10 * u(rng));
     }
-    oc::GuideDesc desc() const {
-        return oc::GuideDesc::pairs(emitters.data(), static_cast<uint32_t>(emitters.size()),
-                                    casters.data(), static_cast<uint32_t>(casters.size()),
-                                    priors.data());
+    csk::GuideDesc desc() const {
+        return csk::GuideDesc::pairs(emitters.data(), static_cast<uint32_t>(emitters.size()),
+                                     casters.data(), static_cast<uint32_t>(casters.size()),
+                                     priors.data());
     }
 };
 
 // A guide built and taught a pass's credits, as many as cells and peaked on a few, as the
 // guide tests credit.
 struct Taught {
-    oc::Device dev{oc::DeviceDesc{}};
-    oc::Guide g{dev};
+    csk::Device dev{csk::DeviceDesc{}};
+    csk::Guide g{dev};
     bool ok;
 
     explicit Taught(Scene const& s) : ok(g.build(s.desc())) {
-        oc::guide::FeedbackView const f = g.feedback();
+        csk::guide::FeedbackView const f = g.feedback();
         std::mt19937 rng(2);
         std::uniform_real_distribution<float> u(0.f, 1.f);
         for (uint32_t i = 0; i < f.n; ++i) {
             auto const id = static_cast<uint32_t>(std::pow(u(rng), 3.0f) * static_cast<float>(f.n));
-            oc::guide::credit(f, oc::guide::Channel::Surface, id, 3.0f * u(rng));
+            csk::guide::credit(f, csk::guide::Channel::Surface, id, 3.0f * u(rng));
         }
         ok = ok && g.update(1);
     }
@@ -64,8 +64,8 @@ struct Taught {
 
 void build(benchmark::State& state, uint32_t lights, uint32_t casters) {
     Scene const s(lights, casters);
-    oc::Device const dev{oc::DeviceDesc{}};
-    oc::Guide g(dev);
+    csk::Device const dev{csk::DeviceDesc{}};
+    csk::Guide g(dev);
     for (auto _ : state)
         if (!g.build(s.desc())) {
             state.SkipWithError("the build failed");
@@ -96,16 +96,16 @@ void sample(benchmark::State& state, uint32_t lights, uint32_t casters) {
         state.SkipWithError("the build failed");
         return;
     }
-    oc::guide::GuideView const v = t.g.view();
+    csk::guide::GuideView const v = t.g.view();
     std::mt19937 rng(3);
     std::uniform_real_distribution<float> u(0.f, 1.f);
-    std::vector<oc::Vec2f> us(2 * std::size_t{kU});
-    for (oc::Vec2f& x : us)
+    std::vector<csk::Vec2f> us(2 * std::size_t{kU});
+    for (csk::Vec2f& x : us)
         x = {u(rng), u(rng)};
     uint32_t i = 0;
     for (auto _ : state) {
         uint32_t const j = 2 * (i & (kU - 1));
-        oc::guide::Sample s = oc::guide::sample(v, i++, us[j], us[j + 1]);
+        csk::guide::Sample s = csk::guide::sample(v, i++, us[j], us[j + 1]);
         benchmark::DoNotOptimize(s);
     }
 }
@@ -113,10 +113,10 @@ void sample(benchmark::State& state, uint32_t lights, uint32_t casters) {
 // guide::credit with its add a compare-and-swap loop that stops at UINT64_MAX, as Cycles
 // makes an atomic the hardware lacks (intern/cycles/util/atomic.h:63-80): plan-m5 GH10's
 // candidate, which Q2 rejected for the library's fetch-add and fix-up.
-void credit_cas(oc::guide::FeedbackView const& f, uint32_t id, float w) {
+void credit_cas(csk::guide::FeedbackView const& f, uint32_t id, float w) {
     if (id >= f.n)
         return;
-    if (uint64_t const q = oc::guide::quantize(w)) {
+    if (uint64_t const q = csk::guide::quantize(w)) {
         std::atomic_ref<uint64_t> a(f.surface[id]);
         uint64_t s = a.load(std::memory_order_relaxed);
         while (!a.compare_exchange_weak(s, s + q < s ? UINT64_MAX : s + q,
@@ -128,8 +128,8 @@ void credit_cas(oc::guide::FeedbackView const& f, uint32_t id, float w) {
 // Credits drawn as Taught's, on 16 lights by 256 casters: 2^20 cells. Checked once: from 0 both
 // adds give the same sums, and from UINT64_MAX - 1 the compare-and-swap one stops at UINT64_MAX.
 struct Crediting {
-    oc::Device dev{oc::DeviceDesc{}};
-    oc::Guide g{dev};
+    csk::Device dev{csk::DeviceDesc{}};
+    csk::Guide g{dev};
     std::vector<std::pair<uint32_t, float>> c;
     std::string error;
 
@@ -139,14 +139,14 @@ struct Crediting {
             return;
         }
         // The beam channel holds the compare-and-swap add's sums.
-        oc::guide::FeedbackView const f = g.feedback(), cas{f.beam, f.beam, f.n};
+        csk::guide::FeedbackView const f = g.feedback(), cas{f.beam, f.beam, f.n};
         std::mt19937 rng(2);
         std::uniform_real_distribution<float> u(0.f, 1.f);
         for (uint32_t i = 0; i < kU; ++i) {
             auto const id = static_cast<uint32_t>(std::pow(u(rng), 3.0f) * static_cast<float>(f.n));
             float const w = 3.0f * u(rng);
             c.emplace_back(id, w);
-            oc::guide::credit(f, oc::guide::Channel::Surface, id, w);
+            csk::guide::credit(f, csk::guide::Channel::Surface, id, w);
             credit_cas(cas, id, w);
         }
         bool same = std::equal(f.surface, f.surface + f.n, f.beam);
@@ -168,14 +168,14 @@ template <bool kCas> void credit(benchmark::State& state) {
         state.SkipWithError(c.error);
         return;
     }
-    oc::guide::FeedbackView const f = c.g.feedback();
+    csk::guide::FeedbackView const f = c.g.feedback();
     auto i = static_cast<uint32_t>(state.thread_index()) * (kU / 64);
     for (auto _ : state) {
         auto const& [id, w] = c.c[i++ & (kU - 1)];
         if constexpr (kCas)
             credit_cas(f, id, w);
         else
-            oc::guide::credit(f, oc::guide::Channel::Surface, id, w);
+            csk::guide::credit(f, csk::guide::Channel::Surface, id, w);
     }
     state.SetItemsProcessed(state.iterations());
 }

@@ -1,6 +1,6 @@
 // Photon culling (cull.h): conservative against brute force for any radius, the same pairs
 // through a photon map, marks idempotent and order-free from any threads, and the C ABI.
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -16,7 +16,7 @@
 
 #include "support.h"
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
@@ -25,7 +25,7 @@ float const kNan = std::numeric_limits<float>::quiet_NaN();
 float const kR0 = 0.02f; // the mask's radius, as SPPM's initial one
 
 struct Ball {
-    oc::Vec3f x;
+    csk::Vec3f x;
     float r;
 };
 
@@ -38,9 +38,9 @@ std::vector<Ball> visible_points(uint32_t n, uint32_t seed) {
     std::vector<Ball> b(n);
     for (uint32_t i = 0; i < n; ++i) {
         float const s = u(rng), t = u(rng);
-        b[i].x = i % 3 == 0   ? oc::Vec3f{s, t, 0.0f}
-                 : i % 3 == 1 ? oc::Vec3f{0.0f, s, t}
-                              : oc::Vec3f{s, t, u(rng)};
+        b[i].x = i % 3 == 0   ? csk::Vec3f{s, t, 0.0f}
+                 : i % 3 == 1 ? csk::Vec3f{0.0f, s, t}
+                              : csk::Vec3f{s, t, u(rng)};
         float const k = u(rng);
         b[i].r = k < 0.6f    ? kR0
                  : k < 0.9f  ? kR0 * std::exp2(-7.0f * u(rng))
@@ -50,31 +50,32 @@ std::vector<Ball> visible_points(uint32_t n, uint32_t seed) {
     return b;
 }
 
-// Whether a lookup of b's radius at b's centre finds a photon at q: oc::gather's test.
-bool inside(Ball const& b, oc::Vec3f q) {
-    return oc::length_squared(q - b.x) < b.r * b.r;
+// Whether a lookup of b's radius at b's centre finds a photon at q: csk::gather's test.
+bool inside(Ball const& b, csk::Vec3f q) {
+    return csk::length_squared(q - b.x) < b.r * b.r;
 }
 
 // Photons over a wider box than the points', on their planes and in space, just inside the
 // points' balls by the gather's float test, and an ulp inside each face of their boxes,
 // where the cells' rounding is tightest.
-std::vector<oc::Vec3f> photons(std::vector<Ball> const& balls, uint32_t n, uint32_t seed) {
+std::vector<csk::Vec3f> photons(std::vector<Ball> const& balls, uint32_t n, uint32_t seed) {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(-0.5f, 1.5f), s(0.98f, 1.0f);
-    std::vector<oc::Vec3f> p;
+    std::vector<csk::Vec3f> p;
     while (p.size() < n) {
         uint32_t const i = static_cast<uint32_t>(p.size());
         if (i % 3 == 0) {
-            p.push_back(i % 2 ? oc::Vec3f{u(rng), u(rng), 0.0f} : oc::Vec3f{0.0f, u(rng), u(rng)});
+            p.push_back(i % 2 ? csk::Vec3f{u(rng), u(rng), 0.0f}
+                              : csk::Vec3f{0.0f, u(rng), u(rng)});
         } else if (i % 3 == 1) {
             p.push_back({u(rng), u(rng), u(rng)});
         } else {
             Ball const& b = balls[rng() % balls.size()];
-            oc::Vec3f d{u(rng) - 0.5f, u(rng) - 0.5f, u(rng) - 0.5f};
-            float const len = oc::length(d);
+            csk::Vec3f d{u(rng) - 0.5f, u(rng) - 0.5f, u(rng) - 0.5f};
+            float const len = csk::length(d);
             if (!(len > 0.0f))
                 continue;
-            oc::Vec3f const q = b.x + d * (b.r * s(rng) / len);
+            csk::Vec3f const q = b.x + d * (b.r * s(rng) / len);
             if (inside(b, q))
                 p.push_back(q);
         }
@@ -82,7 +83,7 @@ std::vector<oc::Vec3f> photons(std::vector<Ball> const& balls, uint32_t n, uint3
     for (Ball const& b : balls)
         for (int a = 0; a < 3; ++a)
             for (float const sign : {-1.0f, 1.0f}) {
-                oc::Vec3f q = b.x;
+                csk::Vec3f q = b.x;
                 q[a] = std::nextafter(b.x[a] + sign * b.r, b.x[a]);
                 if (inside(b, q))
                     p.push_back(q);
@@ -91,7 +92,7 @@ std::vector<oc::Vec3f> photons(std::vector<Ball> const& balls, uint32_t n, uint3
 }
 
 // Marks from `threads` threads, each every threads-th ball.
-void mark(oc::CullMaskView const& v, std::vector<Ball> const& balls, uint32_t threads) {
+void mark(csk::CullMaskView const& v, std::vector<Ball> const& balls, uint32_t threads) {
     std::vector<std::thread> ts;
     for (uint32_t t = 0; t < threads; ++t)
         ts.emplace_back([&, t] {
@@ -102,8 +103,8 @@ void mark(oc::CullMaskView const& v, std::vector<Ball> const& balls, uint32_t th
         t.join();
 }
 
-std::vector<uint32_t> bits(oc::CullMaskView const& v) {
-    return {v.bits, v.bits + oc::detail::kCullCells / 32};
+std::vector<uint32_t> bits(csk::CullMaskView const& v) {
+    return {v.bits, v.bits + csk::detail::kCullCells / 32};
 }
 
 } // namespace
@@ -111,15 +112,15 @@ std::vector<uint32_t> bits(oc::CullMaskView const& v) {
 // Every photon a marked ball's lookup finds is kept, for radii from 0 to three times the
 // mask's; the photons kept beyond them, from cells and collisions, are reported.
 TEST(CullMask, KeepsEveryPhotonALookupFinds) {
-    oc::Device const dev(oc::DeviceDesc::defaults());
-    oc::CullMask const mask(dev, kR0);
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::CullMask const mask(dev, kR0);
     ASSERT_TRUE(mask);
-    oc::CullMaskView const v = mask.view();
+    csk::CullMaskView const v = mask.view();
     std::vector<Ball> const balls = visible_points(1500, 41);
     mark(v, balls, 8);
-    std::vector<oc::Vec3f> const ps = photons(balls, 90000, 42);
+    std::vector<csk::Vec3f> const ps = photons(balls, 90000, 42);
     uint32_t needed = 0, kept = 0;
-    for (oc::Vec3f const& q : ps) {
+    for (csk::Vec3f const& q : ps) {
         bool const in =
             std::any_of(balls.begin(), balls.end(), [&](Ball const& b) { return inside(b, q); });
         bool const k = v.keeps(q);
@@ -134,7 +135,7 @@ TEST(CullMask, KeepsEveryPhotonALookupFinds) {
     std::printf("[ cull     ] %u photons, %u within a ball, %u kept: %.1f%% of the rest kept; "
                 "%.3f%% of the cells marked\n",
                 uint32_t(ps.size()), needed, kept, 100.0 * fp,
-                100.0 * double(set) / double(oc::detail::kCullCells));
+                100.0 * double(set) / double(csk::detail::kCullCells));
     EXPECT_GT(needed, ps.size() / 3);
     EXPECT_LT(fp, 0.25);
 }
@@ -143,26 +144,26 @@ TEST(CullMask, KeepsEveryPhotonALookupFinds) {
 // finds, for a radius the stored set does not set: the cull is equivalent for the estimate.
 // Not for Knn, whose kept photons' radii grow as their culled neighbours go.
 TEST(CullMask, StoredPhotonsFindTheSamePairs) {
-    oc::Device const dev(oc::DeviceDesc::defaults());
-    oc::CullMask const mask(dev, kR0);
-    oc::CullMaskView const v = mask.view();
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::CullMask const mask(dev, kR0);
+    csk::CullMaskView const v = mask.view();
     std::vector<Ball> const balls = visible_points(1500, 43);
     mark(v, balls, 4);
-    std::vector<oc::Vec3f> const ps = photons(balls, 60000, 44);
-    auto const found = [](oc::PhotonMap const& m, Ball const& b) {
-        oc::PhotonMapView<uint32_t> const view = m.view<uint32_t>();
+    std::vector<csk::Vec3f> const ps = photons(balls, 60000, 44);
+    auto const found = [](csk::PhotonMap const& m, Ball const& b) {
+        csk::PhotonMapView<uint32_t> const view = m.view<uint32_t>();
         std::vector<uint32_t> f;
-        oc::gather(view, oc::Query{b.x, 0.0f, b.r}, oc::Kernel::Uniform,
-                   [&](uint32_t i, float) { f.push_back(view[i]); });
+        csk::gather(view, csk::Query{b.x, 0.0f, b.r}, csk::Kernel::Uniform,
+                    [&](uint32_t i, float) { f.push_back(view[i]); });
         std::sort(f.begin(), f.end());
         return f;
     };
-    for (oc::Radius const& radius : {oc::Radius::per_query(), oc::Radius()}) {
-        bool const knn = radius.desc.policy == OC_RADIUS_KNN;
+    for (csk::Radius const& radius : {csk::Radius::per_query(), csk::Radius()}) {
+        bool const knn = radius.desc.policy == CSK_RADIUS_KNN;
         SCOPED_TRACE(knn ? "knn" : "per_query");
-        oc::PhotonMap all(dev), culled(dev);
+        csk::PhotonMap all(dev), culled(dev);
         for (bool cull : {false, true}) {
-            oc::PhotonPass<uint32_t> pass(dev);
+            csk::PhotonPass<uint32_t> pass(dev);
             {
                 auto block = pass.block(0);
                 for (uint32_t i = 0; i < ps.size(); ++i)
@@ -189,9 +190,9 @@ TEST(CullMask, StoredPhotonsFindTheSamePairs) {
 // Marks set bits only, so marking twice, in another order or from many threads at once
 // gives the same mask; clear unmarks.
 TEST(CullMask, MarksAreIdempotentAndOrderFree) {
-    oc::Device const dev(oc::DeviceDesc::defaults());
-    oc::CullMask mask(dev, kR0);
-    oc::CullMaskView const v = mask.view();
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::CullMask mask(dev, kR0);
+    csk::CullMaskView const v = mask.view();
     std::vector<Ball> balls = visible_points(4000, 45);
     mark(v, balls, 1);
     std::vector<uint32_t> const once = bits(v);
@@ -211,16 +212,16 @@ TEST(CullMask, MarksAreIdempotentAndOrderFree) {
 // box overlaps; an infinite, NaN or negative radius every cell; radius 0 its centre's. The
 // default view keeps everything and marks nothing.
 TEST(CullMask, WideAndDegenerateBalls) {
-    oc::Device const dev(oc::DeviceDesc::defaults());
-    oc::CullMask mask(dev, kR0);
-    oc::CullMaskView const v = mask.view();
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::CullMask mask(dev, kR0);
+    csk::CullMaskView const v = mask.view();
     auto const marked = [&] {
         uint32_t n = 0;
         for (uint32_t w : bits(v))
             n += static_cast<uint32_t>(std::popcount(w));
         return n;
     };
-    oc::Vec3f const x{0.3f, 0.7f, 0.1f};
+    csk::Vec3f const x{0.3f, 0.7f, 0.1f};
     v.mark(x, kR0);
     EXPECT_LE(marked(), 8u);
     mask.clear();
@@ -231,78 +232,78 @@ TEST(CullMask, WideAndDegenerateBalls) {
         for (int j = -1; j <= 1; j += 2)
             for (int k = -1; k <= 1; k += 2) {
                 float const e = 3.0f * kR0 * 0.57f; // inside the ball, near its box's corner
-                EXPECT_TRUE(v.keeps(x + oc::Vec3f{float(i) * e, float(j) * e, float(k) * e}));
+                EXPECT_TRUE(v.keeps(x + csk::Vec3f{float(i) * e, float(j) * e, float(k) * e}));
             }
     for (float r : {kInf, kNan, -kR0}) {
         mask.clear();
         v.mark(x, r);
-        EXPECT_EQ(marked(), oc::detail::kCullCells) << r;
+        EXPECT_EQ(marked(), csk::detail::kCullCells) << r;
     }
     mask.clear();
     v.mark(x, 0.0f);
     EXPECT_EQ(marked(), 1u);
     EXPECT_TRUE(v.keeps(x));
 
-    oc::CullMaskView const none;
+    csk::CullMaskView const none;
     none.mark(x, kR0);
     EXPECT_TRUE(none.keeps({kNan, 1e30f, -kInf}));
-    EXPECT_TRUE(oc::CullMask().view().keeps(x));
+    EXPECT_TRUE(csk::CullMask().view().keeps(x));
 }
 
 // The C entry points: the inline view's results, refused radii, and the bits against the
 // budget.
 TEST(CullMask, CApiAndBudget) {
-    oc::Device const dev(oc::DeviceDesc::defaults());
+    csk::Device const dev(csk::DeviceDesc::defaults());
     for (float r : {0.0f, -1.0f, kNan, kInf, 1e-45f}) {
-        EXPECT_EQ(ocNewCullMask(dev.get(), r), nullptr) << r;
-        EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT) << r;
+        EXPECT_EQ(cskNewCullMask(dev.get(), r), nullptr) << r;
+        EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_ARGUMENT) << r;
     }
     {
-        oc::CullMask mask(dev, kR0);
-        EXPECT_EQ(dev.stat("memory.bytes"), double(oc::detail::kCullCells / 8));
-        oc::CullMaskView const v = mask.view();
-        OCCullMaskData d{};
-        ASSERT_TRUE(ocCullMaskGetData(mask.get(), &d));
+        csk::CullMask mask(dev, kR0);
+        EXPECT_EQ(dev.stat("memory.bytes"), double(csk::detail::kCullCells / 8));
+        csk::CullMaskView const v = mask.view();
+        CSKCullMaskData d{};
+        ASSERT_TRUE(cskCullMaskGetData(mask.get(), &d));
         EXPECT_EQ(d.bits, v.bits);
         EXPECT_EQ(d.inv_cell, 0.5f / kR0);
         float const a[3] = {0.25f, 0.5f, 0.75f}, b[3] = {0.25f + 4.0f * kR0, 0.5f, 0.75f};
-        EXPECT_FALSE(ocCullMaskKeeps(mask.get(), a));
-        EXPECT_TRUE(ocCullMaskMark(mask.get(), a, kR0));
-        EXPECT_TRUE(ocCullMaskKeeps(mask.get(), a));
+        EXPECT_FALSE(cskCullMaskKeeps(mask.get(), a));
+        EXPECT_TRUE(cskCullMaskMark(mask.get(), a, kR0));
+        EXPECT_TRUE(cskCullMaskKeeps(mask.get(), a));
         EXPECT_TRUE(v.keeps({a[0], a[1], a[2]}));
-        EXPECT_EQ(ocCullMaskKeeps(mask.get(), b), v.keeps({b[0], b[1], b[2]}));
-        EXPECT_FALSE(ocCullMaskMark(mask.get(), nullptr, kR0));
-        EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
-        EXPECT_TRUE(ocCullMaskKeeps(mask.get(), nullptr));
-        EXPECT_EQ(dev.error(), OC_ERROR_INVALID_ARGUMENT);
-        EXPECT_TRUE(ocCullMaskClear(mask.get()));
-        EXPECT_FALSE(ocCullMaskKeeps(mask.get(), a));
+        EXPECT_EQ(cskCullMaskKeeps(mask.get(), b), v.keeps({b[0], b[1], b[2]}));
+        EXPECT_FALSE(cskCullMaskMark(mask.get(), nullptr, kR0));
+        EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_TRUE(cskCullMaskKeeps(mask.get(), nullptr));
+        EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_TRUE(cskCullMaskClear(mask.get()));
+        EXPECT_FALSE(cskCullMaskKeeps(mask.get(), a));
     }
     EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
-    EXPECT_TRUE(ocCullMaskKeeps(nullptr, nullptr));
-    EXPECT_FALSE(ocCullMaskMark(nullptr, nullptr, kR0));
-    EXPECT_FALSE(ocCullMaskClear(nullptr));
+    EXPECT_TRUE(cskCullMaskKeeps(nullptr, nullptr));
+    EXPECT_FALSE(cskCullMaskMark(nullptr, nullptr, kR0));
+    EXPECT_FALSE(cskCullMaskClear(nullptr));
 
-    oc::DeviceDesc dd;
-    dd.memory_budget = oc::detail::kCullCells / 8 - 1;
-    oc::Device const small(dd);
-    EXPECT_FALSE(oc::CullMask(small, kR0));
-    EXPECT_EQ(small.error(), OC_ERROR_OUT_OF_MEMORY);
+    csk::DeviceDesc dd;
+    dd.memory_budget = csk::detail::kCullCells / 8 - 1;
+    csk::Device const small(dd);
+    EXPECT_FALSE(csk::CullMask(small, kR0));
+    EXPECT_EQ(small.error(), CSK_ERROR_OUT_OF_MEMORY);
 }
 
-// The bits are against the budget (opencaustics.h:338), and the host's memory callback refusing
+// The bits are against the budget (causticskit.h:344), and the host's memory callback refusing
 // them fails the mask's creation too.
 TEST(CullMask, RefusedReservation) {
     for (bool const persistent : {false, true}) {
         SCOPED_TRACE(persistent ? "persistent" : "transient");
-        octest::Reservations res(persistent);
-        oc::DeviceDesc dd;
-        oc::Device const dev(res.on(dd));
-        oc::CullMask mask;
-        int const sites = octest::each_reservation_refusal(
+        csktest::Reservations res(persistent);
+        csk::DeviceDesc dd;
+        csk::Device const dev(res.on(dd));
+        csk::CullMask mask;
+        int const sites = csktest::each_reservation_refusal(
             dev.get(), res,
             [&] {
-                mask = oc::CullMask(dev, kR0);
+                mask = csk::CullMask(dev, kR0);
                 return bool(mask);
             },
             [](bool ok) { EXPECT_FALSE(ok); });

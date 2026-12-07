@@ -3,8 +3,8 @@
 // a window meets to the host.
 #include "beam_map.h"
 
-#include <opencaustics/beam.h>
-#include <opencaustics/photon.h>
+#include <causticskit/beam.h>
+#include <causticskit/photon.h>
 
 #include <algorithm>
 #include <atomic>
@@ -18,13 +18,13 @@
 
 RTC_NAMESPACE_USE // an Embree built with EMBREE_API_NAMESPACE
 
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 
 namespace {
 
-using oc::Vec3f;
-using oc::beam::Header;
-using oc::detail::Failure;
+using csk::Vec3f;
+using csk::beam::Header;
+using csk::detail::Failure;
 
 constexpr uint32_t kBlock = 1024; // beams a time-width task takes; scheduling only
 
@@ -32,33 +32,33 @@ Header const* beams_at(void const* p) {
     return static_cast<Header const*>(p);
 }
 
-OCError code_of(RTCError e) {
+CSKError code_of(RTCError e) {
     switch (e) {
     case RTC_ERROR_OUT_OF_MEMORY:
     case RTC_ERROR_CANCELLED:
-        return OC_ERROR_OUT_OF_MEMORY;
+        return CSK_ERROR_OUT_OF_MEMORY;
     case RTC_ERROR_INVALID_ARGUMENT:
-        return OC_ERROR_INVALID_ARGUMENT;
+        return CSK_ERROR_INVALID_ARGUMENT;
     case RTC_ERROR_UNSUPPORTED_CPU:
-        return OC_ERROR_UNSUPPORTED;
+        return CSK_ERROR_UNSUPPORTED;
     default:
-        return OC_ERROR_UNKNOWN;
+        return CSK_ERROR_UNKNOWN;
     }
 }
 
 // What a gather's intersect callback reads, and what the host's visit threw.
 struct GatherContext {
     RTCRayQueryContext base;
-    oc::beam::Query q;
-    oc::PhotonTime const* times = nullptr; // a timed pass's
-    OCBeamVisitFunction visit = nullptr;
+    csk::beam::Query q;
+    csk::PhotonTime const* times = nullptr; // a timed pass's
+    CSKBeamVisitFunction visit = nullptr;
     void* user = nullptr;
     std::exception_ptr error;
 };
 
 // MRS beam_bounds_cb.
 void beam_bounds_cb(RTCBoundsFunctionArguments const* args) {
-    auto const b = oc::beam::bounds(beams_at(args->geometryUserPtr)[args->primID]);
+    auto const b = csk::beam::bounds(beams_at(args->geometryUserPtr)[args->primID]);
     args->bounds_o->lower_x = b.lo.x;
     args->bounds_o->lower_y = b.lo.y;
     args->bounds_o->lower_z = b.lo.z;
@@ -78,14 +78,14 @@ void beam_intersect_cb(RTCIntersectFunctionNArguments const* args) {
     Header const& b = beams_at(args->geometryUserPtr)[args->primID];
     float kt = 1.0f;
     if (ctx->times) {
-        kt = oc::time_kernel(ctx->times + args->primID, ctx->q.time);
+        kt = csk::time_kernel(ctx->times + args->primID, ctx->q.time);
         if (!(kt > 0.0f))
             return;
     }
-    oc::beam::Hit h{};
-    if (!oc::beam::hit(b, ctx->q, h))
+    csk::beam::Hit h{};
+    if (!csk::beam::hit(b, ctx->q, h))
         return;
-    OCBeamHit const out{{h.dir.x, h.dir.y, h.dir.z}, h.s, h.tc, h.d_cam, h.k, h.sin_theta};
+    CSKBeamHit const out{{h.dir.x, h.dir.y, h.dir.z}, h.s, h.tc, h.d_cam, h.k, h.sin_theta};
     try {
         ctx->visit(ctx->user, args->primID, &out, kt);
     } catch (...) {
@@ -99,7 +99,7 @@ struct BeamNeighbours {
         float d2, t;
     };
     Header const* beams;
-    oc::PhotonTime const* times;
+    csk::PhotonTime const* times;
     uint8_t const* timed;
     Vec3f at;
     float time; // the asking beam's photon's, which its own chunks share
@@ -133,8 +133,8 @@ bool beam_neighbour_cb(RTCPointQueryFunctionArguments* args) {
 
 } // namespace
 
-struct OCBeamMapImpl::State {
-    State(OCDeviceImpl* d, OCBeamMapDesc const& dd)
+struct CSKBeamMapImpl::State {
+    State(CSKDeviceImpl* d, CSKBeamMapDesc const& dd)
         : device(d), desc(dd), headers(d), records(d), times(d) {}
     ~State() {
         clear();
@@ -223,7 +223,7 @@ struct OCBeamMapImpl::State {
     // of other photons nearest its middle, each with its mirror images.
     void set_time_radii(float max_radius) {
         Header const* const beams = beams_at(headers.data());
-        oc::detail::Buffer<uint8_t> timed(device);
+        csk::detail::Buffer<uint8_t> timed(device);
         timed.resize(n, "beam time flags");
         uint32_t n_timed = 0;
         for (uint32_t i = 0; i < n; ++i)
@@ -232,8 +232,8 @@ struct OCBeamMapImpl::State {
         int const M = std::max(2 * np, static_cast<int>(std::cbrt(double(n_timed))));
         int const kept = np + 1;
         device->parallel_for(n / kBlock + (n % kBlock != 0), [&](uint32_t block) {
-            oc::detail::Buffer<BeamNeighbours::Near> near(device);
-            oc::detail::Buffer<float> dt(device);
+            csk::detail::Buffer<BeamNeighbours::Near> near(device);
+            csk::detail::Buffer<float> dt(device);
             near.resize(static_cast<size_t>(M), "beam time widths");
             dt.resize(3 * static_cast<size_t>(M) + 3, "beam time widths");
             uint32_t const i0 = block * kBlock, i1 = i0 + std::min(kBlock, n - i0);
@@ -241,7 +241,7 @@ struct OCBeamMapImpl::State {
                 if (!timed[i])
                     continue;
                 Header const& b = beams[i];
-                oc::PhotonTime& t = times[i];
+                csk::PhotonTime& t = times[i];
                 BeamNeighbours nb{
                     beams, times.data(), timed.data(), 0.5f * (b.p0 + b.p1), t.t, near.data(), M};
                 RTCPointQuery q;
@@ -272,19 +272,19 @@ struct OCBeamMapImpl::State {
         });
     }
 
-    OCDeviceImpl* const device;
-    OCBeamMapDesc const desc;
+    CSKDeviceImpl* const device;
+    CSKBeamMapDesc const desc;
     RTCDevice rtc = nullptr;
     RTCScene scene = nullptr;
-    oc::detail::Buffer<uint8_t> headers, records;
-    oc::detail::Buffer<oc::PhotonTime> times;
+    csk::detail::Buffer<uint8_t> headers, records;
+    csk::detail::Buffer<csk::PhotonTime> times;
     uint32_t n = 0, record_bytes = 0, generation = 0;
     std::atomic<int64_t> owed{0};
     std::mutex mutex;
     std::string why;
 };
 
-OCBeamMapImpl::OCBeamMapImpl(OCDeviceImpl* d, OCBeamMapDesc const& desc)
+CSKBeamMapImpl::CSKBeamMapImpl(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
     : Object(d), s_(std::make_unique<State>(d, desc)) {
     State& s = *s_;
     if (desc.rtc_device) {
@@ -302,17 +302,17 @@ OCBeamMapImpl::OCBeamMapImpl(OCDeviceImpl* d, OCBeamMapDesc const& desc)
     rtcSetDeviceErrorFunction(s.rtc, State::on_error, &s);
 }
 
-OCBeamMapImpl::~OCBeamMapImpl() = default;
+CSKBeamMapImpl::~CSKBeamMapImpl() = default;
 
-void OCBeamMapImpl::clear() noexcept {
-    s_->generation = oc::detail::next_generation();
+void CSKBeamMapImpl::clear() noexcept {
+    s_->generation = csk::detail::next_generation();
     s_->clear();
 }
 
-void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
+void CSKBeamMapImpl::build(CSKPassImpl& pass, float max_radius) {
     State& s = *s_;
     auto const start = std::chrono::steady_clock::now();
-    oc::detail::Joined j = pass.take().join();
+    csk::detail::Joined j = pass.take().join();
     try {
         s.record_bytes = pass.desc.record_bytes;
         s.headers = std::move(j.headers);
@@ -323,16 +323,16 @@ void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
             return;
         // Embree drops a box with a NaN, an Inf or a value past 1.844e18 [Emb rtcCommitScene],
         // or an empty one (a negative radius), which no gather or time width would then see.
-        // oc_reserved is the build's, as a photon node's reserved fields are, so a C host's
+        // csk_reserved is the build's, as a photon node's reserved fields are, so a C host's
         // unset one never reaches the map.
         auto* const beams = static_cast<Header*>(static_cast<void*>(s.headers.data()));
         for (uint32_t i = 0; i < s.n; ++i) {
-            beams[i].oc_reserved = 0;
-            auto const b = oc::beam::bounds(beams[i]);
+            beams[i].csk_reserved = 0;
+            auto const b = csk::beam::bounds(beams[i]);
             for (int c = 0; c < 3; ++c)
                 if (!(beams[i].radius >= 0.0f && b.lo[c] > -1.844e18f && b.hi[c] < 1.844e18f))
-                    throw Failure(OC_ERROR_INVALID_ARGUMENT,
-                                  "ocBeamMapBuild: beam " + std::to_string(i) +
+                    throw Failure(CSK_ERROR_INVALID_ARGUMENT,
+                                  "cskBeamMapBuild: beam " + std::to_string(i) +
                                       ": radius < 0 or NaN, or ends +- radius past 1.844e18");
         }
         device->parallel_for(1, [&](uint32_t) { s.commit(); });
@@ -347,28 +347,28 @@ void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
     }
 }
 
-OCBeamMapData OCBeamMapImpl::data() const {
+CSKBeamMapData CSKBeamMapImpl::data() const {
     State const& s = *s_;
-    return {static_cast<OCBeamHeader const*>(static_cast<void const*>(s.headers.data())),
+    return {static_cast<CSKBeamHeader const*>(static_cast<void const*>(s.headers.data())),
             s.records.data(),
             s.times.empty()
                 ? nullptr
-                : static_cast<OCPhotonTime const*>(static_cast<void const*>(s.times.data())),
+                : static_cast<CSKPhotonTime const*>(static_cast<void const*>(s.times.data())),
             s.n,
             s.record_bytes,
             s.generation};
 }
 
 // MRS PhotonBeamBvh::gather_: one ray over the window.
-void OCBeamMapImpl::gather(OCBeamQuery const& q, OCBeamVisitFunction visit, void* user) const {
+void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const {
     // Embree's rays: a segment in [0, inf] [Emb rtcIntersect1], from a finite origin along a
     // finite direction. On others its culling (by max(t_near, 0), say) and beam::hit disagree.
     bool ray = q.t_near >= 0.0f && q.t_far >= 0.0f;
     for (int c = 0; c < 3; ++c)
         ray = ray && std::isfinite(q.origin[c]) && std::isfinite(q.dir[c]);
     if (!ray)
-        throw Failure(OC_ERROR_INVALID_ARGUMENT, "ocBeamMapGather: t_near or t_far < 0 or NaN, "
-                                                 "or a non-finite origin or dir");
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, "cskBeamMapGather: t_near or t_far < 0 or NaN, "
+                                                  "or a non-finite origin or dir");
     if (!s_->scene)
         return;
 
@@ -405,4 +405,4 @@ void OCBeamMapImpl::gather(OCBeamQuery const& q, OCBeamVisitFunction visit, void
         std::rethrow_exception(ctx.error);
 }
 
-OC_API_NAMESPACE_END
+CSK_API_NAMESPACE_END

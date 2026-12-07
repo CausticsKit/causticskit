@@ -1,11 +1,11 @@
 // mr-sanders' device code beside the library's (plan-m3 GL6b, critic G11): the core functions
-// under its fast math (parity.cu), and its photon lookup programs beside oc::optix's over one map
+// under its fast math (parity.cu), and its photon lookup programs beside csk::optix's over one map
 // (pick.cu), under its fast math and under IEEE arithmetic.
 #include "optix_harness.h"
 #include "programs.h"
 
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.
-#include <opencaustics/opencaustics_gpu.hpp>
+#include <causticskit/causticskit_gpu.hpp>
 
 #include <cstdio>
 #include <numeric>
@@ -13,17 +13,17 @@
 
 #include "../support.h"
 
-using namespace oc;
-using octest::DeviceArray;
-using octest::OptixTest;
-using octest::Rng;
+using namespace csk;
+using csktest::DeviceArray;
+using csktest::OptixTest;
+using csktest::Rng;
 
 namespace {
 
 // The core functions' inputs, drawn as test_core.cpp's MatchesMrs tests draw them.
 std::vector<ParityInput> parity_inputs(uint32_t n) {
-    using octest::kInf;
-    using octest::kNaN;
+    using csktest::kInf;
+    using csktest::kNaN;
     Rng rng{17};
     float const pdfs[] = {0.0f, 1e-30f, 1.0f, 1e30f, kInf, kNaN};
     float const times[] = {0.0f, 1.0f, 0.5f, -1.0f, kNaN, 1e-3f, 0.999f};
@@ -45,7 +45,7 @@ std::vector<ParityInput> parity_inputs(uint32_t n) {
         p.f = rng.box(0.0f, 1.5f);
         p.after = p.before * p.f;
         p.eta = rng.in(0.3f, 3.0f);
-        octest::beam_case(rng, true, p.beam, p.q);
+        csktest::beam_case(rng, true, p.beam, p.q);
         p.rec = {rng.box(0.0f, 2.0f), rng.box(0.0f, 3.0f)};
         p.med = {rng.box(0.0f, 1.0f), rng.box(0.0f, 2.0f), rng.in(-1.0f, 1.0f), rng.in(0.0f, 1.0f)};
         p.sigma = rng.log_in(-10.0f, 5.0f);
@@ -64,9 +64,9 @@ enum class MapKind { Uniform, Clustered, Coincident, Timed };
 // random ones.
 template <class F>
 void with_map(OptixDeviceContext context, MapKind kind, bool faces, Rng& rng, F&& f) {
-    oc::Device dev(oc::DeviceDesc::defaults());
+    csk::Device dev(csk::DeviceDesc::defaults());
     bool const timed = kind == MapKind::Timed;
-    oc::PhotonPass<RgbPhoton> pass(dev, 0, timed);
+    csk::PhotonPass<RgbPhoton> pass(dev, 0, timed);
     {
         auto block = pass.block(0);
         std::vector<Vec3f> centers(16);
@@ -81,7 +81,7 @@ void with_map(OptixDeviceContext context, MapKind kind, bool faces, Rng& rng, F&
                 r = {rng.unit(), rng.next() % 8 ? rng.box(0.0f, 1.0f) : Vec3f{0.0f, 0.0f, rng.u()}};
             }
             if (kind == MapKind::Uniform && i < 8)
-                d.radius = octest::kInf;
+                d.radius = csktest::kInf;
             if (kind == MapKind::Clustered)
                 d = {centers[i % 16] + rng.box(-0.05f, 0.05f), rng.in(0.05f, 0.15f)};
             if (kind == MapKind::Coincident)
@@ -89,14 +89,14 @@ void with_map(OptixDeviceContext context, MapKind kind, bool faces, Rng& rng, F&
             block.push(d, r, {rng.u(), i % 3 ? rng.in(0.01f, 0.5f) : 1.0f});
         }
     }
-    oc::PhotonMap map(dev);
-    ASSERT_TRUE(map.build(pass, timed ? oc::Radius::knn(16, 0.3f) : oc::Radius::deposited()));
+    csk::PhotonMap map(dev);
+    ASSERT_TRUE(map.build(pass, timed ? csk::Radius::knn(16, 0.3f) : csk::Radius::deposited()));
     PhotonMapView<RgbPhoton> const v = map.view<RgbPhoton>();
 
-    oc::gpu::DeviceDesc gd;
+    csk::gpu::DeviceDesc gd;
     gd.optix_context = context;
-    oc::gpu::Device const gdev(gd);
-    oc::gpu::PhotonMap gmap(gdev);
+    csk::gpu::Device const gdev(gd);
+    csk::gpu::PhotonMap gmap(gdev);
     ASSERT_TRUE(gmap.upload(map));
     std::vector<mrs::SurfacePhoton> mp(v.n);
     std::vector<mrs::PhotonTime> mt;
@@ -140,8 +140,8 @@ std::vector<PickInput> queries(Rng& rng, PhotonMapView<RgbPhoton> const& v, uint
     return in;
 }
 
-octest::Programs pick_programs(char const* module) {
-    octest::Programs p;
+csktest::Programs pick_programs(char const* module) {
+    csktest::Programs p;
     p.modules = {module};
     p.raygen = {0, "__raygen__pick"};
     p.hit = {{{0, "__intersection__photon"}, {0, "__anyhit__photon"}, {}},
@@ -151,7 +151,7 @@ octest::Programs pick_programs(char const* module) {
     return p;
 }
 
-std::vector<PickOutput> launch(octest::Pipeline const& pipe, PickParams p,
+std::vector<PickOutput> launch(csktest::Pipeline const& pipe, PickParams p,
                                std::vector<PickInput> const& in) {
     DeviceArray<PickInput> const d(in);
     DeviceArray<PickOutput> out(in.size());
@@ -161,7 +161,7 @@ std::vector<PickOutput> launch(octest::Pipeline const& pipe, PickParams p,
     return out.download();
 }
 
-using octest::same;
+using csktest::same;
 
 bool same(Vec3f a, mrs::Color3f b) {
     return same(a, Vec3f{b.r, b.g, b.b});
@@ -200,7 +200,7 @@ uint32_t expect_mrs(std::vector<PickOutput> const& out, bool faces) {
 // E[pick] = gather (plan-m3 GL6(b)): 16 points that the hero pick and the shaded one find two or
 // more photons about, each picked 2^14 times, against the CPU gather's weights x the pick weight,
 // the shaded pick's where the faces agree.
-void expect_gather_proportions(octest::Pipeline const& pipe, PickParams const& p,
+void expect_gather_proportions(csktest::Pipeline const& pipe, PickParams const& p,
                                PhotonMapView<RgbPhoton> const& v, std::vector<Vec3f> const& normals,
                                std::vector<PickInput> const& in, Rng& rng) {
     uint32_t const points = 16, draws = 1u << 14;
@@ -241,8 +241,8 @@ void expect_gather_proportions(octest::Pipeline const& pipe, PickParams const& p
         ++obs_hero[at + got[k].hero.index];
         ++obs_shaded[at + got[k].shaded.index];
     }
-    EXPECT_TRUE(octest::chi2_test(obs_hero, expect_hero, points));
-    EXPECT_TRUE(octest::chi2_test(obs_shaded, expect_shaded, points));
+    EXPECT_TRUE(csktest::chi2_test(obs_hero, expect_hero, points));
+    EXPECT_TRUE(csktest::chi2_test(obs_shaded, expect_shaded, points));
 }
 
 } // namespace
@@ -255,10 +255,10 @@ TEST_F(OptixTest, CoreMatchesMrsUnderFastMath) {
     std::vector<ParityInput> const in = parity_inputs(1u << 18);
     DeviceArray<ParityInput> const d(in);
     DeviceArray<ParityPair> out(in.size() * kChecks);
-    octest::Programs p;
-    p.modules = {OC_IR_parity_fast};
+    csktest::Programs p;
+    p.modules = {CSK_IR_parity_fast};
     p.raygen = {0, "__raygen__parity"};
-    octest::Pipeline const pipe(context, p);
+    csktest::Pipeline const pipe(context, p);
     ASSERT_TRUE(pipe);
     pipe.launch(ParityParams{d.get(), out.get()}, static_cast<unsigned>(in.size()));
     std::vector<ParityPair> const r = out.download();
@@ -283,7 +283,7 @@ TEST_F(OptixTest, CoreMatchesMrsUnderFastMath) {
 // Plan-m3 GL6(a): mr-sanders' photon programs and the library's over one map, under its fast
 // math, pick the same photon with the same scale, bitwise, 2^18 queries a map.
 TEST_F(OptixTest, PickMatchesMrsUnderFastMath) {
-    octest::Pipeline const pipe(context, pick_programs(OC_IR_pick_fast));
+    csktest::Pipeline const pipe(context, pick_programs(CSK_IR_pick_fast));
     ASSERT_TRUE(pipe);
     Rng rng{19};
     for (MapKind kind :
@@ -304,11 +304,11 @@ TEST_F(OptixTest, PickMatchesMrsUnderFastMath) {
 // CPU gather's weights x the pick weight, the pointer pick's under its face-normal test; and a
 // map of n = 0 traces nothing, though its handle holds photons.
 TEST_F(OptixTest, IeeePicksAgreeAcrossLevelsAndFollowTheGather) {
-    if (octest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
+    if (csktest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
         GTEST_SKIP() << "the test builds both levels itself";
-    octest::Programs const programs = pick_programs(OC_IR_pick_ieee);
-    octest::Pipeline const pipe(context, programs);
-    octest::Pipeline const pipe0(context, programs, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0);
+    csktest::Programs const programs = pick_programs(CSK_IR_pick_ieee);
+    csktest::Pipeline const pipe(context, programs);
+    csktest::Pipeline const pipe0(context, programs, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0);
     ASSERT_TRUE(pipe && pipe0);
     Rng rng{23};
     with_map(

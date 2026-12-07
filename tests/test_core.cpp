@@ -1,6 +1,6 @@
 // The header-only core against mr-sanders (verbatim copies in mrs/core_ref.h), pbrt and
 // the papers' formulas (PLAN.md 9).
-#include <opencaustics/core.h>
+#include <causticskit/core.h>
 
 #include <algorithm>
 #include <array>
@@ -17,8 +17,8 @@
 #include "mrs/core_ref.h"
 #include "support.h"
 
-OC_NAMESPACE_USE
-using namespace oc;
+CSK_NAMESPACE_USE
+using namespace csk;
 
 // ---- pbrt-v3, github.com/mmp/pbrt-v3 at 13d871f: integrators/sppm.cpp's per-pixel update
 // (lines 422-438) and integrators/bdpt.cpp's CorrectShadingNormal (lines 54-67), with the
@@ -181,11 +181,11 @@ inline int SampleDiscrete(const Float* weights, int n, Float u, Float* pmf, Floa
 
 namespace {
 
-using octest::beam_case;
-using octest::kInf;
-using octest::kNaN;
-using octest::Rng;
-using octest::same;
+using csktest::beam_case;
+using csktest::kInf;
+using csktest::kNaN;
+using csktest::Rng;
+using csktest::same;
 
 long double ld(float f) {
     return static_cast<long double>(f);
@@ -605,8 +605,8 @@ TEST(PhotonMapView, HostBitsAreTheNodes) {
 TEST(DepositSlots, StoreFillsOneSlot) {
     PhotonNode nodes[2];
     for (PhotonNode& n : nodes) { // as an earlier wave left them
-        n.oc_reach = 1.0f;
-        n.oc_axis = 2;
+        n.csk_reach = 1.0f;
+        n.csk_axis = 2;
         n.host_bits = 3;
     }
     RgbPhoton records[2];
@@ -619,8 +619,8 @@ TEST(DepositSlots, StoreFillsOneSlot) {
     EXPECT_EQ(nodes[1].pos, (Vec3f{1.0f, 2.0f, 3.0f}));
     EXPECT_EQ(nodes[1].radius, 0.5f);
     EXPECT_EQ(nodes[1].host_bits, 0xBEEF);
-    EXPECT_EQ(nodes[1].oc_reach, 0.0f);
-    EXPECT_EQ(nodes[1].oc_axis, 0);
+    EXPECT_EQ(nodes[1].csk_reach, 0.0f);
+    EXPECT_EQ(nodes[1].csk_axis, 0);
     EXPECT_EQ(std::memcmp(&records[1], &r, sizeof r), 0);
     EXPECT_EQ(times[1].t, 0.25f);
     EXPECT_EQ(times[1].h, 0.5f);
@@ -793,7 +793,7 @@ TEST(Beam, HgMediumAndCullMatchMrs) {
 
 namespace {
 
-// oc_reach as a build sets it: each range's middle holds the range's widest radius, which
+// csk_reach as a build sets it: each range's middle holds the range's widest radius, which
 // bounds its subranges' [Jar08 Alg. 1], as the walk's cuts require.
 float set_reach(std::vector<PhotonNode>& nodes, uint32_t lo, uint32_t hi) {
     if (lo >= hi)
@@ -805,7 +805,7 @@ float set_reach(std::vector<PhotonNode>& nodes, uint32_t lo, uint32_t hi) {
             r = std::max(r, nodes[i].radius);
     else
         r = std::max({r, set_reach(nodes, lo, mid), set_reach(nodes, mid + 1, hi)});
-    return nodes[mid].oc_reach = r;
+    return nodes[mid].csk_reach = r;
 }
 
 } // namespace
@@ -822,7 +822,7 @@ TEST(Records, PickMatchesMrs) {
     for (uint32_t i = 0; i < n; ++i) {
         nodes[i].pos = rng.box(0.0f, 1.0f);
         nodes[i].radius = rng.in(0.02f, 0.3f);
-        nodes[i].oc_axis = static_cast<uint16_t>(rng.next() % 3);
+        nodes[i].csk_axis = static_cast<uint16_t>(rng.next() % 3);
         recs[i].dir = rng.unit();
         recs[i].flux = rng.next() % 8 ? rng.box(0.0f, 1.0f) : Vec3f{0.0f, 0.0f, rng.u()};
         times[i] = {rng.u(), i % 3 ? rng.in(0.01f, 0.5f) : 1.0f};
@@ -831,12 +831,12 @@ TEST(Records, PickMatchesMrs) {
         m.dir_in = M(recs[i].dir);
         m.flux = {recs[i].flux.x, recs[i].flux.y, recs[i].flux.z};
         m.radius = nodes[i].radius;
-        m.axis = static_cast<uint16_t>(nodes[i].oc_axis & 3u);
+        m.axis = static_cast<uint16_t>(nodes[i].csk_axis & 3u);
         mt[i] = {times[i].t, times[i].h};
     }
     set_reach(nodes, 0, n);
     for (uint32_t i = 0; i < n; ++i)
-        mp[i].reach = nodes[i].oc_reach;
+        mp[i].reach = nodes[i].csk_reach;
     mrs::Vec3f const y = mrs::render_space().y;
     Luminance const lum{{y.x, y.y, y.z}};
     int found = 0;
@@ -1002,7 +1002,7 @@ TEST(RayGather, KeepsWhatTheGrownBoxRoundsOff) {
     float const ulp = 0x1p-10f;
     PhotonNode p;
     p.pos = {8192.5f, 8192.25f, 8192.75f};
-    p.radius = p.oc_reach = 4.45f * ulp;
+    p.radius = p.csk_reach = 4.45f * ulp;
     RayQuery q;
     float const dx = 0.3f * ulp;
     q.d = {dx, std::sqrt(1.0f - dx * dx), 0.0f};
@@ -1015,7 +1015,7 @@ TEST(RayGather, KeepsWhatTheGrownBoxRoundsOff) {
 TEST(RayGather, TilingSegmentsCountAPhotonOnce) {
     PhotonNode p;
     p.pos = {0.5f, 0.5f, 1.0f};
-    p.radius = p.oc_reach = 0.1f;
+    p.radius = p.csk_reach = 0.1f;
     RayQuery q;
     q.o = {0.5f, 0.5f, 0.0f};
     q.d = {0.0f, 0.0f, 1.0f};

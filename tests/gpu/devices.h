@@ -1,9 +1,9 @@
 // The GPU tests' CUDA devices, streams, GPU devices on them, the calling thread's context, a CUDA
 // error of the host's pending, and an allocator that refuses with its sweep. After OptiX's headers
-// where a test has them (opencaustics_gpu.hpp).
+// where a test has them (causticskit_gpu.hpp).
 #pragma once
 
-#include <opencaustics/opencaustics_gpu.hpp>
+#include <causticskit/causticskit_gpu.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -14,7 +14,7 @@
 
 #include <gtest/gtest.h>
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 // 0 where CUDA has no device.
 inline int cuda_devices() {
@@ -103,22 +103,22 @@ struct Refuser {
         return post || static_cast<Refuser*>(u)->take();
     }
     // A CPU device, unlimited, whose host allocations this refuses.
-    oc::Device parent() {
-        oc::DeviceDesc d;
+    csk::Device parent() {
+        csk::DeviceDesc d;
         d.memory_budget = 0;
         d.memory = memory;
         d.memory_user = this;
-        return oc::Device(d);
+        return csk::Device(d);
     }
 };
 
 // A GPU device on a CUDA device that queues its work on `stream` (a cudaStream_t of it),
 // allocating through r if given. The C desc: gpu::DeviceDesc is each file's own
-// (opencaustics_gpu.hpp).
-inline oc::gpu::Device on(int device, void* stream, oc::Device const* parent = nullptr,
-                          Refuser* r = nullptr) {
-    OCGpuDeviceDesc gd;
-    ocGpuDeviceDescInit(&gd);
+// (causticskit_gpu.hpp).
+inline csk::gpu::Device on(int device, void* stream, csk::Device const* parent = nullptr,
+                           Refuser* r = nullptr) {
+    CSKGpuDeviceDesc gd;
+    cskGpuDeviceDescInit(&gd);
     gd.cuda_device = device;
     gd.stream = stream;
     gd.memory_budget = 0;
@@ -127,32 +127,32 @@ inline oc::gpu::Device on(int device, void* stream, oc::Device const* parent = n
         gd.free = Refuser::free;
         gd.alloc_user = r;
     }
-    return parent ? oc::gpu::Device(*parent, gd) : oc::gpu::Device(gd);
+    return parent ? csk::gpu::Device(*parent, gd) : csk::gpu::Device(gd);
 }
-inline oc::gpu::Device on(Stream const& s, oc::Device const* parent = nullptr,
-                          Refuser* r = nullptr) {
+inline csk::gpu::Device on(Stream const& s, csk::Device const* parent = nullptr,
+                           Refuser* r = nullptr) {
     return on(s.device, s.s, parent, r);
 }
 
 // Plan-m3 GL11: op with its k-th allocation refused (r.persistent: and every later one), for
 // k = 1, 2, ... until it makes fewer than k, when it must succeed: each refusal fails it with
-// OC_ERROR_OUT_OF_MEMORY and no CUDA error pending, and refused() checks what it left, which the
+// CSK_ERROR_OUT_OF_MEMORY and no CUDA error pending, and refused() checks what it left, which the
 // next k retries. The allocations refused.
 template <class Op, class Refused>
-int each_refusal(Refuser& r, oc::Device const& gdev, Op const& op, Refused const& refused) {
+int each_refusal(Refuser& r, csk::Device const& gdev, Op const& op, Refused const& refused) {
     for (int k = 1;; ++k) {
         r.refuse = k;
         bool const ok = op();
         if (r.refuse > 0) {
             r.refuse = 0;
             EXPECT_TRUE(ok) << "with no allocation refused";
-            EXPECT_EQ(gdev.error(), OC_ERROR_NONE);
+            EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
             EXPECT_EQ(cudaGetLastError(), cudaSuccess);
             return k - 1;
         }
         r.refuse = 0;
         EXPECT_FALSE(ok) << "allocation " << k;
-        EXPECT_EQ(gdev.error(), OC_ERROR_OUT_OF_MEMORY) << "allocation " << k;
+        EXPECT_EQ(gdev.error(), CSK_ERROR_OUT_OF_MEMORY) << "allocation " << k;
         EXPECT_EQ(cudaGetLastError(), cudaSuccess) << "allocation " << k;
         SCOPED_TRACE(testing::Message() << "allocation " << k);
         refused();

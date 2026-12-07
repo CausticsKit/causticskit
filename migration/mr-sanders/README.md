@@ -64,7 +64,7 @@ so no run edits a script:
 | `HEAVY` | none | a lock for `gc.sh`'s renders and `modules.sh --ir`'s builds |
 
 `cfg.sh SRC BUILD OPENPGL_SRC` configures a checkout offline. Where the checkout pins
-OpenCaustics, it builds it from `CSK_PIN` (default `~/Documents/oc-work/oc-pin`) only once
+CausticsKit, it builds it from `CSK_PIN` (default `~/Documents/oc-work/oc-pin`) only once
 `pin.sh SRC` has checked that `CSK_PIN` is a clean checkout of the full SHA the checkout's
 `FetchContent_Declare` gives the library as `GIT_TAG`, since a source dir bypasses
 `GIT_TAG`. `build.sh BUILD` repeats the check on the cache's source dir before every

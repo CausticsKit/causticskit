@@ -1,16 +1,16 @@
-// Every core header compiled for the device, in a kernel that calls the OC_HD entry
+// Every core header compiled for the device, in a kernel that calls the CSK_HD entry
 // points, so a host-only call in any of them fails the build (PLAN.md 6: the host's nvcc
 // or clang CUDA compiles the core). Compile only: nothing launches it.
-#include <opencaustics/core.h>
+#include <causticskit/core.h>
 
-OC_NAMESPACE_USE
-using namespace oc;
+CSK_NAMESPACE_USE
+using namespace csk;
 
-__global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* beams,
-                               RgbBeam const* beam_records, uint32_t n_beams, guide::GuideView g,
-                               guide::FeedbackView f, CullMaskView cull,
-                               optix::Photons<RgbPhoton> photons,
-                               gpu::DepositSlots<RgbPhoton> slots, float* out) {
+__global__ void csk_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* beams,
+                                RgbBeam const* beam_records, uint32_t n_beams, guide::GuideView g,
+                                guide::FeedbackView f, CullMaskView cull,
+                                optix::Photons<RgbPhoton> photons,
+                                gpu::DepositSlots<RgbPhoton> slots, float* out) {
     float s = 0.0f;
 
     // Lookups and kernels.

@@ -3,7 +3,8 @@
 
 namespace {
 
-__global__ void store_kernel(oc::gpu::DepositSlots<oc::RgbPhoton> s, Stored const* w, uint32_t n) {
+__global__ void store_kernel(csk::gpu::DepositSlots<csk::RgbPhoton> s, Stored const* w,
+                             uint32_t n) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n && w[i].store)
         s.store(i, w[i].d, w[i].record, &w[i].t);
@@ -11,7 +12,7 @@ __global__ void store_kernel(oc::gpu::DepositSlots<oc::RgbPhoton> s, Stored cons
 
 } // namespace
 
-void queue_stores(oc::gpu::DepositSlots<oc::RgbPhoton> const& slots, Stored const* wave, uint32_t n,
-                  void* stream) {
+void queue_stores(csk::gpu::DepositSlots<csk::RgbPhoton> const& slots, Stored const* wave,
+                  uint32_t n, void* stream) {
     store_kernel<<<(n + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(slots, wave, n);
 }

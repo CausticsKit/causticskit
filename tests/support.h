@@ -2,8 +2,8 @@
 // dispatchers, brute-force gathers, chi-square and mean tests, and reservation refusal sweeps.
 #pragma once
 
-#include <opencaustics/beam.h>
-#include <opencaustics/opencaustics.h>
+#include <causticskit/beam.h>
+#include <causticskit/causticskit.h>
 
 #include <algorithm>
 #include <atomic>
@@ -20,7 +20,7 @@
 
 #include <gtest/gtest.h>
 
-namespace octest {
+namespace csktest {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
@@ -28,7 +28,7 @@ constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 inline bool same(float a, float b) {
     return std::memcmp(&a, &b, sizeof a) == 0;
 }
-inline bool same(oc::Vec3f a, oc::Vec3f b) {
+inline bool same(csk::Vec3f a, csk::Vec3f b) {
     return same(a.x, b.x) && same(a.y, b.y) && same(a.z, b.z);
 }
 
@@ -42,19 +42,19 @@ struct Rng {
     float u() { return static_cast<float>(next() >> 8) * 0x1p-24f; } // [0, 1)
     float in(float a, float b) { return a + (b - a) * u(); }
     float log_in(float e0, float e1) { return std::exp2(in(e0, e1)); }
-    oc::Vec3f box(float a, float b) { return {in(a, b), in(a, b), in(a, b)}; }
-    oc::Vec3f unit() {
-        float const z = in(-1.0f, 1.0f), phi = in(0.0f, oc::two_pi<float>);
+    csk::Vec3f box(float a, float b) { return {in(a, b), in(a, b), in(a, b)}; }
+    csk::Vec3f unit() {
+        float const z = in(-1.0f, 1.0f), phi = in(0.0f, csk::two_pi<float>);
         float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
         return {r * std::cos(phi), r * std::sin(phi), z};
     }
 };
 
 // A random beam and a window of a camera ray, which is aimed near the beam when `aimed`.
-inline void beam_case(Rng& rng, bool aimed, oc::beam::Header& b, oc::beam::Query& q) {
+inline void beam_case(Rng& rng, bool aimed, csk::beam::Header& b, csk::beam::Query& q) {
     b = {rng.box(-1.0f, 1.0f), rng.box(-1.0f, 1.0f), rng.in(0.01f, 0.3f)};
     q.dir = rng.unit();
-    oc::Vec3f const at = b.p0 + (b.p1 - b.p0) * rng.u() + rng.box(-0.3f, 0.3f);
+    csk::Vec3f const at = b.p0 + (b.p1 - b.p0) * rng.u() + rng.box(-0.3f, 0.3f);
     q.origin = aimed ? at - q.dir * rng.in(0.0f, 3.0f) : rng.box(-2.0f, 2.0f);
     q.t_near = rng.in(0.0f, 1.0f);
     q.t_far = q.t_near + rng.in(0.0f, 4.0f);
@@ -63,7 +63,7 @@ inline void beam_case(Rng& rng, bool aimed, oc::beam::Header& b, oc::beam::Query
 }
 
 // A host job system: four std::threads drawing task indices.
-inline void pool_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+inline void pool_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
     std::atomic<uint32_t> next{0};
     std::vector<std::thread> ts;
     for (uint32_t t = 0; t < std::min(count, 4u); ++t)
@@ -76,7 +76,7 @@ inline void pool_dispatch(void*, uint32_t count, OCTaskFunction task, void* task
 }
 
 // A host job system of plain threads, one a task (the PxCpuDispatcher pattern).
-inline void threads_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+inline void threads_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
     std::vector<std::thread> ts;
     for (uint32_t i = 0; i < count; ++i)
         ts.emplace_back(task, task_user, i);
@@ -84,19 +84,20 @@ inline void threads_dispatch(void*, uint32_t count, OCTaskFunction task, void* t
         t.join();
 }
 
-// oc::gather by brute force: every node within its kernel radius of q.x, with its weight,
+// csk::gather by brute force: every node within its kernel radius of q.x, with its weight,
 // in index order.
-inline std::vector<std::pair<uint32_t, float>> brute_gather(oc::PhotonNode const* nodes,
-                                                            oc::PhotonTime const* times, uint32_t n,
-                                                            oc::Query const& q, oc::Kernel k) {
+inline std::vector<std::pair<uint32_t, float>> brute_gather(csk::PhotonNode const* nodes,
+                                                            csk::PhotonTime const* times,
+                                                            uint32_t n, csk::Query const& q,
+                                                            csk::Kernel k) {
     std::vector<std::pair<uint32_t, float>> found;
     for (uint32_t i = 0; i < n; ++i) {
-        float const r = oc::kernel_radius(nodes[i].radius, q.r);
+        float const r = csk::kernel_radius(nodes[i].radius, q.r);
         float const d2 = length_squared(nodes[i].pos - q.x);
         if (!(d2 < r * r))
             continue;
         float const w =
-            oc::kernel(k, 1.0f, d2, r) * oc::time_kernel(times ? times + i : nullptr, q.time);
+            csk::kernel(k, 1.0f, d2, r) * csk::time_kernel(times ? times + i : nullptr, q.time);
         if (w > 0.0f && std::isfinite(w))
             found.push_back({i, w});
     }
@@ -195,11 +196,11 @@ struct Reservations {
 
 // Plan-m5 D3: op with its k-th reservation refused (r.persistent: and every later one), for
 // k = 1, 2, ... until it makes fewer than k, when it must succeed (SQLite testing.html 3.1).
-// After each refusal the device's error is OC_ERROR_OUT_OF_MEMORY once if op failed and none
+// After each refusal the device's error is CSK_ERROR_OUT_OF_MEMORY once if op failed and none
 // if it recovered; refused(ok) checks what op left and releases it; then the device and the
 // callback hold no bytes (Embree verify.cpp:5403-5432). The reservations refused.
 template <class Op, class Refused>
-int each_reservation_refusal(OCDevice d, Reservations& r, Op const& op, Refused const& refused) {
+int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused const& refused) {
     r.why.clear();
     for (int k = 1;; ++k) {
         r.calls = 0;
@@ -207,37 +208,37 @@ int each_reservation_refusal(OCDevice d, Reservations& r, Op const& op, Refused 
         bool const ok = op();
         r.refuse = 0;
         char const* m = nullptr;
-        OCError const e = ocGetDeviceError(d, &m);
+        CSKError const e = cskGetDeviceError(d, &m);
         if (r.calls < k) {
             EXPECT_TRUE(ok) << "with no reservation refused";
-            EXPECT_EQ(e, OC_ERROR_NONE) << m;
+            EXPECT_EQ(e, CSK_ERROR_NONE) << m;
             return k - 1;
         }
         SCOPED_TRACE(::testing::Message()
                      << (r.persistent ? "from reservation " : "reservation ") << k);
-        EXPECT_EQ(e, ok ? OC_ERROR_NONE : OC_ERROR_OUT_OF_MEMORY) << m;
+        EXPECT_EQ(e, ok ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY) << m;
         if (!ok)
             r.why.emplace_back(m);
-        EXPECT_EQ(ocGetDeviceError(d, nullptr), OC_ERROR_NONE);
+        EXPECT_EQ(cskGetDeviceError(d, nullptr), CSK_ERROR_NONE);
         refused(ok);
         double bytes = -1.0;
-        EXPECT_TRUE(ocDeviceGetStat(d, "memory.bytes", &bytes));
+        EXPECT_TRUE(cskDeviceGetStat(d, "memory.bytes", &bytes));
         EXPECT_EQ(bytes, 0.0);
         EXPECT_EQ(r.net.load(), 0);
     }
 }
 
 // Host dispatchers that run every task on the calling thread, in index order, in reverse or in a
-// seeded shuffle: "The runtime never depends on the order" (opencaustics.h, OCDispatchFunction).
-inline void serial_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+// seeded shuffle: "The runtime never depends on the order" (causticskit.h, CSKDispatchFunction).
+inline void serial_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
     for (uint32_t i = 0; i < count; ++i)
         task(task_user, i);
 }
-inline void reverse_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+inline void reverse_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
     for (uint32_t i = count; i-- > 0;)
         task(task_user, i);
 }
-inline void shuffle_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+inline void shuffle_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
     std::vector<uint32_t> order(count);
     std::iota(order.begin(), order.end(), 0u);
     std::shuffle(order.begin(), order.end(), std::mt19937(count));
@@ -245,4 +246,4 @@ inline void shuffle_dispatch(void*, uint32_t count, OCTaskFunction task, void* t
         task(task_user, i);
 }
 
-} // namespace octest
+} // namespace csktest

@@ -3,7 +3,7 @@
 
 #include "kernels.h"
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace detail {
 namespace {
 
@@ -36,8 +36,8 @@ __global__ void deposit_radii_kernel(PhotonNode* nodes, uint32_t n, float radius
     PhotonNode p = nodes[i];
     if (radius >= 0.0f)
         p.radius = radius;
-    p.oc_reach = 0.0f;
-    p.oc_axis = 0;
+    p.csk_reach = 0.0f;
+    p.csk_axis = 0;
     nodes[i] = p;
     // The CPU build's Deposited test (photon_map.cpp), and a finite box: OptiX documents none
     // for a non-finite one.
@@ -73,4 +73,4 @@ int deposit_radii(void* nodes, uint32_t n, float radius, uint32_t* refused, void
 }
 
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

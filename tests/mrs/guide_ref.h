@@ -6,7 +6,7 @@
 // record_visibility_beam are one function with a flag.
 #pragma once
 
-#include <opencaustics/math.h>
+#include <causticskit/math.h>
 
 #include <algorithm>
 #include <atomic>
@@ -16,7 +16,7 @@
 
 namespace mrs {
 
-using oc::Vec3f;
+using csk::Vec3f;
 
 inline void build_cdf_1d(float const* f, int n, float* cdf, float& func_int) {
     cdf[0] = 0.0f;

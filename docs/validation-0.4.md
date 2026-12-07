@@ -1,7 +1,7 @@
-# OpenCaustics 0.4: validation report (M4)
+# CausticsKit 0.4: validation report (M4)
 
-M4 added volume points (`oc::gather_ray`), `oc::KList<K>` (PLAN.md's `Gather<K>`), the
-beams' 1D radius sequence, and `ocref` at tiers 3-5 with the consistency checks C2, C3 and
+M4 added volume points (`csk::gather_ray`), `csk::KList<K>` (PLAN.md's `Gather<K>`), the
+beams' 1D radius sequence, and `cskref` at tiers 3-5 with the consistency checks C2, C3 and
 C5 and a fog scene (PLAN.md 11, M4 row). This report gives the milestone's statistical runs,
 the smaller checks, the measurement of per-node boxes for `gather_ray`, each tier's line
 count, and what departs from the plan.
@@ -42,7 +42,7 @@ Every check passes, with SE at most 0.22% (S1's caustic NEE/BSDF pair).
 
 | check | command | comparison | total ratio ± 95% | SE | smallest p (regions) | level | wall |
 |---|---|---|---|---|---|---|---|
-| S1 direct | `ocref s1 16` | NEE / BSDF | 0.9998 ± 0.0008 | 0.04% | 4.57e-4 (65) | 5.13e-5 | 22.9 s |
+| S1 direct | `cskref s1 16` | NEE / BSDF | 0.9998 ± 0.0008 | 0.04% | 4.57e-4 (65) | 5.13e-5 | 22.9 s |
 | | | MIS / NEE | 1.0001 ± 0.0001 | 0.005% | 0.0369 (65) | | |
 | | | MIS / BSDF | 0.9999 ± 0.0008 | 0.04% | 3.86e-4 (65) | | |
 | S1 caustic | | NEE / BSDF | 0.9987 ± 0.0044 | 0.22% | 0.0129 (23) | 1.45e-4 | |
@@ -50,15 +50,15 @@ Every check passes, with SE at most 0.22% (S1's caustic NEE/BSDF pair).
 | | | MIS / BSDF | 0.9985 ± 0.0042 | 0.21% | 0.0574 (23) | | |
 | S1 photons | | caustic photons / MIS | 1.0028 ± 0.0028 | 0.14% | 0.0254 (23) | 1.47e-4 | |
 | | | sphere photons / PT | 0.9997 ± 0.0021 | 0.11% | 0.0118 (45) | | |
-| C3 | `ocref c3 16` | hybrid / PT | 1.0000 ± 0.0028 | 0.14% | 0.174 (9) | 1.11e-3 | 24.1 s |
-| C2 | `ocref c2 16` | hybrid with the sphere / PT without | 1.0000 ± 0.0003 | 0.015% | 0.0043 (46) | 2.17e-4 | 50.3 s |
+| C3 | `cskref c3 16` | hybrid / PT | 1.0000 ± 0.0028 | 0.14% | 0.174 (9) | 1.11e-3 | 24.1 s |
+| C2 | `cskref c2 16` | hybrid with the sphere / PT without | 1.0000 ± 0.0003 | 0.015% | 0.0043 (46) | 2.17e-4 | 50.3 s |
 | | | the shadow region | 0.9995 ± 0.0008 | 0.04% | | | |
-| C5 | `ocref motion 16` | hybrid, moving / PT, moving | 1.0002 ± 0.0028 | 0.14% | 0.081 (5) | 2.0e-3 | 35.9 s |
+| C5 | `cskref motion 16` | hybrid, moving / PT, moving | 1.0002 ± 0.0028 | 0.14% | 0.081 (5) | 2.0e-3 | 35.9 s |
 | | | hybrid, moving / C3's PT, still | 1.0006 ± 0.0028 | 0.14% | 0.223 (5) | 2.0e-3 | |
-| fog | `ocref fog 16` | points / PT, channels 0, 1, 2 | 0.9985, 0.9987, 0.9984 ± 0.0021-0.0022 | 0.11% | 0.0361 (105) | 3.17e-5 | 47.8 s |
+| fog | `cskref fog 16` | points / PT, channels 0, 1, 2 | 0.9985, 0.9987, 0.9984 ± 0.0021-0.0022 | 0.11% | 0.0361 (105) | 3.17e-5 | 47.8 s |
 | | | beams / PT | 0.9992, 0.9991, 0.9992 ± 0.0012-0.0014 | 0.07% | 0.0306 (105) | | |
 | | | points / beams, paired | 0.9994, 0.9995, 0.9993 ± 0.0016 | 0.08% | 0.0287 (105) | | |
-| fog, first collisions | `ocref fog --collision 16` | points / PT | 0.9996 ± 0.0019-0.0020, each channel | 0.10% | 0.0159 (105) | 4.76e-5 | 43.2 s |
+| fog, first collisions | `cskref fog --collision 16` | points / PT | 0.9996 ± 0.0019-0.0020, each channel | 0.10% | 0.0159 (105) | 4.76e-5 | 43.2 s |
 | | | points / beams, paired | 1.0005 ± 0.0014, each channel | 0.07% | 0.018 (105) | | |
 
 The level is 0.01 over the check's regions; S1's and the fog's families each span the
@@ -131,7 +131,7 @@ its half-pixel clip).
 
 | run | v·h mean | v·h largest |
 |---|---|---|
-| CI (`ocref motion`) | 2.17 px | 16.91 px |
+| CI (`cskref motion`) | 2.17 px | 16.91 px |
 | 16x | 1.56 px | 36.37 px |
 
 v·h is how far a deposit's time kernel reaches along v, |v| = 10. It exceeds 0.5 px, so
@@ -150,13 +150,13 @@ size: gcc and clang Release; the sanitizer builds run the seeded checks (`c1`'s 
 
 | check | test | gate | result |
 |---|---|---|---|
-| C1, tier 2's convergence | `ocref_c1` | RMSE slope −1/3 ± 0.05; α = 1 plateau at the kernel's bias, 1 ± 0.1 | −0.348, 1.008 |
-| C1 under a Pairs guide | `ocref_c1_pairs` | the same | −0.354, 1.003; RMSE after 256 passes 0.00801 against Power's 0.01119 |
-| C1 through `KList<3>` | `ocref_c1_klist` | the gather's slope −1/3 ± 0.05, the list's excess MSE −1/2 ± 0.05 | −0.353, −0.511 |
-| Jensen's caustic map | `ocref_tier1_knn` | RMSE ≤ 1.5 × 0.1346, a Gamma(k, 1) model at k = 60 | 0.1393 |
-| guided emission learns | `ocref_tier3` | the last pass stores over twice the first's photons | 17,378, then 51,672 at 8 passes (55,975 at 64) |
-| SPPM, both styles | `ocref_sppm` | styles within 1e-5; mean relative error within 4 SE plus the kernel-bias bound | differ by 0; −0.00029, SE 0.00105, bound 0.00196 |
-| the fog, progressive | `ocref_fog_progressive` | RMSE slopes −1/3 ± 0.05 | points −0.353, beams −0.353 |
+| C1, tier 2's convergence | `cskref_c1` | RMSE slope −1/3 ± 0.05; α = 1 plateau at the kernel's bias, 1 ± 0.1 | −0.348, 1.008 |
+| C1 under a Pairs guide | `cskref_c1_pairs` | the same | −0.354, 1.003; RMSE after 256 passes 0.00801 against Power's 0.01119 |
+| C1 through `KList<3>` | `cskref_c1_klist` | the gather's slope −1/3 ± 0.05, the list's excess MSE −1/2 ± 0.05 | −0.353, −0.511 |
+| Jensen's caustic map | `cskref_tier1_knn` | RMSE ≤ 1.5 × 0.1346, a Gamma(k, 1) model at k = 60 | 0.1393 |
+| guided emission learns | `cskref_tier3` | the last pass stores over twice the first's photons | 17,378, then 51,672 at 8 passes (55,975 at 64) |
+| SPPM, both styles | `cskref_sppm` | styles within 1e-5; mean relative error within 4 SE plus the kernel-bias bound | differ by 0; −0.00029, SE 0.00105, bound 0.00196 |
+| the fog, progressive | `cskref_fog_progressive` | RMSE slopes −1/3 ± 0.05 | points −0.353, beams −0.353 |
 
 The fog's slopes over six disjoint 16-seed sets: points −0.355 to −0.340, beams −0.365 to
 −0.331, against −0.350 expected from PPB11 eqs. 13 and 15 over 4-256 passes.
@@ -178,7 +178,7 @@ ASan and the GPU lanes.
 PLAN.md 5 asks M4 to measure Jar08 Alg. 1's per-node boxes against the library's walk,
 which grows each kd range's implicit box by its scalar reach and clips it to the query's
 radius (`bench/gather_ray.cpp`, arm A the library, arm B the boxes). Before timing, both
-arms must find the same (i, t, w) bits on every ray. Fog: `ocref fog --dump`'s 7,688
+arms must find the same (i, t, w) bits on every ray. Fog: `cskref fog --dump`'s 7,688
 volume points, Knn(32); shaft: 2²⁰ photons, a dense Gaussian shaft in a uniform cube.
 `straight` rays are an orthographic camera's at half a pixel's radius, `cone` a pinhole's,
 `unclipped` the straight rays at the photons' own radii (Jar08's estimate).
@@ -217,7 +217,7 @@ clip applied to them.
 ## 7. What each tier asks of a host
 
 PLAN.md 4.6's test: a tier's host code is a few obvious calls, and no tier needs a custom
-record, functor or allocator. Counted over `ocref`'s sources (a tier counts what it adds to
+record, functor or allocator. Counted over `cskref`'s sources (a tier counts what it adds to
 the tier below). *Calls* are library call sites; *library lines* hold a call, a library
 type or value, or read a library result; *host lines* are every code line of the span,
 mostly the host's own walk and path tracer, which a renderer already has.
@@ -245,12 +245,12 @@ mostly the host's own walk and path tracer, which a renderer already has.
   (`FluxLuminance`, `HgMedium`) and allocation; `gather`'s visitor is a lambda.
 
 Three cases for the user's judgement, none changed in M4:
-1. **The GPU gather's visitor must be a named type.** `oc::optix::gather_anyhit<V>()`
+1. **The GPU gather's visitor must be a named type.** `csk::optix::gather_anyhit<V>()`
    instantiates it in the any-hit program, where a lambda cannot reach, and the library
    ships `KList<K>` but no visitor for a deterministic full sum. A host writes one, as the
    tests' 6-line `LinkVisit` (`tests/gpu/kd_walk.h`). A candidate API finding under
    PLAN.md 4.6's "functor": a library `FixedSum` or flux visitor would close it.
-2. SPPM's classic style deposits pixel indices, `oc::PhotonPass<uint32_t>`, by design (the
+2. SPPM's classic style deposits pixel indices, `csk::PhotonPass<uint32_t>`, by design (the
    pbrt-v4 fork's style); photon storing needs no such record.
 3. The GPU beam raygen packs a `FixedSum<3>` into six payload words by hand, as
    mr-sanders does; only the intersection side has helpers. An M3 API note.
@@ -271,12 +271,12 @@ Three cases for the user's judgement, none changed in M4:
 | GM11 fog | 4×4 bins per depth window; the path tracer reaches the light by NEE only |
 | GM12 boxes | an `unclipped` ray set; about 300 code lines against 150; no ABBA on the shaft (M6) |
 | GM13 dims 1 | extends the Radius test; the band −1/3 ± 0.05 while the fit expects −0.350 |
-| plan-m4 §6.8, tier pages | tier 5's GPU part takes `tests/gpu` as its example, not `ocref` (CPU only, PLAN.md 9) |
+| plan-m4 §6.8, tier pages | tier 5's GPU part takes `tests/gpu` as its example, not `cskref` (CPU only, PLAN.md 9) |
 
 Line counts against plan-m4 §10, from m3-lib's 3f3a43f:
 - the library +206/−16 (plan: about 136);
 - tests +801/−164 in M4's own commits;
-- `ocref` 2,854 lines, from 407 (plan: about 1,350; risk 7: about 1,600): 2,546 of host
+- `cskref` 2,854 lines, from 407 (plan: about 1,350; risk 7: about 1,600): 2,546 of host
   code, 242 of unit tests and 66 of CMake. Most is scene and path-tracer code a renderer
   already has (§7);
 - the bench +375 (plan: about 150);
@@ -296,8 +296,8 @@ Line counts against plan-m4 §10, from m3-lib's 3f3a43f:
 - The fog's progressive slopes do not test bias convergence: the fog's kernel bias is
   negligible. Their band leaves the beams' edge 2.7 sd away, and a mutant giving the points
   dims 3 fails by only 0.018; revisit it if the scene, passes or seeds change.
-- `oc::FixedSum` truncates every term, −0.5 in its last place per add. Beams ran −0.15%
-  low at 64 times CI's photons (`ocref fog 64`) until `fog.cpp` scaled its terms by n.
+- `csk::FixedSum` truncates every term, −0.5 in its last place per add. Beams ran −0.15%
+  low at 64 times CI's photons (`cskref fog 64`) until `fog.cpp` scaled its terms by n.
   Changing it is a library and mr-sanders bitwise decision (M5).
 - The fog tests run only with beams on: TSan never runs them, and ASan runs them in smoke
   mode (§5).

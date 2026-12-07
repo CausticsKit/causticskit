@@ -5,7 +5,7 @@ and Kulla's approximate MIS [CK20 §7.1, eqs. 8-9]. A photon picked at a receive
 W_p, and a light the camera path reaches through casters weighs W_l. W_p + W_l = 1 when both
 sides use the same pb and pl, so neither side's caustics are counted twice or lost.
 
-`examples/ocref/hybrid.cpp` and `pt.h` run it on S1, a quad light and a glossy (modified
+`examples/cskref/hybrid.cpp` and `pt.h` run it on S1, a quad light and a glossy (modified
 Phong) caster above a diffuse floor (`s1.h`). PLAN.md 4.3 sketches the same loop for a
 production host, in mr-sanders' order.
 
@@ -16,7 +16,7 @@ production host, in mr-sanders' order.
 
    ```cpp
    float light_pdf = light.pdf(p, photon_origin);              // NEE's solid-angle pdf at p
-   light_pdf = oc::mis::pl(light_pdf, caster_pdf, caster_delta); // eqs. 8-9: the smaller
+   light_pdf = csk::mis::pl(light_pdf, caster_pdf, caster_delta); // eqs. 8-9: the smaller
    ...
    out.push({x}, {-d, flux, guide_id, light_pdf});             // at the receiver, as tier 1
    ```
@@ -29,12 +29,12 @@ production host, in mr-sanders' order.
 2. **The pick at a receiver** (a non-delta surface), weighted W_p:
 
    ```cpp
-   oc::Picked const k = oc::pick(view, {x, u, footprint, time}, oc::Kernel::Cone,
-                                 oc::FluxLuminance<oc::RgbPhoton>{view, lum});
+   csk::Picked const k = csk::pick(view, {x, u, footprint, time}, csk::Kernel::Cone,
+                                   csk::FluxLuminance<csk::RgbPhoton>{view, lum});
    if (k) {
-       oc::RgbPhoton const& ph = view[k.index];
+       csk::RgbPhoton const& ph = view[k.index];
        float const pb = bsdf.pdf(wo, ph.dir);                  // sampling ph.dir at x
-       L += beta * ph.flux * k.scale * bsdf.f(wo, ph.dir) * oc::mis::photon_weight(pb, ph.light_pdf);
+       L += beta * ph.flux * k.scale * bsdf.f(wo, ph.dir) * csk::mis::photon_weight(pb, ph.light_pdf);
    }
    ```
 
@@ -45,13 +45,13 @@ production host, in mr-sanders' order.
 3. **The chain in the path tracer** (`pt.h` `trace_path`):
 
    ```cpp
-   oc::mis::Chain chain = oc::mis::receiver(pb, has_nondelta, is_delta); // after x's BSDF sample
+   csk::mis::Chain chain = csk::mis::receiver(pb, has_nondelta, is_delta); // after x's BSDF sample
    ...
-   chain = oc::mis::through(chain);                                       // at each caster
+   chain = csk::mis::through(chain);                                       // at each caster
    ...
    // a light reached by BSDF sampling, or by NEE from a caster vertex:
-   float const w_l = oc::mis::lit(chain, max_caster_bounces)
-       ? oc::mis::light_weight(chain.pb, oc::mis::pl(light_pdf, bsdf_pdf, bsdf_delta))
+   float const w_l = csk::mis::lit(chain, max_caster_bounces)
+       ? csk::mis::light_weight(chain.pb, csk::mis::pl(light_pdf, bsdf_pdf, bsdf_delta))
        : 1.0f;
    ```
 
@@ -62,17 +62,17 @@ production host, in mr-sanders' order.
    `bounce_kernel.h`:130-137 `suppress_caustic`).
 
 With Pairs emission (tier 3), the pick's contribution also credits `ph.guide`. In a medium,
-a scatter's chain is `oc::mis::scatter(phase_pdf)`, against beams only: no source weighs
+a scatter's chain is `csk::mis::scatter(phase_pdf)`, against beams only: no source weighs
 volume points (PLAN.md 3.1).
 
 ## Checks every new host runs first
 
 Both need no reference renderer (PLAN.md 4.5):
 
-- **C3** (`ocref c3`): the hybrid equals path tracing on a glossy caster's caustic under an
+- **C3** (`cskref c3`): the hybrid equals path tracing on a glossy caster's caustic under an
   area light. A missing or one-sided weight, or a pb or pl from the wrong vertex, shows as
   a bias.
-- **C2** (`ocref c2`): an IOR-1 sphere between the light and the receiver must change
+- **C2** (`cskref c2`): an IOR-1 sphere between the light and the receiver must change
   nothing. NEE's shadow rays are blocked by the sphere, the paths through it carry W_l and
   the photons W_p, so only W_l + W_p = 1 gives the unoccluded image.
 

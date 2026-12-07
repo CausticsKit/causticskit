@@ -1,4 +1,6 @@
-# M2: mr-sanders on OpenCaustics (report)
+# M2: mr-sanders on CausticsKit (report)
+
+Written when the library was named OpenCaustics, with the prefix `oc`: the mr-sanders commits below, and the library commits they pin, carry those names. This text uses the new ones.
 
 2026-12-04. Local, i7-13700H and RTX 4070 Laptop; the multi-GPU gate also used an RTX 3090 eGPU.
 Plan: PLAN.md §10 and §11, and the M2 work plan and its critic
@@ -7,9 +9,9 @@ Plan: PLAN.md §10 and §11, and the M2 work plan and its critic
 ## Summary
 
 mr-sanders (MRS) now builds its CPU photon map, its caustic guide, its beam BVH and their CPU
-lookups with OpenCaustics, pinned by full SHA. MRS's host-only copies of that code are deleted.
+lookups with CausticsKit, pinned by full SHA. MRS's host-only copies of that code are deleted.
 Code that a `.cu` file compiles stays in MRS until M3, which moves the device side onto
-`oc::optix`, `oc::beam` and `oc::gpu` (PLAN §10.1).
+`csk::optix`, `csk::beam` and `csk::gpu` (PLAN §10.1).
 
 - **Results.** CPU and single-GPU renders are main's bit for bit at every commit (the GPU from W2 on;
   W1 changes no source). xpu, which is not deterministic at main either, matches main statistically.
@@ -46,7 +48,7 @@ code.
 
 The counts include the branch review and the check of its fixes.
 
-**W1, ee84606.** `cmake/Dependencies.cmake` fetches OpenCaustics by full SHA after MRS's own
+**W1, ee84606.** `cmake/Dependencies.cmake` fetches CausticsKit by full SHA after MRS's own
 Embree and TBB, so the library's runtime links those targets and its beam map compiles against
 MRS's static Embree 4.4.1 at instance level 4, not the system's shared one at level 1: MRS hands the
 library its own RTCDevice, and Embree's context structs differ between the two. The library's
@@ -54,7 +56,7 @@ targets are SYSTEM, static and hidden, so `src/api`'s `--exclude-libs` keeps the
 `sanders` links them PRIVATE. The CMake floor rises to the library's 3.25. Nothing calls the
 library yet.
 
-**W2, 4c4aa3f.** The guide's table, visibility feedback and learning move onto `oc::Guide`.
+**W2, 4c4aa3f.** The guide's table, visibility feedback and learning move onto `csk::Guide`.
 `CausticGuiding` keeps the tags, the priors (now through `sphere_solid_angle` and `ck20_prior`,
 floored at 1e-8 so the guide keeps every pair) and the device's `CausticPair` array, copied from the
 guide's own pairs. `update(k)`, `reset()` and every credit (`guide::credit` at pair * 256 + cell) are
@@ -67,14 +69,14 @@ tagged (see "Intended differences").
 **W3, a44daf1.** The library builds the surface photon map. The CPU tracer pushes each 4096-path
 block into the pass's block of that index, a GPU each wave's compacted photons from one reused
 buffer, and the library joins them in index order, so the map is the same under any schedule. A
-photon is the library's node, refracted, chain and backfacing in its host bits, plus an
-`oc::RgbPhoton`: 56 B, as `SurfacePhoton` was. A pass is clamped to what the budget allows (one
+photon is the library's node, refracted, chain and backfacing in its host bits, plus a
+`csk::RgbPhoton`: 56 B, as `SurfacePhoton` was. A pass is clamped to what the budget allows (one
 warning), the build is `Radius::knn(16, scene radius)`, and a failed build leaves the map empty.
 `CausticViews` holds the views and generations; `IntegratorCtx` only forward-declares it, so the ISA
 kernels see no library header. `restart()` builds the map from an empty pass, as main's 69208fd
 does. Until M3 the GPU upload interleaves the map back into `SurfacePhoton`, 65536 at a time.
 
-**W4, 458777a.** The camera path's photon lookup is `oc::pick` over the view, with the same
+**W4, 458777a.** The camera path's photon lookup is `csk::pick` over the view, with the same
 arithmetic in the same order. `pick_photon` fills the `PhotonQuery` that `caustic_estimate` reads;
 the lookup credits by `guide::credit` and weighs against path tracing by
 `mis::photon_weight(pb, pl, 16)`. `photon_map.{h,cpp}`, `walk_photons`, `photon_query`,
@@ -82,9 +84,9 @@ the lookup credits by `guide::credit` and weighs against path tracing by
 device reads and its `reservoir.h` include, without which the device gate's PTX numbers its
 constants in another order; shade.cu's comments still name `photon_query`.
 
-**W5, 7779464.** Volume caustics gather from `oc::BeamMap`, built on MRS's RTCDevice, COMPACT under
+**W5, 7779464.** Volume caustics gather from `csk::BeamMap`, built on MRS's RTCDevice, COMPACT under
 `compact_bvh` and at HIGH quality. A beam is the library's 32 B header, refracted in its host bits
-(library L3), plus an `oc::RgbBeam`: 64 B, as `PhotonBeam` was. `HostMarch::gather_beams` hands
+(library L3), plus a `csk::RgbBeam`: 64 B, as `PhotonBeam` was. `HostMarch::gather_beams` hands
 `beam_query`'s window to the map's gather, and its functor adds the rest of `beam_estimate` in its
 order (scattering, HG phase, the two legs over the cull's survival, `mis::photon_weight`, the time
 kernel, a `FixedSum<3>` with the refracted split) and credits through `guide::credit`. `restart()`
@@ -97,7 +99,7 @@ interim device copy read the flags through `PhotonMapView::host_bits(i)`; a beam
 accessor. `run_passes` is not used: a Knn run is one build anyway, the photons are sized to the
 budget before tracing, and every worker reads the map through the render pass, not in a callback.
 The `-v 3` "caustics pass" line adds what the pass's library builds took, the photon map in ms with
-its seven phases and the beam map, as differences of `ocDeviceGetStat`'s sums, so they add up over
+its seven phases and the beam map, as differences of `cskDeviceGetStat`'s sums, so they add up over
 a run and carry nothing over a restart; the guide's build gets its own line. The message records
 the chunk fix's system-time cost (see "Memory").
 
@@ -421,9 +423,9 @@ as errors. Lines are source / tests.
 | L0: gate scripts in `migration/mr-sanders/scripts` (bit identity with one binary, extras, demo hashes, exact peak RSS, callgrind, pin check, `gc.sh`, `modules.sh`) | 6f23461 … c1f851b | migration/ +715 / −53 | MRS git-ignores its scripts; the gates need pinned copies |
 | L1: an embedding host's own `TBB::tbb` and `embree` targets are used | cb90600, 37bbb26 (docs) | 4/3, 32/2 | MRS's static level-4 Embree must be the one the beam map links |
 | L2: `BeamMap::size()` and `generation()` | 6b6f16b | 9/2, 24/1 | the GPU upload decides by generation (`BeamMapDesc` was already on main, 667bc3b) |
-| L3: `beam::Header` gains 16 host bits, 28 to 32 B; `OC_VIEW_VERSION` 2 | fdcda1f | 12/4, 24/2 | MRS's refracted flag, so a beam stays 64 B with `oc::RgbBeam` |
+| L3: `beam::Header` gains 16 host bits, 28 to 32 B; `CSK_VIEW_VERSION` 2 | fdcda1f | 12/4, 24/2 | MRS's refracted flag, so a beam stays 64 B with `csk::RgbBeam` |
 | L4: `add_feedback` takes a CUDA `unsigned long long` table, from any thread | eb3d31e | 21/12, 6/3 | critic gap: LP64 makes it a different type from `uint64_t`; MRS copied it |
-| A beam build sets `oc_reserved` | c145410 | 6/3, 7/2 | a C host's unset bytes reached the view |
+| A beam build sets `csk_reserved` | c145410 | 6/3, 7/2 | a C host's unset bytes reached the view |
 | Pass deposits in 32 MiB chunks, freed whole | 94f4cf6 | 182/49, 233/27 | the RSS excess (see "Memory"); also fixes a `bad_alloc` handler bug |
 | Bench push cases | 129190c | bench +81 / −15 | times the pass's appends from every CPU |
 | GoogleTest's archive pinned by sha256 | 95c5b50 | 1 | follow-up from M1b |
@@ -436,8 +438,8 @@ chunk fix (182 of them). Library tests pass 140/140 under GCC and Clang, and ASa
 
 ## Deferred to M3
 
-- **The device-shared code**, deleted when the `.cu` programs call `oc::optix`, `oc::beam` and
-  `oc::gpu` (PLAN §10.1, §10.2). The plan estimates 400-500 more lines:
+- **The device-shared code**, deleted when the `.cu` programs call `csk::optix`, `csk::beam` and
+  `csk::gpu` (PLAN §10.1, §10.2). The plan estimates 400-500 more lines:
   - `SurfacePhoton`, `PhotonBeam` and MRS's `PhotonMapView`;
   - the pick weight, `beam_estimate` and `BeamSum`;
   - `quantize_visibility`, the guided emission and the MIS equations;

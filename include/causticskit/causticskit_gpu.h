@@ -1,0 +1,324 @@
+/* CausticsKit GPU runtime: the C ABI (C99), on CUDA. CUDA's and OptiX's types cross it as
+   integers and pointers, so it includes neither's headers. A build without
+   CAUSTICSKIT_ENABLE_GPU has every entry point, and each fails with CSK_ERROR_UNSUPPORTED
+   (cskDeviceSupports "gpu").
+
+   The calls that do CUDA work (cskNewGpuDevice, cskDeviceSetMemoryBudget with
+   CSK_MEMORY_BUDGET_AUTO, and those on a GPU device's objects) make the device's CUDA context
+   current and restore the calling thread's on return, and queue their work on the device's
+   stream. One that finds a CUDA error pending that is not the library's does nothing and
+   fails with CSK_ERROR_DEVICE, leaving the error to its owner; releases free what they hold
+   all the same, and leave such an error pending. Memory the budget, the host's allocator or
+   CUDA refuses gives CSK_ERROR_OUT_OF_MEMORY, and any other failed CUDA or OptiX call of the
+   library's CSK_ERROR_DEVICE, naming the call and its result; the library consumes its CUDA
+   error (cudaGetLastError), which a sticky fault returns again at every later call.
+   Uploads, builds, collects, compacts and downloads that make a CUDA call wait for the
+   stream (cudaStreamSynchronize) before they return; discards, clears and the Get calls do
+   not.
+   Calls on one object must not overlap; separate objects may be used from separate
+   threads. */
+#pragma once
+
+#include <causticskit/causticskit.h>
+
+#if defined(__cplusplus) && !defined(CAUSTICSKIT_API_NAMESPACE)
+extern "C" {
+#endif
+CSK_API_NAMESPACE_BEGIN
+
+/* The host's device memory, shaped as cuda::mr's stream-ordered resource (CCCL
+   cuda/__memory_resource/resource.h): `bytes` aligned to `alignment` (a power of two, at most
+   128, OptiX's for acceleration structures) on the device's context, which is current; NULL
+   refuses (CSK_ERROR_OUT_OF_MEMORY). free gets each pointer alloc returned, with its bytes and
+   alignment, once the work that uses it is queued on `stream`. */
+typedef void* (*CSKGpuAllocFunction)(void* user, void* stream, size_t bytes, size_t alignment);
+typedef void (*CSKGpuFreeFunction)(void* user, void* stream, void* ptr, size_t bytes,
+                                   size_t alignment);
+
+typedef struct CSKGpuDeviceDesc {
+    uint32_t size;         /* sizeof(CSKGpuDeviceDesc), so fields can be appended */
+    uint32_t view_version; /* CSK_VIEW_VERSION */
+    int32_t cuda_device;   /* cudaSetDevice's ordinal (0), in CUDA_DEVICE_ORDER: fastest first
+                              by default, not nvidia-smi's order */
+    /* A CUcontext on cuda_device that the host made, or NULL for the device's primary
+       context, the CUDA runtime's. */
+    void* cuda_context;
+    void* stream; /* a cudaStream_t of that context; NULL: its legacy default stream */
+    /* An OptixDeviceContext on that context, or NULL for none. With one,
+       optix_function_table is the host's table (&OPTIX_FUNCTION_TABLE_SYMBOL, before OptiX 9
+       &g_optixFunctionTable), and optix_abi_version its OPTIX_ABI_VERSION, which must be the
+       one the runtime was compiled with (else CSK_ERROR_VERSION_MISMATCH); csk::gpu::DeviceDesc
+       fills both from OptiX 9's headers. The runtime calls OptiX through that table only, and
+       compiles against OptiX 7.1's headers or later (each release to 9.1 checked). */
+    void* optix_context;
+    const void* optix_function_table;
+    uint32_t optix_abi_version;
+    /* CSK_MEMORY_BUDGET_AUTO (the default, causticskit.h), 0 for unlimited, or bytes */
+    int64_t memory_budget;
+    CSKErrorFunction error; /* NULL: the parent's, if any */
+    void* error_user;
+    CSKGpuAllocFunction alloc; /* both or neither; NULL: cudaMalloc and cudaFree */
+    CSKGpuFreeFunction free;
+    void* alloc_user;
+} CSKGpuDeviceDesc;
+
+static inline void cskGpuDeviceDescInit(CSKGpuDeviceDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+    d->view_version = CSK_VIEW_VERSION;
+    d->memory_budget = CSK_MEMORY_BUDGET_AUTO;
+}
+
+/* A device for GPU objects on one CUDA device. It is a CSKDevice: cskRetainDevice,
+   cskReleaseDevice, cskGetDeviceError, cskDeviceSupports, cskDeviceSetMemoryBudget and
+   cskDeviceGetStat take it, and the CPU's entry points refuse it (CSK_ERROR_INVALID_ARGUMENT).
+   The parent, a CPU device or null, is kept alive by it. The desc's cuda_context, stream,
+   optix_context, optix_function_table and alloc_user stay the host's, and must outlive the
+   device and every object made on it. Null on failure, with the error passed to the callback
+   (the desc's, else the parent's) and kept for cskGetDeviceError(NULL). */
+CSK_API CSKDevice cskNewGpuDevice(CSKDevice parent, const CSKGpuDeviceDesc* desc) CSK_NOEXCEPT;
+
+/* ---------------------------------------------------------------- GPU maps */
+
+/* A GPU map's acceleration structure over its deposits' boxes, built by OptiX (a device
+   without an OptiX context makes NONE maps only). IAS: one instance of the map's GAS, the
+   identity, whose sbt_offset and visibility_mask are the desc's; OptiX adds the instance's
+   SBT offset to the ray's, so with the default 0 the ray's names the hit group. GAS: the bare
+   GAS, for a host to put under its own instances. NONE: the arrays only, for the core's kd
+   walk (PhotonMapView). */
+typedef enum CSKGpuAccel {
+    CSK_GPU_ACCEL_IAS = 0,
+    CSK_GPU_ACCEL_GAS,
+    CSK_GPU_ACCEL_NONE
+} CSKGpuAccel;
+
+/* CSKGpuMapDesc.geometry_flags' default: the map type's OptixGeometryFlags, a photon map's
+   REQUIRE_SINGLE_ANYHIT_CALL (csk::optix's pick and gather), a beam map's DISABLE_ANYHIT
+   (mr-sanders', whose intersection programs gather). */
+#define CSK_GPU_GEOMETRY_FLAGS_DEFAULT 0xFFFFFFFFu
+
+typedef struct CSKGpuMapDesc {
+    uint32_t size;
+    CSKGpuAccel accel;
+    uint32_t sbt_offset;      /* IAS: the instance's, at most OptiX's limit on the device */
+    uint32_t visibility_mask; /* IAS: the instance's */
+    uint32_t geometry_flags;  /* the GAS's one input's OptixGeometryFlags */
+    bool compact;             /* compacted after the build, where that is smaller */
+} CSKGpuMapDesc;
+
+static inline void cskGpuMapDescInit(CSKGpuMapDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+    d->accel = CSK_GPU_ACCEL_IAS;
+    d->visibility_mask = 0xFF;
+    d->geometry_flags = CSK_GPU_GEOMETRY_FLAGS_DEFAULT;
+    d->compact = true;
+}
+
+typedef struct CSKGpuPhotonMapImpl* CSKGpuPhotonMap;
+
+typedef struct CSKGpuPhotonMapData {
+    /* Device memory, as CSKPhotonMapData's. NONE: count nodes and records. IAS or GAS: count
+       photons (csk::optix::Photon<R>), each a record of record_bytes, then at the next multiple
+       of 4 B its CSKPhotonHeader, so ((record_bytes + 3) & ~3) + 24 B a photon, as records
+       aligned to at most 8 B fit them. */
+    const CSKPhotonHeader* nodes;
+    const void* records;
+    const void* photons;
+    const CSKPhotonTime* times;
+    uint32_t count;
+    uint32_t record_bytes;
+    uint32_t generation; /* the CPU map's last uploaded, a device build's own, or 0 */
+    uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
+    uint32_t kd;         /* 1: kd order (uploaded; under NONE a PhotonMapView's); 0: device-built */
+    float lo[3], hi[3];  /* an uploaded map's box (cskPhotonMapGetBounds); else lo > hi */
+} CSKGpuPhotonMapData;
+
+/* An empty photon map on a GPU device. */
+CSK_API CSKGpuPhotonMap cskNewGpuPhotonMap(CSKDevice gpu, const CSKGpuMapDesc* desc) CSK_NOEXCEPT;
+CSK_API void cskRetainGpuPhotonMap(CSKGpuPhotonMap map) CSK_NOEXCEPT;
+CSK_API void cskReleaseGpuPhotonMap(CSKGpuPhotonMap map) CSK_NOEXCEPT;
+
+/* Copies a CPU map (any CPU device's) to the device, in its kd order, and builds the
+   acceleration structure over its deposits' balls, pos +- radius clamped to +-FLT_MAX where
+   it overflows, as an infinite radius's does; it waits for the work. Under an IAS or GAS, each
+   deposit's record and node are interleaved (CSKGpuPhotonMapData) by strided copies on the
+   device into memory the map keeps across uploads and builds, grown as they need it, until a
+   clear, a failure or an empty map frees it. At the GPU map's generation it returns true at
+   once, with no CUDA call.
+   Otherwise, unless a CUDA error not the library's is pending (when it does nothing), it first
+   empties the GPU map, so a refused or failed upload leaves it empty and without a
+   generation, and the next one copies again. An empty CPU map, whatever its last build,
+   leaves it empty at the CPU map's generation. A PerQuery build's deposits are refused with an
+   acceleration structure (CSK_ERROR_UNSUPPORTED), and more deposits than OptiX's GAS holds
+   (CSK_ERROR_CAPACITY). The CPU map must not be built or cleared meanwhile. */
+CSK_API bool cskGpuPhotonMapUpload(CSKGpuPhotonMap map, CSKPhotonMap cpu) CSK_NOEXCEPT;
+/* Frees what the map holds and forgets its generation. It queues no work and does not wait
+   itself; the free it calls may (cudaFree, the default, "may perform implicit
+   synchronization"). */
+CSK_API void cskGpuPhotonMapClear(CSKGpuPhotonMap map) CSK_NOEXCEPT;
+/* No CUDA call; valid until the next upload, build or clear. */
+CSK_API bool cskGpuPhotonMapGetData(CSKGpuPhotonMap map, CSKGpuPhotonMapData* data) CSK_NOEXCEPT;
+
+typedef struct CSKGpuBeamMapImpl* CSKGpuBeamMap;
+
+typedef struct CSKGpuBeamMapData {
+    const CSKBeamHeader* headers; /* device memory, as CSKBeamMapData's */
+    const void* records;
+    const CSKPhotonTime* times;
+    uint32_t count;
+    uint32_t record_bytes;
+    uint32_t generation; /* the CPU map's last uploaded, or 0 */
+    uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
+} CSKGpuBeamMapData;
+
+/* An empty beam map on a GPU device; unsupported without beams (cskDeviceSupports "beams"). */
+CSK_API CSKGpuBeamMap cskNewGpuBeamMap(CSKDevice gpu, const CSKGpuMapDesc* desc) CSK_NOEXCEPT;
+CSK_API void cskRetainGpuBeamMap(CSKGpuBeamMap map) CSK_NOEXCEPT;
+CSK_API void cskReleaseGpuBeamMap(CSKGpuBeamMap map) CSK_NOEXCEPT;
+/* Copies a CPU beam map (any CPU device's) to the device and builds the acceleration
+   structure over its beams' boxes (csk::beam::bounds); it waits for the work. Generations,
+   failures, an empty map and OptiX's GAS limit as cskGpuPhotonMapUpload's. The CPU map must not
+   be built or cleared meanwhile. */
+CSK_API bool cskGpuBeamMapUpload(CSKGpuBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
+/* As cskGpuPhotonMapClear. */
+CSK_API void cskGpuBeamMapClear(CSKGpuBeamMap map) CSK_NOEXCEPT;
+/* No CUDA call; valid until the next upload or clear. */
+CSK_API bool cskGpuBeamMapGetData(CSKGpuBeamMap map, CSKGpuBeamMapData* data) CSK_NOEXCEPT;
+
+/* ------------------------------------------------------------------ guides */
+
+/* cskGpuGuideUpload's parts */
+#define CSK_GPU_GUIDE_EMISSION 1u /* what csk::guide::sample and aim read */
+#define CSK_GPU_GUIDE_FEEDBACK 2u /* the cells csk::guide::credit adds to, a table a channel */
+
+typedef struct CSKGpuGuideImpl* CSKGpuGuide;
+
+/* A CPU guide's copy on a GPU device. The CPU guides it takes may be any CPU device's. */
+CSK_API CSKGpuGuide cskNewGpuGuide(CSKDevice gpu) CSK_NOEXCEPT;
+CSK_API void cskRetainGpuGuide(CSKGpuGuide guide) CSK_NOEXCEPT;
+CSK_API void cskReleaseGpuGuide(CSKGpuGuide guide) CSK_NOEXCEPT;
+/* Copies `parts` of cpu, and syncs the stream. The emission is copied when cpu's generation is
+   not the one it copied last; the feedback tables are allocated and zeroed when cpu's
+   n_feedback is not theirs, with a host copy of both for cskGpuGuideCollect, which the
+   device's parent, if any, accounts for; after a build, reset or load of cpu that keeps the
+   count, cskGpuGuideDiscard drops the credits made before it. An upload with nothing to copy
+   makes no CUDA call. A failed one leaves the parts it was copying empty, so a retry copies
+   them. */
+CSK_API bool cskGpuGuideUpload(CSKGpuGuide guide, CSKGuide cpu, uint32_t parts) CSK_NOEXCEPT;
+/* The copy as CSKGuideData, every pointer a device pointer; its generation is the emission's
+   (0: none). No CUDA call. */
+CSK_API bool cskGpuGuideGetData(CSKGpuGuide guide, CSKGuideData* data) CSK_NOEXCEPT;
+/* Adds the feedback tables of `channels`, a set of 1u << CSKChannel, to cpu (cskGuideAddFeedback)
+   and zeroes them, after the work queued on the stream before it, and syncs; credits from
+   other work (other streams', or the stream's queued during the call) are the host's to order
+   before or after it, else they may be zeroed uncollected. cpu has the tables' cell count (else
+   CSK_ERROR_INVALID_ARGUMENT, with nothing changed). Any thread, during rendering too. With no
+   tables or no channels, no CUDA call. On CSK_ERROR_DEVICE the credits collected may be lost. */
+CSK_API bool cskGpuGuideCollect(CSKGpuGuide guide, CSKGuide cpu, uint32_t channels) CSK_NOEXCEPT;
+/* Zeroes the feedback tables on the stream, adding nothing (a restart's); no sync. With no
+   tables, no CUDA call. */
+CSK_API bool cskGpuGuideDiscard(CSKGpuGuide guide) CSK_NOEXCEPT;
+
+/* ---------------------------------------------------------------- deposits */
+
+typedef struct CSKGpuDepositsDesc {
+    uint32_t size;
+    uint32_t slots;        /* a wave's photons, slot i photon i's: at most INT_MAX (CUB's) */
+    uint32_t record_bytes; /* the host's payload per deposit, as CSKPassDesc's */
+    bool timed;            /* every deposit has a CSKPhotonTime */
+    uint64_t capacity;     /* the store's deposits, at most 2^32 - 1; 0: slots */
+} CSKGpuDepositsDesc;
+
+static inline void cskGpuDepositsDescInit(CSKGpuDepositsDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+}
+
+/* Where the host's device code leaves a wave's deposits (csk::gpu::DepositSlots): slot i's
+   node, record and time, and stored[i] = 1 once it holds one. Device pointers. */
+typedef struct CSKGpuDepositSlots {
+    CSKPhotonHeader* nodes;
+    void* records;        /* NULL without records */
+    CSKPhotonTime* times; /* a timed store's, else NULL */
+    uint8_t* stored;
+    uint32_t n;
+} CSKGpuDepositSlots;
+
+/* The store: count deposits in compaction order. Device pointers. */
+typedef struct CSKGpuDepositArrays {
+    uint32_t size;
+    const CSKPhotonHeader* nodes;
+    const void* records;        /* NULL without records */
+    const CSKPhotonTime* times; /* a timed store's, else NULL */
+    uint32_t count;
+    uint32_t record_bytes;
+} CSKGpuDepositArrays;
+
+typedef struct CSKGpuDepositsImpl* CSKGpuDeposits;
+
+/* A wave's deposit slots, their flags zeroed, and the store Compact appends them to; the
+   device accounts for both and for CUB's scratch: per slot 29 B (node, flag and the select's
+   4 B index), the record and 8 B if timed; per deposit of the capacity 24 B, the record and
+   8 B if timed; and 4 B. Syncs. */
+CSK_API CSKGpuDeposits cskNewGpuDeposits(CSKDevice gpu,
+                                         const CSKGpuDepositsDesc* desc) CSK_NOEXCEPT;
+CSK_API void cskRetainGpuDeposits(CSKGpuDeposits deposits) CSK_NOEXCEPT;
+CSK_API void cskReleaseGpuDeposits(CSKGpuDeposits deposits) CSK_NOEXCEPT;
+/* The slots, which stay until the object's release. No CUDA call. */
+CSK_API bool cskGpuDepositsGetSlots(CSKGpuDeposits deposits,
+                                    CSKGpuDepositSlots* slots) CSK_NOEXCEPT;
+/* Appends to the store, in slot order, the slots of [0, count) that are stored and whose
+   position (timed: and t and h) is finite, as cskPassAppend keeps them, then zeroes their
+   flags; after the work queued on the stream before it, and syncs. A wave abandoned before
+   its Compact leaves its flags set: cskGpuDepositsClear before the next wave. Past the
+   capacity the store fails as a whole (CSK_ERROR_CAPACITY), that wave's flags zeroed, and
+   Compact, Download and GetArrays fail likewise until Clear. count 0 makes no CUDA call. */
+CSK_API bool cskGpuDepositsCompact(CSKGpuDeposits deposits, uint32_t count) CSK_NOEXCEPT;
+/* Appends the store to block `block` of a photon pass of any CPU device with the store's
+   record_bytes and timing (cskPassAppend), through a host copy that the GPU device's parent,
+   if any, accounts for and keeps; syncs. Then empties the store. Where the copy fails (the
+   parent's budget, or CUDA), the store stays as it was, so a retry appends it. Where the
+   pass refuses the append (its capacity or budget) or has failed already (false at once,
+   without an error, as cskPassAppend), the store is dropped: a failed pass refuses every
+   later append until it is taken. An empty store makes no CUDA call. */
+CSK_API bool cskGpuDepositsDownload(CSKGpuDeposits deposits, CSKPass pass,
+                                    uint32_t block) CSK_NOEXCEPT;
+/* The store, valid until the next Compact, Download, Clear or build that takes it. No CUDA
+   call. */
+CSK_API bool cskGpuDepositsGetArrays(CSKGpuDeposits deposits,
+                                     CSKGpuDepositArrays* arrays) CSK_NOEXCEPT;
+/* Empties the store, ends its failure and zeroes every slot's flag, on the stream; no sync. */
+CSK_API bool cskGpuDepositsClear(CSKGpuDeposits deposits) CSK_NOEXCEPT;
+
+/* Builds the map on the device over arrays.count deposits that device code left in device
+   memory of the map's device, as a store holds them (cskGpuDepositsGetArrays, or the host's own
+   append), queued on the device's stream before it or finished; it copies them, so the arrays
+   stay the caller's, and waits for the work. The radius is the policy's: Global's
+   (csk::radius::global) for every deposit, or Deposited's, the deposit's own, where NaN or
+   negative fails the build (CSK_ERROR_INVALID_ARGUMENT) and +inf finds within each query's
+   radius, its box clamped as cskGpuPhotonMapUpload's; a position that is not finite fails it
+   too. The map keeps the arrays' order, not a kd order (CSKGpuPhotonMapData.kd 0), so it is
+   for csk::optix's programs, not the kd walk, and has a new generation of its own. Unless a
+   CUDA error not the library's is pending (when it does nothing), it first empties the map, so
+   the arrays must not be the map's own (cskGpuPhotonMapGetData's), and a refused or failed build
+   leaves it empty and without a generation. Knn and PerQuery radii and timed deposits are
+   refused (CSK_ERROR_UNSUPPORTED: they need the CPU map), as are more deposits than OptiX's GAS
+   holds with an acceleration structure (CSK_ERROR_CAPACITY). */
+CSK_API bool cskGpuPhotonMapBuild(CSKGpuPhotonMap map, const CSKGpuDepositArrays* arrays,
+                                  const CSKRadiusDesc* radius) CSK_NOEXCEPT;
+/* The same over the store of deposits on the map's device, taking its arrays as
+   cskPhotonMapBuild takes its pass: the store is left empty, and the next cskGpuDepositsCompact
+   allocates its arrays again. Under NONE the map holds them, so to hold one store's memory,
+   not two, clear the map before that; under an IAS or GAS it frees them once its photons hold
+   their copy. Refused arguments leave the store as it was: those above, deposits of another
+   device, and a store that has failed (CSK_ERROR_CAPACITY), and so does a refused allocation
+   of the photons; a refused deposit or any other allocation fails the build after the store
+   is taken. */
+CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap map, CSKGpuDeposits deposits,
+                                          const CSKRadiusDesc* radius) CSK_NOEXCEPT;
+
+CSK_API_NAMESPACE_END
+#if defined(__cplusplus) && !defined(CAUSTICSKIT_API_NAMESPACE)
+}
+#endif
