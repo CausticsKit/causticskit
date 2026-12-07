@@ -130,7 +130,7 @@ does, and then:
 - Photon map builds (node order, radii, reach, time widths) and beam maps' time widths
   are bitwise the same for any thread count and with a host dispatcher, whatever order it
   runs the tasks in, given the same deposits in the same blocks, each in the same order:
-  a build joins blocks in increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
+  a build takes blocks in increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
   `Beams.TimeWidthsMatchMrSandersOnAnyThreads`, whose dispatchers include one that runs
   the tasks last first and one that shuffles them; `fuzz_photon_map` builds each input's
   map again on four threads). So a host assigns photons to blocks by index, not by thread.

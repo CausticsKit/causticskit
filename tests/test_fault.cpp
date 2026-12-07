@@ -401,6 +401,10 @@ TEST(EveryNew, PhotonMapBuild) {
                 ocReleasePhotonMap(o.second);
                 ocReleasePass(o.first);
             }));
+        // Knn: the map's nodes, records and times, the timed flags, and in each of the 5 chunks
+        // (of up to 1024 deposits) a neighbour heap and two time-neighbour buffers. Global: the
+        // nodes, the root's bounds and its selection's sample and counts. The run table is
+        // claimed from the pass's chunk.
         EXPECT_GE(sites, timed ? 19 : 4) << n;
     }
 }
