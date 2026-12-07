@@ -132,7 +132,7 @@ double stat(OCDevice d, char const* name) {
     return v;
 }
 
-// The input in blocks of 1000, appended last first: the join puts them in order.
+// The input in blocks of 1000, appended last first: take() puts them in order.
 Pass fill(OCDevice d, Input const& in, int64_t capacity = 0) {
     OCPassDesc pd;
     ocPassDescInit(&pd);
@@ -415,6 +415,91 @@ TEST(PhotonMap, WideSplitsAreMedians) {
         };
         check(check, 0, in.size());
         expect_reach(b.nodes, 0, in.size());
+    }
+}
+
+// A pass's deposits, read in place (pass.h Taken::index), build the map that one append of
+// them builds: appends of up to 300 deposits from 8 threads into blocks of 4096, which
+// span 32 MiB chunks, one append in a chunk of its own (32 MiB or more), the wide splits'
+// scratch in the appends' headers (non-Knn, kWide 2^17 deposits or more), and runs of one
+// deposit; one-deposit appends of 24 and 33 B deposits are copied into one run first.
+TEST(PhotonMap, InPlaceIsTheJoinedMap) {
+    struct Case {
+        uint32_t n, rb;
+        bool timed;
+        uint32_t most, own; // deposits an append, and the own chunk's
+        OCRadiusPolicy policy;
+    };
+    uint32_t const wide = (1u << 17) + 4097;
+    Case const cases[] = {{wide, 16, false, 300, 0, OC_RADIUS_GLOBAL},
+                          {wide, 16, false, 300, 0, OC_RADIUS_DEPOSITED},
+                          {wide, 16, false, 300, 0, OC_RADIUS_PER_QUERY},
+                          {wide, 16, true, 300, 0, OC_RADIUS_KNN},
+                          {wide, 16, false, 1, 0, OC_RADIUS_DEPOSITED},
+                          {wide, 0, false, 1, 0, OC_RADIUS_GLOBAL},
+                          {wide, 1, true, 1, 0, OC_RADIUS_KNN},
+                          {150000, 456, false, 300, 70000, OC_RADIUS_GLOBAL},
+                          {150000, 456, false, 300, 70000, OC_RADIUS_KNN}};
+    for (Case const& c : cases) {
+        SCOPED_TRACE(testing::Message() << "n " << c.n << " rb " << c.rb << " timed " << c.timed
+                                        << " most " << c.most << " policy " << c.policy);
+        Input const in = random_input(c.n, c.n + c.rb, c.timed);
+        std::vector<uint8_t> records(std::size_t{c.n} * c.rb);
+        for (std::size_t i = 0; i < records.size(); ++i)
+            records[i] = static_cast<uint8_t>(i * 2654435761u >> 24);
+        auto const append = [&](OCPass p, uint32_t block, uint32_t i, uint32_t m) {
+            return ocPassAppend(p, block, &in.headers[i],
+                                c.rb ? &records[std::size_t{i} * c.rb] : nullptr,
+                                c.timed ? &in.times[i] : nullptr, m);
+        };
+        std::vector<uint32_t> starts; // block b's deposits: [starts[b], starts[b + 1])
+        for (uint32_t i = 0; i < c.n; i += starts.size() == 2 && c.own ? c.own : 4096)
+            starts.push_back(i);
+        starts.push_back(c.n);
+        Device d = new_device();
+        OCPassDesc pd;
+        ocPassDescInit(&pd);
+        pd.record_bytes = c.rb;
+        pd.timed = c.timed;
+        OCRadiusDesc const r = policy(c.policy);
+        std::vector<uint8_t> joined;
+        for (bool one : {true, false}) {
+            Pass p(ocNewPass(d.get(), &pd), ocReleasePass);
+            if (one) {
+                ASSERT_TRUE(append(p.get(), 0, 0, c.n));
+            } else {
+                std::atomic<uint32_t> next{0};
+                std::vector<std::thread> ts;
+                for (uint32_t t = 0; t < 8; ++t)
+                    ts.emplace_back([&] {
+                        for (uint32_t b; (b = next++) + 1 < starts.size();) {
+                            std::mt19937 rng(b);
+                            for (uint32_t i = starts[b], m; i < starts[b + 1]; i += m) {
+                                m = b == 1 && c.own ? c.own : 1 + uint32_t(rng()) % c.most;
+                                m = std::min(m, starts[b + 1] - i);
+                                EXPECT_TRUE(append(p.get(), b, i, m));
+                            }
+                        }
+                    });
+                for (auto& t : ts)
+                    t.join();
+            }
+            Map map = new_map(d.get());
+            ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
+            OCPhotonMapData const m = data(map.get());
+            ASSERT_EQ(m.count, c.n);
+            std::vector<uint8_t> bytes(reinterpret_cast<uint8_t const*>(m.nodes),
+                                       reinterpret_cast<uint8_t const*>(m.nodes + m.count));
+            bytes.insert(bytes.end(), static_cast<uint8_t const*>(m.records),
+                         static_cast<uint8_t const*>(m.records) + std::size_t{m.count} * c.rb);
+            if (m.times)
+                bytes.insert(bytes.end(), reinterpret_cast<uint8_t const*>(m.times),
+                             reinterpret_cast<uint8_t const*>(m.times + m.count));
+            if (one)
+                joined = std::move(bytes);
+            else
+                EXPECT_TRUE(bytes == joined);
+        }
     }
 }
 
@@ -969,7 +1054,10 @@ TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
         p.reset();
         EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
     }
-    EXPECT_GT(site, 20); // the join's, the nodes', the searches'
+    // The run table; the map's nodes, records, times and timed flags; and in each of the 5
+    // chunks of 1024 deposits (photon_map.cpp kChunk) a neighbour heap and two time-neighbour
+    // buffers.
+    EXPECT_GE(site, 20);
     expect_parity(Built(map.get()), reference(in, kMax));
 }
 
@@ -996,7 +1084,8 @@ TEST(PhotonMapFailure, BudgetRefusesTheNodes) {
 }
 
 // A budget for a build must count its searches' scratch: on one thread, with room for every
-// timed deposit, the time widths' 32 B a neighbour outweigh the join, the copy and the gather.
+// timed deposit, the time widths' 32 B a neighbour outweigh the gather's peak: the pass, its
+// run table and the map beside them.
 TEST(PhotonMapFailure, TimeWidthScratchCanSetTheBuildPeak) {
     struct Track {
         int64_t bytes = 0, peak = 0;
@@ -1015,7 +1104,7 @@ TEST(PhotonMapFailure, TimeWidthScratchCanSetTheBuildPeak) {
     Input in = random_input(n, 13, true);
     for (OCPhotonTime& time : in.times)
         time.h = 0.5f;
-    OCPassDesc pd; // no record, so the join (twice the deposits) does not set the peak
+    OCPassDesc pd; // no record, so the pass and the map (twice the deposits) do not set the peak
     ocPassDescInit(&pd);
     pd.timed = true;
     Pass p(ocNewPass(d.get(), &pd), ocReleasePass);
@@ -1028,9 +1117,8 @@ TEST(PhotonMapFailure, TimeWidthScratchCanSetTheBuildPeak) {
     int64_t const node = sizeof(OCPhotonHeader), t = sizeof(OCPhotonTime);
     // The map, the timed flags and one task's neighbours.
     EXPECT_EQ(track.peak, (node + t + 1 + 32) * n);
-    EXPECT_GT(track.peak, 2 * (node + t) * n + 3 * 16); // the join: the pass and its copy
-    EXPECT_GT(track.peak, (2 * node + t) * n);          // the copy
-    EXPECT_GT(track.peak, (node + 2 * t) * n);          // the gather
+    // The pass's 3 appends, their run table (pass.h Taken::index) and the map.
+    EXPECT_GT(track.peak, 2 * (node + t) * n + 3 * (16 + 12) + 4 * ((n >> 8) + 3));
 }
 
 // The device's bytes and their peak, as its memory callback sees them: a task's release may
@@ -1092,9 +1180,14 @@ TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
                     OCRadiusDesc const r = policy(rp);
                     ASSERT_TRUE(ocPhotonMapBuild(map.get(), p.get(), &r));
                     EXPECT_EQ(data(map.get()).count, n);
-                    if (one_block) { // the join: the pass, 16 B a deposit over it, and its copy
+                    if (one_block) { // the pass, 16 B a deposit over it, and the map;
+                        // read in place, the run table (pass.h Taken::index) where it fits
                         int64_t const deposit = 24 + int64_t{rb} + (timed ? 8 : 0);
-                        EXPECT_EQ(track.peak, n * ((16 + deposit + 7) / 8 * 8 + deposit));
+                        int64_t const pass = n * ((16 + deposit + 7) / 8 * 8),
+                                      table = 12 * n + 4 * ((n >> 8) + 3);
+                        bool const in_place =
+                            pass + table + std::max<int64_t>(deposit, 25) * n <= 3 * deposit * n;
+                        EXPECT_EQ(track.peak, pass + deposit * n + (in_place ? table : 0));
                     }
 
                     ASSERT_TRUE(fill_records(p.get(), in, rb, one_block));
@@ -1105,7 +1198,7 @@ TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
                 }
 }
 
-// Knn's scratch fits in what the join leaves up to knn 500, however many tasks run at once:
+// Knn's scratch fits in what the build leaves up to knn 500, however many tasks run at once:
 // at 1025 timed deposits, two tasks hold 2 knn + 1 neighbours of 32 B each.
 TEST(PhotonMapBudget, KnnScratchFitsUpToKnn500) {
     uint32_t const n = 1025;
