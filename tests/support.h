@@ -1,7 +1,7 @@
 // What the CPU and GPU tests share: random inputs, bitwise equality and the chi-square test.
 #pragma once
 
-#include <opencaustics/beam.h>
+#include <causticskit/beam.h>
 
 #include <algorithm>
 #include <cmath>
@@ -13,7 +13,7 @@
 
 #include <gtest/gtest.h>
 
-namespace octest {
+namespace csktest {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
@@ -21,7 +21,7 @@ constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 inline bool same(float a, float b) {
     return std::memcmp(&a, &b, sizeof a) == 0;
 }
-inline bool same(oc::Vec3f a, oc::Vec3f b) {
+inline bool same(csk::Vec3f a, csk::Vec3f b) {
     return same(a.x, b.x) && same(a.y, b.y) && same(a.z, b.z);
 }
 
@@ -35,19 +35,19 @@ struct Rng {
     float u() { return static_cast<float>(next() >> 8) * 0x1p-24f; } // [0, 1)
     float in(float a, float b) { return a + (b - a) * u(); }
     float log_in(float e0, float e1) { return std::exp2(in(e0, e1)); }
-    oc::Vec3f box(float a, float b) { return {in(a, b), in(a, b), in(a, b)}; }
-    oc::Vec3f unit() {
-        float const z = in(-1.0f, 1.0f), phi = in(0.0f, oc::two_pi<float>);
+    csk::Vec3f box(float a, float b) { return {in(a, b), in(a, b), in(a, b)}; }
+    csk::Vec3f unit() {
+        float const z = in(-1.0f, 1.0f), phi = in(0.0f, csk::two_pi<float>);
         float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
         return {r * std::cos(phi), r * std::sin(phi), z};
     }
 };
 
 // A random beam and a window of a camera ray, which is aimed near the beam when `aimed`.
-inline void beam_case(Rng& rng, bool aimed, oc::beam::Header& b, oc::beam::Query& q) {
+inline void beam_case(Rng& rng, bool aimed, csk::beam::Header& b, csk::beam::Query& q) {
     b = {rng.box(-1.0f, 1.0f), rng.box(-1.0f, 1.0f), rng.in(0.01f, 0.3f)};
     q.dir = rng.unit();
-    oc::Vec3f const at = b.p0 + (b.p1 - b.p0) * rng.u() + rng.box(-0.3f, 0.3f);
+    csk::Vec3f const at = b.p0 + (b.p1 - b.p0) * rng.u() + rng.box(-0.3f, 0.3f);
     q.origin = aimed ? at - q.dir * rng.in(0.0f, 3.0f) : rng.box(-2.0f, 2.0f);
     q.t_near = rng.in(0.0f, 1.0f);
     q.t_far = q.t_near + rng.in(0.0f, 4.0f);
@@ -94,4 +94,4 @@ inline ::testing::AssertionResult chi2_test(std::vector<double> const& obs,
     return ::testing::AssertionFailure() << "chi2 " << chi2 << ", " << dof << " dof, p " << p;
 }
 
-} // namespace octest
+} // namespace csktest

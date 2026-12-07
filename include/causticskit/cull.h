@@ -13,13 +13,13 @@
 // will take, as floats, then store a photon only if the mask keeps it.
 #pragma once
 
-#include <opencaustics/math.h>
+#include <causticskit/math.h>
 
 #if defined(_MSC_VER) && !defined(__CUDA_ARCH__)
 #include <intrin.h>
 #endif
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 
 namespace detail {
 
@@ -30,14 +30,14 @@ inline constexpr uint32_t kCullCells = 1u << 22;
 // A coordinate's cell, clamped to +-2^30 so it converts and NaN taking the lowest. floor,
 // the product's rounding and the clamp are monotone, so a coordinate between two others
 // falls in a cell between theirs.
-OC_HD inline int32_t cull_cell(float x, float inv_cell) {
+CSK_HD inline int32_t cull_cell(float x, float inv_cell) {
     float const c = std::floor(x * inv_cell);
     return static_cast<int32_t>(c > 0x1p30f ? 0x1p30f : c >= -0x1p30f ? c : -0x1p30f);
 }
 
 // Teschner et al. 2003's spatial hash, mixed by Wang 2007's hash32shiftmult (Kern hashes with
 // Wang's) so that the table's low bits depend on every bit of the cell.
-OC_HD inline uint32_t cull_hash(int32_t x, int32_t y, int32_t z) {
+CSK_HD inline uint32_t cull_hash(int32_t x, int32_t y, int32_t z) {
     uint32_t h = (static_cast<uint32_t>(x) * 73856093u) ^ (static_cast<uint32_t>(y) * 19349663u) ^
                  (static_cast<uint32_t>(z) * 83492791u);
     h = (h ^ 61u) ^ (h >> 16);
@@ -48,7 +48,7 @@ OC_HD inline uint32_t cull_hash(int32_t x, int32_t y, int32_t z) {
     return h & (kCullCells - 1);
 }
 
-OC_HD inline void atomic_or(uint32_t* p, uint32_t v) {
+CSK_HD inline void atomic_or(uint32_t* p, uint32_t v) {
 #if defined(__CUDA_ARCH__)
     atomicOr(p, v);
 #elif defined(_MSC_VER)
@@ -58,7 +58,7 @@ OC_HD inline void atomic_or(uint32_t* p, uint32_t v) {
 #endif
 }
 
-OC_HD inline uint32_t atomic_load(uint32_t const* p) {
+CSK_HD inline uint32_t atomic_load(uint32_t const* p) {
 #if defined(__CUDA_ARCH__) || defined(_MSC_VER)
     return *static_cast<uint32_t const volatile*>(p);
 #else
@@ -68,7 +68,7 @@ OC_HD inline uint32_t atomic_load(uint32_t const* p) {
 
 } // namespace detail
 
-// A mask's bits and cells (OCCullMaskData). The default view keeps every photon.
+// A mask's bits and cells (CSKCullMaskData). The default view keeps every photon.
 struct CullMaskView {
     uint32_t* bits = nullptr; // kCullCells bits
     float inv_cell = 0.0f;    // 1 / the cells' edge
@@ -79,7 +79,7 @@ struct CullMaskView {
     // overlaps at most 8 cells, Kern's nearest eight (Listing 3), and a wider one more, as
     // pbrt-v4's grid inserts its visible points; past kCullCells, or for a NaN or negative
     // r, all of them.
-    OC_HD void mark(Vec3f x, float r) const {
+    CSK_HD void mark(Vec3f x, float r) const {
         if (!bits)
             return;
         int32_t lo[3], hi[3];
@@ -105,7 +105,7 @@ struct CullMaskView {
 
     // False only if no marked ball can reach a photon at x; hash collisions keep extra
     // photons, never lose one.
-    OC_HD bool keeps(Vec3f x) const {
+    CSK_HD bool keeps(Vec3f x) const {
         if (!bits)
             return true;
         uint32_t const h =
@@ -115,4 +115,4 @@ struct CullMaskView {
     }
 };
 
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

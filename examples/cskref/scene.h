@@ -1,20 +1,20 @@
-// ocref's scene, C1 of PLAN.md 9: a point light under a tilted rectangular mirror, above a
+// cskref's scene, C1 of PLAN.md 9: a point light under a tilted rectangular mirror, above a
 // diffuse floor at z = 0, and the exact irradiance of the mirror's caustic on the floor.
 // This is what a renderer already has (rays and surfaces); none of it is the library's.
 #pragma once
 
-#include <opencaustics/math.h>
+#include <causticskit/math.h>
 
 #include <cmath>
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
-namespace ocref {
+namespace cskref {
 
-using oc::Vec3f;
+using csk::Vec3f;
 
 inline Vec3f normalize(Vec3f v) {
-    return v / oc::length(v);
+    return v / csk::length(v);
 }
 
 enum class Surface { None, Mirror, Floor };
@@ -29,7 +29,7 @@ struct Scene {
     float intensity = 1.0f; // W/sr in every direction, so its power is 4 pi I
     // The mirror: its centre and half edges, tilted by 10 degrees about y, and its reflectance.
     Vec3f centre{0.0f, 0.0f, 1.25f};
-    Vec3f u{0.5f * std::cos(oc::pi<float> / 18.0f), 0.0f, 0.5f * std::sin(oc::pi<float> / 18.0f)};
+    Vec3f u{0.5f * std::cos(csk::pi<float> / 18.0f), 0.0f, 0.5f * std::sin(csk::pi<float> / 18.0f)};
     Vec3f v{0.0f, 0.5f, 0.0f};
     float reflectance = 0.9f;
     float albedo = 0.5f; // the floor's, Lambertian
@@ -69,4 +69,4 @@ struct Scene {
     }
 };
 
-} // namespace ocref
+} // namespace cskref

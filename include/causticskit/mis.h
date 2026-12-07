@@ -3,23 +3,23 @@
 // path's last vertex, and a lookup stands for np photons.
 #pragma once
 
-#include <opencaustics/common.h>
+#include <causticskit/common.h>
 
 #include <cstdint>
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace mis {
 
-OC_HD inline float light_weight(float pb, float pl, int np = 16) {
+CSK_HD inline float light_weight(float pb, float pl, int np = 16) {
     return 1.0f / (1.0f + static_cast<float>(np) * pl / pb);
 }
 
-OC_HD inline float photon_weight(float pb, float pl, int np = 16) {
+CSK_HD inline float photon_weight(float pb, float pl, int np = 16) {
     return 1.0f / (1.0f + pb / (static_cast<float>(np) * pl));
 }
 
 // Eqs. 8-9's pl: the light's pdf, or the last ray's BSDF pdf where that is smaller.
-OC_HD inline float pl(float light_pdf, float bsdf_pdf, bool bsdf_delta) {
+CSK_HD inline float pl(float light_pdf, float bsdf_pdf, bool bsdf_delta) {
     return bsdf_delta || light_pdf < bsdf_pdf ? light_pdf : bsdf_pdf;
 }
 
@@ -32,7 +32,7 @@ struct Chain {
 };
 
 // A caster extends the chain.
-OC_HD inline Chain through(Chain c) {
+CSK_HD inline Chain through(Chain c) {
     if (c.length >= 0) {
         ++c.length;
         c.caster = 1;
@@ -41,20 +41,20 @@ OC_HD inline Chain through(Chain c) {
 }
 
 // Any other surface starts one if it sampled a non-delta lobe, its pdf being pb.
-OC_HD inline Chain receiver(float pdf, bool has_nondelta, bool is_delta) {
+CSK_HD inline Chain receiver(float pdf, bool has_nondelta, bool is_delta) {
     return {pdf, has_nondelta && !is_delta ? 0 : -1, 0};
 }
 
 // A medium scatter against the beams; its phase pdf is pb.
-OC_HD inline Chain scatter(float pb) {
+CSK_HD inline Chain scatter(float pb) {
     return {pb, 0, 0};
 }
 
 // The light ending this chain is also what the photons hold, for photons of at most
 // max_bounces casters.
-OC_HD inline bool lit(Chain const& c, int32_t max_bounces) {
+CSK_HD inline bool lit(Chain const& c, int32_t max_bounces) {
     return c.length >= 1 && c.length < max_bounces && c.caster;
 }
 
 } // namespace mis
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

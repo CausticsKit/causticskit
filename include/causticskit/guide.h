@@ -2,16 +2,16 @@
 // guide learns from (Conty & Kulla 2020 sec. 4-5). The runtime builds the views.
 #pragma once
 
-#include <opencaustics/photon.h>
+#include <causticskit/photon.h>
 
 #if defined(_MSC_VER) && !defined(__CUDA_ARCH__)
 #include <intrin.h>
 #endif
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 
 namespace detail {
-OC_HD inline void atomic_add(uint64_t* p, uint64_t v) {
+CSK_HD inline void atomic_add(uint64_t* p, uint64_t v) {
 #if defined(__CUDA_ARCH__)
     atomicAdd(reinterpret_cast<unsigned long long*>(p), static_cast<unsigned long long>(v));
 #elif defined(_MSC_VER)
@@ -62,12 +62,12 @@ struct Sample {
     Vec2f u_point;        // for the host's point (or, infinite, direction) on the light
     Vec2f u_dir;          // Pairs: the point in the cell's tile; Power: passes through
     float density = 0.0f; // Pairs: the table's joint density over pairs and tiles; Power: pmf
-    OC_HD explicit operator bool() const { return light != kNone; }
+    CSK_HD explicit operator bool() const { return light != kNone; }
 };
 
 // `path` is the photon's index in the pass, for guides that keep per-path state (none
 // in v1). Power remaps u_point.x within the chosen light (pbrt-v4 SampleDiscrete).
-OC_HD inline Sample sample(GuideView const& g, uint32_t path, Vec2f u_point, Vec2f u_dir) {
+CSK_HD inline Sample sample(GuideView const& g, uint32_t path, Vec2f u_point, Vec2f u_dir) {
     (void)path;
     Sample s;
     s.u_point = u_point;
@@ -117,7 +117,7 @@ struct Aim {
 // A local light's photon from light_point: a direction uniform in solid angle over the
 // cone to the caster's bounds, or the whole sphere from inside them [CK20 4.3]. The host
 // offsets the origin off its emitter.
-OC_HD inline Aim aim(GuideView const& g, Sample const& s, Vec3f light_point) {
+CSK_HD inline Aim aim(GuideView const& g, Sample const& s, Vec3f light_point) {
     Pair const& pr = g.pairs[s.id / g.cells];
     Vec3f const to_c = pr.center - light_point;
     float const dist = length(to_c);
@@ -140,8 +140,8 @@ OC_HD inline Aim aim(GuideView const& g, Sample const& s, Vec3f light_point) {
 
 // An infinite light's photon along `dir`: through a disk over the caster, from outside
 // the scene's bounding sphere.
-OC_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, Vec3f scene_center,
-                              float scene_radius) {
+CSK_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, Vec3f scene_center,
+                               float scene_radius) {
     Pair const& pr = g.pairs[s.id / g.cells];
     Vec2f const d = detail::concentric_disk_sample(s.u_dir) * pr.radius;
     Vec3f const disk = pr.center + Frame(dir).to_world({d.x, d.y, 0.f});
@@ -156,7 +156,7 @@ OC_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, Ve
 
 // The solid angle of a sphere seen from `eye`, as mr-sanders computes Omega: 2 pi, a
 // hemisphere, from inside it, which is CK20 4.2's clamp to the camera plane.
-OC_HD inline float sphere_solid_angle(Vec3f eye, Vec3f center, float radius) {
+CSK_HD inline float sphere_solid_angle(Vec3f eye, Vec3f center, float radius) {
     float const d = length(center - eye);
     float const sin_t = d > radius ? radius / d : 1.0f;
     float const cos_t = std::sqrt((detail::max)(0.f, 1.f - sin_t * sin_t));
@@ -165,7 +165,7 @@ OC_HD inline float sphere_solid_angle(Vec3f eye, Vec3f center, float radius) {
 
 // A pair's prior [CK20 eqs. 1-2]: the caster's solid angle omega, S(p) = 1 / (1 + 1/p^2)
 // from the light's NEE pdf p at the caster, and the pair's weight w.
-OC_HD inline float ck20_prior(float omega, float p, float w) {
+CSK_HD inline float ck20_prior(float omega, float p, float w) {
     float const S = 1.0f / (1.0f + 1.0f / (p * p));
     return omega * S * w;
 }
@@ -181,7 +181,7 @@ struct FeedbackView {
 
 // A credit in 2^24 fixed point, so sums do not depend on their order. As mr-sanders, a
 // NaN or non-positive credit adds nothing and one above 1e6, +Inf too, adds 1e6.
-OC_HD inline uint64_t quantize(float w) {
+CSK_HD inline uint64_t quantize(float w) {
     constexpr float kFix = 16777216.0f;
     if (!(w > 0.0f))
         return 0;
@@ -189,7 +189,7 @@ OC_HD inline uint64_t quantize(float w) {
 }
 
 // Any thread, during rendering.
-OC_HD inline void credit(FeedbackView const& f, Channel c, uint32_t id, float w) {
+CSK_HD inline void credit(FeedbackView const& f, Channel c, uint32_t id, float w) {
     if (id >= f.n)
         return;
     if (uint64_t const q = quantize(w))
@@ -197,4 +197,4 @@ OC_HD inline void credit(FeedbackView const& f, Channel c, uint32_t id, float w)
 }
 
 } // namespace guide
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

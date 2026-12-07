@@ -4,13 +4,13 @@
 // amxtileintrin.h).
 #pragma once
 
-#include <opencaustics/beam.h>
-#include <opencaustics/photon.h>
+#include <causticskit/beam.h>
+#include <causticskit/photon.h>
 
 #include <cstddef>
 #include <cstdint>
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace detail {
 
 // cudaGetDeviceCount's result (a cudaError_t). A failed initialization (no device or driver,
@@ -28,7 +28,7 @@ struct Box {
 // `nodes`, each box over its node. The launch's cudaError_t.
 int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexcept;
 // The same for n > 0 beams (beam::Headers): beam::bounds, the box mr-sanders gives OptiX
-// (path_pool.cpp:914), unclamped: ocBeamMapBuild refuses a box past 1.844e18.
+// (path_pool.cpp:914), unclamped: cskBeamMapBuild refuses a box past 1.844e18.
 int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept;
 // Queues a device build's radii for n > 0 deposits' PhotonNodes on `stream`: `radius` for each
 // (Global's) or, if it is negative, each one's own (Deposited's), and their reserved fields
@@ -57,4 +57,4 @@ int gather_deposits(DepositArrays const& slots, uint32_t const* index, uint32_t 
                     void* stream) noexcept;
 
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

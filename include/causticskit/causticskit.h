@@ -1,118 +1,123 @@
-/* OpenCaustics runtime: the C ABI (C99). Builds, learning, memory, errors and
+/* CausticsKit runtime: the C ABI (C99). Builds, learning, memory, errors and
    threads; lookups, warps and MIS are the core's C++ headers (core.h). Every object
    keeps its device alive and reports errors on it.
 
    Threads: appends, credits and lookups may come from any thread during rendering;
    builds, clears, updates, resets, stores and loads run between passes. The runtime's
    tasks run with flush-to-zero and denormals-are-zero, so builds do not depend on who
-   schedules them; lookups (the core's, ocPhotonMapGather, ocBeamMapGather) run in the
+   schedules them; lookups (the core's, cskPhotonMapGather, cskBeamMapGather) run in the
    calling thread's floating-point mode, so a host that wants mr-sanders' bits renders
    with FTZ/DAZ set, as it does. */
 #pragma once
 
-#include <opencaustics/common.h>
+#include <causticskit/common.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
-#if defined(__cplusplus) && !defined(OPENCAUSTICS_API_NAMESPACE)
+#if defined(__cplusplus) && !defined(CAUSTICSKIT_API_NAMESPACE)
 extern "C" {
 #endif
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 
-typedef enum OCError {
-    OC_ERROR_NONE = 0,
-    OC_ERROR_UNKNOWN,
-    OC_ERROR_INVALID_ARGUMENT,
-    OC_ERROR_INVALID_OPERATION,
-    OC_ERROR_OUT_OF_MEMORY,    /* the budget, the memory callback or the allocator refused */
-    OC_ERROR_CAPACITY,         /* a pass outgrew its capacity and failed as a whole, or a GPU
+typedef enum CSKError {
+    CSK_ERROR_NONE = 0,
+    CSK_ERROR_UNKNOWN,
+    CSK_ERROR_INVALID_ARGUMENT,
+    CSK_ERROR_INVALID_OPERATION,
+    CSK_ERROR_OUT_OF_MEMORY,    /* the budget, the memory callback or the allocator refused */
+    CSK_ERROR_CAPACITY,         /* a pass outgrew its capacity and failed as a whole, or a GPU
                                   map was given more deposits or beams than OptiX's GAS holds */
-    OC_ERROR_UNSUPPORTED,      /* not in this build, or a combination v1 refuses */
-    OC_ERROR_VERSION_MISMATCH, /* the host was compiled against another view layout or OptiX ABI */
-    OC_ERROR_DEVICE /* a CUDA or OptiX call failed, or a CUDA error not the library's was pending
-                       (opencaustics_gpu.h); the message names the call and its result */
-} OCError;
+    CSK_ERROR_UNSUPPORTED,      /* not in this build, or a combination v1 refuses */
+    CSK_ERROR_VERSION_MISMATCH, /* the host was compiled against another view layout or OptiX ABI */
+    CSK_ERROR_DEVICE /* a CUDA or OptiX call failed, or a CUDA error not the library's was pending
+                       (causticskit_gpu.h); the message names the call and its result */
+} CSKError;
 
 /* OIIO ErrorHandler's categories. */
-typedef enum OCSeverity { OC_SEVERITY_ERROR = 0, OC_SEVERITY_WARNING, OC_SEVERITY_INFO } OCSeverity;
+typedef enum CSKSeverity {
+    CSK_SEVERITY_ERROR = 0,
+    CSK_SEVERITY_WARNING,
+    CSK_SEVERITY_INFO
+} CSKSeverity;
 
 /* The callbacks may run concurrently on any thread and must not throw. */
-typedef void (*OCErrorFunction)(void* user, OCError code, OCSeverity severity, const char* message);
+typedef void (*CSKErrorFunction)(void* user, CSKError code, CSKSeverity severity,
+                                 const char* message);
 /* Embree's memory monitor: bytes > 0 before an allocation (post = false), < 0 after a
    release (post = true); returning false refuses the allocation. */
-typedef bool (*OCMemoryFunction)(void* user, int64_t bytes, bool post);
+typedef bool (*CSKMemoryFunction)(void* user, int64_t bytes, bool post);
 /* A host task system: run task(task_user, i) for every i < count, on any threads, and
    return when all have run. The runtime never depends on the order. */
-typedef void (*OCTaskFunction)(void* task_user, uint32_t index);
-typedef void (*OCDispatchFunction)(void* user, uint32_t count, OCTaskFunction task,
-                                   void* task_user);
+typedef void (*CSKTaskFunction)(void* task_user, uint32_t index);
+typedef void (*CSKDispatchFunction)(void* user, uint32_t count, CSKTaskFunction task,
+                                    void* task_user);
 
-typedef struct OCDeviceImpl* OCDevice;
+typedef struct CSKDeviceImpl* CSKDevice;
 
 /* OIDN's maxMemoryMB -1: the library picks the budget. On the CPU that is max(physical RAM / 4,
    1 GiB), mr-sanders' rule (lens_effects.cpp), and 1 GiB where RAM cannot be read (this
    version reads it on Linux only). A GPU device takes its CUDA device's free memory
    (cudaMemGetInfo) less 256 MiB (mr-sanders gpu/device.h kMemoryReserve), plus what it holds,
-   so that its room is the free memory less 256 MiB; it refuses with OC_ERROR_OUT_OF_MEMORY
+   so that its room is the free memory less 256 MiB; it refuses with CSK_ERROR_OUT_OF_MEMORY
    where no more than 256 MiB is free, as mr-sanders' guiding fit does (path_pool.cpp
    fit_add). */
-#define OC_MEMORY_BUDGET_AUTO INT64_C(-1)
+#define CSK_MEMORY_BUDGET_AUTO INT64_C(-1)
 
-typedef struct OCDeviceDesc {
-    uint32_t size;         /* sizeof(OCDeviceDesc), so fields can be appended */
-    uint32_t view_version; /* OC_VIEW_VERSION */
+typedef struct CSKDeviceDesc {
+    uint32_t size;         /* sizeof(CSKDeviceDesc), so fields can be appended */
+    uint32_t view_version; /* CSK_VIEW_VERSION */
     uint32_t threads;      /* the default backend's worker cap, at most INT_MAX; 0: all */
-    /* The bytes the device may hold ("memory.bytes"): OC_MEMORY_BUDGET_AUTO (the default),
-       0 for unlimited, or a limit; below -1, ocNewDevice fails with OC_ERROR_INVALID_ARGUMENT. */
+    /* The bytes the device may hold ("memory.bytes"): CSK_MEMORY_BUDGET_AUTO (the default),
+       0 for unlimited, or a limit; below -1, cskNewDevice fails with CSK_ERROR_INVALID_ARGUMENT. */
     int64_t memory_budget;
-    OCErrorFunction error;
+    CSKErrorFunction error;
     void* error_user;
-    OCMemoryFunction memory;
+    CSKMemoryFunction memory;
     void* memory_user;
     /* Null: the default backend. A beam map's BVH build runs on Embree's own tasking
        either way (TBB workers for a TBB Embree), confined only by the default TBB
        backend's arena; a dispatcher host that needs it confined passes an rtc_device
-       created with "threads=N" (OCBeamMapDesc). */
-    OCDispatchFunction dispatch;
+       created with "threads=N" (CSKBeamMapDesc). */
+    CSKDispatchFunction dispatch;
     void* dispatch_user;
-} OCDeviceDesc;
+} CSKDeviceDesc;
 
-static inline void ocDeviceDescInit(OCDeviceDesc* d) {
+static inline void cskDeviceDescInit(CSKDeviceDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
-    d->view_version = OC_VIEW_VERSION;
-    d->memory_budget = OC_MEMORY_BUDGET_AUTO;
+    d->view_version = CSK_VIEW_VERSION;
+    d->memory_budget = CSK_MEMORY_BUDGET_AUTO;
 }
 
-OC_API uint32_t ocGetVersion(void) OC_NOEXCEPT; /* OC_VERSION of the library */
-OC_API const char* ocGetVersionString(void) OC_NOEXCEPT;
+CSK_API uint32_t cskGetVersion(void) CSK_NOEXCEPT; /* CSK_VERSION of the library */
+CSK_API const char* cskGetVersionString(void) CSK_NOEXCEPT;
 
 /* Null on failure, with the error passed to desc->error if there is one and kept for
-   ocGetDeviceError(NULL). */
-OC_API OCDevice ocNewDevice(const OCDeviceDesc* desc) OC_NOEXCEPT;
-OC_API void ocRetainDevice(OCDevice device) OC_NOEXCEPT;
-OC_API void ocReleaseDevice(OCDevice device) OC_NOEXCEPT;
+   cskGetDeviceError(NULL). */
+CSK_API CSKDevice cskNewDevice(const CSKDeviceDesc* desc) CSK_NOEXCEPT;
+CSK_API void cskRetainDevice(CSKDevice device) CSK_NOEXCEPT;
+CSK_API void cskReleaseDevice(CSKDevice device) CSK_NOEXCEPT;
 
 /* The calling thread's first error on the device since its last call, and the message,
    valid until the thread's next call on the device or the device's destruction; clears
-   it. With a null device, the thread's last failed ocNewDevice or ocNewGpuDevice (Embree's
-   and OIDN's model), its message valid until the thread's next ocGetDeviceError(NULL). Out of
+   it. With a null device, the thread's last failed cskNewDevice or cskNewGpuDevice (Embree's
+   and OIDN's model), its message valid until the thread's next cskGetDeviceError(NULL). Out of
    memory, an error may have reached only desc->error. */
-OC_API OCError ocGetDeviceError(OCDevice device, const char** message) OC_NOEXCEPT;
+CSK_API CSKError cskGetDeviceError(CSKDevice device, const char** message) CSK_NOEXCEPT;
 
 /* Whether this build has a feature: "beams", "gpu", "tbb". */
-OC_API bool ocDeviceSupports(OCDevice device, const char* feature) OC_NOEXCEPT;
+CSK_API bool cskDeviceSupports(CSKDevice device, const char* feature) CSK_NOEXCEPT;
 
-/* The budget as OCDeviceDesc.memory_budget takes it (OC_MEMORY_BUDGET_AUTO reads the RAM, or
+/* The budget as CSKDeviceDesc.memory_budget takes it (CSK_MEMORY_BUDGET_AUTO reads the RAM, or
    a GPU device's free memory, again), from any thread at any time, as OIIO's max_memory_MB:
    it applies to later reservations. Bytes already held stay held; above the budget, every
    reservation is refused until releases bring them under. False with
-   OC_ERROR_INVALID_ARGUMENT below -1; on a GPU device, AUTO fails as opencaustics_gpu.h's
+   CSK_ERROR_INVALID_ARGUMENT below -1; on a GPU device, AUTO fails as causticskit_gpu.h's
    calls do, the budget left as it was. */
-OC_API bool ocDeviceSetMemoryBudget(OCDevice device, int64_t bytes) OC_NOEXCEPT;
+CSK_API bool cskDeviceSetMemoryBudget(CSKDevice device, int64_t bytes) CSK_NOEXCEPT;
 
 /* A counter or timing by name (OSL's stat: attributes): "memory.bytes", the bytes held
    against the budget now, and "memory.budget", the budget in bytes (0: unlimited); summed
@@ -125,123 +130,123 @@ OC_API bool ocDeviceSetMemoryBudget(OCDevice device, int64_t bytes) OC_NOEXCEPT;
    (the parallel split levels), bottom (the subtrees below them, with their records and
    times in node order and, but for Knn, their reach), payload (the top levels' records and
    times), radius (Knn's) and reach (the rest of it). False for another name. */
-OC_API bool ocDeviceGetStat(OCDevice device, const char* name, double* value) OC_NOEXCEPT;
+CSK_API bool cskDeviceGetStat(CSKDevice device, const char* name, double* value) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------ passes */
 
-/* A deposit as the library stores it (oc::PhotonNode): the host sets pos, host_bits
+/* A deposit as the library stores it (csk::PhotonNode): the host sets pos, host_bits
    and, for the Deposited policy, radius; the build sets the rest. */
-typedef struct OCPhotonHeader {
+typedef struct CSKPhotonHeader {
     float pos[3];
     float radius;
-    float oc_reserved;
-    uint16_t oc_reserved2;
+    float csk_reserved;
+    uint16_t csk_reserved2;
     uint16_t host_bits;
-} OCPhotonHeader;
+} CSKPhotonHeader;
 
-/* A beam segment and its kernel radius (oc::beam::Header): the host sets p0, p1, radius
-   and host_bits; the build sets oc_reserved. The radius is >= 0 and each end +- radius
+/* A beam segment and its kernel radius (csk::beam::Header): the host sets p0, p1, radius
+   and host_bits; the build sets csk_reserved. The radius is >= 0 and each end +- radius
    within +-1.844e18, Embree's range; a beam map refuses others. */
-typedef struct OCBeamHeader {
+typedef struct CSKBeamHeader {
     float p0[3];
     float p1[3];
     float radius;
-    uint16_t oc_reserved;
+    uint16_t csk_reserved;
     uint16_t host_bits;
-} OCBeamHeader;
+} CSKBeamHeader;
 
 /* A timed deposit's path time and kernel half width, fractions of the shutter
-   (oc::PhotonTime). The host leaves h below 1 where the path met something that moves,
+   (csk::PhotonTime). The host leaves h below 1 where the path met something that moves,
    and the build sets it; h = 1 is the whole shutter. */
-typedef struct OCPhotonTime {
+typedef struct CSKPhotonTime {
     float t;
     float h;
-} OCPhotonTime;
+} CSKPhotonTime;
 
-typedef enum OCPassKind { OC_PASS_PHOTONS = 0, OC_PASS_BEAMS } OCPassKind;
+typedef enum CSKPassKind { CSK_PASS_PHOTONS = 0, CSK_PASS_BEAMS } CSKPassKind;
 
-typedef struct OCPassDesc {
+typedef struct CSKPassDesc {
     uint32_t size;
-    OCPassKind kind;
+    CSKPassKind kind;
     /* The host's payload per deposit; 0 for none. Built maps keep the records in arrays
        aligned as malloc's, for any fundamental type (alignof(max_align_t): 16 on x86-64
        Linux, 8 with MSVC or on Apple arm64), which is all a record may need. */
     uint32_t record_bytes;
-    bool timed; /* every deposit has an OCPhotonTime */
-    /* Deposits (beams: segments), or 0 to derive it once, at ocNewPass, so that the pass and
+    bool timed; /* every deposit has a CSKPhotonTime */
+    /* Deposits (beams: segments), or 0 to derive it once, at cskNewPass, so that the pass and
        its photon build fit in the budget's headroom then (budget - "memory.bytes"): the
        headroom over 3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak: the
        pass holds under twice its bytes (16 B an append), and its build adds the map. At most
        2^32 - 1, the most a build takes. A photon build's later steps peak lower, Knn's
        scratch included up to knn 500 (PLAN.md 7). Not set aside: memory the device takes
-       after ocNewPass, Knn's scratch past knn 500, and a beam map's BVH and time widths. The
+       after cskNewPass, Knn's scratch past knn 500, and a beam map's BVH and time widths. The
        BVH's bytes depend on the beams, so a beam pass filled to its derived capacity can
-       fail its build (OC_ERROR_OUT_OF_MEMORY) at any record size, oc::RgbBeam's included
+       fail its build (CSK_ERROR_OUT_OF_MEMORY) at any record size, csk::RgbBeam's included
        (PLAN.md 7). Unlimited under an unlimited budget. */
     int64_t capacity;
-} OCPassDesc;
+} CSKPassDesc;
 
-static inline void ocPassDescInit(OCPassDesc* d) {
+static inline void cskPassDescInit(CSKPassDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
 }
 
-typedef struct OCPassImpl* OCPass;
+typedef struct CSKPassImpl* CSKPass;
 
-OC_API OCPass ocNewPass(OCDevice device, const OCPassDesc* desc) OC_NOEXCEPT;
-OC_API void ocRetainPass(OCPass pass) OC_NOEXCEPT;
-OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
+CSK_API CSKPass cskNewPass(CSKDevice device, const CSKPassDesc* desc) CSK_NOEXCEPT;
+CSK_API void cskRetainPass(CSKPass pass) CSK_NOEXCEPT;
+CSK_API void cskReleasePass(CSKPass pass) CSK_NOEXCEPT;
 
-/* Appends n deposits to block `block`: n headers (OCPhotonHeader or OCBeamHeader), n
+/* Appends n deposits to block `block`: n headers (CSKPhotonHeader or CSKBeamHeader), n
    records of record_bytes, and n times for a timed pass. Any thread, one at a time per
    block; a build takes the blocks in increasing index order, so the result does not
    depend on threads. Deposits with a non-finite position (a beam: either end) or, in a
    timed pass, a non-finite t or h are dropped. Past the capacity or the memory budget
    the pass fails as a whole (PLAN.md 7): false, the error set unless
-   ocPhotonMapRunPasses will retry, and every later append does nothing but return
+   cskPhotonMapRunPasses will retry, and every later append does nothing but return
    false. A build takes the deposits, failed or not, unless it refuses its arguments
-   (see ocPhotonMapBuild). */
-OC_API bool ocPassAppend(OCPass pass, uint32_t block, const void* headers, const void* records,
-                         const OCPhotonTime* times, uint32_t n) OC_NOEXCEPT;
+   (see cskPhotonMapBuild). */
+CSK_API bool cskPassAppend(CSKPass pass, uint32_t block, const void* headers, const void* records,
+                           const CSKPhotonTime* times, uint32_t n) CSK_NOEXCEPT;
 /* The deposits the pass holds: neither dropped nor in a failing append, nor in any append
-   after it fails. For PLAN.md 7's retry after OC_ERROR_CAPACITY, n x capacity / needed, the
-   host counts the deposits it offered (needed) and takes min(ocPassCapacity, 2^32 - 1) as
-   the capacity. After OC_ERROR_OUT_OF_MEMORY that factor does not shrink the pass to fit,
+   after it fails. For PLAN.md 7's retry after CSK_ERROR_CAPACITY, n x capacity / needed, the
+   host counts the deposits it offered (needed) and takes min(cskPassCapacity, 2^32 - 1) as
+   the capacity. After CSK_ERROR_OUT_OF_MEMORY that factor does not shrink the pass to fit,
    and the host doesn't count the pass. */
-OC_API int64_t ocPassCount(OCPass pass) OC_NOEXCEPT;
-OC_API bool ocPassFailed(OCPass pass) OC_NOEXCEPT;
-/* OCPassDesc.capacity, or the one derived at ocNewPass (0: no headroom then), which a later
+CSK_API int64_t cskPassCount(CSKPass pass) CSK_NOEXCEPT;
+CSK_API bool cskPassFailed(CSKPass pass) CSK_NOEXCEPT;
+/* CSKPassDesc.capacity, or the one derived at cskNewPass (0: no headroom then), which a later
    budget change leaves as it is; INT64_MAX if unlimited. A build takes at most 2^32 - 1
-   deposits and fails with OC_ERROR_CAPACITY past them, whatever the capacity. */
-OC_API int64_t ocPassCapacity(OCPass pass) OC_NOEXCEPT;
+   deposits and fails with CSK_ERROR_CAPACITY past them, whatever the capacity. */
+CSK_API int64_t cskPassCapacity(CSKPass pass) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------- photon maps */
 
 /* Knn: a deposit with fewer than knn others within max_radius gets max_radius, which at
    its default (FLT_MAX) is infinite, as mr-sanders: hosts pass the scene's radius.
    Deposited: a radius of 0 is never found; NaN or negative fails the build with
-   OC_ERROR_INVALID_ARGUMENT. An infinite radius (Knn's default, or a deposited +inf) is
-   found by every query with r > 0, its kernel radius r (oc::kernel_radius); a query
+   CSK_ERROR_INVALID_ARGUMENT. An infinite radius (Knn's default, or a deposited +inf) is
+   found by every query with r > 0, its kernel radius r (csk::kernel_radius); a query
    without a radius gives it weight 0, so neither gather nor pick finds it. */
-typedef enum OCRadiusPolicy {
-    OC_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
-    OC_RADIUS_GLOBAL,    /* oc::radius::global(r0, alpha, pass, dims) for every deposit */
-    OC_RADIUS_PER_QUERY, /* none: each query's radius, which must be > 0 (CPU) */
-    OC_RADIUS_DEPOSITED  /* the radius the host wrote at the deposit */
-} OCRadiusPolicy;
+typedef enum CSKRadiusPolicy {
+    CSK_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
+    CSK_RADIUS_GLOBAL,    /* csk::radius::global(r0, alpha, pass, dims) for every deposit */
+    CSK_RADIUS_PER_QUERY, /* none: each query's radius, which must be > 0 (CPU) */
+    CSK_RADIUS_DEPOSITED  /* the radius the host wrote at the deposit */
+} CSKRadiusPolicy;
 
-typedef struct OCRadiusDesc {
+typedef struct CSKRadiusDesc {
     uint32_t size;
-    OCRadiusPolicy policy;
+    CSKRadiusPolicy policy;
     uint32_t knn;     /* Knn: Np (16) */
     float max_radius; /* Knn: the cap, e.g. the scene's radius; also the time search's */
     float r0;         /* Global */
     float alpha;      /* Global (2/3) */
     uint32_t pass;    /* Global: 0 for the first */
     uint32_t dims;    /* Global: 2 on surfaces, 3 in volumes */
-} OCRadiusDesc;
+} CSKRadiusDesc;
 
-static inline void ocRadiusDescInit(OCRadiusDesc* d) {
+static inline void cskRadiusDescInit(CSKRadiusDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
     d->knn = 16;
@@ -250,84 +255,85 @@ static inline void ocRadiusDescInit(OCRadiusDesc* d) {
     d->dims = 2;
 }
 
-typedef struct OCPhotonMapImpl* OCPhotonMap;
+typedef struct CSKPhotonMapImpl* CSKPhotonMap;
 
-typedef struct OCPhotonMapData {
-    const OCPhotonHeader* nodes; /* kd order */
-    const void* records;         /* the host's, in the same order */
-    const OCPhotonTime* times;   /* a timed pass's, else null */
+typedef struct CSKPhotonMapData {
+    const CSKPhotonHeader* nodes; /* kd order */
+    const void* records;          /* the host's, in the same order */
+    const CSKPhotonTime* times;   /* a timed pass's, else null */
     uint32_t count;
     uint32_t record_bytes;
-    /* 0 at first; every ocPhotonMapBuild, refused or failed too, and ocPhotonMapClear takes a
+    /* 0 at first; every cskPhotonMapBuild, refused or failed too, and cskPhotonMapClear takes a
        larger one that no other map or guide has had, until their shared count wraps at 2^32 */
     uint32_t generation;
-} OCPhotonMapData;
+} CSKPhotonMapData;
 
-OC_API OCPhotonMap ocNewPhotonMap(OCDevice device) OC_NOEXCEPT;
-OC_API void ocRetainPhotonMap(OCPhotonMap map) OC_NOEXCEPT;
-OC_API void ocReleasePhotonMap(OCPhotonMap map) OC_NOEXCEPT;
+CSK_API CSKPhotonMap cskNewPhotonMap(CSKDevice device) CSK_NOEXCEPT;
+CSK_API void cskRetainPhotonMap(CSKPhotonMap map) CSK_NOEXCEPT;
+CSK_API void cskReleasePhotonMap(CSKPhotonMap map) CSK_NOEXCEPT;
 
 /* Builds over a photon pass's deposits, taking them: the pass is left empty for reuse.
    Every call first empties the map, so a refused or failed build leaves it empty and
    returns false with the error set. Refused arguments leave the pass unchanged: a null
    pass, another device's or a beam pass, an invalid desc, and timed deposits with any
-   policy but Knn (v1 defines no other; OC_ERROR_UNSUPPORTED). A failed pass, a refused
-   deposit (OCRadiusPolicy) or a refused allocation fails the build after the deposits
-   are taken. A standalone host retries a build that failed with OC_ERROR_CAPACITY or
-   OC_ERROR_OUT_OF_MEMORY over half the photons where PLAN.md 7's n x capacity / needed
-   does not apply (ocPassCount): after OC_ERROR_OUT_OF_MEMORY, or without a count of the
-   deposits offered. Halving needs neither; ocPhotonMapRunPasses does it. */
-OC_API bool ocPhotonMapBuild(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius) OC_NOEXCEPT;
+   policy but Knn (v1 defines no other; CSK_ERROR_UNSUPPORTED). A failed pass, a refused
+   deposit (CSKRadiusPolicy) or a refused allocation fails the build after the deposits
+   are taken. A standalone host retries a build that failed with CSK_ERROR_CAPACITY or
+   CSK_ERROR_OUT_OF_MEMORY over half the photons where PLAN.md 7's n x capacity / needed
+   does not apply (cskPassCount): after CSK_ERROR_OUT_OF_MEMORY, or without a count of the
+   deposits offered. Halving needs neither; cskPhotonMapRunPasses does it. */
+CSK_API bool cskPhotonMapBuild(CSKPhotonMap map, CSKPass pass,
+                               const CSKRadiusDesc* radius) CSK_NOEXCEPT;
 
 /* The host's work on photons [first, last) of a run. */
-typedef void (*OCPhotonRangeFunction)(void* user, uint64_t first, uint64_t last);
+typedef void (*CSKPhotonRangeFunction)(void* user, uint64_t first, uint64_t last);
 
 /* Photons [0, count) in as many builds as the pass's capacity and the memory budget allow
    (PLAN.md 7), each over a range [first, last) of them, in order: trace(user, first, last)
    deposits the range's photons in the pass, from any threads, the map is built over them,
    and use(user, first, last) reads it, e.g. adds its gathers to the host's sums; the next
    range empties it first, and the last range's stays. A build that fails with
-   OC_ERROR_CAPACITY or OC_ERROR_OUT_OF_MEMORY is retried over the first half of its
+   CSK_ERROR_CAPACITY or CSK_ERROR_OUT_OF_MEMORY is retried over the first half of its
    range, traced again, while the range holds more than one photon; the pass keeps the
    smaller range for later runs. Only radii the stored set does not set are split so
    (PerQuery, Global, Deposited): a Knn radius grows as fewer photons are stored, so a Knn
    run, timed ones included, is one build over [0, count) that fails as a whole. A
    refused argument leaves the pass unchanged and calls neither function; any other
    failure ends the run. Either returns false with the error set and the map empty. A
-   failure the run retries is no thread's error: it reaches OCDeviceDesc.error once, as
-   OC_SEVERITY_WARNING, and the append that met it returns false without an error. The
+   failure the run retries is no thread's error: it reaches CSKDeviceDesc.error once, as
+   CSK_SEVERITY_WARNING, and the append that met it returns false without an error. The
    functions run on the calling thread and must not throw: if one does, the run ends as a
    failure. */
-OC_API bool ocPhotonMapRunPasses(OCPhotonMap map, OCPass pass, const OCRadiusDesc* radius,
-                                 uint64_t count, OCPhotonRangeFunction trace,
-                                 OCPhotonRangeFunction use, void* user) OC_NOEXCEPT;
+CSK_API bool cskPhotonMapRunPasses(CSKPhotonMap map, CSKPass pass, const CSKRadiusDesc* radius,
+                                   uint64_t count, CSKPhotonRangeFunction trace,
+                                   CSKPhotonRangeFunction use, void* user) CSK_NOEXCEPT;
 
 /* Empties the map and frees its arrays, at a new generation: what every build does first,
    with no pass or radius. A null map is ignored. */
-OC_API void ocPhotonMapClear(OCPhotonMap map) OC_NOEXCEPT;
+CSK_API void cskPhotonMapClear(CSKPhotonMap map) CSK_NOEXCEPT;
 
 /* What the core's PhotonMapView reads, valid until the next build or clear; its box comes
-   from ocPhotonMapGetBounds. */
-OC_API bool ocPhotonMapGetData(OCPhotonMap map, OCPhotonMapData* data) OC_NOEXCEPT;
+   from cskPhotonMapGetBounds. */
+CSK_API bool cskPhotonMapGetData(CSKPhotonMap map, CSKPhotonMapData* data) CSK_NOEXCEPT;
 /* The box of the deposits' positions, PhotonMapView's lo and hi, where a lookup starts;
    lo > hi for an empty map. */
-OC_API bool ocPhotonMapGetBounds(OCPhotonMap map, float lo[3], float hi[3]) OC_NOEXCEPT;
+CSK_API bool cskPhotonMapGetBounds(CSKPhotonMap map, float lo[3], float hi[3]) CSK_NOEXCEPT;
 
-typedef enum OCKernel { OC_KERNEL_CONE = 0, OC_KERNEL_UNIFORM } OCKernel;
+typedef enum CSKKernel { CSK_KERNEL_CONE = 0, CSK_KERNEL_UNIFORM } CSKKernel;
 
-/* oc::Query */
-typedef struct OCQuery {
+/* csk::Query */
+typedef struct CSKQuery {
     float x[3];
     float u;
     float r;
     float time;
-} OCQuery;
+} CSKQuery;
 
-typedef void (*OCGatherFunction)(void* user, uint32_t index, float weight);
+typedef void (*CSKGatherFunction)(void* user, uint32_t index, float weight);
 
-/* oc::gather, not inlined: for bindings and tests. */
-OC_API bool ocPhotonMapGather(OCPhotonMap map, const OCQuery* query, OCKernel kernel,
-                              OCGatherFunction visit, void* user) OC_NOEXCEPT;
+/* csk::gather, not inlined: for bindings and tests. */
+CSK_API bool cskPhotonMapGather(CSKPhotonMap map, const CSKQuery* query, CSKKernel kernel,
+                                CSKGatherFunction visit, void* user) CSK_NOEXCEPT;
 
 /* -------------------------------------------------------------- cull masks */
 
@@ -336,77 +342,77 @@ OC_API bool ocPhotonMapGather(OCPhotonMap map, const OCQuery* query, OCKernel ke
    keeps only those a lookup can find; cull.h says where that is valid. It leaves the
    estimate unchanged only for radii the stored set does not set (PerQuery, Global,
    Deposited), never for Knn. The bits are 512 KiB against the budget. */
-typedef struct OCCullMaskImpl* OCCullMask;
+typedef struct CSKCullMaskImpl* CSKCullMask;
 
-/* What the core's oc::CullMaskView reads. */
-typedef struct OCCullMaskData {
+/* What the core's csk::CullMaskView reads. */
+typedef struct CSKCullMaskData {
     uint32_t* bits; /* 2^22, set by relaxed atomic ORs */
     float inv_cell; /* 1 / the cells' edge */
-} OCCullMaskData;
+} CSKCullMaskData;
 
 /* Cells of edge 2 x radius, Kern's for lookups of radius up to `radius`, which is finite
    and > 0 (a wider ball marks more cells); none marked. */
-OC_API OCCullMask ocNewCullMask(OCDevice device, float radius) OC_NOEXCEPT;
-OC_API void ocRetainCullMask(OCCullMask mask) OC_NOEXCEPT;
-OC_API void ocReleaseCullMask(OCCullMask mask) OC_NOEXCEPT;
+CSK_API CSKCullMask cskNewCullMask(CSKDevice device, float radius) CSK_NOEXCEPT;
+CSK_API void cskRetainCullMask(CSKCullMask mask) CSK_NOEXCEPT;
+CSK_API void cskReleaseCullMask(CSKCullMask mask) CSK_NOEXCEPT;
 /* Unmarks every cell; between passes, as builds run. */
-OC_API bool ocCullMaskClear(OCCullMask mask) OC_NOEXCEPT;
+CSK_API bool cskCullMaskClear(CSKCullMask mask) CSK_NOEXCEPT;
 /* Valid while the mask lives. */
-OC_API bool ocCullMaskGetData(OCCullMask mask, OCCullMaskData* data) OC_NOEXCEPT;
-/* oc::CullMaskView's mark, from any thread, and keeps, not inlined: for bindings and tests.
+CSK_API bool cskCullMaskGetData(CSKCullMask mask, CSKCullMaskData* data) CSK_NOEXCEPT;
+/* csk::CullMaskView's mark, from any thread, and keeps, not inlined: for bindings and tests.
    Without a mask, keeps is true, as the default view's. */
-OC_API bool ocCullMaskMark(OCCullMask mask, const float x[3], float r) OC_NOEXCEPT;
-OC_API bool ocCullMaskKeeps(OCCullMask mask, const float x[3]) OC_NOEXCEPT;
+CSK_API bool cskCullMaskMark(CSKCullMask mask, const float x[3], float r) CSK_NOEXCEPT;
+CSK_API bool cskCullMaskKeeps(CSKCullMask mask, const float x[3]) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------ guides */
 
-typedef enum OCGuideKind { OC_GUIDE_POWER = 0, OC_GUIDE_PAIRS } OCGuideKind;
+typedef enum CSKGuideKind { CSK_GUIDE_POWER = 0, CSK_GUIDE_PAIRS } CSKGuideKind;
 
-typedef struct OCEmitter {
+typedef struct CSKEmitter {
     uint32_t light;    /* the host's id */
     uint32_t infinite; /* nonzero for an infinite light */
-} OCEmitter;
+} CSKEmitter;
 
-typedef struct OCCaster {
+typedef struct CSKCaster {
     uint32_t id; /* the host's id, which a Pairs photon's first hit must be */
     float center[3];
     float radius;
-} OCCaster;
+} CSKCaster;
 
-typedef struct OCGuideDesc {
+typedef struct CSKGuideDesc {
     uint32_t size;
-    OCGuideKind kind;
-    const OCEmitter* emitters;
+    CSKGuideKind kind;
+    const CSKEmitter* emitters;
     uint32_t n_emitters;
-    const OCCaster* casters; /* Pairs */
+    const CSKCaster* casters; /* Pairs */
     uint32_t n_casters;
     /* Pairs: a prior weight per (emitter, caster), emitter-major, e.g. from
-       oc::guide::ck20_prior; a pair whose share is 0 in float is left out of
-       OCGuideData.pairs. Power: a power per emitter. Finite, >= 0, not all 0. */
+       csk::guide::ck20_prior; a pair whose share is 0 in float is left out of
+       CSKGuideData.pairs. Power: a power per emitter. Finite, >= 0, not all 0. */
     const float* weights;
     uint32_t tile_res; /* Pairs: a pair's tile is tile_res^2 cells; 0: 16 */
-} OCGuideDesc;
+} CSKGuideDesc;
 
-static inline void ocGuideDescInit(OCGuideDesc* d) {
+static inline void cskGuideDescInit(CSKGuideDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
 }
 
-/* oc::guide::Pair */
-typedef struct OCGuidePair {
+/* csk::guide::Pair */
+typedef struct CSKGuidePair {
     uint32_t light;
     uint32_t target;
     float center[3];
     float radius;
     float prior;
     uint32_t infinite;
-} OCGuidePair;
+} CSKGuidePair;
 
-/* What oc::guide::GuideView and FeedbackView read, valid until the next build, update,
+/* What csk::guide::GuideView and FeedbackView read, valid until the next build, update,
    reset or load. */
-typedef struct OCGuideData {
-    OCGuideKind kind;
-    const OCGuidePair* pairs;
+typedef struct CSKGuideData {
+    CSKGuideKind kind;
+    const CSKGuidePair* pairs;
     uint32_t n_pairs;
     uint32_t cells; /* per pair */
     const float* table_func;
@@ -430,85 +436,85 @@ typedef struct OCGuideData {
     /* 0 at first; every build, update and reset, and a load that succeeds, takes a larger
        one that no other guide or map has had, until their shared count wraps at 2^32 */
     uint32_t generation;
-} OCGuideData;
+} CSKGuideData;
 
-typedef enum OCChannel { OC_CHANNEL_SURFACE = 0, OC_CHANNEL_BEAM } OCChannel;
+typedef enum CSKChannel { CSK_CHANNEL_SURFACE = 0, CSK_CHANNEL_BEAM } CSKChannel;
 
-typedef struct OCGuideImpl* OCGuide;
+typedef struct CSKGuideImpl* CSKGuide;
 
-OC_API OCGuide ocNewGuide(OCDevice device) OC_NOEXCEPT;
-OC_API void ocRetainGuide(OCGuide guide) OC_NOEXCEPT;
-OC_API void ocReleaseGuide(OCGuide guide) OC_NOEXCEPT;
+CSK_API CSKGuide cskNewGuide(CSKDevice device) CSK_NOEXCEPT;
+CSK_API void cskRetainGuide(CSKGuide guide) CSK_NOEXCEPT;
+CSK_API void cskReleaseGuide(CSKGuide guide) CSK_NOEXCEPT;
 
 /* Every call first empties the guide, so a refused or failed build leaves it empty and
    returns false with the error set. Pairs whose cells would exceed the memory budget are
    refused, and the host falls back to Power (PLAN.md 7). */
-OC_API bool ocGuideBuild(OCGuide guide, const OCGuideDesc* desc) OC_NOEXCEPT;
+CSK_API bool cskGuideBuild(CSKGuide guide, const CSKGuideDesc* desc) CSK_NOEXCEPT;
 /* Before photon pass k >= 1: folds every credit so far into the table [CK20 eqs. 6-7],
    blending in the prior by t = 1 / (k + 1). */
-OC_API bool ocGuideUpdate(OCGuide guide, uint32_t pass) OC_NOEXCEPT;
+CSK_API bool cskGuideUpdate(CSKGuide guide, uint32_t pass) CSK_NOEXCEPT;
 /* Forgets what was learned. */
-OC_API bool ocGuideReset(OCGuide guide) OC_NOEXCEPT;
-/* Adds a device's credits, already in fixed point (oc::guide::quantize), one per cell:
+CSK_API bool cskGuideReset(CSKGuide guide) CSK_NOEXCEPT;
+/* Adds a device's credits, already in fixed point (csk::guide::quantize), one per cell:
    fixed holds n unsigned 64-bit integers, uint64_t or the unsigned long long of CUDA's
-   atomics, read as bytes; n is OCGuideData.n_feedback (else OC_ERROR_INVALID_ARGUMENT),
-   and the guide Pairs (else OC_ERROR_INVALID_OPERATION); a refusal adds nothing. Any
+   atomics, read as bytes; n is CSKGuideData.n_feedback (else CSK_ERROR_INVALID_ARGUMENT),
+   and the guide Pairs (else CSK_ERROR_INVALID_OPERATION); a refusal adds nothing. Any
    thread, as credits. */
-OC_API bool ocGuideAddFeedback(OCGuide guide, OCChannel channel, const void* fixed,
-                               uint32_t n) OC_NOEXCEPT;
-OC_API bool ocGuideGetData(OCGuide guide, OCGuideData* data) OC_NOEXCEPT;
+CSK_API bool cskGuideAddFeedback(CSKGuide guide, CSKChannel channel, const void* fixed,
+                                 uint32_t n) CSK_NOEXCEPT;
+CSK_API bool cskGuideGetData(CSKGuide guide, CSKGuideData* data) CSK_NOEXCEPT;
 /* The learned state, to load into a guide built from the same desc (a load checks its
    kind, emitter count and cells, and each pair's light, caster and infinite flag; Power:
    each emitter's): returns the bytes it needs, writing them if size allows; 0 on error.
    Both run between passes, as builds do: no credits may land meanwhile. A refused load
    changes nothing. */
-OC_API size_t ocGuideStore(OCGuide guide, void* buffer, size_t size) OC_NOEXCEPT;
-OC_API bool ocGuideLoad(OCGuide guide, const void* buffer, size_t size) OC_NOEXCEPT;
+CSK_API size_t cskGuideStore(CSKGuide guide, void* buffer, size_t size) CSK_NOEXCEPT;
+CSK_API bool cskGuideLoad(CSKGuide guide, const void* buffer, size_t size) CSK_NOEXCEPT;
 /* The table's density per cell, every pair's tile stacked (CK20 Fig. 8): width
    tile_res, height n_pairs x tile_res. With out null, only the size. */
-OC_API bool ocGuideDebugImage(OCGuide guide, float* out, uint32_t* width,
-                              uint32_t* height) OC_NOEXCEPT;
+CSK_API bool cskGuideDebugImage(CSKGuide guide, float* out, uint32_t* width,
+                                uint32_t* height) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------- beams */
 
-typedef struct OCBeamMapDesc {
+typedef struct CSKBeamMapDesc {
     uint32_t size;
     /* An RTCDevice whose memory monitor accounts for ours; null: the library's own. Embree
        runs on the most threads any of its devices asks for, and ours asks for all: a host
        that caps threads with "threads=N" passes its device, or the cap lapses while the map
-       lives. The BVH build runs on Embree's tasking, not on OCDeviceDesc.dispatch: within
-       the default TBB backend's arena it keeps OCDeviceDesc.threads, and otherwise only a
+       lives. The BVH build runs on Embree's tasking, not on CSKDeviceDesc.dispatch: within
+       the default TBB backend's arena it keeps CSKDeviceDesc.threads, and otherwise only a
        host device's "threads=N" confines it. */
     void* rtc_device;
     uint32_t np;              /* the time kernel's neighbours, 1 to (INT_MAX - 3) / 6 (16) */
     uint32_t rtc_scene_flags; /* RTCSceneFlags for the BVH, e.g. RTC_SCENE_FLAG_COMPACT; 0 */
     /* RTC_BUILD_QUALITY_LOW, MEDIUM or HIGH (0 to 2); HIGH, mr-sanders' */
     uint32_t rtc_build_quality;
-} OCBeamMapDesc;
+} CSKBeamMapDesc;
 
-static inline void ocBeamMapDescInit(OCBeamMapDesc* d) {
+static inline void cskBeamMapDescInit(CSKBeamMapDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
     d->np = 16;
     d->rtc_build_quality = 2;
 }
 
-typedef struct OCBeamMapImpl* OCBeamMap;
+typedef struct CSKBeamMapImpl* CSKBeamMap;
 
-typedef struct OCBeamMapData {
-    const OCBeamHeader* headers;
+typedef struct CSKBeamMapData {
+    const CSKBeamHeader* headers;
     const void* records;
-    const OCPhotonTime* times;
+    const CSKPhotonTime* times;
     uint32_t count;
     uint32_t record_bytes;
-    /* 0 at first; every ocBeamMapBuild, refused or failed too, and ocBeamMapClear takes a
+    /* 0 at first; every cskBeamMapBuild, refused or failed too, and cskBeamMapClear takes a
        larger one that no other map or guide has had, until their shared count wraps at 2^32 */
     uint32_t generation;
-} OCBeamMapData;
+} CSKBeamMapData;
 
-/* oc::beam::Query: a finite origin and dir, and t_near and t_far >= 0 (t_far may be +inf),
+/* csk::beam::Query: a finite origin and dir, and t_near and t_far >= 0 (t_far may be +inf),
    as an Embree ray's. */
-typedef struct OCBeamQuery {
+typedef struct CSKBeamQuery {
     float origin[3];
     float dir[3];
     float t_near;
@@ -516,43 +522,43 @@ typedef struct OCBeamQuery {
     float u_width;
     float w_pixel;
     float time;
-} OCBeamQuery;
+} CSKBeamQuery;
 
-/* oc::beam::Hit */
-typedef struct OCBeamHit {
+/* csk::beam::Hit */
+typedef struct CSKBeamHit {
     float dir[3];
     float s;
     float tc;
     float d_cam;
     float k;
     float sin_theta;
-} OCBeamHit;
+} CSKBeamHit;
 
 /* Called for every beam the query's window meets whose time kernel, time_weight, is > 0:
    a timed beam whose weight is 0 is not visited, as mr-sanders. It must not throw: if it
    does, the gather visits no more and returns false with the error set. */
-typedef void (*OCBeamVisitFunction)(void* user, uint32_t index, const OCBeamHit* hit,
-                                    float time_weight);
+typedef void (*CSKBeamVisitFunction)(void* user, uint32_t index, const CSKBeamHit* hit,
+                                     float time_weight);
 
-/* Unsupported without beams (ocDeviceSupports "beams"). */
-OC_API OCBeamMap ocNewBeamMap(OCDevice device, const OCBeamMapDesc* desc) OC_NOEXCEPT;
-OC_API void ocRetainBeamMap(OCBeamMap map) OC_NOEXCEPT;
-OC_API void ocReleaseBeamMap(OCBeamMap map) OC_NOEXCEPT;
+/* Unsupported without beams (cskDeviceSupports "beams"). */
+CSK_API CSKBeamMap cskNewBeamMap(CSKDevice device, const CSKBeamMapDesc* desc) CSK_NOEXCEPT;
+CSK_API void cskRetainBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
+CSK_API void cskReleaseBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 /* Builds over a beam pass's deposits, taking them; a timed pass's widths come from the
    beams of other photons within max_radius (> 0). Refusals and failures as
-   ocPhotonMapBuild's: every call first empties the map; a null pass, another device's or
+   cskPhotonMapBuild's: every call first empties the map; a null pass, another device's or
    a photon pass, or max_radius <= 0 leaves the pass unchanged, and a refused beam
-   (OCBeamHeader) fails the build after the deposits are taken. */
-OC_API bool ocBeamMapBuild(OCBeamMap map, OCPass pass, float max_radius) OC_NOEXCEPT;
-/* As ocPhotonMapClear; the BVH is freed too. */
-OC_API void ocBeamMapClear(OCBeamMap map) OC_NOEXCEPT;
+   (CSKBeamHeader) fails the build after the deposits are taken. */
+CSK_API bool cskBeamMapBuild(CSKBeamMap map, CSKPass pass, float max_radius) CSK_NOEXCEPT;
+/* As cskPhotonMapClear; the BVH is freed too. */
+CSK_API void cskBeamMapClear(CSKBeamMap map) CSK_NOEXCEPT;
 /* Valid until the next build or clear. */
-OC_API bool ocBeamMapGetData(OCBeamMap map, OCBeamMapData* data) OC_NOEXCEPT;
+CSK_API bool cskBeamMapGetData(CSKBeamMap map, CSKBeamMapData* data) CSK_NOEXCEPT;
 /* Any thread during rendering. */
-OC_API bool ocBeamMapGather(OCBeamMap map, const OCBeamQuery* query, OCBeamVisitFunction visit,
-                            void* user) OC_NOEXCEPT;
+CSK_API bool cskBeamMapGather(CSKBeamMap map, const CSKBeamQuery* query, CSKBeamVisitFunction visit,
+                              void* user) CSK_NOEXCEPT;
 
-OC_API_NAMESPACE_END
-#if defined(__cplusplus) && !defined(OPENCAUSTICS_API_NAMESPACE)
+CSK_API_NAMESPACE_END
+#if defined(__cplusplus) && !defined(CAUSTICSKIT_API_NAMESPACE)
 }
 #endif

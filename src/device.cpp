@@ -12,11 +12,11 @@
 
 #include "fp_env.h"
 
-#if OC_TASKING_TBB
+#if CSK_TASKING_TBB
 #include <tbb/parallel_for.h>
 #endif
 
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 
 namespace {
 
@@ -63,7 +63,7 @@ int64_t automatic_budget() {
 
 } // namespace
 
-OCDeviceImpl::OCDeviceImpl(OCDeviceDesc const& d)
+CSKDeviceImpl::CSKDeviceImpl(CSKDeviceDesc const& d)
     : desc(d), serial(g_serial.fetch_add(1, std::memory_order_relaxed)) {
     set_budget(desc.memory_budget);
     for (char const* name :
@@ -73,7 +73,7 @@ OCDeviceImpl::OCDeviceImpl(OCDeviceDesc const& d)
           "photon_map.reach_seconds", "beam_map.beams", "beam_map.build_seconds",
           "guide.build_seconds"})
         stats_.emplace(name, 0.0);
-#if OC_TASKING_TBB
+#if CSK_TASKING_TBB
     // The library's own arena, so the host's TBB settings stay its own (no global_control).
     if (!desc.dispatch)
         arena_ = std::make_unique<tbb::task_arena>(desc.threads ? static_cast<int>(desc.threads)
@@ -81,15 +81,15 @@ OCDeviceImpl::OCDeviceImpl(OCDeviceDesc const& d)
 #endif
 }
 
-void OCDeviceImpl::record(OCError code, char const* message) noexcept {
+void CSKDeviceImpl::record(CSKError code, char const* message) noexcept {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         uint64_t const key = thread_key();
         // A lost error is the thread's first, so nothing is recorded behind it.
-        if (lost_code_ == OC_ERROR_NONE || lost_thread_ != key) {
+        if (lost_code_ == CSK_ERROR_NONE || lost_thread_ != key) {
             try {
                 Slot& s = errors_[key];
-                if (s.code == OC_ERROR_NONE) {
+                if (s.code == CSK_ERROR_NONE) {
                     s.message = message; // before the code, so a failed copy records nothing
                     s.code = code;
                 }
@@ -100,36 +100,36 @@ void OCDeviceImpl::record(OCError code, char const* message) noexcept {
         }
     }
     if (desc.error)
-        desc.error(desc.error_user, code, OC_SEVERITY_ERROR, message);
+        desc.error(desc.error_user, code, CSK_SEVERITY_ERROR, message);
 }
 
-OCError OCDeviceImpl::take_error(char const** message) noexcept {
+CSKError CSKDeviceImpl::take_error(char const** message) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     uint64_t const key = thread_key();
     auto const it = errors_.find(key);
-    if (lost_code_ != OC_ERROR_NONE && lost_thread_ == key) {
+    if (lost_code_ != CSK_ERROR_NONE && lost_thread_ == key) {
         if (it != errors_.end()) {
-            it->second.code = OC_ERROR_NONE;
+            it->second.code = CSK_ERROR_NONE;
             it->second.message.clear();
         }
         if (message)
             *message = "(message lost: out of memory)";
-        return std::exchange(lost_code_, OC_ERROR_NONE);
+        return std::exchange(lost_code_, CSK_ERROR_NONE);
     }
-    if (it == errors_.end() || it->second.code == OC_ERROR_NONE) {
+    if (it == errors_.end() || it->second.code == CSK_ERROR_NONE) {
         if (message)
             *message = "";
-        return OC_ERROR_NONE;
+        return CSK_ERROR_NONE;
     }
     Slot& s = it->second;
     s.taken.swap(s.message);
     s.message.clear();
     if (message)
         *message = s.taken.c_str();
-    return std::exchange(s.code, OC_ERROR_NONE);
+    return std::exchange(s.code, CSK_ERROR_NONE);
 }
 
-void OCDeviceImpl::reserve(int64_t n, char const* what) {
+void CSKDeviceImpl::reserve(int64_t n, char const* what) {
     if (n <= 0)
         return;
     // The budget is checked before the bytes are published, so its refusals are never
@@ -144,12 +144,12 @@ void OCDeviceImpl::reserve(int64_t n, char const* what) {
     if (host)
         bytes_.fetch_sub(n, std::memory_order_relaxed);
     if (over || host)
-        throw oc::detail::Failure(OC_ERROR_OUT_OF_MEMORY,
-                                  std::string(what) + ": " + std::to_string(n) + " bytes refused" +
-                                      (over ? " by the memory budget" : " by the host"));
+        throw csk::detail::Failure(CSK_ERROR_OUT_OF_MEMORY,
+                                   std::string(what) + ": " + std::to_string(n) + " bytes refused" +
+                                       (over ? " by the memory budget" : " by the host"));
 }
 
-void OCDeviceImpl::release(int64_t n) noexcept {
+void CSKDeviceImpl::release(int64_t n) noexcept {
     if (n <= 0)
         return;
     bytes_.fetch_sub(n, std::memory_order_relaxed);
@@ -157,11 +157,11 @@ void OCDeviceImpl::release(int64_t n) noexcept {
         desc.memory(desc.memory_user, -n, true);
 }
 
-void OCDeviceImpl::set_budget(int64_t b) {
-    budget_.store(b == OC_MEMORY_BUDGET_AUTO ? automatic_budget() : b, std::memory_order_relaxed);
+void CSKDeviceImpl::set_budget(int64_t b) {
+    budget_.store(b == CSK_MEMORY_BUDGET_AUTO ? automatic_budget() : b, std::memory_order_relaxed);
 }
 
-void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn) {
+void CSKDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn) {
     if (n == 0)
         return;
     add_stat("device.dispatches", 1.0);
@@ -182,7 +182,7 @@ void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const&
                 if (r.failed.load(std::memory_order_relaxed))
                     return;
                 try {
-                    oc::detail::FtzScope const ftz;
+                    csk::detail::FtzScope const ftz;
                     (*r.fn)(i);
                 } catch (...) {
                     std::lock_guard<std::mutex> lock(r.mutex);
@@ -196,10 +196,10 @@ void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const&
         return;
     }
     auto const task = [&fn](uint32_t i) {
-        oc::detail::FtzScope const ftz;
+        csk::detail::FtzScope const ftz;
         fn(i);
     };
-#if OC_TASKING_TBB
+#if CSK_TASKING_TBB
     // TBB cancels the rest and rethrows the first exception here.
     arena_->execute([&] { tbb::parallel_for(uint32_t{0}, n, task); });
 #else
@@ -208,7 +208,7 @@ void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const&
 #endif
 }
 
-void OCDeviceImpl::add_stat(std::string_view name, double v) {
+void CSKDeviceImpl::add_stat(std::string_view name, double v) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto const it = stats_.find(name);
     if (it != stats_.end())
@@ -217,7 +217,7 @@ void OCDeviceImpl::add_stat(std::string_view name, double v) {
         stats_.emplace(name, v);
 }
 
-bool OCDeviceImpl::stat(std::string_view name, double& v) const {
+bool CSKDeviceImpl::stat(std::string_view name, double& v) const {
     if (name == "memory.bytes" || name == "memory.budget") {
         v = static_cast<double>(name == "memory.bytes" ? bytes() : budget());
         return true;
@@ -230,4 +230,4 @@ bool OCDeviceImpl::stat(std::string_view name, double& v) const {
     return true;
 }
 
-OC_API_NAMESPACE_END
+CSK_API_NAMESPACE_END

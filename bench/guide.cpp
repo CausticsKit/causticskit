@@ -1,6 +1,6 @@
 // The emission guide [CK20 4-5]: a Pairs guide's build, update and sampling at a scene's
 // sizes, 256 cells a pair (tile_res 16, the default).
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <benchmark/benchmark.h>
 #include <cmath>
@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
@@ -19,8 +19,8 @@ constexpr uint32_t kU = 1u << 16; // uniforms a sampling benchmark cycles throug
 // The guide tests' scene: the first emitter infinite, casters over a 4 x 4 x 1 box, and
 // positive priors.
 struct Scene {
-    std::vector<OCEmitter> emitters;
-    std::vector<OCCaster> casters;
+    std::vector<CSKEmitter> emitters;
+    std::vector<CSKCaster> casters;
     std::vector<float> priors;
 
     Scene(uint32_t lights, uint32_t n_casters) {
@@ -33,27 +33,27 @@ struct Scene {
         for (uint32_t i = 0; i < lights * n_casters; ++i)
             priors.push_back(0.1f + 10 * u(rng));
     }
-    oc::GuideDesc desc() const {
-        return oc::GuideDesc::pairs(emitters.data(), static_cast<uint32_t>(emitters.size()),
-                                    casters.data(), static_cast<uint32_t>(casters.size()),
-                                    priors.data());
+    csk::GuideDesc desc() const {
+        return csk::GuideDesc::pairs(emitters.data(), static_cast<uint32_t>(emitters.size()),
+                                     casters.data(), static_cast<uint32_t>(casters.size()),
+                                     priors.data());
     }
 };
 
 // A guide built and taught a pass's credits, as many as cells and peaked on a few, as the
 // guide tests credit.
 struct Taught {
-    oc::Device dev{oc::DeviceDesc{}};
-    oc::Guide g{dev};
+    csk::Device dev{csk::DeviceDesc{}};
+    csk::Guide g{dev};
     bool ok;
 
     explicit Taught(Scene const& s) : ok(g.build(s.desc())) {
-        oc::guide::FeedbackView const f = g.feedback();
+        csk::guide::FeedbackView const f = g.feedback();
         std::mt19937 rng(2);
         std::uniform_real_distribution<float> u(0.f, 1.f);
         for (uint32_t i = 0; i < f.n; ++i) {
             auto const id = static_cast<uint32_t>(std::pow(u(rng), 3.0f) * static_cast<float>(f.n));
-            oc::guide::credit(f, oc::guide::Channel::Surface, id, 3.0f * u(rng));
+            csk::guide::credit(f, csk::guide::Channel::Surface, id, 3.0f * u(rng));
         }
         ok = ok && g.update(1);
     }
@@ -61,8 +61,8 @@ struct Taught {
 
 void build(benchmark::State& state, uint32_t lights, uint32_t casters) {
     Scene const s(lights, casters);
-    oc::Device const dev{oc::DeviceDesc{}};
-    oc::Guide g(dev);
+    csk::Device const dev{csk::DeviceDesc{}};
+    csk::Guide g(dev);
     for (auto _ : state)
         if (!g.build(s.desc())) {
             state.SkipWithError("the build failed");
@@ -93,16 +93,16 @@ void sample(benchmark::State& state, uint32_t lights, uint32_t casters) {
         state.SkipWithError("the build failed");
         return;
     }
-    oc::guide::GuideView const v = t.g.view();
+    csk::guide::GuideView const v = t.g.view();
     std::mt19937 rng(3);
     std::uniform_real_distribution<float> u(0.f, 1.f);
-    std::vector<oc::Vec2f> us(2 * std::size_t{kU});
-    for (oc::Vec2f& x : us)
+    std::vector<csk::Vec2f> us(2 * std::size_t{kU});
+    for (csk::Vec2f& x : us)
         x = {u(rng), u(rng)};
     uint32_t i = 0;
     for (auto _ : state) {
         uint32_t const j = 2 * (i & (kU - 1));
-        oc::guide::Sample s = oc::guide::sample(v, i++, us[j], us[j + 1]);
+        csk::guide::Sample s = csk::guide::sample(v, i++, us[j], us[j + 1]);
         benchmark::DoNotOptimize(s);
     }
 }

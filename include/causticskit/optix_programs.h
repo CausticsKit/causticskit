@@ -14,14 +14,14 @@
 // member, or Photons' initializers make its initialization dynamic, which CUDA refuses.
 #pragma once
 
-#include <opencaustics/gpu.h>
+#include <causticskit/gpu.h>
 
 #include <cfloat>
 #include <cstdint>
 #include <optix_device.h>
 #include <type_traits>
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace optix {
 
 // A lookup ray's SBT offset and stride, miss index and visibility mask, as optixTrace takes
@@ -64,7 +64,7 @@ template <class H> __forceinline__ __device__ decltype(auto) host() {
 }
 
 // Both lookups' intersection program: photon i's kernel x weight(its record) x time kernel at
-// the ray's object-space origin, reported at tmax as attribute 0 if positive, as oc::pick's
+// the ray's object-space origin, reported at tmax as attribute 0 if positive, as csk::pick's
 // walk weighs i (photon.h). Its record is loaded with its node, so that both loads are issued
 // before the radius test (driver 615.78 keeps that order; nothing forces it), and weighed only
 // inside its kernel radius (PLAN.md Q17; M3's ablation).
@@ -94,7 +94,7 @@ static_assert(std::is_standard_layout_v<Query>, "pointer-interconvertible with a
 
 } // namespace detail
 
-// One photon chosen in proportion to kernel x weight x time kernel, as oc::pick, and its
+// One photon chosen in proportion to kernel x weight x time kernel, as csk::pick, and its
 // scale: {index, sum / weight(m[index], host)} (mr-sanders photon_picked,
 // photon_tree.h:103-117). Payload words 0-4 are the pick's sum, uniform and index, q.r and
 // q.time (mr-sanders' order, shade.cu:351-355). `host` is what the weight and the
@@ -106,7 +106,7 @@ static_assert(std::is_standard_layout_v<Query>, "pointer-interconvertible with a
 // nothing.
 template <class H = uint32_t, class R, class W>
 __forceinline__ __device__ Picked pick(Photons<R> const& m, Query const& q,
-                                       oc::detail::identity_t<H> const& host, W const& weight,
+                                       csk::detail::identity_t<H> const& host, W const& weight,
                                        Trace t = {}) {
     if (m.n == 0)
         return {};
@@ -135,8 +135,8 @@ __forceinline__ __device__ void photon_intersection(Photons<R> const& m, Kernel 
 
 // pick's any-hit program (mr-sanders __anyhit__photon, shade.cu:384-391).
 __forceinline__ __device__ void photon_anyhit() {
-    oc::detail::StreamPick pick{__uint_as_float(optixGetPayload_0()),
-                                __uint_as_float(optixGetPayload_1())};
+    csk::detail::StreamPick pick{__uint_as_float(optixGetPayload_0()),
+                                 __uint_as_float(optixGetPayload_1())};
     if (pick.add(__uint_as_float(optixGetAttribute_0())))
         optixSetPayload_2(optixGetPrimitiveIndex());
     optixSetPayload_0(__float_as_uint(pick.sum));
@@ -144,7 +144,7 @@ __forceinline__ __device__ void photon_anyhit() {
     optixIgnoreIntersection();
 }
 
-// Every photon within its kernel radius of q.x, as oc::gather: the any-hit program calls
+// Every photon within its kernel radius of q.x, as csk::gather: the any-hit program calls
 // visit(i, kernel x time kernel), in an order OptiX does not specify, so a visitor sums
 // order-independently, e.g. with FixedSum. Payload words 0-1 hold the address of q and
 // visit on the caller's stack (Kern et al. 2023 sec. 3.6). A map with n = 0 traces nothing.
@@ -157,7 +157,7 @@ __forceinline__ __device__ void gather(Photons<R> const& m, Query const& q, V& v
     detail::trace_pointer(m.handle, q.x, t, &g);
 }
 
-// gather's intersection program; accept(i) as oc::gather's.
+// gather's intersection program; accept(i) as csk::gather's.
 template <class R, class A = AcceptAll>
 __forceinline__ __device__ void gather_intersection(Photons<R> const& m, Kernel k,
                                                     A const& accept = {}) {
@@ -193,4 +193,4 @@ __forceinline__ __device__ void set_fixed_sum_payload(FixedSum<3> const& s) {
 }
 
 } // namespace optix
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

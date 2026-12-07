@@ -16,17 +16,17 @@
 #include <utility>
 #include <vector>
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.
-#include <opencaustics/opencaustics_gpu.hpp>
+#include <causticskit/causticskit_gpu.hpp>
 
 #include <gtest/gtest.h>
 
 #include "devices.h"
 #include "gpu/device.h"
 
-OC_NAMESPACE_USE
-using namespace oc;
-using oc::detail::DeviceMemory;
-using oc::detail::Failure;
+CSK_NAMESPACE_USE
+using namespace csk;
+using csk::detail::DeviceMemory;
+using csk::detail::Failure;
 
 namespace {
 
@@ -67,12 +67,12 @@ void hook_free(void* u, void* stream, void* p, std::size_t bytes, std::size_t al
     h.held -= static_cast<int64_t>(bytes);
 }
 
-std::string refusal(OCDevice d, std::size_t bytes) {
+std::string refusal(CSKDevice d, std::size_t bytes) {
     DeviceMemory m;
     try {
         m.allocate(d, bytes, 128, "test");
     } catch (Failure const& e) {
-        EXPECT_EQ(e.code, OC_ERROR_OUT_OF_MEMORY);
+        EXPECT_EQ(e.code, CSK_ERROR_OUT_OF_MEMORY);
         return e.what();
     }
     ADD_FAILURE() << bytes << " bytes allocated";
@@ -89,14 +89,14 @@ TEST(GpuMemory, GoesThroughTheHookAndTheBudget) {
     Hook h;
     cudaStream_t stream = nullptr;
     ASSERT_EQ(cudaStreamCreate(&stream), cudaSuccess);
-    OCGpuDeviceDesc gd;
-    ocGpuDeviceDescInit(&gd);
+    CSKGpuDeviceDesc gd;
+    cskGpuDeviceDescInit(&gd);
     gd.stream = stream;
     gd.alloc = hook_alloc;
     gd.free = hook_free;
     gd.alloc_user = &h;
     gd.memory_budget = 4096;
-    OCDevice const d = ocNewGpuDevice(nullptr, &gd);
+    CSKDevice const d = cskNewGpuDevice(nullptr, &gd);
     ASSERT_NE(d, nullptr);
     {
         DeviceMemory a, b;
@@ -130,7 +130,7 @@ TEST(GpuMemory, GoesThroughTheHookAndTheBudget) {
     EXPECT_NE(by_budget.find("budget"), std::string::npos) << by_budget;
     EXPECT_EQ(h.allocs, 4); // the hook never saw it
     EXPECT_EQ(d->bytes(), 0);
-    ocReleaseDevice(d);
+    cskReleaseDevice(d);
     EXPECT_EQ(cudaStreamDestroy(stream), cudaSuccess);
 }
 
@@ -139,10 +139,10 @@ TEST(GpuMemory, GoesThroughTheHookAndTheBudget) {
 TEST(GpuMemory, ConsumesItsOwnCudaError) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    OCGpuDeviceDesc gd;
-    ocGpuDeviceDescInit(&gd);
+    CSKGpuDeviceDesc gd;
+    cskGpuDeviceDescInit(&gd);
     gd.memory_budget = 0;
-    OCDevice const d = ocNewGpuDevice(nullptr, &gd);
+    CSKDevice const d = cskNewGpuDevice(nullptr, &gd);
     ASSERT_NE(d, nullptr);
     std::string const m = refusal(d, std::size_t{1} << 50);
     EXPECT_NE(m.find("cudaMalloc: cudaErrorMemoryAllocation"), std::string::npos) << m;
@@ -153,7 +153,7 @@ TEST(GpuMemory, ConsumesItsOwnCudaError) {
     EXPECT_NE(ok.get(), nullptr);
     EXPECT_EQ(d->bytes(), 256);
     ok.reset();
-    ocReleaseDevice(d);
+    cskReleaseDevice(d);
 }
 
 // Plan-m3 2.5 Errors: a release, which runs from destructors and makes no entry check, frees
@@ -164,15 +164,15 @@ TEST(GpuMemory, ReleaseLeavesAnErrorNotItsOwn) {
         GTEST_SKIP() << "no CUDA device";
     Hook h;
     for (bool hooks : {false, true}) {
-        OCGpuDeviceDesc gd;
-        ocGpuDeviceDescInit(&gd);
+        CSKGpuDeviceDesc gd;
+        cskGpuDeviceDescInit(&gd);
         gd.memory_budget = 0;
         if (hooks) {
             gd.alloc = hook_alloc;
             gd.free = hook_free;
             gd.alloc_user = &h;
         }
-        OCDevice const d = ocNewGpuDevice(nullptr, &gd);
+        CSKDevice const d = cskNewGpuDevice(nullptr, &gd);
         ASSERT_NE(d, nullptr);
         DeviceMemory m;
         m.allocate(d, 256, 128, "m");
@@ -182,7 +182,7 @@ TEST(GpuMemory, ReleaseLeavesAnErrorNotItsOwn) {
         EXPECT_EQ(d->bytes(), 0);
         EXPECT_EQ(h.held, 0);
         EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation) << "hooks " << hooks;
-        ocReleaseDevice(d);
+        cskReleaseDevice(d);
     }
     EXPECT_EQ(h.frees, 1);
 }
@@ -205,15 +205,15 @@ TEST(GpuMemory, LandsInTheDevicesContext) {
     Hook h;
     for (bool hooks : {false, true}) {
         for (CUcontext ctx : {own, CUcontext{}}) {
-            OCGpuDeviceDesc gd;
-            ocGpuDeviceDescInit(&gd);
+            CSKGpuDeviceDesc gd;
+            cskGpuDeviceDescInit(&gd);
             gd.cuda_context = ctx;
             if (hooks) {
                 gd.alloc = hook_alloc;
                 gd.free = hook_free;
                 gd.alloc_user = &h;
             }
-            OCDevice const d = ocNewGpuDevice(nullptr, &gd);
+            CSKDevice const d = cskNewGpuDevice(nullptr, &gd);
             ASSERT_NE(d, nullptr);
             CUcontext const want = ctx ? own : primary, caller = ctx ? primary : own;
             ASSERT_EQ(cuCtxSetCurrent(caller), CUDA_SUCCESS);
@@ -230,7 +230,7 @@ TEST(GpuMemory, LandsInTheDevicesContext) {
             }
             m.reset();
             EXPECT_EQ(current(), caller);
-            ocReleaseDevice(d);
+            cskReleaseDevice(d);
         }
     }
     EXPECT_EQ(cuCtxDestroy(own), CUDA_SUCCESS);
@@ -241,19 +241,19 @@ TEST(GpuMemory, LandsInTheDevicesContext) {
 TEST(GpuDevice, RetainsItsParent) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    OCDeviceDesc dd;
-    ocDeviceDescInit(&dd);
-    OCDevice const parent = ocNewDevice(&dd);
-    OCGpuDeviceDesc gd;
-    ocGpuDeviceDescInit(&gd);
-    OCDevice const g = ocNewGpuDevice(parent, &gd);
+    CSKDeviceDesc dd;
+    cskDeviceDescInit(&dd);
+    CSKDevice const parent = cskNewDevice(&dd);
+    CSKGpuDeviceDesc gd;
+    cskGpuDeviceDescInit(&gd);
+    CSKDevice const g = cskNewGpuDevice(parent, &gd);
     ASSERT_NE(g, nullptr);
     ASSERT_NE(g->gpu, nullptr);
     EXPECT_EQ(g->gpu->parent, parent);
     EXPECT_EQ(parent->refs.load(), 2);
-    ocReleaseDevice(parent);
+    cskReleaseDevice(parent);
     EXPECT_EQ(parent->refs.load(), 1); // still alive: the GPU device holds it
-    ocReleaseDevice(g);
+    cskReleaseDevice(g);
 }
 
 // Critic G15: OptiX's limits, read through the host's table at creation.
@@ -276,19 +276,19 @@ TEST(GpuDevice, ReadsOptixLimits) {
                   optix, OPTIX_DEVICE_PROPERTY_LIMIT_NUM_BITS_INSTANCE_VISIBILITY_MASK, &bits,
                   sizeof(bits)),
               OPTIX_SUCCESS);
-    OCGpuDeviceDesc gd;
-    ocGpuDeviceDescInit(&gd);
+    CSKGpuDeviceDesc gd;
+    cskGpuDeviceDescInit(&gd);
     gd.optix_context = optix;
     gd.optix_function_table = &OPTIX_FUNCTION_TABLE_SYMBOL;
     gd.optix_abi_version = OPTIX_ABI_VERSION;
-    OCDevice const g = ocNewGpuDevice(nullptr, &gd);
+    CSKDevice const g = cskNewGpuDevice(nullptr, &gd);
     ASSERT_NE(g, nullptr);
     EXPECT_GT(primitives, 0u);
     EXPECT_EQ(g->gpu->max_primitives_per_gas, primitives);
     EXPECT_EQ(g->gpu->max_sbt_offset, sbt);
     EXPECT_GT(bits, 0u);
     EXPECT_EQ(g->gpu->visibility_mask_bits, bits);
-    ocReleaseDevice(g);
+    cskReleaseDevice(g);
     EXPECT_EQ(optixDeviceContextDestroy(optix), OPTIX_SUCCESS);
 }
 
@@ -318,19 +318,19 @@ TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
     }
     auto const n = static_cast<uint32_t>(nodes.size());
     PhotonNode* d_nodes = nullptr;
-    oc::detail::Box* d_boxes = nullptr;
+    csk::detail::Box* d_boxes = nullptr;
     ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_nodes), n * sizeof(PhotonNode)), cudaSuccess);
-    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_boxes), n * sizeof(oc::detail::Box)),
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_boxes), n * sizeof(csk::detail::Box)),
               cudaSuccess);
     ASSERT_EQ(cudaMemcpy(d_nodes, nodes.data(), n * sizeof(PhotonNode), cudaMemcpyHostToDevice),
               cudaSuccess);
-    ASSERT_EQ(oc::detail::photon_boxes(d_nodes, n, d_boxes, nullptr), cudaSuccess);
-    std::vector<oc::detail::Box> boxes(n);
+    ASSERT_EQ(csk::detail::photon_boxes(d_nodes, n, d_boxes, nullptr), cudaSuccess);
+    std::vector<csk::detail::Box> boxes(n);
     ASSERT_EQ(
-        cudaMemcpy(boxes.data(), d_boxes, n * sizeof(oc::detail::Box), cudaMemcpyDeviceToHost),
+        cudaMemcpy(boxes.data(), d_boxes, n * sizeof(csk::detail::Box), cudaMemcpyDeviceToHost),
         cudaSuccess);
     for (uint32_t i = 0; i < n; ++i) {
-        oc::detail::Box want;
+        csk::detail::Box want;
         for (int a = 0; a < 3; ++a) {
             want.lo[a] = std::max(nodes[i].pos[a] - nodes[i].radius, -FLT_MAX);
             want.hi[a] = std::min(nodes[i].pos[a] + nodes[i].radius, FLT_MAX);
@@ -344,7 +344,7 @@ TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
 }
 
 // Plan-m3 GL5: a beam's box is beam::bounds, mr-sanders' (path_pool.cpp:914), bit for bit,
-// subnormal ends and boxes near ocBeamMapBuild's limit (1.844e18) included. 1017 beams, so the
+// subnormal ends and boxes near cskBeamMapBuild's limit (1.844e18) included. 1017 beams, so the
 // last block is partial.
 TEST(GpuBoxes, AreTheBeamsBounds) {
     if (cuda_devices() == 0)
@@ -369,21 +369,21 @@ TEST(GpuBoxes, AreTheBeamsBounds) {
     }
     auto const n = static_cast<uint32_t>(beams.size());
     beam::Header* d_beams = nullptr;
-    oc::detail::Box* d_boxes = nullptr;
+    csk::detail::Box* d_boxes = nullptr;
     ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_beams), n * sizeof(beam::Header)),
               cudaSuccess);
-    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_boxes), n * sizeof(oc::detail::Box)),
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_boxes), n * sizeof(csk::detail::Box)),
               cudaSuccess);
     ASSERT_EQ(cudaMemcpy(d_beams, beams.data(), n * sizeof(beam::Header), cudaMemcpyHostToDevice),
               cudaSuccess);
-    ASSERT_EQ(oc::detail::beam_boxes(d_beams, n, d_boxes, nullptr), cudaSuccess);
-    std::vector<oc::detail::Box> boxes(n);
+    ASSERT_EQ(csk::detail::beam_boxes(d_beams, n, d_boxes, nullptr), cudaSuccess);
+    std::vector<csk::detail::Box> boxes(n);
     ASSERT_EQ(
-        cudaMemcpy(boxes.data(), d_boxes, n * sizeof(oc::detail::Box), cudaMemcpyDeviceToHost),
+        cudaMemcpy(boxes.data(), d_boxes, n * sizeof(csk::detail::Box), cudaMemcpyDeviceToHost),
         cudaSuccess);
     for (uint32_t i = 0; i < n; ++i) {
         auto const b = beam::bounds(beams[i]);
-        oc::detail::Box const want{{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}};
+        csk::detail::Box const want{{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}};
         EXPECT_EQ(std::memcmp(&boxes[i], &want, sizeof(want)), 0) << "beam " << i;
     }
     EXPECT_EQ(cudaFree(d_beams), cudaSuccess);
@@ -401,25 +401,25 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
     OptixDeviceContext optix = nullptr;
     ASSERT_EQ(optixDeviceContextCreate(nullptr, nullptr, &optix), OPTIX_SUCCESS);
     {
-        oc::gpu::DeviceDesc gd;
+        csk::gpu::DeviceDesc gd;
         gd.optix_context = optix;
-        oc::gpu::Device const g(gd);
+        csk::gpu::Device const g(gd);
         ASSERT_TRUE(g);
         g.get()->gpu->max_primitives_per_gas = 3;
-        oc::Device const dev(oc::DeviceDesc::defaults());
+        csk::Device const dev(csk::DeviceDesc::defaults());
         auto const cpu = [&](uint32_t n) {
-            oc::PhotonPass<RgbPhoton> pass(dev);
+            csk::PhotonPass<RgbPhoton> pass(dev);
             {
                 auto b = pass.block(0);
                 for (uint32_t i = 0; i < n; ++i)
                     b.push({{0.1f * static_cast<float>(i), 0.0f, 0.0f}, 0.05f}, {});
             }
-            oc::PhotonMap m(dev);
-            EXPECT_TRUE(m.build(pass, oc::Radius::deposited()));
+            csk::PhotonMap m(dev);
+            EXPECT_TRUE(m.build(pass, csk::Radius::deposited()));
             return m;
         };
-        oc::PhotonMap const three = cpu(3), four = cpu(4);
-        oc::gpu::Deposits<RgbPhoton> dep(g, 4);
+        csk::PhotonMap const three = cpu(3), four = cpu(4);
+        csk::gpu::Deposits<RgbPhoton> dep(g, 4);
         {
             gpu::DepositSlots<RgbPhoton> const s = dep.slots();
             std::vector<PhotonNode> nodes(4);
@@ -433,30 +433,30 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
             ASSERT_EQ(cudaMemcpy(s.stored, stored.data(), 4, cudaMemcpyHostToDevice), cudaSuccess);
             ASSERT_TRUE(dep.compact(4));
         }
-        oc::Radius const deposited = oc::Radius::deposited();
-        for (OCGpuAccel accel : {OC_GPU_ACCEL_IAS, OC_GPU_ACCEL_GAS, OC_GPU_ACCEL_NONE}) {
-            oc::gpu::MapDesc md;
+        csk::Radius const deposited = csk::Radius::deposited();
+        for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS, CSK_GPU_ACCEL_NONE}) {
+            csk::gpu::MapDesc md;
             md.accel = accel;
-            oc::gpu::PhotonMap m(g, md);
+            csk::gpu::PhotonMap m(g, md);
             EXPECT_TRUE(m.upload(three));
-            bool const none = accel == OC_GPU_ACCEL_NONE;
+            bool const none = accel == CSK_GPU_ACCEL_NONE;
             EXPECT_EQ(m.upload(four), none);
             std::string message;
-            EXPECT_EQ(g.error(&message), none ? OC_ERROR_NONE : OC_ERROR_CAPACITY);
+            EXPECT_EQ(g.error(&message), none ? CSK_ERROR_NONE : CSK_ERROR_CAPACITY);
             EXPECT_EQ(m.size(), none ? 4u : 0u);
             if (!none) {
                 EXPECT_NE(message.find("(3)"), std::string::npos) << message;
             }
             EXPECT_EQ(m.build(dep.arrays(), deposited), none);
-            EXPECT_EQ(g.error(), none ? OC_ERROR_NONE : OC_ERROR_CAPACITY);
+            EXPECT_EQ(g.error(), none ? CSK_ERROR_NONE : CSK_ERROR_CAPACITY);
             EXPECT_EQ(m.build(dep, deposited), none);
-            EXPECT_EQ(g.error(), none ? OC_ERROR_NONE : OC_ERROR_CAPACITY);
+            EXPECT_EQ(g.error(), none ? CSK_ERROR_NONE : CSK_ERROR_CAPACITY);
             EXPECT_EQ(m.size(), none ? 4u : 0u);
             EXPECT_EQ(dep.arrays().count, none ? 0u : 4u);
         }
         if (dev.supports("beams")) {
             auto const beams = [&](uint32_t n) {
-                oc::BeamPass<RgbBeam> pass(dev);
+                csk::BeamPass<RgbBeam> pass(dev);
                 {
                     auto b = pass.block(0);
                     for (uint32_t i = 0; i < n; ++i) {
@@ -467,19 +467,19 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
                         b.push(h, {});
                     }
                 }
-                oc::BeamMap m(dev);
+                csk::BeamMap m(dev);
                 EXPECT_TRUE(m.build(pass, 0.1f));
                 return m;
             };
-            oc::BeamMap const three_beams = beams(3), four_beams = beams(4);
-            for (OCGpuAccel accel : {OC_GPU_ACCEL_IAS, OC_GPU_ACCEL_GAS, OC_GPU_ACCEL_NONE}) {
-                oc::gpu::MapDesc md;
+            csk::BeamMap const three_beams = beams(3), four_beams = beams(4);
+            for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS, CSK_GPU_ACCEL_NONE}) {
+                csk::gpu::MapDesc md;
                 md.accel = accel;
-                oc::gpu::BeamMap m(g, md);
+                csk::gpu::BeamMap m(g, md);
                 EXPECT_TRUE(m.upload(three_beams));
-                bool const none = accel == OC_GPU_ACCEL_NONE;
+                bool const none = accel == CSK_GPU_ACCEL_NONE;
                 EXPECT_EQ(m.upload(four_beams), none);
-                EXPECT_EQ(g.error(), none ? OC_ERROR_NONE : OC_ERROR_CAPACITY);
+                EXPECT_EQ(g.error(), none ? CSK_ERROR_NONE : CSK_ERROR_CAPACITY);
                 EXPECT_EQ(m.size(), none ? 4u : 0u);
             }
         }

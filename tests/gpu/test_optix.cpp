@@ -1,4 +1,4 @@
-// OptiX pipelines through the harness (optix_harness.h): two modules that both include the OC
+// OptiX pipelines through the harness (optix_harness.h): two modules that both include the CSK
 // headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
 // through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), uploaded or built on the device (GL9),
 // beams through gpu::BeamMap's, both on two GPUs (GL12), the kd walk on the device (GL10) and
@@ -8,7 +8,7 @@
 #include "programs.h"
 
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.
-#include <opencaustics/opencaustics_gpu.hpp>
+#include <causticskit/causticskit_gpu.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -24,20 +24,20 @@
 #include "deposit.h"
 #include "devices.h"
 
-using namespace oc;
-using octest::DeviceArray;
-using octest::OptixTest;
+using namespace csk;
+using csktest::DeviceArray;
+using csktest::OptixTest;
 
 namespace {
 
 // Link's programs: pick's hit group at SBT offset `offset`, gather's at offset + 1.
-octest::Programs link_programs(char const* raygen, char const* hit, uint32_t offset = 0) {
-    octest::Programs p;
+csktest::Programs link_programs(char const* raygen, char const* hit, uint32_t offset = 0) {
+    csktest::Programs p;
     p.modules = {raygen, hit};
     p.raygen = {0, "__raygen__link"};
     p.hit = {{{1, "__intersection__pick"}, {1, "__anyhit__pick"}, {}},
              {{1, "__intersection__gather"}, {1, "__anyhit__gather"}, {}}};
-    p.hit.insert(p.hit.begin(), offset, octest::HitGroup{});
+    p.hit.insert(p.hit.begin(), offset, csktest::HitGroup{});
     p.payload = 6;
     return p;
 }
@@ -69,7 +69,7 @@ struct Linked {
     std::vector<uint32_t> sets;
     std::vector<uint64_t> sums;
 };
-Linked link_launch(octest::Pipeline const& pipe, optix::Photons<RgbPhoton> const& photons,
+Linked link_launch(csktest::Pipeline const& pipe, optix::Photons<RgbPhoton> const& photons,
                    LinkWeight const& weight, std::vector<Query> const& queries,
                    uint32_t mask = 0xFF) {
     auto const n = static_cast<uint32_t>(queries.size());
@@ -103,16 +103,16 @@ class OptixLink : public OptixTest {
     // IAS's instance has the given SBT offset, the hit groups that many records up, and mask;
     // the rays' mask culls it where they share no bit, and nothing is found. Traced on CUDA
     // devices 0 to devices - 1, each with its own copy of the one CPU map (plan-m3 GL12).
-    void link(char const* raygen, char const* hit, bool ieee, OCGpuAccel accel = OC_GPU_ACCEL_NONE,
-              uint32_t sbt_offset = 0, uint32_t instance_mask = 0xFF, uint32_t ray_mask = 0xFF,
-              int devices = 1) {
-        bool const uploaded = accel != OC_GPU_ACCEL_NONE;
+    void link(char const* raygen, char const* hit, bool ieee,
+              CSKGpuAccel accel = CSK_GPU_ACCEL_NONE, uint32_t sbt_offset = 0,
+              uint32_t instance_mask = 0xFF, uint32_t ray_mask = 0xFF, int devices = 1) {
+        bool const uploaded = accel != CSK_GPU_ACCEL_NONE;
         bool const visible = (instance_mask & ray_mask) != 0;
         std::mt19937 rng(7);
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
         auto const u = [&] { return u01(rng); };
-        oc::Device dev(oc::DeviceDesc::defaults());
-        oc::PhotonPass<RgbPhoton> pass(dev, 0);
+        csk::Device dev(csk::DeviceDesc::defaults());
+        csk::PhotonPass<RgbPhoton> pass(dev, 0);
         {
             auto block = pass.block(0);
             for (int i = 0; i < (uploaded ? 520 : 512); ++i) {
@@ -122,8 +122,8 @@ class OptixLink : public OptixTest {
                 block.push(d, {{0.0f, 0.0f, 1.0f}, {u(), u(), u()}});
             }
         }
-        oc::PhotonMap map(dev);
-        ASSERT_TRUE(map.build(pass, oc::Radius::deposited()));
+        csk::PhotonMap map(dev);
+        ASSERT_TRUE(map.build(pass, csk::Radius::deposited()));
         PhotonMapView<RgbPhoton> const v = map.view<RgbPhoton>();
         std::vector<OptixAabb> boxes;
         for (uint32_t i = 0; i < v.n; ++i) {
@@ -143,23 +143,23 @@ class OptixLink : public OptixTest {
             for (uint32_t i = 0; i < v.n; ++i)
                 elements.push_back({v.records[i], v.nodes[i]});
             DeviceArray<optix::Photon<RgbPhoton>> const elems(elements);
-            std::optional<octest::Gas> gas;
+            std::optional<csktest::Gas> gas;
             if (!uploaded)
                 gas.emplace(ctx, boxes);
-            oc::gpu::DeviceDesc gd;
+            csk::gpu::DeviceDesc gd;
             gd.optix_context = ctx;
             gd.cuda_device = d;
-            oc::gpu::Device const gdev(gd);
+            csk::gpu::Device const gdev(gd);
             ASSERT_TRUE(gdev);
-            oc::gpu::MapDesc md;
+            csk::gpu::MapDesc md;
             md.accel = accel;
             md.sbt_offset = sbt_offset;
             md.visibility_mask = instance_mask;
-            oc::gpu::PhotonMap gmap(gdev, md);
+            csk::gpu::PhotonMap gmap(gdev, md);
             if (uploaded) {
                 ASSERT_TRUE(gmap.upload(map));
             }
-            octest::Pipeline const pipe(ctx, link_programs(raygen, hit, sbt_offset));
+            csktest::Pipeline const pipe(ctx, link_programs(raygen, hit, sbt_offset));
             ASSERT_TRUE(pipe);
             optix::Photons<RgbPhoton> const photons =
                 uploaded ? gmap.photons<RgbPhoton>()
@@ -203,28 +203,28 @@ class OptixLink : public OptixTest {
 } // namespace
 
 TEST_F(OptixLink, FastMathModules) {
-    link(OC_IR_link_raygen_fast, OC_IR_link_hit_fast, false);
+    link(CSK_IR_link_raygen_fast, CSK_IR_link_hit_fast, false);
 }
 
 TEST_F(OptixLink, IeeeModules) {
-    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true);
+    link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true);
 }
 
 // Plan-m3 GL5: through an uploaded map's identity instance, whose offset 0 leaves the ray's
 // naming the hit group, and through its bare GAS.
 TEST_F(OptixLink, ThroughAnUploadedIas) {
-    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS);
+    link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true, CSK_GPU_ACCEL_IAS);
 }
 
 TEST_F(OptixLink, ThroughAnUploadedGas) {
-    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_GAS);
+    link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true, CSK_GPU_ACCEL_GAS);
 }
 
 // Plan-m3 2.3: the desc's instance offset and mask. Under offset 1 the rays' hit groups are
 // one record up; the instance's mask 0x5A lets rays of mask 0x42 through and culls 0x25's.
 TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
-    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 1, 0x5A, 0x42);
-    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 1, 0x5A, 0x25);
+    link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true, CSK_GPU_ACCEL_IAS, 1, 0x5A, 0x42);
+    link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true, CSK_GPU_ACCEL_IAS, 1, 0x5A, 0x25);
 }
 
 // Plan-m3 GL9 and critic G17: a map built on the device over deposits that device code stored
@@ -243,33 +243,33 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
     std::vector<Stored> wave(slots);
     for (uint32_t i = 0; i < slots; ++i) {
         Stored& s = wave[i];
-        s.d = {{u(), u(), u()}, i < 8 ? octest::kInf : 0.02f + 0.05f * u()};
+        s.d = {{u(), u(), u()}, i < 8 ? csktest::kInf : 0.02f + 0.05f * u()};
         s.record = {{0.0f, 0.0f, 1.0f}, {u(), u(), u()}, i};
         s.store = i < 8 || rng() % 8 != 0;
     }
-    oc::Device const cpu(oc::DeviceDesc::defaults());
-    oc::gpu::DeviceDesc gd;
+    csk::Device const cpu(csk::DeviceDesc::defaults());
+    csk::gpu::DeviceDesc gd;
     gd.optix_context = context;
-    oc::gpu::Device const gdev(gd);
+    csk::gpu::Device const gdev(gd);
     ASSERT_TRUE(gdev);
-    octest::Pipeline const pipe(context,
-                                link_programs(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee));
+    csktest::Pipeline const pipe(context,
+                                 link_programs(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee));
     ASSERT_TRUE(pipe);
     LinkWeight const weight{{{0.2126f, 0.7152f, 0.0722f}}};
     DeviceArray<Stored> const stored(wave);
-    oc::gpu::Deposits<RgbPhoton> dep(gdev, slots);
+    csk::gpu::Deposits<RgbPhoton> dep(gdev, slots);
     auto const compact = [&] {
         queue_stores(dep.slots(), stored.get(), slots, nullptr);
         return dep.compact(slots);
     };
-    for (oc::Radius const& r :
-         {oc::Radius::global(0.05f, 2.0f / 3.0f, 3), oc::Radius::deposited()}) {
-        bool const deposited = r.desc.policy == OC_RADIUS_DEPOSITED;
+    for (csk::Radius const& r :
+         {csk::Radius::global(0.05f, 2.0f / 3.0f, 3), csk::Radius::deposited()}) {
+        bool const deposited = r.desc.policy == CSK_RADIUS_DEPOSITED;
         SCOPED_TRACE(testing::Message() << "deposited " << deposited);
-        oc::PhotonPass<RgbPhoton> pass(cpu);
+        csk::PhotonPass<RgbPhoton> pass(cpu);
         ASSERT_TRUE(compact());
         ASSERT_TRUE(dep.download(pass, 0));
-        oc::PhotonMap map(cpu);
+        csk::PhotonMap map(cpu);
         ASSERT_TRUE(map.build(pass, r));
         PhotonMapView<RgbPhoton> const v = map.view<RgbPhoton>();
         std::vector<Query> const queries = link_queries(v, u);
@@ -302,13 +302,13 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
         ASSERT_EQ(at.size(), points);
         for (int i = 0; i < 4; ++i) {
             bool const take = i % 2;
-            oc::gpu::MapDesc md;
-            md.accel = i < 2 ? OC_GPU_ACCEL_IAS : OC_GPU_ACCEL_GAS;
+            csk::gpu::MapDesc md;
+            md.accel = i < 2 ? CSK_GPU_ACCEL_IAS : CSK_GPU_ACCEL_GAS;
             SCOPED_TRACE(testing::Message() << "accel " << md.accel << " take " << take);
             ASSERT_TRUE(dep.clear());
             ASSERT_TRUE(compact());
-            oc::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
-            oc::gpu::PhotonMap gmap(gdev, md);
+            csk::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
+            csk::gpu::PhotonMap gmap(gdev, md);
             ASSERT_TRUE(take ? gmap.build(dep, r) : gmap.build(a, r));
             optix::Photons<RgbPhoton> const ph = gmap.photons<RgbPhoton>();
             ASSERT_EQ(ph.n, v.n);
@@ -367,10 +367,10 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
                 auto const it = c.find(records[picked[k].index].record.guide);
                 ++obs[it == c.end() ? obs.size() - 1 : it->second];
             }
-            EXPECT_TRUE(octest::chi2_test(obs, expected, points));
+            EXPECT_TRUE(csktest::chi2_test(obs, expected, points));
         }
     }
-    EXPECT_EQ(gdev.error(), OC_ERROR_NONE);
+    EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
@@ -380,14 +380,14 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
 // GL6(c): its sum of flux x k, added through the payload to a random seed, is the CPU's bitwise;
 // the fluxes differ per channel, so that channels mixed up in the payload show. Traced on CUDA
 // devices 0 to devices - 1, each with its own copy of the one CPU map (GL12).
-static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
-    oc::Device dev(oc::DeviceDesc::defaults());
+static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
+    csk::Device dev(csk::DeviceDesc::defaults());
     if (!dev.supports("beams"))
         GTEST_SKIP() << "no beams";
     std::mt19937 rng(11);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     auto const u = [&] { return u01(rng); };
-    oc::BeamPass<RgbBeam> pass(dev);
+    csk::BeamPass<RgbBeam> pass(dev);
     {
         auto block = pass.block(0);
         for (int i = 0; i < 1000; ++i) {
@@ -398,7 +398,7 @@ static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
             block.push(h, {{u(), u(), u()}, {0.5f, 0.5f, 0.5f}});
         }
     }
-    oc::BeamMap map(dev);
+    csk::BeamMap map(dev);
     ASSERT_TRUE(map.build(pass, 0.1f));
     BeamMapView<RgbBeam> const v = map.view<RgbBeam>();
     std::vector<beam::Query> queries(1024);
@@ -415,23 +415,23 @@ static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
     for (int d = 0; d < devices; ++d) {
         SCOPED_TRACE(testing::Message() << "CUDA device " << d);
         OptixDeviceContext const context = t.on(d);
-        oc::gpu::DeviceDesc gd;
+        csk::gpu::DeviceDesc gd;
         gd.optix_context = context;
         gd.cuda_device = d;
-        oc::gpu::Device const gdev(gd);
-        oc::gpu::MapDesc md;
+        csk::gpu::Device const gdev(gd);
+        csk::gpu::MapDesc md;
         md.accel = accel;
-        oc::gpu::BeamMap gmap(gdev, md);
+        csk::gpu::BeamMap gmap(gdev, md);
         ASSERT_TRUE(gmap.upload(map));
         uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
         DeviceArray<beam::Query> const q(queries);
         DeviceArray<uint32_t> sets(std::size_t{n} * words);
         DeviceArray<uint64_t> sums(seeds);
-        octest::Programs p;
-        p.modules = {OC_IR_beam_ieee};
+        csktest::Programs p;
+        p.modules = {CSK_IR_beam_ieee};
         p.raygen = {0, "__raygen__beam"};
         p.hit = {{{0, "__intersection__beam"}, {}, {}}};
-        octest::Pipeline const pipe(context, p);
+        csktest::Pipeline const pipe(context, p);
         ASSERT_TRUE(pipe);
         BeamMapView<RgbBeam> const g = gmap.view<RgbBeam>();
         BeamParams const bp{g.headers,  g.records,     q.get(), sets.get(),
@@ -459,11 +459,11 @@ static void beams(OptixTest& t, OCGpuAccel accel, int devices = 1) {
 }
 
 TEST_F(OptixTest, BeamsThroughAnUploadedIas) {
-    beams(*this, OC_GPU_ACCEL_IAS);
+    beams(*this, CSK_GPU_ACCEL_IAS);
 }
 
 TEST_F(OptixTest, BeamsThroughAnUploadedGas) {
-    beams(*this, OC_GPU_ACCEL_GAS);
+    beams(*this, CSK_GPU_ACCEL_GAS);
 }
 
 // Plan-m3 GL12: one CPU photon map and one beam map, each uploaded to both GPUs, find alike on
@@ -471,11 +471,11 @@ TEST_F(OptixTest, BeamsThroughAnUploadedGas) {
 TEST_F(OptixLink, TwoGpusTraceOneMap) {
     if (!two_gpus())
         GTEST_SKIP() << "fewer than two CUDA devices";
-    link(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee, true, OC_GPU_ACCEL_IAS, 0, 0xFF, 0xFF, 2);
-    beams(*this, OC_GPU_ACCEL_IAS, 2);
+    link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true, CSK_GPU_ACCEL_IAS, 0, 0xFF, 0xFF, 2);
+    beams(*this, CSK_GPU_ACCEL_IAS, 2);
 }
 
-// Plan-m3 GL10 (PLAN.md Q19): oc::pick and oc::gather on a NONE gpu::PhotonMap's view<R>()
+// Plan-m3 GL10 (PLAN.md Q19): csk::pick and csk::gather on a NONE gpu::PhotonMap's view<R>()
 // (kd_walk.h), in a plain CUDA kernel and in an OptiX raygen, find what the CPU finds, bitwise
 // under its arithmetic (-fmad=false); the raygen at OptiX's level 0 as at its default, since the
 // walk's leaf loop has a data-dependent trip count, as the loops driver 615.78 miscompiled
@@ -483,11 +483,11 @@ TEST_F(OptixLink, TwoGpusTraceOneMap) {
 // link_hit.cu) find the same. Every route's picks follow the gather's weights x luminance
 // (chi-squared).
 TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
-    if (octest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
+    if (csktest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
         GTEST_SKIP() << "the test builds both levels itself";
-    octest::Rng rng{29};
-    oc::Device dev(oc::DeviceDesc::defaults());
-    oc::PhotonPass<RgbPhoton> pass(dev, 0, true);
+    csktest::Rng rng{29};
+    csk::Device dev(csk::DeviceDesc::defaults());
+    csk::PhotonPass<RgbPhoton> pass(dev, 0, true);
     {
         auto block = pass.block(0);
         for (uint32_t i = 0; i < 4096; ++i) {
@@ -496,8 +496,8 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
             block.push(d, r, {rng.u(), i % 3 ? rng.in(0.01f, 0.5f) : 1.0f});
         }
     }
-    oc::PhotonMap map(dev);
-    ASSERT_TRUE(map.build(pass, oc::Radius::knn(16, 0.3f)));
+    csk::PhotonMap map(dev);
+    ASSERT_TRUE(map.build(pass, csk::Radius::knn(16, 0.3f)));
     PhotonMapView<RgbPhoton> const v = map.view<RgbPhoton>();
     Luminance const lum{{0.2126f, 0.7152f, 0.0722f}};
     uint32_t const words = (v.n + 31) / 32, points = 16, draws = 1u << 11;
@@ -576,7 +576,7 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
                            (!p ||
                             (p.index < v.n && set[p.index / 32] >> p.index % 32 & 1 &&
                              std::abs(total(p) - total(picked[i])) <= 1e-4f * total(picked[i])))
-                     : p.index == picked[i].index && octest::same(p.scale, picked[i].scale));
+                     : p.index == picked[i].index && csktest::same(p.scale, picked[i].scale));
             if (!ok && differ++ == 0)
                 ADD_FAILURE() << "query " << i << ": pick " << p.index << " " << p.scale << ", sum "
                               << gsum[i] << "; the CPU's " << picked[i].index << " "
@@ -585,27 +585,27 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
                 ++obs[(i - drawn) / draws * v.n + p.index];
         }
         EXPECT_EQ(differ, 0u);
-        EXPECT_TRUE(octest::chi2_test(obs, expected, points));
+        EXPECT_TRUE(csktest::chi2_test(obs, expected, points));
     };
 
-    octest::Programs walk;
-    walk.modules = {OC_IR_kd_walk_ieee};
+    csktest::Programs walk;
+    walk.modules = {CSK_IR_kd_walk_ieee};
     walk.raygen = {0, "__raygen__walk"};
-    octest::Pipeline const raygen(context, walk),
+    csktest::Pipeline const raygen(context, walk),
         raygen0(context, walk, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0),
-        gas(context, link_programs(OC_IR_link_raygen_ieee, OC_IR_link_hit_ieee));
+        gas(context, link_programs(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee));
     ASSERT_TRUE(raygen && raygen0 && gas);
     DeviceArray<Query> const dq(queries);
-    oc::gpu::DeviceDesc gd;
+    csk::gpu::DeviceDesc gd;
     gd.optix_context = context;
-    oc::gpu::Device const gdev(gd);
-    for (OCGpuAccel accel : {OC_GPU_ACCEL_IAS, OC_GPU_ACCEL_NONE}) {
+    csk::gpu::Device const gdev(gd);
+    for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_NONE}) {
         SCOPED_TRACE(testing::Message() << "accel " << accel);
-        oc::gpu::MapDesc md;
+        csk::gpu::MapDesc md;
         md.accel = accel;
-        oc::gpu::PhotonMap gmap(gdev, md);
+        csk::gpu::PhotonMap gmap(gdev, md);
         ASSERT_TRUE(gmap.upload(map));
-        if (accel == OC_GPU_ACCEL_IAS) {
+        if (accel == CSK_GPU_ACCEL_IAS) {
             EXPECT_EQ(gmap.view<RgbPhoton>().n, 0u); // the kd walk's map is a NONE map
             Out const o = fresh();
             gas.launch(LinkParams{gmap.photons<RgbPhoton>(), LinkWeight{lum}, dq.get(),
@@ -626,7 +626,7 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
             ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
             expect("plain kernel", o, false);
         }
-        for (octest::Pipeline const* p : {&raygen, &raygen0}) {
+        for (csktest::Pipeline const* p : {&raygen, &raygen0}) {
             Out const o = fresh();
             p->launch(walks(o), n);
             expect(p == &raygen ? "raygen" : "raygen at level 0", o, false);
@@ -679,10 +679,10 @@ TEST_F(OptixTest, MiscompileCanary) {
     cp.out = out.get();
     for (OptixCompileOptimizationLevel level :
          {OPTIX_COMPILE_OPTIMIZATION_DEFAULT, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0}) {
-        octest::Programs p;
-        p.modules = {OC_IR_canary_fast};
+        csktest::Programs p;
+        p.modules = {CSK_IR_canary_fast};
         p.raygen = {0, "__raygen__canary"};
-        octest::Pipeline const pipe(context, p, level);
+        csktest::Pipeline const pipe(context, p, level);
         ASSERT_TRUE(pipe);
         pipe.launch(cp, static_cast<unsigned>(lookups.size()));
         std::vector<float> const r = out.download();

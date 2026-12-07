@@ -2,21 +2,21 @@
 // after, so a build's bits do not depend on who schedules it (Embree asks the same).
 #pragma once
 
-#include <opencaustics/common.h>
+#include <causticskit/common.h>
 
 #include <cstdint>
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #include <xmmintrin.h>
-#define OC_HAS_MXCSR 1
+#define CSK_HAS_MXCSR 1
 #endif
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace detail {
 
 class FtzScope {
   public:
-#if defined(OC_HAS_MXCSR)
+#if defined(CSK_HAS_MXCSR)
     FtzScope() : saved_(_mm_getcsr()) { _mm_setcsr(saved_ | 0x8040u); } // FTZ | DAZ
     ~FtzScope() { _mm_setcsr(saved_); }
 
@@ -39,4 +39,4 @@ class FtzScope {
 };
 
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

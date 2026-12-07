@@ -21,7 +21,7 @@
 #endif
 #endif
 
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 
 namespace {
 
@@ -32,18 +32,18 @@ namespace {
 constexpr std::size_t kChunk = std::size_t{32} << 20;
 
 // Made at load, so a pass fails on a refused allocation without allocating.
-oc::detail::Failure const kOutOfMemory(OC_ERROR_OUT_OF_MEMORY, "ocPassAppend: out of memory");
+csk::detail::Failure const kOutOfMemory(CSK_ERROR_OUT_OF_MEMORY, "cskPassAppend: out of memory");
 
 // PLAN.md 7: the headroom over a deposit's peak, 3 deposits' bytes: the pass holds under
 // twice its bytes (a segment's header), and its photon build adds the map it makes
 // (Taken::index). At most the 2^32 - 1 deposits take() takes, so a pass filled to it can
 // build.
-int64_t derived_capacity(OCDeviceImpl const& d, OCPassDesc const& desc, uint32_t header_bytes) {
+int64_t derived_capacity(CSKDeviceImpl const& d, CSKPassDesc const& desc, uint32_t header_bytes) {
     int64_t const budget = d.budget();
     if (budget == 0)
         return std::numeric_limits<int64_t>::max();
     int64_t const deposit = int64_t{header_bytes} + desc.record_bytes +
-                            (desc.timed ? int64_t{sizeof(OCPhotonTime)} : 0);
+                            (desc.timed ? int64_t{sizeof(CSKPhotonTime)} : 0);
     return std::min<int64_t>(std::max(budget - d.bytes(), int64_t{0}) / (3 * deposit),
                              std::numeric_limits<uint32_t>::max());
 }
@@ -65,19 +65,19 @@ bool huge_pages() {
 
 } // namespace
 
-OCPassImpl::OCPassImpl(OCDeviceImpl* d, OCPassDesc const& dd)
+CSKPassImpl::CSKPassImpl(CSKDeviceImpl* d, CSKPassDesc const& dd)
     : Object(d), desc(dd),
-      header_bytes(dd.kind == OC_PASS_BEAMS ? sizeof(OCBeamHeader) : sizeof(OCPhotonHeader)),
+      header_bytes(dd.kind == CSK_PASS_BEAMS ? sizeof(CSKBeamHeader) : sizeof(CSKPhotonHeader)),
       capacity(dd.capacity > 0 ? dd.capacity : derived_capacity(*d, dd, header_bytes)) {}
 
-bool OCPassImpl::append(uint32_t block, void const* headers, void const* records,
-                        OCPhotonTime const* times, uint32_t n) {
+bool CSKPassImpl::append(uint32_t block, void const* headers, void const* records,
+                         CSKPhotonTime const* times, uint32_t n) {
     if (failed())
         return false;
     auto const* h = static_cast<uint8_t const*>(headers);
     auto const* r = static_cast<uint8_t const*>(records);
     // The position leads both headers: pos, or p0 then p1.
-    std::size_t const coords = desc.kind == OC_PASS_BEAMS ? 6 : 3;
+    std::size_t const coords = desc.kind == CSK_PASS_BEAMS ? 6 : 3;
     auto const keep = [&](uint32_t i) {
         float p[6];
         std::memcpy(p, h + std::size_t(i) * header_bytes, coords * sizeof(float));
@@ -97,20 +97,20 @@ bool OCPassImpl::append(uint32_t block, void const* headers, void const* records
         int64_t c = count_.load(std::memory_order_relaxed);
         do {
             if (c + kept > capacity)
-                throw oc::detail::Failure(OC_ERROR_CAPACITY,
-                                          "ocPassAppend: the pass outgrew its capacity of " +
-                                              std::to_string(capacity) + " deposits");
+                throw csk::detail::Failure(CSK_ERROR_CAPACITY,
+                                           "cskPassAppend: the pass outgrew its capacity of " +
+                                               std::to_string(capacity) + " deposits");
         } while (!count_.compare_exchange_weak(c, c + kept, std::memory_order_relaxed));
         try {
             std::size_t const hb = header_bytes, rb = desc.record_bytes,
-                              tb = desc.timed ? sizeof(OCPhotonTime) : 0;
+                              tb = desc.timed ? sizeof(CSKPhotonTime) : 0;
             auto const m = static_cast<std::size_t>(kept);
             constexpr auto kMax = static_cast<std::size_t>(PTRDIFF_MAX) - sizeof(Segment) - 7;
             if (m > kMax / (hb + tb + rb))
-                throw oc::detail::Failure(OC_ERROR_OUT_OF_MEMORY, "ocPassAppend: too large");
+                throw csk::detail::Failure(CSK_ERROR_OUT_OF_MEMORY, "cskPassAppend: too large");
             std::size_t const bytes = (sizeof(Segment) + m * (hb + tb + rb) + 7) & ~std::size_t{7};
             // Outside the lock: it may call the host's memory function.
-            device->reserve(static_cast<int64_t>(bytes), "ocPassAppend");
+            device->reserve(static_cast<int64_t>(bytes), "cskPassAppend");
             Segment* seg;
             try {
                 // A chunk holds at most the segment and the budget's headroom, so a small
@@ -157,7 +157,7 @@ bool OCPassImpl::append(uint32_t block, void const* headers, void const* records
             count_.fetch_sub(kept, std::memory_order_relaxed);
             throw;
         }
-    } catch (oc::detail::Failure const& f) {
+    } catch (csk::detail::Failure const& f) {
         return fail(f);
     } catch (std::bad_alloc const&) {
         return fail(kOutOfMemory);
@@ -165,8 +165,8 @@ bool OCPassImpl::append(uint32_t block, void const* headers, void const* records
     return true;
 }
 
-OCPassImpl::Taken::Taken(OCPassImpl& pass)
-    : pass_(pass), hb_(pass.header_bytes), tb_(pass.desc.timed ? sizeof(OCPhotonTime) : 0),
+CSKPassImpl::Taken::Taken(CSKPassImpl& pass)
+    : pass_(pass), hb_(pass.header_bytes), tb_(pass.desc.timed ? sizeof(CSKPhotonTime) : 0),
       rb_(pass.desc.record_bytes), region_(pass.device), one_(pass.device) {
     {
         std::lock_guard<std::mutex> lock(pass.mutex_);
@@ -182,24 +182,24 @@ OCPassImpl::Taken::Taken(OCPassImpl& pass)
         region_.swap(pass.region_);
         pass.count_.store(0, std::memory_order_relaxed);
         if (pass.failed_.exchange(false, std::memory_order_relaxed))
-            throw oc::detail::Failure(std::exchange(pass.failure_code_, OC_ERROR_NONE),
-                                      std::exchange(pass.failure_message_, {}));
+            throw csk::detail::Failure(std::exchange(pass.failure_code_, CSK_ERROR_NONE),
+                                       std::exchange(pass.failure_message_, {}));
     }
     std::size_t count = 0;
     segments([&](uint8_t*, uint32_t m) { count += m; });
     if (count > std::numeric_limits<uint32_t>::max())
-        throw oc::detail::Failure(OC_ERROR_CAPACITY, "a pass holds more than 2^32 - 1 deposits");
+        throw csk::detail::Failure(CSK_ERROR_CAPACITY, "a pass holds more than 2^32 - 1 deposits");
     n = static_cast<uint32_t>(count);
 }
 
 // f(p, m) for each segment's m deposits at p, in join order (MRS photon_tracer.cpp join()).
-template <class F> void OCPassImpl::Taken::segments(F const& f) const {
+template <class F> void CSKPassImpl::Taken::segments(F const& f) const {
     for (Segment* s = head_; s; s = s->next)
         f(reinterpret_cast<uint8_t*>(s + 1), s->n);
 }
 
-oc::detail::Joined OCPassImpl::Taken::join() const {
-    oc::detail::Joined j(pass_.device);
+csk::detail::Joined CSKPassImpl::Taken::join() const {
+    csk::detail::Joined j(pass_.device);
     j.n = n;
     j.headers.reserve(n * hb_, "pass headers");
     j.records.reserve(n * rb_, "pass records");
@@ -209,7 +209,7 @@ oc::detail::Joined OCPassImpl::Taken::join() const {
         j.headers.append(p, m * hb_, "pass headers");
         p += m * hb_;
         if (tb_) {
-            j.times.append(static_cast<oc::PhotonTime const*>(static_cast<void const*>(p)), m,
+            j.times.append(static_cast<csk::PhotonTime const*>(static_cast<void const*>(p)), m,
                            "pass times");
             p += m * tb_;
         }
@@ -218,7 +218,7 @@ oc::detail::Joined OCPassImpl::Taken::join() const {
     return j;
 }
 
-void OCPassImpl::Taken::index() {
+void CSKPassImpl::Taken::index() {
     if (n == 0)
         return;
     std::size_t runs = 0;
@@ -281,7 +281,7 @@ void OCPassImpl::Taken::index() {
     }
 }
 
-void OCPassImpl::Taken::free_chunks() noexcept {
+void CSKPassImpl::Taken::free_chunks() noexcept {
     // No pointer outlives the chunks: a table read after reset() faults, where one into the
     // kept chunk would read the pass's next fill unnoticed.
     head_ = nullptr;
@@ -299,12 +299,12 @@ void OCPassImpl::Taken::free_chunks() noexcept {
     freed.swap(region_);
 }
 
-void OCPassImpl::Taken::reset() noexcept {
+void CSKPassImpl::Taken::reset() noexcept {
     free_chunks();
     one_.reset();
 }
 
-std::byte* OCPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
+std::byte* CSKPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
 #ifdef MADV_POPULATE_WRITE
     static std::atomic<bool> populate{huge_pages()}; // before any change: it may throw
 #endif
@@ -354,7 +354,7 @@ std::byte* OCPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
     return p;
 }
 
-void OCPassImpl::Region::swap(Region& o) noexcept {
+void CSKPassImpl::Region::swap(Region& o) noexcept {
     std::swap(d_, o.d_);
     full_.swap(o.full_);
     current_.swap(o.current_);
@@ -365,7 +365,7 @@ void OCPassImpl::Region::swap(Region& o) noexcept {
     std::swap(charged_, o.charged_);
 }
 
-void OCPassImpl::Region::keep(Region& o) noexcept {
+void CSKPassImpl::Region::keep(Region& o) noexcept {
     if (current_ || !o.current_)
         return;
     current_ = std::move(o.current_);
@@ -376,7 +376,7 @@ void OCPassImpl::Region::keep(Region& o) noexcept {
     o.room_ = 0;
 }
 
-bool OCPassImpl::fail(oc::detail::Failure const& f) {
+bool CSKPassImpl::fail(csk::detail::Failure const& f) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (failed_.load(std::memory_order_relaxed))
@@ -394,4 +394,4 @@ bool OCPassImpl::fail(oc::detail::Failure const& f) {
     throw f;
 }
 
-OC_API_NAMESPACE_END
+CSK_API_NAMESPACE_END

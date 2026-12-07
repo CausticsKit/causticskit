@@ -2,12 +2,12 @@
 // applies medium, phase and MIS (Jarosz et al. 2011 sec. 7.3; Conty & Kulla 2020 sec. 6.2).
 #pragma once
 
-#include <opencaustics/math.h>
-#include <opencaustics/photon.h>
+#include <causticskit/math.h>
+#include <causticskit/photon.h>
 
 #include <cstdint>
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace beam {
 
 // The segment a photon traversed in a medium and its kernel radius; the host's record
@@ -15,16 +15,16 @@ namespace beam {
 struct Header {
     Vec3f p0, p1;
     float radius = 0.0f;
-    uint16_t oc_reserved = 0; // the library's
-    uint16_t host_bits = 0;   // free for the host, as PhotonNode's (mr-sanders: refracted)
+    uint16_t csk_reserved = 0; // the library's
+    uint16_t host_bits = 0;    // free for the host, as PhotonNode's (mr-sanders: refracted)
 };
 static_assert(sizeof(Header) == 32, "a beam, shared with the device");
 
 // The box a beam's kernel reaches (mr-sanders beam_gather.h beam_bounds). Its lo and hi are
 // the API; the rest of detail::Bounds3f is the library's.
-OC_HD inline detail::Bounds3f bounds(Header const& b) {
+CSK_HD inline detail::Bounds3f bounds(Header const& b) {
     Vec3f const r{b.radius, b.radius, b.radius};
-    return {(oc::min)(b.p0, b.p1) - r, (oc::max)(b.p0, b.p1) + r};
+    return {(csk::min)(b.p0, b.p1) - r, (csk::max)(b.p0, b.p1) + r};
 }
 
 // One window of a camera ray.
@@ -45,7 +45,7 @@ struct Hit {
     float s, tc, d_cam, k, sin_theta;
 };
 
-OC_HD inline bool hit(Header const& b, Query const& q, Hit& h) {
+CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h) {
     Vec3f const bdir = b.p1 - b.p0;
     float const blen = length(bdir);
     if (blen < 1e-9f)
@@ -91,7 +91,7 @@ OC_HD inline bool hit(Header const& b, Query const& q, Hit& h) {
 
 // How far past a window's start the camera gathers beams: one draw of an exponential at
 // sigma_cull [CK20 6.2.2], whose survival the host divides out as exp(-sigma_cull d_cam).
-OC_HD inline float cull_distance(float sigma_cull, float u) {
+CSK_HD inline float cull_distance(float sigma_cull, float u) {
     return -std::log(1.0f - detail::clamp(u, 0.0f, 0.999999f)) / sigma_cull;
 }
 
@@ -102,7 +102,7 @@ template <class R> struct BeamMapView {
     R const* records = nullptr;
     PhotonTime const* times = nullptr;
     uint32_t n = 0;
-    OC_HD R const& operator[](uint32_t i) const { return records[i]; }
+    CSK_HD R const& operator[](uint32_t i) const { return records[i]; }
 };
 
 // N channels summed in 32.32 fixed point, so a sum does not depend on the order the
@@ -113,11 +113,11 @@ template <std::size_t N> struct FixedSum {
     static constexpr float kFix = 4294967296.0f; // 2^32, so the products are exact in float
     uint64_t fx[N] = {};
 
-    OC_HD void add(int c, float v) {
+    CSK_HD void add(int c, float v) {
         if (v > 0.0f)
             fx[c] += static_cast<uint64_t>((detail::min)(v, 1.0e6f) * kFix);
     }
-    OC_HD float value(int c) const { return static_cast<float>(fx[c]) / kFix; }
+    CSK_HD float value(int c) const { return static_cast<float>(fx[c]) / kFix; }
 };
 
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

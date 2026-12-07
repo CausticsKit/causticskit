@@ -1,8 +1,8 @@
-// OpenCaustics runtime: header-only C++ RAII over the C ABI.
+// CausticsKit runtime: header-only C++ RAII over the C ABI.
 #pragma once
 
-#include <opencaustics/core.h>
-#include <opencaustics/opencaustics.h>
+#include <causticskit/causticskit.h>
+#include <causticskit/core.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 
 // A reference-counted handle; Retain and Release are the C ABI's.
 template <class H, void (*Retain)(H), void (*Release)(H)> class Handle {
@@ -38,58 +38,59 @@ template <class H, void (*Retain)(H), void (*Release)(H)> class Handle {
     H h_ = nullptr;
 };
 
-struct DeviceDesc : OCDeviceDesc {
-    DeviceDesc() { ocDeviceDescInit(this); }
+struct DeviceDesc : CSKDeviceDesc {
+    DeviceDesc() { cskDeviceDescInit(this); }
     static DeviceDesc defaults() { return {}; }
 };
 
-class Device : public Handle<OCDevice, ocRetainDevice, ocReleaseDevice> {
+class Device : public Handle<CSKDevice, cskRetainDevice, cskReleaseDevice> {
   public:
     Device() = default;
-    explicit Device(DeviceDesc const& d) : Handle(ocNewDevice(&d)) {}
+    explicit Device(DeviceDesc const& d) : Handle(cskNewDevice(&d)) {}
 
     // The first error since the last call; clears it.
-    OCError error(std::string* message = nullptr) const {
+    CSKError error(std::string* message = nullptr) const {
         char const* m = nullptr;
-        OCError const e = ocGetDeviceError(get(), &m);
+        CSKError const e = cskGetDeviceError(get(), &m);
         if (message)
             *message = m ? m : "";
         return e;
     }
-    bool supports(char const* feature) const { return ocDeviceSupports(get(), feature); }
-    // OC_MEMORY_BUDGET_AUTO, 0 (unlimited) or bytes, for later reservations.
-    bool set_memory_budget(int64_t bytes) { return ocDeviceSetMemoryBudget(get(), bytes); }
+    bool supports(char const* feature) const { return cskDeviceSupports(get(), feature); }
+    // CSK_MEMORY_BUDGET_AUTO, 0 (unlimited) or bytes, for later reservations.
+    bool set_memory_budget(int64_t bytes) { return cskDeviceSetMemoryBudget(get(), bytes); }
     double stat(char const* name) const {
         double v = 0.0;
-        return ocDeviceGetStat(get(), name, &v) ? v : 0.0;
+        return cskDeviceGetStat(get(), name, &v) ? v : 0.0;
     }
 
   protected:
-    explicit Device(OCDevice d) : Handle(d) {} // takes the reference (gpu::Device)
+    explicit Device(CSKDevice d) : Handle(d) {} // takes the reference (gpu::Device)
 };
 
 // The C ABI's structs are the core's types.
-static_assert(sizeof(OCPhotonHeader) == sizeof(PhotonNode) &&
-                  offsetof(OCPhotonHeader, host_bits) == offsetof(PhotonNode, host_bits),
+static_assert(sizeof(CSKPhotonHeader) == sizeof(PhotonNode) &&
+                  offsetof(CSKPhotonHeader, host_bits) == offsetof(PhotonNode, host_bits),
               "the C ABI's node");
-static_assert(sizeof(OCBeamHeader) == sizeof(beam::Header) &&
-                  offsetof(OCBeamHeader, host_bits) == offsetof(beam::Header, host_bits),
+static_assert(sizeof(CSKBeamHeader) == sizeof(beam::Header) &&
+                  offsetof(CSKBeamHeader, host_bits) == offsetof(beam::Header, host_bits),
               "the C ABI's beam");
-static_assert(sizeof(OCPhotonTime) == sizeof(PhotonTime), "the C ABI's time");
-static_assert(sizeof(OCQuery) == sizeof(Query) && offsetof(OCQuery, time) == offsetof(Query, time),
+static_assert(sizeof(CSKPhotonTime) == sizeof(PhotonTime), "the C ABI's time");
+static_assert(sizeof(CSKQuery) == sizeof(Query) &&
+                  offsetof(CSKQuery, time) == offsetof(Query, time),
               "the C ABI's query");
-static_assert(sizeof(OCGuidePair) == sizeof(guide::Pair), "the C ABI's pair");
-static_assert(sizeof(OCBeamQuery) == sizeof(beam::Query) &&
-                  offsetof(OCBeamQuery, time) == offsetof(beam::Query, time),
+static_assert(sizeof(CSKGuidePair) == sizeof(guide::Pair), "the C ABI's pair");
+static_assert(sizeof(CSKBeamQuery) == sizeof(beam::Query) &&
+                  offsetof(CSKBeamQuery, time) == offsetof(beam::Query, time),
               "the C ABI's beam query");
-static_assert(sizeof(OCBeamHit) == sizeof(beam::Hit), "the C ABI's beam hit");
+static_assert(sizeof(CSKBeamHit) == sizeof(beam::Hit), "the C ABI's beam hit");
 
 namespace detail {
 
-using PassHandle = Handle<OCPass, ocRetainPass, ocReleasePass>;
+using PassHandle = Handle<CSKPass, cskRetainPass, cskReleasePass>;
 
 // Records cross the C ABI as bytes, into the library's arrays, aligned as malloc's
-// (OCPassDesc); the host's __STDCPP_DEFAULT_NEW_ALIGNMENT__ follows its own flags.
+// (CSKPassDesc); the host's __STDCPP_DEFAULT_NEW_ALIGNMENT__ follows its own flags.
 template <class R> constexpr bool is_record() {
     static_assert(std::is_trivially_copyable_v<R>, "records cross the C ABI as bytes");
     static_assert(alignof(R) <= alignof(std::max_align_t),
@@ -112,9 +113,9 @@ template <class H, class R> class PassBlock {
     bool flush() {
         bool const ok =
             h_.empty() ||
-            ocPassAppend(pass_.get(), block_, h_.data(), r_.data(),
-                         timed_ ? reinterpret_cast<OCPhotonTime const*>(t_.data()) : nullptr,
-                         static_cast<uint32_t>(h_.size()));
+            cskPassAppend(pass_.get(), block_, h_.data(), r_.data(),
+                          timed_ ? reinterpret_cast<CSKPhotonTime const*>(t_.data()) : nullptr,
+                          static_cast<uint32_t>(h_.size()));
         h_.clear();
         r_.clear();
         t_.clear();
@@ -141,15 +142,15 @@ template <class H, class R> class PassBlock {
     std::vector<PhotonTime> t_;
 };
 
-inline OCPass new_pass(Device const& d, OCPassKind kind, std::size_t record_bytes, int64_t capacity,
-                       bool timed) {
-    OCPassDesc pd;
-    ocPassDescInit(&pd);
+inline CSKPass new_pass(Device const& d, CSKPassKind kind, std::size_t record_bytes,
+                        int64_t capacity, bool timed) {
+    CSKPassDesc pd;
+    cskPassDescInit(&pd);
     pd.kind = kind;
     pd.record_bytes = static_cast<uint32_t>(record_bytes);
     pd.capacity = capacity;
     pd.timed = timed;
-    return ocNewPass(d.get(), &pd);
+    return cskNewPass(d.get(), &pd);
 }
 
 } // namespace detail
@@ -160,12 +161,12 @@ inline OCPass new_pass(Device const& d, OCPassKind kind, std::size_t record_byte
 // deposits and appends them when it is flushed or destroyed, so every block must be
 // flushed or destroyed before the pass is built: what it still holds goes into the next
 // build.
-template <class R, OCPassKind Kind, class H> class Pass : public detail::PassHandle {
+template <class R, CSKPassKind Kind, class H> class Pass : public detail::PassHandle {
     static_assert(detail::is_record<R>());
 
   public:
     Pass() = default;
-    // capacity: deposits (beams: segments); 0: derived from the memory budget (OCPassDesc).
+    // capacity: deposits (beams: segments); 0: derived from the memory budget (CSKPassDesc).
     explicit Pass(Device const& d, int64_t capacity = 0, bool timed = false)
         : Handle(detail::new_pass(d, Kind, sizeof(R), capacity, timed)), timed_(timed) {}
 
@@ -173,9 +174,9 @@ template <class R, OCPassKind Kind, class H> class Pass : public detail::PassHan
       public:
         using detail::PassBlock<H, R>::PassBlock;
         // Only the pass's own kind is taken, so a braced deposit is unambiguous.
-        void push(std::conditional_t<Kind == OC_PASS_PHOTONS, Deposit, beam::Header> const& d,
+        void push(std::conditional_t<Kind == CSK_PASS_PHOTONS, Deposit, beam::Header> const& d,
                   R const& rec, PhotonTime t = {}) {
-            if constexpr (Kind == OC_PASS_PHOTONS) {
+            if constexpr (Kind == CSK_PASS_PHOTONS) {
                 PhotonNode n;
                 n.pos = d.pos;
                 n.radius = d.radius;
@@ -187,22 +188,22 @@ template <class R, OCPassKind Kind, class H> class Pass : public detail::PassHan
         }
     };
     Block block(uint32_t b) const { return Block(*this, b, timed_); }
-    int64_t count() const { return ocPassCount(get()); }
-    bool failed() const { return ocPassFailed(get()); }
-    int64_t capacity() const { return ocPassCapacity(get()); }
+    int64_t count() const { return cskPassCount(get()); }
+    bool failed() const { return cskPassFailed(get()); }
+    int64_t capacity() const { return cskPassCapacity(get()); }
 
   private:
     bool timed_ = false;
 };
 
-template <class R> using PhotonPass = Pass<R, OC_PASS_PHOTONS, PhotonNode>;
-template <class R> using BeamPass = Pass<R, OC_PASS_BEAMS, beam::Header>;
+template <class R> using PhotonPass = Pass<R, CSK_PASS_PHOTONS, PhotonNode>;
+template <class R> using BeamPass = Pass<R, CSK_PASS_BEAMS, beam::Header>;
 
 // A radius policy; `desc` is what crosses the C ABI.
 struct Radius {
-    OCRadiusDesc desc;
+    CSKRadiusDesc desc;
 
-    Radius() { ocRadiusDescInit(&desc); }
+    Radius() { cskRadiusDescInit(&desc); }
     static Radius knn(uint32_t np = 16, float max_radius = 3.40282347e38f) {
         Radius r;
         r.desc.knn = np;
@@ -211,7 +212,7 @@ struct Radius {
     }
     static Radius global(float r0, float alpha, uint32_t pass, uint32_t dims = 2) {
         Radius r;
-        r.desc.policy = OC_RADIUS_GLOBAL;
+        r.desc.policy = CSK_RADIUS_GLOBAL;
         r.desc.r0 = r0;
         r.desc.alpha = alpha;
         r.desc.pass = pass;
@@ -220,32 +221,32 @@ struct Radius {
     }
     static Radius per_query() {
         Radius r;
-        r.desc.policy = OC_RADIUS_PER_QUERY;
+        r.desc.policy = CSK_RADIUS_PER_QUERY;
         return r;
     }
     static Radius deposited() {
         Radius r;
-        r.desc.policy = OC_RADIUS_DEPOSITED;
+        r.desc.policy = CSK_RADIUS_DEPOSITED;
         return r;
     }
 };
 
-class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonMap> {
+class PhotonMap : public Handle<CSKPhotonMap, cskRetainPhotonMap, cskReleasePhotonMap> {
   public:
     PhotonMap() = default;
-    explicit PhotonMap(Device const& d) : Handle(ocNewPhotonMap(d.get())) {}
+    explicit PhotonMap(Device const& d) : Handle(cskNewPhotonMap(d.get())) {}
 
     // Takes the pass's deposits, leaving it empty, but not those its blocks still buffer
     // (Pass); on failure the map is empty and the device's error set, and refused
-    // arguments leave the pass as it was (ocPhotonMapBuild).
+    // arguments leave the pass as it was (cskPhotonMapBuild).
     template <class R> bool build(PhotonPass<R> const& pass, Radius const& r) {
-        return ocPhotonMapBuild(get(), pass.get(), &r.desc);
+        return cskPhotonMapBuild(get(), pass.get(), &r.desc);
     }
     // Photons [0, count) in as many builds as the device's memory allows, each over a range
     // of them in order: trace(first, last) deposits the range's photons in the pass's
     // blocks, the map is built over them, and use(first, last) reads it, e.g. view() and
     // gathers. A build out of room is retried over half its range, which the pass keeps,
-    // unless r is Knn: a Knn run is one build (ocPhotonMapRunPasses). Both run on the
+    // unless r is Knn: a Knn run is one build (cskPhotonMapRunPasses). Both run on the
     // calling thread and must not throw.
     template <class R, class T, class U>
     bool run_passes(PhotonPass<R> const& pass, uint64_t count, Radius const& r, T&& trace,
@@ -254,61 +255,62 @@ class PhotonMap : public Handle<OCPhotonMap, ocRetainPhotonMap, ocReleasePhotonM
             T& trace;
             U& use;
         } f{trace, use};
-        return ocPhotonMapRunPasses(
+        return cskPhotonMapRunPasses(
             get(), pass.get(), &r.desc, count,
             [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->trace(a, b); },
             [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->use(a, b); }, &f);
     }
-    // Empty, its memory freed, at a new generation, with no pass or radius (ocPhotonMapClear).
-    void clear() { ocPhotonMapClear(get()); }
+    // Empty, its memory freed, at a new generation, with no pass or radius (cskPhotonMapClear).
+    void clear() { cskPhotonMapClear(get()); }
     // Valid until the next build or clear; R must be the pass's record.
     template <class R> PhotonMapView<R> view() const {
         static_assert(detail::is_record<R>());
-        OCPhotonMapData const d = data();
+        CSKPhotonMapData const d = data();
         if (d.count && d.record_bytes != sizeof(R))
             return {};
         PhotonMapView<R> v{reinterpret_cast<PhotonNode const*>(d.nodes),
                            static_cast<R const*>(d.records),
                            reinterpret_cast<PhotonTime const*>(d.times), d.count};
-        ocPhotonMapGetBounds(get(), &v.lo.x, &v.hi.x);
+        cskPhotonMapGetBounds(get(), &v.lo.x, &v.hi.x);
         return v;
     }
     uint32_t size() const { return data().count; }
     uint32_t generation() const { return data().generation; }
 
   private:
-    OCPhotonMapData data() const {
-        OCPhotonMapData d{};
-        ocPhotonMapGetData(get(), &d);
+    CSKPhotonMapData data() const {
+        CSKPhotonMapData d{};
+        cskPhotonMapGetData(get(), &d);
         return d;
     }
 };
 
 // Photon culling (cull.h): a mask whose cells suit lookups of radius up to `radius`.
-class CullMask : public Handle<OCCullMask, ocRetainCullMask, ocReleaseCullMask> {
+class CullMask : public Handle<CSKCullMask, cskRetainCullMask, cskReleaseCullMask> {
   public:
     CullMask() = default;
-    CullMask(Device const& d, float radius) : Handle(ocNewCullMask(d.get(), radius)) {}
+    CullMask(Device const& d, float radius) : Handle(cskNewCullMask(d.get(), radius)) {}
 
     // Unmarks every cell, between passes.
-    bool clear() { return ocCullMaskClear(get()); }
+    bool clear() { return cskCullMaskClear(get()); }
     // Marks and tests, valid while the mask lives; without a mask, the default view, which
     // keeps every photon.
     CullMaskView view() const {
-        OCCullMaskData d{};
-        if (!ocCullMaskGetData(get(), &d))
+        CSKCullMaskData d{};
+        if (!cskCullMaskGetData(get(), &d))
             return {};
         return {d.bits, d.inv_cell};
     }
 };
 
-struct GuideDesc : OCGuideDesc {
-    GuideDesc() { ocGuideDescInit(this); }
+struct GuideDesc : CSKGuideDesc {
+    GuideDesc() { cskGuideDescInit(this); }
     // Pairs [CK20 4.1-4.3]: priors[e * n_casters + c] for emitter e and caster c.
-    static GuideDesc pairs(OCEmitter const* emitters, uint32_t n_emitters, OCCaster const* casters,
-                           uint32_t n_casters, float const* priors, uint32_t tile_res = 16) {
+    static GuideDesc pairs(CSKEmitter const* emitters, uint32_t n_emitters,
+                           CSKCaster const* casters, uint32_t n_casters, float const* priors,
+                           uint32_t tile_res = 16) {
         GuideDesc g;
-        g.kind = OC_GUIDE_PAIRS;
+        g.kind = CSK_GUIDE_PAIRS;
         g.emitters = emitters;
         g.n_emitters = n_emitters;
         g.casters = casters;
@@ -318,9 +320,9 @@ struct GuideDesc : OCGuideDesc {
         return g;
     }
     // Lights in proportion to their powers [Jen96].
-    static GuideDesc power(OCEmitter const* emitters, uint32_t n_emitters, float const* powers) {
+    static GuideDesc power(CSKEmitter const* emitters, uint32_t n_emitters, float const* powers) {
         GuideDesc g;
-        g.kind = OC_GUIDE_POWER;
+        g.kind = CSK_GUIDE_POWER;
         g.emitters = emitters;
         g.n_emitters = n_emitters;
         g.weights = powers;
@@ -330,7 +332,7 @@ struct GuideDesc : OCGuideDesc {
 
 namespace detail {
 // A guide's views over its data, on the host or a device (gpu::Guide).
-inline guide::GuideView guide_view(OCGuideData const& d) {
+inline guide::GuideView guide_view(CSKGuideData const& d) {
     guide::GuideView v;
     v.kind = static_cast<guide::Kind>(d.kind);
     v.pairs = reinterpret_cast<guide::Pair const*>(d.pairs);
@@ -346,83 +348,83 @@ inline guide::GuideView guide_view(OCGuideData const& d) {
     v.n_lights = d.n_lights;
     return v;
 }
-inline guide::FeedbackView feedback_view(OCGuideData const& d) {
+inline guide::FeedbackView feedback_view(CSKGuideData const& d) {
     return {d.feedback_surface, d.feedback_beam, d.n_feedback};
 }
 } // namespace detail
 
-class Guide : public Handle<OCGuide, ocRetainGuide, ocReleaseGuide> {
+class Guide : public Handle<CSKGuide, cskRetainGuide, cskReleaseGuide> {
   public:
     Guide() = default;
-    explicit Guide(Device const& d) : Handle(ocNewGuide(d.get())) {}
+    explicit Guide(Device const& d) : Handle(cskNewGuide(d.get())) {}
 
-    bool build(GuideDesc const& g) { return ocGuideBuild(get(), &g); }
+    bool build(GuideDesc const& g) { return cskGuideBuild(get(), &g); }
     // Before photon pass k >= 1.
-    bool update(uint32_t k) { return ocGuideUpdate(get(), k); }
-    bool reset() { return ocGuideReset(get()); }
-    // A device's credits (ocGuideAddFeedback) as uint64_t or CUDA's unsigned long long,
+    bool update(uint32_t k) { return cskGuideUpdate(get(), k); }
+    bool reset() { return cskGuideReset(get()); }
+    // A device's credits (cskGuideAddFeedback) as uint64_t or CUDA's unsigned long long,
     // another type on LP64; any thread.
     template <class U, class = std::enable_if_t<std::is_unsigned_v<U> && sizeof(U) == 8>>
     bool add_feedback(guide::Channel c, U const* fixed, uint32_t n) const {
-        return ocGuideAddFeedback(get(), static_cast<OCChannel>(c), fixed, n);
+        return cskGuideAddFeedback(get(), static_cast<CSKChannel>(c), fixed, n);
     }
 
     // Valid until the next build, update, reset or load.
     guide::GuideView view() const {
-        OCGuideData d{};
-        return ocGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};
+        CSKGuideData d{};
+        return cskGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};
     }
     guide::FeedbackView feedback() const {
-        OCGuideData d{};
-        return ocGuideGetData(get(), &d) ? detail::feedback_view(d) : guide::FeedbackView{};
+        CSKGuideData d{};
+        return cskGuideGetData(get(), &d) ? detail::feedback_view(d) : guide::FeedbackView{};
     }
     std::vector<uint8_t> store() const {
-        std::vector<uint8_t> b(ocGuideStore(get(), nullptr, 0));
-        if (!b.empty() && ocGuideStore(get(), b.data(), b.size()) != b.size())
+        std::vector<uint8_t> b(cskGuideStore(get(), nullptr, 0));
+        if (!b.empty() && cskGuideStore(get(), b.data(), b.size()) != b.size())
             b.clear();
         return b;
     }
-    bool load(std::vector<uint8_t> const& b) { return ocGuideLoad(get(), b.data(), b.size()); }
+    bool load(std::vector<uint8_t> const& b) { return cskGuideLoad(get(), b.data(), b.size()); }
     std::vector<float> debug_image(uint32_t& width, uint32_t& height) const {
         std::vector<float> img;
-        if (!ocGuideDebugImage(get(), nullptr, &width, &height))
+        if (!cskGuideDebugImage(get(), nullptr, &width, &height))
             return img;
         img.resize(std::size_t(width) * height);
-        if (!ocGuideDebugImage(get(), img.data(), &width, &height))
+        if (!cskGuideDebugImage(get(), img.data(), &width, &height))
             img.clear();
         return img;
     }
 };
 
-struct BeamMapDesc : OCBeamMapDesc {
-    BeamMapDesc() { ocBeamMapDescInit(this); }
+struct BeamMapDesc : CSKBeamMapDesc {
+    BeamMapDesc() { cskBeamMapDescInit(this); }
 };
 
-class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
+class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
   public:
     BeamMap() = default;
     // rtc_device: an RTCDevice whose memory monitor accounts for the library's; null for
     // the library's own, which lifts a host's Embree thread cap while the map lives
-    // (OCBeamMapDesc).
+    // (CSKBeamMapDesc).
     explicit BeamMap(Device const& d, void* rtc_device = nullptr, uint32_t np = 16)
         : Handle(new_map(d, rtc_device, np)) {}
     // With Embree's build quality and scene flags too: passes filled to their derived
     // capacity that failed at HIGH built at LOW (PLAN.md 7).
     explicit BeamMap(Device const& d, BeamMapDesc const& bd)
-        : Handle(ocNewBeamMap(d.get(), &bd)) {}
+        : Handle(cskNewBeamMap(d.get(), &bd)) {}
     // A desc's address would pass for rtc_device: the desc goes by reference.
     template <class T,
-              class = std::enable_if_t<std::is_convertible_v<T const*, OCBeamMapDesc const*>>>
+              class = std::enable_if_t<std::is_convertible_v<T const*, CSKBeamMapDesc const*>>>
     BeamMap(Device const&, T const*, uint32_t = 16) = delete;
 
-    // As PhotonMap::build (ocBeamMapBuild).
+    // As PhotonMap::build (cskBeamMapBuild).
     template <class R> bool build(BeamPass<R> const& pass, float max_radius) {
-        return ocBeamMapBuild(get(), pass.get(), max_radius);
+        return cskBeamMapBuild(get(), pass.get(), max_radius);
     }
-    void clear() { ocBeamMapClear(get()); }
+    void clear() { cskBeamMapClear(get()); }
     template <class R> BeamMapView<R> view() const {
         static_assert(detail::is_record<R>());
-        OCBeamMapData const d = data();
+        CSKBeamMapData const d = data();
         if (d.count && d.record_bytes != sizeof(R))
             return {};
         return {reinterpret_cast<beam::Header const*>(d.headers), static_cast<R const*>(d.records),
@@ -433,25 +435,25 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     // visit(i, hit, time weight) for every beam the window meets; any thread.
     template <class V> bool gather(beam::Query const& q, V&& visit) const {
         using F = std::remove_reference_t<V>;
-        auto const call = [](void* u, uint32_t i, OCBeamHit const* h, float kt) {
+        auto const call = [](void* u, uint32_t i, CSKBeamHit const* h, float kt) {
             (*static_cast<F*>(u))(i, *reinterpret_cast<beam::Hit const*>(h), kt);
         };
-        return ocBeamMapGather(get(), reinterpret_cast<OCBeamQuery const*>(&q), call,
-                               const_cast<void*>(static_cast<void const*>(&visit)));
+        return cskBeamMapGather(get(), reinterpret_cast<CSKBeamQuery const*>(&q), call,
+                                const_cast<void*>(static_cast<void const*>(&visit)));
     }
 
   private:
-    OCBeamMapData data() const {
-        OCBeamMapData d{};
-        ocBeamMapGetData(get(), &d);
+    CSKBeamMapData data() const {
+        CSKBeamMapData d{};
+        cskBeamMapGetData(get(), &d);
         return d;
     }
-    static OCBeamMap new_map(Device const& d, void* rtc_device, uint32_t np) {
+    static CSKBeamMap new_map(Device const& d, void* rtc_device, uint32_t np) {
         BeamMapDesc bd;
         bd.rtc_device = rtc_device;
         bd.np = np;
-        return ocNewBeamMap(d.get(), &bd);
+        return cskNewBeamMap(d.get(), &bd);
     }
 };
 
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

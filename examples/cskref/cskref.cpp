@@ -1,10 +1,10 @@
-// ocref: OpenCaustics' minimal CPU host (PLAN.md 4.5, 4.6, 9), with library defaults only:
-// oc::RgbPhoton records, Power emission, the library's radii, kernels and lookups.
+// cskref: CausticsKit's minimal CPU host (PLAN.md 4.5, 4.6, 9), with library defaults only:
+// csk::RgbPhoton records, Power emission, the library's radii, kernels and lookups.
 //
-//   ocref tier1 [out.pfm]           tier 1, store and look up: a caustic map [Jen01c ch. 2]
-//   ocref tier2 [out.pfm] [passes]  tier 2, progressive with one global radius [KZ11]
-//   ocref c1 [seeds]                C1: tier 2's convergence to the exact caustic
-#include <opencaustics/opencaustics.hpp>
+//   cskref tier1 [out.pfm]           tier 1, store and look up: a caustic map [Jen01c ch. 2]
+//   cskref tier2 [out.pfm] [passes]  tier 2, progressive with one global radius [KZ11]
+//   cskref c1 [seeds]                C1: tier 2's convergence to the exact caustic
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -17,14 +17,14 @@
 
 #include "scene.h"
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
-using namespace ocref;
-using oc::Vec2f;
-using Pass = oc::PhotonPass<oc::RgbPhoton>;
-using MapView = oc::PhotonMapView<oc::RgbPhoton>;
+using namespace cskref;
+using csk::Vec2f;
+using Pass = csk::PhotonPass<csk::RgbPhoton>;
+using MapView = csk::PhotonMapView<csk::RgbPhoton>;
 
 // SplitMix64 (Steele, Lea & Flood 2014, as Vigna's public-domain splitmix64.c): photon i of
 // pass k draws its own numbers, the same on every platform however the photons are split.
@@ -64,13 +64,14 @@ void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, Pass::B
         // The mirror: wi is d reflected about the shading normal ns, as BSDFs sample in the
         // shading frame (pbrt-v4 ConductorBxDF, mr-sanders photon_kernel.h), f cos / pdf the
         // reflectance. A photon scatters by the adjoint BSDF [Vea97 3.7.6]: with ns other
-        // than ng it takes oc::adjoint_shading_factor, and through a refraction
-        // oc::adjoint_refraction_scale.
+        // than ng it takes csk::adjoint_shading_factor, and through a refraction
+        // csk::adjoint_refraction_scale.
         Vec3f const ng = s.normal, ns = ng;
         Vec3f const wi = d - ns * (2.0f * dot(d, ns));
-        Vec3f const scattered = beta * (s.reflectance * oc::adjoint_shading_factor(-d, wi, ng, ns));
+        Vec3f const scattered =
+            beta * (s.reflectance * csk::adjoint_shading_factor(-d, wi, ng, ns));
         // Constant-power roulette [Jen01c 2.1.2]: a survivor keeps its largest channel.
-        float const q = oc::roulette_survival(max_component(beta), max_component(scattered));
+        float const q = csk::roulette_survival(max_component(beta), max_component(scattered));
         if (!(rng.uniform() < q))
             return;
         beta = scattered / q;
@@ -82,17 +83,17 @@ void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, Rng& rng, Pass::B
 
 // Power emission [Jen96]: lights in proportion to their powers, here the one point light's.
 // An empty (false) handle if the build failed.
-oc::Guide power_guide(oc::Device const& dev, Scene const& s) {
-    OCEmitter const light{0, 0};
-    float const power = 4.0f * oc::pi<float> * s.intensity;
-    oc::Guide g(dev);
-    return g.build(oc::GuideDesc::power(&light, 1, &power)) ? g : oc::Guide();
+csk::Guide power_guide(csk::Device const& dev, Scene const& s) {
+    CSKEmitter const light{0, 0};
+    float const power = 4.0f * csk::pi<float> * s.intensity;
+    csk::Guide g(dev);
+    return g.build(csk::GuideDesc::power(&light, 1, &power)) ? g : csk::Guide();
 }
 
 // Pass k's n photons [Jen01c 2.1.1]: the guide picks the light, a point light emits
 // uniformly over the sphere (pbrt-v4 SampleUniformSphere, pdf 1 / (4 pi)), and a photon
 // carries the light's power over its chance and n (eq. 2.1).
-Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, Scene const& s, uint32_t n,
+Pass trace(csk::Device const& dev, csk::guide::GuideView const& g, Scene const& s, uint32_t n,
            uint32_t seed, uint32_t k) {
     Pass pass(dev);
     uint32_t const block = 4096;
@@ -102,14 +103,14 @@ Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, Scene const& s,
             Rng rng(seed, k, i);
             Vec2f const u_point{rng.uniform(), rng.uniform()};
             Vec2f const u_dir{rng.uniform(), rng.uniform()};
-            oc::guide::Sample const l = oc::guide::sample(g, i, u_point, u_dir);
+            csk::guide::Sample const l = csk::guide::sample(g, i, u_point, u_dir);
             if (!l)
                 continue;
             float const z = 1.0f - 2.0f * l.u_dir.x;
             float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
-            float const phi = 2.0f * oc::pi<float> * l.u_dir.y;
+            float const phi = 2.0f * csk::pi<float> * l.u_dir.y;
             float const flux =
-                4.0f * oc::pi<float> * s.intensity / (l.density * static_cast<float>(n));
+                4.0f * csk::pi<float> * s.intensity / (l.density * static_cast<float>(n));
             walk_photon(s, s.light, {r * std::cos(phi), r * std::sin(phi), z}, Vec3f(flux), rng,
                         out);
         }
@@ -120,19 +121,19 @@ Pass trace(oc::Device const& dev, oc::guide::GuideView const& g, Scene const& s,
 // A camera vertex's lookup at x on the floor: the radiance estimate [Jen01c eq. 2.8], the
 // kernel's weight standing for 1 / (pi r^2). A host evaluates its BSDF f(wo, m[i].dir) per
 // photon; the floor's is albedo / pi.
-Vec3f radiance(MapView const& m, Scene const& s, Vec3f x, oc::Kernel k) {
-    float const f = s.albedo / oc::pi<float>;
+Vec3f radiance(MapView const& m, Scene const& s, Vec3f x, csk::Kernel k) {
+    float const f = s.albedo / csk::pi<float>;
     Vec3f L{};
-    oc::gather(m, oc::Query{x}, k, [&](uint32_t i, float w) { L = L + m[i].flux * (f * w); });
+    csk::gather(m, csk::Query{x}, k, [&](uint32_t i, float w) { L = L + m[i].flux * (f * w); });
     return L;
 }
 
-oc::Device new_device() {
-    oc::DeviceDesc d;
-    d.error = [](void*, OCError, OCSeverity, char const* m) {
-        std::fprintf(stderr, "opencaustics: %s\n", m);
+csk::Device new_device() {
+    csk::DeviceDesc d;
+    d.error = [](void*, CSKError, CSKSeverity, char const* m) {
+        std::fprintf(stderr, "causticskit: %s\n", m);
     };
-    return oc::Device(d);
+    return csk::Device(d);
 }
 
 // The floor seen from above, orthographically: 8 x 8 about the caustic, pixel (i, j) at
@@ -161,16 +162,16 @@ bool write_pfm(char const* path, std::vector<Vec3f> const& img) {
 // Tier 1: one pass, a map with the library's default radius (the distance to the 16th
 // nearest photon), and one gather per pixel with Jensen's cone filter [Jen01c 2.3.2].
 int tier1(char const* path) {
-    oc::Device const dev = new_device();
+    csk::Device const dev = new_device();
     Scene const s;
-    oc::Guide const guide = power_guide(dev, s);
-    oc::PhotonMap map(dev);
-    if (!guide || !map.build(trace(dev, guide.view(), s, 1u << 18, 1, 0), oc::Radius::knn()))
+    csk::Guide const guide = power_guide(dev, s);
+    csk::PhotonMap map(dev);
+    if (!guide || !map.build(trace(dev, guide.view(), s, 1u << 18, 1, 0), csk::Radius::knn()))
         return 1;
-    MapView const view = map.view<oc::RgbPhoton>();
+    MapView const view = map.view<csk::RgbPhoton>();
     std::vector<Vec3f> img = pixels();
     for (Vec3f& x : img)
-        x = radiance(view, s, x, oc::Kernel::Cone);
+        x = radiance(view, s, x, csk::Kernel::Cone);
     std::printf("tier 1: %u photons stored, %s\n", map.size(), path);
     return map.size() > 0 && write_pfm(path, img) ? 0 : 1; // the scene has a caustic
 }
@@ -181,27 +182,27 @@ int tier1(char const* path) {
 // sees the sums after n passes. A failed build would fail the render here; PLAN.md 7 lets a
 // standalone host skip the pass instead, not counting it.
 template <class F>
-bool progressive(oc::Device const& dev, Scene const& s, std::vector<Vec3f> const& xs, float r0,
+bool progressive(csk::Device const& dev, Scene const& s, std::vector<Vec3f> const& xs, float r0,
                  float alpha, uint32_t passes, uint32_t photons, uint32_t seed, F&& done) {
-    oc::Guide const guide = power_guide(dev, s);
+    csk::Guide const guide = power_guide(dev, s);
     if (!guide)
         return false;
-    oc::PhotonMap map(dev);
+    csk::PhotonMap map(dev);
     std::vector<Vec3f> sum(xs.size());
     for (uint32_t k = 0; k < passes; ++k) {
         if (!map.build(trace(dev, guide.view(), s, photons, seed, k),
-                       oc::Radius::global(r0, alpha, k)))
+                       csk::Radius::global(r0, alpha, k)))
             return false;
-        MapView const view = map.view<oc::RgbPhoton>();
+        MapView const view = map.view<csk::RgbPhoton>();
         for (std::size_t i = 0; i < xs.size(); ++i)
-            sum[i] = sum[i] + radiance(view, s, xs[i], oc::Kernel::Uniform);
+            sum[i] = sum[i] + radiance(view, s, xs[i], csk::Kernel::Uniform);
         done(k + 1, sum);
     }
     return true;
 }
 
 int tier2(char const* path, uint32_t passes) {
-    oc::Device const dev = new_device();
+    csk::Device const dev = new_device();
     std::vector<Vec3f> const xs = pixels();
     std::vector<Vec3f> img(xs.size());
     bool const ok = progressive(dev, Scene{}, xs, 0.45f, 2.0f / 3.0f, passes, 1u << 16, 1,
@@ -222,9 +223,9 @@ int c1(uint32_t seeds) {
     Scene const s;
     double const r0 = 0.45;
     uint32_t const passes = 256, photons = 1u << 14;
-    double const f = static_cast<double>(s.albedo) / oc::pi<double>;
+    double const f = static_cast<double>(s.albedo) / csk::pi<double>;
     auto const at = [](Vec3f x, double r, double turns) { // x + r (cos, sin) of 2 pi turns
-        double const phi = 2.0 * oc::pi<double> * turns;
+        double const phi = 2.0 * csk::pi<double> * turns;
         return x + Vec3f{static_cast<float>(r * std::cos(phi)),
                          static_cast<float>(r * std::sin(phi)), 0.0f};
     };
@@ -266,7 +267,7 @@ int c1(uint32_t seeds) {
             e2[j] += e * e / static_cast<double>(xs.size() * seeds);
         }
     };
-    oc::Device const dev = new_device();
+    csk::Device const dev = new_device();
     float const alphas[2] = {2.0f / 3.0f, 1.0f};
     for (int a = 0; a < 2; ++a)
         for (uint32_t seed = 1; seed <= seeds; ++seed)
@@ -310,6 +311,6 @@ int main(int argc, char** argv) {
         return tier2(argc > 2 ? argv[2] : "tier2.pfm", count(3, 64));
     if (!std::strcmp(mode, "c1"))
         return c1(count(2, 16));
-    std::fprintf(stderr, "usage: ocref tier1 [out.pfm] | tier2 [out.pfm] [passes] | c1 [seeds]\n");
+    std::fprintf(stderr, "usage: cskref tier1 [out.pfm] | tier2 [out.pfm] [passes] | c1 [seeds]\n");
     return 2;
 }

@@ -2,27 +2,27 @@
 // include, so the host code that fills the params takes them too.
 #pragma once
 
-#include <opencaustics/guide.h>
-#include <opencaustics/records.h>
+#include <causticskit/guide.h>
+#include <causticskit/records.h>
 
 #include <cstdint>
 #include <type_traits>
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace optix {
 
-// One photon of a GPU photon map under an IAS or GAS: its record, then its node. For an
-// oc::RgbPhoton the bytes a lookup reads (flux, position, radius) lie in two 32 B sectors at
+// One photon of a GPU photon map under an IAS or GAS: its record, then its node. For a
+// csk::RgbPhoton the bytes a lookup reads (flux, position, radius) lie in two 32 B sectors at
 // any alignment, as in mr-sanders' SurfacePhoton (PLAN.md Q17; M3's ablation).
 template <class R> struct Photon {
     R record;
     PhotonNode node;
 };
 
-// A GPU photon map under an IAS or GAS, as oc::optix's programs read it. The kd walk reads a
+// A GPU photon map under an IAS or GAS, as csk::optix's programs read it. The kd walk reads a
 // NONE map's PhotonMapView (gpu::PhotonMap::view).
 template <class R> struct Photons {
-    // OCGpuPhotonMapData's layout: the node at the record's size rounded up to 4 B
+    // CSKGpuPhotonMapData's layout: the node at the record's size rounded up to 4 B
     static_assert(sizeof(Photon<R>) == (sizeof(R) + 3) / 4 * 4 + sizeof(PhotonNode),
                   "a GPU map's record needs at most 8 B alignment");
 
@@ -31,9 +31,9 @@ template <class R> struct Photons {
     uint64_t handle = 0;               // OptixTraversableHandle: an IAS or a bare GAS
     uint32_t n = 0;                    // 0: no map, which a host may bind (mr-sanders 4cf0b4c)
 
-    OC_HD R const& operator[](uint32_t i) const { return photons[i].record; }
-    OC_HD PhotonNode const& node(uint32_t i) const { return photons[i].node; }
-    OC_HD uint16_t host_bits(uint32_t i) const { return photons[i].node.host_bits; }
+    CSK_HD R const& operator[](uint32_t i) const { return photons[i].record; }
+    CSK_HD PhotonNode const& node(uint32_t i) const { return photons[i].node; }
+    CSK_HD uint16_t host_bits(uint32_t i) const { return photons[i].node.host_bits; }
 };
 
 } // namespace optix
@@ -52,8 +52,8 @@ template <class R> struct DepositSlots {
     // mr-sanders' deposit (shade.cu:1043-1046). The node's reserved fields are zeroed, as a
     // CPU pass's; a timed pass's time is t, or without one the whole shutter, as
     // Pass::Block::push's.
-    OC_HD void store(uint32_t i, Deposit const& d, R const& r,
-                     PhotonTime const* t = nullptr) const {
+    CSK_HD void store(uint32_t i, Deposit const& d, R const& r,
+                      PhotonTime const* t = nullptr) const {
         PhotonNode node;
         node.pos = d.pos;
         node.radius = d.radius;
@@ -87,4 +87,4 @@ static_assert(std::is_standard_layout_v<guide::FeedbackView> &&
                   std::is_trivially_copyable_v<guide::FeedbackView>,
               "a launch param");
 
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

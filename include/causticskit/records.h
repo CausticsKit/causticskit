@@ -1,10 +1,10 @@
 // Ready-made records and functors, so a simple host needs no types of its own.
 #pragma once
 
-#include <opencaustics/beam.h>
-#include <opencaustics/photon.h>
+#include <causticskit/beam.h>
+#include <causticskit/photon.h>
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 
 // A photon's payload: the direction it arrived from, its flux, its guide cell
 // (guide::Sample::id) and the light's pdf for MIS (mis.h).
@@ -35,14 +35,14 @@ struct RgbBeam {
 // The host's RGB-to-luminance weights: the library assumes no colour space.
 struct Luminance {
     Vec3f w;
-    OC_HD float operator()(Vec3f c) const { return w.x * c.x + w.y * c.y + w.z * c.z; }
+    CSK_HD float operator()(Vec3f c) const { return w.x * c.x + w.y * c.y + w.z * c.z; }
 };
 
 // A pick weight on a record: the luminance of its flux, whatever host data a GPU pick
 // carries (optix_programs.h).
 template <class R> struct RecordLuminance {
     Luminance lum;
-    template <class... H> OC_HD float operator()(R const& r, H const&...) const {
+    template <class... H> CSK_HD float operator()(R const& r, H const&...) const {
         return lum(r.flux);
     }
 };
@@ -51,12 +51,12 @@ template <class R> struct RecordLuminance {
 template <class R> struct FluxLuminance {
     PhotonMapView<R> m;
     Luminance lum;
-    OC_HD float operator()(uint32_t i) const { return RecordLuminance<R>{lum}(m[i]); }
+    CSK_HD float operator()(uint32_t i) const { return RecordLuminance<R>{lum}(m[i]); }
 };
 
 // Henyey-Greenstein's phase (pbrt-v4 HenyeyGreenstein, in mr-sanders' cancellation-free
 // form); wi and wo both point away from the scatter, g is clamped to (-1, 1).
-OC_HD inline float hg_phase(float g, Vec3f wi, Vec3f wo) {
+CSK_HD inline float hg_phase(float g, Vec3f wi, Vec3f wo) {
     g = std::abs(g) < 1e-3f ? 0.f : std::copysign((detail::min)(std::abs(g), 1.f - 1e-3f), g);
     float const a = std::abs(g);
     Vec3f const h = wi + std::copysign(1.f, g) * wo;
@@ -72,7 +72,7 @@ struct HgMedium {
     float g = 0.0f;
     float sigma_cull = 0.0f;
 
-    OC_HD Vec3f operator()(RgbBeam const& b, beam::Hit const& h, beam::Query const& q) const {
+    CSK_HD Vec3f operator()(RgbBeam const& b, beam::Hit const& h, beam::Query const& q) const {
         float const p = hg_phase(g, -h.dir, -q.dir);
         auto const leg = [&](float sb, float sq) {
             return std::exp(-sb * h.s - (sq - sigma_cull) * h.d_cam);
@@ -84,4 +84,4 @@ struct HgMedium {
     }
 };
 
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

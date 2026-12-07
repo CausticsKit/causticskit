@@ -2,21 +2,21 @@
 // over one map.
 #include "programs.h"
 
-#include <opencaustics/optix_programs.h>
+#include <causticskit/optix_programs.h>
 
 #include <cfloat>
 
 extern "C" __constant__ PickParams params;
 
 extern "C" __global__ void __intersection__hero() {
-    oc::optix::photon_intersection(params.map, oc::Kernel::Cone, HeroLuminance{});
+    csk::optix::photon_intersection(params.map, csk::Kernel::Cone, HeroLuminance{});
 }
 extern "C" __global__ void __intersection__shaded() {
-    oc::optix::photon_intersection<Shading>(params.map, oc::Kernel::Cone, HeroLuminance{},
-                                            FacesAgree{params.normals});
+    csk::optix::photon_intersection<Shading>(params.map, csk::Kernel::Cone, HeroLuminance{},
+                                             FacesAgree{params.normals});
 }
 extern "C" __global__ void __anyhit__pick() {
-    oc::optix::photon_anyhit();
+    csk::optix::photon_anyhit();
 }
 
 // mr-sanders' (e081502): core/ray_mask.h's, color.h's device render space as shade.cu:45
@@ -82,8 +82,8 @@ extern "C" __global__ void __raygen__pick() {
     PickInput const in = params.in[i];
     HeroLuminance const weight;
     PickOutput o;
-    o.hero = oc::optix::pick(params.map, in.q, in.s.hero, weight, {1});
-    o.shaded = oc::optix::pick<Shading>(params.map, in.q, in.s, weight, {2});
+    o.hero = csk::optix::pick(params.map, in.q, in.s.hero, weight, {1});
+    o.shaded = csk::optix::pick<Shading>(params.map, in.q, in.s, weight, {2});
     if (o.hero)
         o.flux = params.map[o.hero.index].flux * o.hero.scale;
     o.mrs = mrs::photon_lookup({in.q.x.x, in.q.x.y, in.q.x.z}, in.q.u, in.q.r, in.q.time,

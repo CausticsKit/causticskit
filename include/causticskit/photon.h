@@ -1,13 +1,13 @@
 // Photon deposits as the library stores them, and the lookups over them.
 #pragma once
 
-#include <opencaustics/math.h>
+#include <causticskit/math.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <limits>
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 
 inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 
@@ -15,9 +15,9 @@ inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 // array in the same order (Q17), so a walk touches 24 B a node.
 struct PhotonNode {
     Vec3f pos;
-    float radius = 0.0f;   // its kernel radius, from the radius policy
-    float oc_reach = 0.0f; // reserved: the widest radius in its kd range
-    uint16_t oc_axis = 0;  // reserved: its range's split axis
+    float radius = 0.0f;    // its kernel radius, from the radius policy
+    float csk_reach = 0.0f; // reserved: the widest radius in its kd range
+    uint16_t csk_axis = 0;  // reserved: its range's split axis
     uint16_t host_bits = 0;
 };
 static_assert(sizeof(PhotonNode) == 24, "a kd-tree node, shared with the device");
@@ -41,7 +41,7 @@ struct PhotonTime {
 // shutter's ends (Silverman 1986 sec. 2.10), keeping its mass on the shutter. 1 where the
 // camera path (u < 0) or the photon path (h = 1) does not depend on time, or the pass has
 // no times; a width no build set (h = 0) is the whole shutter too.
-OC_HD inline float time_kernel(PhotonTime const* d, float u) {
+CSK_HD inline float time_kernel(PhotonTime const* d, float u) {
     if (!d || !(u >= 0.0f) || !(d->h > 0.0f && d->h < 1.0f))
         return 1.0f;
     int const n = (std::abs(u - d->t) < d->h) + (u + d->t < d->h) + (2.0f - u - d->t < d->h);
@@ -54,7 +54,7 @@ enum class Kernel : uint8_t {
 };
 
 // w times the kernel at squared distance d2 < r^2, each integrating to 1 over the disc.
-OC_HD inline float kernel(Kernel k, float w, float d2, float r) {
+CSK_HD inline float kernel(Kernel k, float w, float d2, float r) {
     if (k == Kernel::Cone)
         return w * 3.0f * (1.0f - std::sqrt(d2) / r) / (pi<float> * r * r);
     return w / (pi<float> * r * r);
@@ -62,7 +62,7 @@ OC_HD inline float kernel(Kernel k, float w, float d2, float r) {
 
 // A lookup's kernel radius: the photon's, clipped to the query's where it has one
 // (Conty & Kulla 2020 sec. 6.1).
-OC_HD inline float kernel_radius(float own, float r) {
+CSK_HD inline float kernel_radius(float own, float r) {
     return r > 0.0f ? (detail::min)(own, r) : own;
 }
 
@@ -88,20 +88,20 @@ template <class R> struct PhotonMapView {
     uint32_t n = 0;
     // The box of the deposits' positions, not their balls (reach covers those): a lookup
     // starts at its query's distance to it. It must hold every deposit, or a lookup misses
-    // those outside, so a view filled by hand takes it from ocPhotonMapGetBounds or keeps
+    // those outside, so a view filled by hand takes it from cskPhotonMapGetBounds or keeps
     // this default, which rejects nothing (0.1's walk).
     Vec3f lo{-detail::kInfinity}, hi{detail::kInfinity};
 
-    OC_HD R const& operator[](uint32_t i) const { return records[i]; }
+    CSK_HD R const& operator[](uint32_t i) const { return records[i]; }
     // The bits the host gave deposit i (Deposit::host_bits); the node's other fields are
     // the library's (Q17).
-    OC_HD uint16_t host_bits(uint32_t i) const { return nodes[i].host_bits; }
+    CSK_HD uint16_t host_bits(uint32_t i) const { return nodes[i].host_bits; }
 };
 
 // The host's candidate test, run before a photon enters any estimate (PLAN.md 3.1). A GPU
 // pick's also gets the host data its lookup carries (optix_programs.h).
 struct AcceptAll {
-    template <class... H> OC_HD bool operator()(uint32_t, H const&...) const { return true; }
+    template <class... H> CSK_HD bool operator()(uint32_t, H const&...) const { return true; }
 };
 
 namespace detail {
@@ -112,8 +112,8 @@ inline constexpr uint32_t kLeaf = 8;
 
 // x's per-axis distance to the box [lo, hi], 0 inside it (ANN 1.1.2 kd_search.cpp
 // annBoxDistance; nanoflann computeInitialDistances).
-OC_HD inline Vec3f box_offset(Vec3f x, Vec3f lo, Vec3f hi) {
-    return (oc::max)(Vec3f(0.0f), (oc::max)(lo - x, x - hi));
+CSK_HD inline Vec3f box_offset(Vec3f x, Vec3f lo, Vec3f hi) {
+    return (csk::max)(Vec3f(0.0f), (csk::max)(lo - x, x - hi));
 }
 
 // Visits the nodes near x, nearer side first [Jen01c 2.3.4], skipping a range whose
@@ -124,8 +124,8 @@ OC_HD inline Vec3f box_offset(Vec3f x, Vec3f lo, Vec3f hi) {
 // nearer side is walked next without a push (pbrt-v4 aggregates.cpp:558-567). No tree is
 // deeper than 32, so two a level fit.
 template <class Reach2, class Visit>
-OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& reach2, Visit&& visit,
-                       Vec3f off0 = Vec3f(0.0f)) {
+CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& reach2,
+                        Visit&& visit, Vec3f off0 = Vec3f(0.0f)) {
     static_assert(kLeaf >= 2, "a node's sides are never empty");
     struct Range {
         uint32_t lo, hi;
@@ -148,8 +148,8 @@ OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& re
             }
             PhotonNode const& p = nodes[mid];
             Vec3f plane = r.off;
-            plane[p.oc_axis] = x[p.oc_axis] - p.pos[p.oc_axis];
-            bool const below = plane[p.oc_axis] < 0.0f;
+            plane[p.csk_axis] = x[p.csk_axis] - p.pos[p.csk_axis];
+            bool const below = plane[p.csk_axis] < 0.0f;
             if (length_squared(plane) < reach) {
                 todo[top++] = below ? Range{mid + 1, r.hi, plane} : Range{r.lo, mid, plane};
                 todo[top++] = {mid, mid + 1, plane};
@@ -168,19 +168,19 @@ OC_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& re
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;
-    OC_HD explicit operator bool() const { return index != kNone; }
+    CSK_HD explicit operator bool() const { return index != kNone; }
 };
 
 template <class R, class W, class A = AcceptAll>
-OC_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&& weight,
-                         A&& accept = {}) {
+CSK_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&& weight,
+                          A&& accept = {}) {
     detail::StreamPick sp{0.0f, q.u};
     uint32_t chosen = kNone;
     float chosen_w = 0.0f;
     detail::walk(
         m.nodes, m.n, q.x,
         [&](uint32_t i) {
-            float const r = kernel_radius(m.nodes[i].oc_reach, q.r);
+            float const r = kernel_radius(m.nodes[i].csk_reach, q.r);
             return r * r;
         },
         [&](uint32_t i, float d2) {
@@ -207,12 +207,12 @@ OC_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&
 // credits, the classic style's lookup [HJ09; pbrt-v3 16.2]. There a deposited radius of 0
 // holds nothing and one of +inf weighs 0, so neither is visited.
 template <class R, class V, class A = AcceptAll>
-OC_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
-                         A&& accept = {}) {
+CSK_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
+                          A&& accept = {}) {
     detail::walk(
         m.nodes, m.n, q.x,
         [&](uint32_t i) {
-            float const r = kernel_radius(m.nodes[i].oc_reach, q.r);
+            float const r = kernel_radius(m.nodes[i].csk_reach, q.r);
             return r * r;
         },
         [&](uint32_t i, float d2) {
@@ -263,4 +263,4 @@ inline float gather_knn(PhotonMapView<R> const& m, Query const& q, uint32_t k, f
     return r2;
 }
 
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

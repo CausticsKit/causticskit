@@ -14,7 +14,7 @@
 #include "../object.h"
 #include "accel.h"
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace detail {
 namespace {
 
@@ -37,7 +37,7 @@ template <class F> void entry_point(F& f, char const* name) {
     check_cuda(cudaGetDriverEntryPoint(name, &p, cudaEnableDefault), "cudaGetDriverEntryPoint");
 #endif
     if (!p)
-        throw Failure(OC_ERROR_DEVICE, std::string("the CUDA driver has no ") + name);
+        throw Failure(CSK_ERROR_DEVICE, std::string("the CUDA driver has no ") + name);
     f = reinterpret_cast<F>(p);
 }
 
@@ -62,7 +62,7 @@ void check_cu(CUresult r, char const* call) {
     char const* name = nullptr;
     if (driver().error_name(r, &name) != CUDA_SUCCESS || !name)
         name = "an unknown CUresult";
-    throw Failure(r == CUDA_ERROR_OUT_OF_MEMORY ? OC_ERROR_OUT_OF_MEMORY : OC_ERROR_DEVICE,
+    throw Failure(r == CUDA_ERROR_OUT_OF_MEMORY ? CSK_ERROR_OUT_OF_MEMORY : CSK_ERROR_DEVICE,
                   std::string(call) + ": " + name);
 }
 
@@ -70,15 +70,15 @@ void check_cu(CUresult r, char const* call) {
 void enter() {
     cudaError_t const e = cudaPeekAtLastError();
     if (e != cudaSuccess)
-        throw Failure(OC_ERROR_DEVICE, std::string("a CUDA error not the library's is pending: ") +
-                                           cudaGetErrorName(e));
+        throw Failure(CSK_ERROR_DEVICE, std::string("a CUDA error not the library's is pending: ") +
+                                            cudaGetErrorName(e));
 }
 
 } // namespace
 
 void check_optix(OptixFunctionTable const& t, OptixResult r, char const* call) {
     if (r != OPTIX_SUCCESS)
-        throw Failure(OC_ERROR_DEVICE, std::string(call) + ": " + t.optixGetErrorName(r));
+        throw Failure(CSK_ERROR_DEVICE, std::string(call) + ": " + t.optixGetErrorName(r));
 }
 
 void check_cuda(int error, char const* call) {
@@ -86,7 +86,7 @@ void check_cuda(int error, char const* call) {
     if (e == cudaSuccess)
         return;
     (void)cudaGetLastError();
-    throw Failure(e == cudaErrorMemoryAllocation ? OC_ERROR_OUT_OF_MEMORY : OC_ERROR_DEVICE,
+    throw Failure(e == cudaErrorMemoryAllocation ? CSK_ERROR_OUT_OF_MEMORY : CSK_ERROR_DEVICE,
                   std::string(call) + ": " + cudaGetErrorName(e));
 }
 
@@ -120,31 +120,31 @@ int64_t automatic_gpu_budget(Gpu const& g) {
     check_cuda(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
     std::size_t const reserve = std::size_t{256} << 20; // mr-sanders gpu/device.h kMemoryReserve
     if (free_b <= reserve)
-        throw Failure(OC_ERROR_OUT_OF_MEMORY,
+        throw Failure(CSK_ERROR_OUT_OF_MEMORY,
                       "the automatic budget: " + std::to_string(free_b >> 20) +
                           " MiB free on the CUDA device, at most the 256 "
                           "MiB it leaves");
     return static_cast<int64_t>(free_b - reserve);
 }
 
-OCDeviceImpl* new_gpu_device(OCDeviceImpl* parent, OCGpuDeviceDesc const& gd, OCDeviceDesc d) {
+CSKDeviceImpl* new_gpu_device(CSKDeviceImpl* parent, CSKGpuDeviceDesc const& gd, CSKDeviceDesc d) {
     if (gd.optix_context && !gd.optix_function_table)
-        throw Failure(OC_ERROR_INVALID_ARGUMENT,
-                      "OCGpuDeviceDesc: an OptiX context without its function table");
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT,
+                      "CSKGpuDeviceDesc: an OptiX context without its function table");
     // The table's layout is the one this file was compiled with (critic G8).
     if (gd.optix_context && gd.optix_abi_version != OPTIX_ABI_VERSION)
-        throw Failure(OC_ERROR_VERSION_MISMATCH, "OCGpuDeviceDesc: the host's OPTIX_ABI_VERSION " +
-                                                     std::to_string(gd.optix_abi_version) +
-                                                     " is not the library's " +
-                                                     std::to_string(OPTIX_ABI_VERSION));
+        throw Failure(CSK_ERROR_VERSION_MISMATCH,
+                      "CSKGpuDeviceDesc: the host's OPTIX_ABI_VERSION " +
+                          std::to_string(gd.optix_abi_version) + " is not the library's " +
+                          std::to_string(OPTIX_ABI_VERSION));
     // Before enter(): in a process without a CUDA device cudaPeekAtLastError reports
     // cudaErrorNoDevice too, which is no error of the host's.
     int n = 0;
     check_cuda(cuda_device_count(n), "cudaGetDeviceCount");
     enter();
     if (gd.cuda_device < 0 || gd.cuda_device >= n)
-        throw Failure(OC_ERROR_INVALID_ARGUMENT,
-                      "OCGpuDeviceDesc: cuda_device is no CUDA device of this process");
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT,
+                      "CSKGpuDeviceDesc: cuda_device is no CUDA device of this process");
     auto g = std::make_shared<Gpu>();
     g->desc = gd;
     if (parent) {
@@ -165,8 +165,8 @@ OCDeviceImpl* new_gpu_device(OCDeviceImpl* parent, OCGpuDeviceDesc const& gd, OC
         int current = -1;
         check_cuda(cudaGetDevice(&current), "cudaGetDevice");
         if (current != gd.cuda_device)
-            throw Failure(OC_ERROR_INVALID_ARGUMENT,
-                          "OCGpuDeviceDesc: cuda_context is no context of cuda_device");
+            throw Failure(CSK_ERROR_INVALID_ARGUMENT,
+                          "CSKGpuDeviceDesc: cuda_context is no context of cuda_device");
         if (gd.optix_context) {
             auto const& t = *static_cast<OptixFunctionTable const*>(gd.optix_function_table);
             auto const c = static_cast<OptixDeviceContext>(gd.optix_context);
@@ -179,23 +179,23 @@ OCDeviceImpl* new_gpu_device(OCDeviceImpl* parent, OCGpuDeviceDesc const& gd, OC
             limit(OPTIX_DEVICE_PROPERTY_LIMIT_NUM_BITS_INSTANCE_VISIBILITY_MASK,
                   g->visibility_mask_bits);
         }
-        if (gd.memory_budget == OC_MEMORY_BUDGET_AUTO)
+        if (gd.memory_budget == CSK_MEMORY_BUDGET_AUTO)
             d.memory_budget = automatic_gpu_budget(*g);
         else
             d.memory_budget = gd.memory_budget;
     }
-    auto* const impl = new OCDeviceImpl(d);
+    auto* const impl = new CSKDeviceImpl(d);
     impl->gpu = std::move(g);
     return impl;
 }
 
-void DeviceMemory::allocate(OCDeviceImpl* d, std::size_t bytes, std::size_t alignment,
+void DeviceMemory::allocate(CSKDeviceImpl* d, std::size_t bytes, std::size_t alignment,
                             char const* what) {
     reset();
     if (bytes == 0)
         return;
     if (bytes > static_cast<std::size_t>(std::numeric_limits<int64_t>::max()))
-        throw Failure(OC_ERROR_OUT_OF_MEMORY, std::string(what) + ": too large");
+        throw Failure(CSK_ERROR_OUT_OF_MEMORY, std::string(what) + ": too large");
     Gpu const& g = *d->gpu;
     Scope const s(g, false);
     d->reserve(static_cast<int64_t>(bytes), what);
@@ -204,8 +204,9 @@ void DeviceMemory::allocate(OCDeviceImpl* d, std::size_t bytes, std::size_t alig
         p = g.desc.alloc(g.desc.alloc_user, g.desc.stream, bytes, alignment);
         if (!p) {
             d->release(static_cast<int64_t>(bytes));
-            throw Failure(OC_ERROR_OUT_OF_MEMORY, std::string(what) + ": " + std::to_string(bytes) +
-                                                      " bytes refused by the host's allocator");
+            throw Failure(CSK_ERROR_OUT_OF_MEMORY, std::string(what) + ": " +
+                                                       std::to_string(bytes) +
+                                                       " bytes refused by the host's allocator");
         }
     } else if (cudaError_t const e = cudaMalloc(&p, bytes); e != cudaSuccess) {
         d->release(static_cast<int64_t>(bytes));
@@ -217,7 +218,7 @@ void DeviceMemory::allocate(OCDeviceImpl* d, std::size_t bytes, std::size_t alig
     alignment_ = alignment;
 }
 
-void DeviceMemory::upload(OCDeviceImpl* d, void const* from, std::size_t bytes, char const* what) {
+void DeviceMemory::upload(CSKDeviceImpl* d, void const* from, std::size_t bytes, char const* what) {
     allocate(d, bytes, 16, what);
     if (bytes)
         check_cuda(cudaMemcpyAsync(p_, from, bytes, cudaMemcpyDefault,
@@ -248,4 +249,4 @@ void DeviceMemory::reset() noexcept {
 }
 
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

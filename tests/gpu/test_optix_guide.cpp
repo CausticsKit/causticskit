@@ -5,7 +5,7 @@
 #include "optix_harness.h"
 #include "programs.h"
 
-#include <opencaustics/opencaustics_gpu.hpp>
+#include <causticskit/causticskit_gpu.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -15,31 +15,31 @@
 #include <string>
 #include <vector>
 
-using octest::DeviceArray;
-using octest::OptixTest;
+using csktest::DeviceArray;
+using csktest::OptixTest;
 
 namespace {
 
 bool same(float a, float b) {
     return std::memcmp(&a, &b, sizeof a) == 0;
 }
-bool same(oc::Vec3f a, oc::Vec3f b) {
+bool same(csk::Vec3f a, csk::Vec3f b) {
     return same(a.x, b.x) && same(a.y, b.y) && same(a.z, b.z);
 }
-bool same(oc::Vec3f a, mrs::Vec3f b) {
-    return same(a, oc::Vec3f{b.x, b.y, b.z});
+bool same(csk::Vec3f a, mrs::Vec3f b) {
+    return same(a, csk::Vec3f{b.x, b.y, b.z});
 }
-bool same(oc::guide::Sample const& a, oc::guide::Sample const& b) {
+bool same(csk::guide::Sample const& a, csk::guide::Sample const& b) {
     return a.light == b.light && a.id == b.id && a.target == b.target && a.infinite == b.infinite &&
            same(a.u_point.x, b.u_point.x) && same(a.u_point.y, b.u_point.y) &&
            same(a.u_dir.x, b.u_dir.x) && same(a.u_dir.y, b.u_dir.y) && same(a.density, b.density);
 }
 // What aim computes with IEEE operations only.
-bool same_ieee(oc::guide::Aim const& a, oc::guide::Aim const& b) {
+bool same_ieee(csk::guide::Aim const& a, csk::guide::Aim const& b) {
     return same(a.power_scale, b.power_scale) && same(a.cone_radius, b.cone_radius) &&
            same(a.cone_spread, b.cone_spread);
 }
-bool same(oc::guide::Aim const& a, oc::guide::Aim const& b) {
+bool same(csk::guide::Aim const& a, csk::guide::Aim const& b) {
     return same_ieee(a, b) && same(a.origin, b.origin) && same(a.dir, b.dir);
 }
 bool same(GuideOutput const& a, GuideOutput const& b) {
@@ -49,8 +49,8 @@ bool same(GuideOutput const& a, GuideOutput const& b) {
            (!a.mrs_found ||
             (x.light_id == y.light_id && x.pair_index == y.pair_index && x.cell == y.cell &&
              x.target_object == y.target_object &&
-             same(oc::Vec3f{x.origin.x, x.origin.y, x.origin.z}, y.origin) &&
-             same(oc::Vec3f{x.dir.x, x.dir.y, x.dir.z}, y.dir) &&
+             same(csk::Vec3f{x.origin.x, x.origin.y, x.origin.z}, y.origin) &&
+             same(csk::Vec3f{x.dir.x, x.dir.y, x.dir.z}, y.dir) &&
              same(x.power_scale, y.power_scale) && same(x.cone_radius, y.cone_radius) &&
              same(x.cone_spread, y.cone_spread)));
 }
@@ -75,40 +75,40 @@ bool same_as_mrs(GuideOutput const& o, uint32_t cells) {
 } // namespace
 
 TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
-    if (octest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
+    if (csktest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
         GTEST_SKIP() << "the test builds both levels itself";
     // Three casters, one of them holding light points, and three lights, one infinite: 9 pairs
     // of 16 x 16 cells (mr-sanders' kGuideCells), their table shaped by credits; and a Power
     // guide over five lights.
-    oc::Device cpu(oc::DeviceDesc::defaults());
+    csk::Device cpu(csk::DeviceDesc::defaults());
     std::mt19937 rng(11);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     auto const u = [&] { return u01(rng); };
-    std::vector<OCEmitter> const em{{7, 0}, {8, 0}, {9, 1}, {11, 0}, {12, 1}};
-    std::vector<OCCaster> const ca{{3, {0.5f, -0.25f, 1.0f}, 2.5f},
-                                   {4, {-1.0f, 2.0f, 0.5f}, 0.3f},
-                                   {5, {2.0f, 0.0f, -1.0f}, 0.8f}};
+    std::vector<CSKEmitter> const em{{7, 0}, {8, 0}, {9, 1}, {11, 0}, {12, 1}};
+    std::vector<CSKCaster> const ca{{3, {0.5f, -0.25f, 1.0f}, 2.5f},
+                                    {4, {-1.0f, 2.0f, 0.5f}, 0.3f},
+                                    {5, {2.0f, 0.0f, -1.0f}, 0.8f}};
     std::vector<float> w(9);
     for (float& x : w)
         x = 0.1f + u();
-    oc::Guide pairs(cpu), power(cpu);
-    ASSERT_TRUE(pairs.build(oc::GuideDesc::pairs(em.data(), 3, ca.data(), 3, w.data(), 16)));
-    ASSERT_TRUE(power.build(oc::GuideDesc::power(em.data(), 5, w.data())));
-    oc::guide::FeedbackView const fb = pairs.feedback();
+    csk::Guide pairs(cpu), power(cpu);
+    ASSERT_TRUE(pairs.build(csk::GuideDesc::pairs(em.data(), 3, ca.data(), 3, w.data(), 16)));
+    ASSERT_TRUE(power.build(csk::GuideDesc::power(em.data(), 5, w.data())));
+    csk::guide::FeedbackView const fb = pairs.feedback();
     std::vector<uint64_t> credits(fb.n);
     for (uint64_t& c : credits)
-        c = rng() % 4 ? 0 : oc::guide::quantize(100.0f * u());
-    ASSERT_TRUE(pairs.add_feedback(oc::guide::Channel::Surface, credits.data(), fb.n));
+        c = rng() % 4 ? 0 : csk::guide::quantize(100.0f * u());
+    ASSERT_TRUE(pairs.add_feedback(csk::guide::Channel::Surface, credits.data(), fb.n));
     ASSERT_TRUE(pairs.update(1));
 
-    oc::gpu::Device gdev{oc::gpu::DeviceDesc{}};
+    csk::gpu::Device gdev{csk::gpu::DeviceDesc{}};
     ASSERT_TRUE(gdev);
-    oc::gpu::Guide gpairs(gdev), gpower(gdev);
-    ASSERT_TRUE(gpairs.upload(pairs, OC_GPU_GUIDE_EMISSION));
-    ASSERT_TRUE(gpower.upload(power, OC_GPU_GUIDE_EMISSION));
+    csk::gpu::Guide gpairs(gdev), gpower(gdev);
+    ASSERT_TRUE(gpairs.upload(pairs, CSK_GPU_GUIDE_EMISSION));
+    ASSERT_TRUE(gpower.upload(power, CSK_GPU_GUIDE_EMISSION));
 
     // Fixed uniforms: their ends, then random ones; light points about the casters.
-    float const top = oc::detail::one_minus_epsilon;
+    float const top = csk::detail::one_minus_epsilon;
     std::vector<GuideInput> in{{{0.0f, 0.0f}, {0.0f, 0.0f}, {}, {0.0f, 0.0f, 1.0f}},
                                {{top, top}, {top, top}, {}, {0.0f, 0.0f, -1.0f}},
                                {{0.5f, top}, {top, 0.0f}, {1.0f, 1.0f, 1.0f}, {1.0f, 0.0f, 0.0f}}};
@@ -125,28 +125,28 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
 
     // The CPU's, on the CPU guides' own arrays.
     mrs::SceneSphere const sphere{{0.5f, -0.25f, 1.0f}, 9.0f};
-    oc::Vec3f const center{sphere.center.x, sphere.center.y, sphere.center.z};
-    oc::guide::GuideView const hp = pairs.view(), hw = power.view();
+    csk::Vec3f const center{sphere.center.x, sphere.center.y, sphere.center.z};
+    csk::guide::GuideView const hp = pairs.view(), hw = power.view();
     std::vector<GuideOutput> cpu_pairs(n), cpu_power(n);
     for (uint32_t i = 0; i < n; ++i) {
         GuideOutput& o = cpu_pairs[i];
-        o.s = oc::guide::sample(hp, i, in[i].u_point, in[i].u_dir);
+        o.s = csk::guide::sample(hp, i, in[i].u_point, in[i].u_dir);
         if (o.s)
             o.a = o.s.infinite
-                      ? oc::guide::aim_infinite(hp, o.s, in[i].light_dir, center, sphere.radius)
-                      : oc::guide::aim(hp, o.s, in[i].light_point);
-        cpu_power[i].s = oc::guide::sample(hw, i, in[i].u_point, in[i].u_dir);
+                      ? csk::guide::aim_infinite(hp, o.s, in[i].light_dir, center, sphere.radius)
+                      : csk::guide::aim(hp, o.s, in[i].light_point);
+        cpu_power[i].s = csk::guide::sample(hw, i, in[i].u_point, in[i].u_dir);
     }
 
     // mr-sanders' view: its copy of the pairs, the same table.
-    OCGuideData const d = [&] {
-        OCGuideData x{};
-        EXPECT_TRUE(ocGpuGuideGetData(gpairs.get(), &x));
+    CSKGuideData const d = [&] {
+        CSKGuideData x{};
+        EXPECT_TRUE(cskGpuGuideGetData(gpairs.get(), &x));
         return x;
     }();
     std::vector<mrs::CausticPair> mp;
     for (uint32_t p = 0; p < hp.n_pairs; ++p) {
-        oc::guide::Pair const& q = hp.pairs[p];
+        csk::guide::Pair const& q = hp.pairs[p];
         mp.push_back({q.light,
                       q.target,
                       {q.center.x, q.center.y, q.center.z},
@@ -164,15 +164,15 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
 
     // Each module's outputs at each level: [module][level], the Pairs guide's then Power's.
     std::vector<GuideOutput> got[2][2][2];
-    char const* const modules[2] = {OC_IR_guide_ieee, OC_IR_guide_fast};
+    char const* const modules[2] = {CSK_IR_guide_ieee, CSK_IR_guide_fast};
     OptixCompileOptimizationLevel const levels[2] = {OPTIX_COMPILE_OPTIMIZATION_DEFAULT,
                                                      OPTIX_COMPILE_OPTIMIZATION_LEVEL_0};
     for (int m = 0; m < 2; ++m)
         for (int l = 0; l < 2; ++l) {
-            octest::Programs p;
+            csktest::Programs p;
             p.modules = {modules[m]};
             p.raygen = {0, "__raygen__guide"};
-            octest::Pipeline const pipe(context, p, levels[l]);
+            csktest::Pipeline const pipe(context, p, levels[l]);
             ASSERT_TRUE(pipe);
             for (int g = 0; g < 2; ++g) {
                 gp.view = g == 0 ? gpairs.view() : gpower.view();
@@ -193,7 +193,7 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
     int levels_differ = 0, not_mrs = 0, sampled = 0, not_cpu = 0;
     float trig = 0.0f; // the largest difference over its bound, below
     // Component j's difference over its bound, bound(j) u.
-    auto const within = [&](oc::Vec3f a, oc::Vec3f b, auto const& bound) {
+    auto const within = [&](csk::Vec3f a, csk::Vec3f b, auto const& bound) {
         for (int j = 0; j < 3; ++j)
             trig = (std::max)(trig, std::abs(a[j] - b[j]) / (bound(j) * 0x1p-24f));
     };
@@ -227,8 +227,8 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
         not_cpu += !same_ieee(o.a, c.a);
         if (c.s.infinite) {
             not_cpu += !same(o.a.dir, c.a.dir);
-            oc::guide::Pair const& pr = hp.pairs[c.s.id / hp.cells];
-            oc::Vec3f const dir = in[i].light_dir;
+            csk::guide::Pair const& pr = hp.pairs[c.s.id / hp.cells];
+            csk::Vec3f const dir = in[i].light_dir;
             float sum = sphere.radius;
             for (int j = 0; j < 3; ++j)
                 sum +=

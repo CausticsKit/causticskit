@@ -1,11 +1,11 @@
 // Radius schedules and per-pixel progressive updates.
 #pragma once
 
-#include <opencaustics/math.h>
+#include <causticskit/math.h>
 
 #include <cstdint>
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace radius {
 
 // One global radius shrinking over passes by Knaus & Zwicker 2011's recurrence (eq. 15),
@@ -14,7 +14,7 @@ namespace radius {
 // in volumes (eq. 20). The averaged error's variance falls as N^-alpha and its bias as
 // N^(alpha-1) (eqs. 14, 19); alpha = 1 keeps r0. O(pass), in double so long runs keep
 // their precision; a 64-bit count so pass = UINT32_MAX ends.
-OC_HD inline float global(float r0, float alpha, uint32_t pass, int dims = 2) {
+CSK_HD inline float global(float r0, float alpha, uint32_t pass, int dims = 2) {
     double f = 1.0;
     for (uint64_t i = 1; i <= pass; ++i)
         f *= (static_cast<double>(i) + static_cast<double>(alpha)) / static_cast<double>(i + 1);
@@ -39,8 +39,8 @@ template <class S, class F = float> struct PixelState {
 // passes beta x that; pbrt-v4's sum already holds beta. F comes from the fields, not
 // alpha, which converts to it, so 2.0 / 3.0 compiles for a float host too.
 template <class S, class F>
-OC_HD inline void sppm_update(F& r, F& n, S& tau, uint32_t m, S const& phi,
-                              detail::identity_t<F> alpha) {
+CSK_HD inline void sppm_update(F& r, F& n, S& tau, uint32_t m, S const& phi,
+                               detail::identity_t<F> alpha) {
     if (m == 0)
         return;
     F const n_new = n + alpha * static_cast<F>(m);
@@ -50,10 +50,10 @@ OC_HD inline void sppm_update(F& r, F& n, S& tau, uint32_t m, S const& phi,
     r = r_new;
 }
 template <class S, class F>
-OC_HD inline void sppm_update(PixelState<S, F>& p, uint32_t m, S const& phi,
-                              detail::identity_t<F> alpha) {
+CSK_HD inline void sppm_update(PixelState<S, F>& p, uint32_t m, S const& phi,
+                               detail::identity_t<F> alpha) {
     sppm_update(p.r, p.n, p.tau, m, phi, alpha);
 }
 
 } // namespace radius
-OC_NAMESPACE_END
+CSK_NAMESPACE_END
