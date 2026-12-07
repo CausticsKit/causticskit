@@ -5,10 +5,10 @@ installed google-benchmark 1.x of at least 1.8, else fetches v1.10.0.
 
 ```sh
 cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DOPENCAUSTICS_BUILD_BENCHMARKS=ON -DOPENCAUSTICS_BUILD_TESTS=OFF
-cmake --build build-bench --target oc_bench
-build-bench/bin/oc_bench --benchmark_list_tests
-build-bench/bin/oc_bench --benchmark_filter='^lookup/pick/' --benchmark_min_time=0.1s
+      -DCAUSTICSKIT_BUILD_BENCHMARKS=ON -DCAUSTICSKIT_BUILD_TESTS=OFF
+cmake --build build-bench --target csk_bench
+build-bench/bin/csk_bench --benchmark_list_tests
+build-bench/bin/csk_bench --benchmark_filter='^lookup/pick/' --benchmark_min_time=0.1s
 ```
 
 | Name | Measures |
@@ -23,9 +23,9 @@ build-bench/bin/oc_bench --benchmark_filter='^lookup/pick/' --benchmark_min_time
 | `q17/<pick\|gather>/<split\|interleaved>/...[/threads:<T>]` | Q17's two layouts, on one thread or every CPU the process may use |
 | `lookup/point/deposited/vps:<V>/photons:<P>` | SPPM's classic style: one deposit's point query over the V visible points |
 | `lookup/ball/per_query/vps:<V>/photons:<P>` | SPPM's photon-storing style: one visible point's ball query over the P deposits |
-| `sppm/<dump>/<point/deposited\|ball/per_query\|build/...>` | the same lookups and builds on an iteration pbrt-v4 dumped, with `OC_BENCH_SPPM_DIR` |
+| `sppm/<dump>/<point/deposited\|ball/per_query\|build/...>` | the same lookups and builds on an iteration pbrt-v4 dumped, with `CSK_BENCH_SPPM_DIR` |
 | `guide/<build\|update\|sample>/lights:<L>/casters:<C>` | a Pairs guide with 256 cells a pair |
-| `beams/build/n:<N>/threads:<1\|all>`, `beams/gather/n:<N>` | a beam pass's BVH build, and one camera ray's gather through `oc::HgMedium` |
+| `beams/build/n:<N>/threads:<1\|all>`, `beams/gather/n:<N>` | a beam pass's BVH build, and one camera ray's gather through `csk::HgMedium` |
 
 The deposits lie on a plane. `caustic` is mr-sanders' map test input: two thirds in a
 Gaussian focus and a third uniform over the square. `uniform` covers the square. A lookup
@@ -41,10 +41,10 @@ inside the record. Both layouts hold the same tree, run the same queries, and sh
 pick and one gather, which read the payload only for photons inside the kernel. Each layout
 walks the tree with its own copy of the walk, which up to 0.1 was the same walk, so the
 layout was the only difference. Since 0.2 the library's walk pushes fewer ranges (the walk
-cuts, `include/opencaustics/photon.h`), so `split` measures the library's layout and walk.
+cuts, `include/causticskit/photon.h`), so `split` measures the library's layout and walk.
 
 A build's counters are its phases in ms, `<phase>_ms` for take, copy, top, bottom,
-payload, radius and reach (the `photon_map.<phase>_seconds` stats, `opencaustics.h`), and
+payload, radius and reach (the `photon_map.<phase>_seconds` stats, `causticskit.h`), and
 the parallel loops it dispatched (`device.dispatches`).
 
 **SPPM** (the pbrt-v4 fork's two library styles) has two sides per iteration: visible
@@ -79,12 +79,12 @@ Each build takes new synthetic data (the next seed, untimed): on the same deposi
 every build the branch predictor learns builds of up to about 2^10 deposits, and SPPM
 builds new ones every iteration.
 
-`OC_BENCH_SPPM_DIR=<dir>` adds the `sppm/*` family. Every `<name>.vp` in `<dir>` needs a
+`CSK_BENCH_SPPM_DIR=<dir>` adds the `sppm/*` family. Every `<name>.vp` in `<dir>` needs a
 `<name>.ph` beside it. The `.vp` file holds one iteration's visible points as raw
 native-endian float32 (x, y, z, r); the `.ph` file holds that iteration's deposits as
 (x, y, z). A visible point whose r is not finite and > 0 is dropped.
 
-The pbrt-v4 fork's profiling build writes them (`SPPM_DUMP`, `oc/prof/regions.patch`).
+The pbrt-v4 fork's profiling build writes them (`SPPM_DUMP`, `csk/prof/regions.patch`).
 `<film>-it<k>.ph` holds every photon hit past the first bounce: the classic style's
 queries, so its `point/deposited` and `build/deposited` cases model `visiblepoints`. Its
 `ball/per_query` and `build/per_query` cases model `photons` without the cull
@@ -126,7 +126,7 @@ sections. Judge each case against its own arms: B/A is a change only if its inte
 beyond that case's largest |log A'/A| estimate.
 
 ```sh
-B=build-bench/bin/oc_bench
+B=build-bench/bin/csk_bench
 ONE='taskset -c 4'
 ALL='taskset -c 0-11'
 run() {  # pinning, filter, output, [min_time, warm-up]
@@ -154,7 +154,7 @@ run "$ONE" '^beams/(build/.*/threads:1/|gather/)' beams-1
 run "$ALL" '^beams/build/.*/threads:all/' beams-all
 run "$ONE" '^lookup/(point|ball)/' sppm-lookup
 run "$ONE" '^build/sppm/.*/threads:1/' sppm-build-1
-export OC_BENCH_SPPM_DIR=<dumps>  # optional
+export CSK_BENCH_SPPM_DIR=<dumps>  # optional
 run "$ONE" '^sppm/.*/(point|ball|build/.*/threads:1)/' sppm-dumps-1
 run "$ALL" '^sppm/.*/build/.*/threads:all/' sppm-dumps-all
 ```

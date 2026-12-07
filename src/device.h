@@ -1,7 +1,7 @@
 // The runtime's device: errors, memory, threads and statistics.
 #pragma once
 
-#include <opencaustics/opencaustics.h>
+#include <causticskit/causticskit.h>
 
 #include <atomic>
 #include <cstdint>
@@ -14,35 +14,41 @@
 #include <string_view>
 #include <unordered_map>
 
-#if OC_TASKING_TBB
+#if CSK_TASKING_TBB
 #include <tbb/task_arena.h>
 #endif
 
-OC_NAMESPACE_BEGIN
+#ifdef __CUDACC__
+#error "a .cu includes gpu/kernels.h, not the runtime's host headers"
+#endif
+
+CSK_NAMESPACE_BEGIN
 namespace detail {
 
 // A failure inside the runtime, reported by the C entry point on its calling thread.
 struct Failure : std::runtime_error {
-    Failure(OCError c, std::string const& message) : std::runtime_error(message), code(c) {}
-    OCError code;
+    Failure(CSKError c, std::string const& message) : std::runtime_error(message), code(c) {}
+    CSKError code;
 };
 
+struct Gpu; // gpu/device.h
+
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END
 
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 
-struct OCDeviceImpl {
-    explicit OCDeviceImpl(OCDeviceDesc const& d);
+struct CSKDeviceImpl {
+    explicit CSKDeviceImpl(CSKDeviceDesc const& d);
 
     // Keeps the first error on the calling thread since its last take_error, and passes
     // every error to the host's callback.
-    void record(OCError code, char const* message) noexcept;
-    OCError take_error(char const** message) noexcept;
+    void record(CSKError code, char const* message) noexcept;
+    CSKError take_error(char const** message) noexcept;
     // A failure the library recovers from: to the host's callback as a warning, kept nowhere.
-    void warn(OCError code, char const* message) const noexcept {
+    void warn(CSKError code, char const* message) const noexcept {
         if (desc.error)
-            desc.error(desc.error_user, code, OC_SEVERITY_WARNING, message);
+            desc.error(desc.error_user, code, CSK_SEVERITY_WARNING, message);
     }
 
     // Accounts `bytes` against the budget and the host's monitor, throwing a Failure
@@ -50,7 +56,7 @@ struct OCDeviceImpl {
     void reserve(int64_t bytes, char const* what);
     void release(int64_t bytes) noexcept;
     int64_t bytes() const { return bytes_.load(std::memory_order_relaxed); }
-    // OCDeviceDesc.memory_budget's values (>= -1), for later reservations.
+    // CSKDeviceDesc.memory_budget's values (>= -1), for later reservations.
     void set_budget(int64_t bytes);
     int64_t budget() const { return budget_.load(std::memory_order_relaxed); } // 0: unlimited
 
@@ -60,19 +66,22 @@ struct OCDeviceImpl {
     // "device.dispatches".
     void parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn);
 
-    // ocDeviceGetStat's names exist from the start, so adding to one never allocates.
+    // cskDeviceGetStat's names exist from the start, so adding to one never allocates.
     void add_stat(std::string_view name, double v);
     bool stat(std::string_view name, double& v) const;
 
     std::atomic<int> refs{1};
-    OCDeviceDesc desc;
+    CSKDeviceDesc desc;
     uint64_t const serial; // never reused
+    // A GPU device's CUDA and OptiX state; null on a CPU device. Shared, so that it is destroyed
+    // where it is complete (a build without the GPU runtime never makes one).
+    std::shared_ptr<csk::detail::Gpu> gpu;
 
   private:
     // A thread's errors on this device, keyed by an id threads never reuse (Embree keeps
     // per-device storage and only a key in TLS, so nothing in TLS needs destroying).
     struct Slot {
-        OCError code = OC_ERROR_NONE;
+        CSKError code = CSK_ERROR_NONE;
         std::string message, taken;
     };
     mutable std::mutex mutex_;
@@ -80,12 +89,12 @@ struct OCDeviceImpl {
     // An error no slot could hold for lack of memory, kept here so it dies with the
     // device. The newest replaces another thread's, so an exited thread's cannot linger.
     uint64_t lost_thread_ = 0;
-    OCError lost_code_ = OC_ERROR_NONE;
+    CSKError lost_code_ = CSK_ERROR_NONE;
     std::atomic<int64_t> bytes_{0}, budget_{0};
     std::map<std::string, double, std::less<>> stats_;
-#if OC_TASKING_TBB
+#if CSK_TASKING_TBB
     std::unique_ptr<tbb::task_arena> arena_;
 #endif
 };
 
-OC_API_NAMESPACE_END
+CSK_API_NAMESPACE_END

@@ -1,6 +1,6 @@
 // The header-only core against mr-sanders (verbatim copies in mrs/core_ref.h), pbrt and
 // the papers' formulas (PLAN.md 9).
-#include <opencaustics/core.h>
+#include <causticskit/core.h>
 
 #include <algorithm>
 #include <array>
@@ -14,9 +14,10 @@
 #include <gtest/gtest.h>
 
 #include "mrs/core_ref.h"
+#include "support.h"
 
-OC_NAMESPACE_USE
-using namespace oc;
+CSK_NAMESPACE_USE
+using namespace csk;
 
 // ---- pbrt-v3, github.com/mmp/pbrt-v3 at 13d871f: integrators/sppm.cpp's per-pixel update
 // (lines 422-438) and integrators/bdpt.cpp's CorrectShadingNormal (lines 54-67), with the
@@ -179,39 +180,16 @@ inline int SampleDiscrete(const Float* weights, int n, Float u, Float* pmf, Floa
 
 namespace {
 
-constexpr float kInf = std::numeric_limits<float>::infinity();
-constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
-
-// The same stream on every platform: an LCG's top bits.
-struct Rng {
-    uint64_t s;
-    uint32_t next() {
-        s = s * 6364136223846793005ull + 1442695040888963407ull;
-        return static_cast<uint32_t>(s >> 32);
-    }
-    float u() { return static_cast<float>(next() >> 8) * 0x1p-24f; } // [0, 1)
-    float in(float a, float b) { return a + (b - a) * u(); }
-    float log_in(float e0, float e1) { return std::exp2(in(e0, e1)); }
-    Vec3f box(float a, float b) { return {in(a, b), in(a, b), in(a, b)}; }
-    Vec3f unit() {
-        float const z = in(-1.0f, 1.0f), phi = in(0.0f, two_pi<float>);
-        float const r = std::sqrt(std::max(0.0f, 1.0f - z * z));
-        return {r * std::cos(phi), r * std::sin(phi), z};
-    }
-};
+using csktest::beam_case;
+using csktest::kInf;
+using csktest::kNaN;
+using csktest::Rng;
+using csktest::same;
 
 long double ld(float f) {
     return static_cast<long double>(f);
 }
 
-uint32_t bits(float f) {
-    uint32_t u;
-    std::memcpy(&u, &f, sizeof u);
-    return u;
-}
-bool same(float a, float b) {
-    return bits(a) == bits(b);
-}
 bool same(Vec2f a, mrs::Vec2f b) {
     return same(a.x, b.x) && same(a.y, b.y);
 }
@@ -586,6 +564,40 @@ TEST(PhotonMapView, HostBitsAreTheNodes) {
         EXPECT_EQ(v.host_bits(i), nodes[i].host_bits);
 }
 
+// A slot takes the deposit as a CPU pass's node, its reserved fields zeroed, and a timed
+// slot its time or, without one, the whole shutter; nothing else is written.
+TEST(DepositSlots, StoreFillsOneSlot) {
+    PhotonNode nodes[2];
+    for (PhotonNode& n : nodes) { // as an earlier wave left them
+        n.csk_reach = 1.0f;
+        n.csk_axis = 2;
+        n.host_bits = 3;
+    }
+    RgbPhoton records[2];
+    PhotonTime times[2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};
+    uint8_t stored[2] = {};
+    gpu::DepositSlots<RgbPhoton> const slots{nodes, records, times, stored, 2};
+    RgbPhoton const r{{0.0f, 0.0f, 1.0f}, {1.0f, 2.0f, 3.0f}, 7u, 0.5f};
+    PhotonTime const t{0.25f, 0.5f};
+    slots.store(1, {{1.0f, 2.0f, 3.0f}, 0.5f, 0xBEEF}, r, &t);
+    EXPECT_EQ(nodes[1].pos, (Vec3f{1.0f, 2.0f, 3.0f}));
+    EXPECT_EQ(nodes[1].radius, 0.5f);
+    EXPECT_EQ(nodes[1].host_bits, 0xBEEF);
+    EXPECT_EQ(nodes[1].csk_reach, 0.0f);
+    EXPECT_EQ(nodes[1].csk_axis, 0);
+    EXPECT_EQ(std::memcmp(&records[1], &r, sizeof r), 0);
+    EXPECT_EQ(times[1].t, 0.25f);
+    EXPECT_EQ(times[1].h, 0.5f);
+    EXPECT_EQ(stored[1], 1);
+    EXPECT_EQ(stored[0], 0);
+    EXPECT_EQ(nodes[0].host_bits, 3);
+
+    slots.store(0, {}, r);
+    EXPECT_EQ(times[0].t, 0.0f);
+    EXPECT_EQ(times[0].h, 1.0f);
+    EXPECT_EQ(stored[0], 1);
+}
+
 // ---- photon walk
 
 TEST(Walk, AdjointShadingFactorMatchesPbrtV3) {
@@ -642,17 +654,6 @@ Approach closest(beam::Header const& seg, beam::Query const& q) {
             std::abs(dotl(w, n)) / std::sqrt(nn), std::sqrt(nn)};
 }
 
-// A random beam and a window of a camera ray, which is aimed near the beam when `aimed`.
-void beam_case(Rng& rng, bool aimed, beam::Header& b, beam::Query& q) {
-    b = {rng.box(-1.0f, 1.0f), rng.box(-1.0f, 1.0f), rng.in(0.01f, 0.3f)};
-    q.dir = rng.unit();
-    Vec3f const at = b.p0 + (b.p1 - b.p0) * rng.u() + rng.box(-0.3f, 0.3f);
-    q.origin = aimed ? at - q.dir * rng.in(0.0f, 3.0f) : rng.box(-2.0f, 2.0f);
-    q.t_near = rng.in(0.0f, 1.0f);
-    q.t_far = q.t_near + rng.in(0.0f, 4.0f);
-    q.u_width = rng.u();
-    q.w_pixel = rng.next() % 3 ? rng.in(0.0f, 0.2f) : 0.0f;
-}
 } // namespace
 
 TEST(Beam, HitMatchesTheClosestApproach) {
@@ -756,7 +757,7 @@ TEST(Beam, HgMediumAndCullMatchMrs) {
 
 namespace {
 
-// oc_reach as a build sets it: each range's middle holds the range's widest radius, which
+// csk_reach as a build sets it: each range's middle holds the range's widest radius, which
 // bounds its subranges' [Jar08 Alg. 1], as the walk's cuts require.
 float set_reach(std::vector<PhotonNode>& nodes, uint32_t lo, uint32_t hi) {
     if (lo >= hi)
@@ -768,7 +769,7 @@ float set_reach(std::vector<PhotonNode>& nodes, uint32_t lo, uint32_t hi) {
             r = std::max(r, nodes[i].radius);
     else
         r = std::max({r, set_reach(nodes, lo, mid), set_reach(nodes, mid + 1, hi)});
-    return nodes[mid].oc_reach = r;
+    return nodes[mid].csk_reach = r;
 }
 
 } // namespace
@@ -785,7 +786,7 @@ TEST(Records, PickMatchesMrs) {
     for (uint32_t i = 0; i < n; ++i) {
         nodes[i].pos = rng.box(0.0f, 1.0f);
         nodes[i].radius = rng.in(0.02f, 0.3f);
-        nodes[i].oc_axis = static_cast<uint16_t>(rng.next() % 3);
+        nodes[i].csk_axis = static_cast<uint16_t>(rng.next() % 3);
         recs[i].dir = rng.unit();
         recs[i].flux = rng.next() % 8 ? rng.box(0.0f, 1.0f) : Vec3f{0.0f, 0.0f, rng.u()};
         times[i] = {rng.u(), i % 3 ? rng.in(0.01f, 0.5f) : 1.0f};
@@ -794,13 +795,14 @@ TEST(Records, PickMatchesMrs) {
         m.dir_in = M(recs[i].dir);
         m.flux = {recs[i].flux.x, recs[i].flux.y, recs[i].flux.z};
         m.radius = nodes[i].radius;
-        m.axis = static_cast<uint16_t>(nodes[i].oc_axis & 3u);
+        m.axis = static_cast<uint16_t>(nodes[i].csk_axis & 3u);
         mt[i] = {times[i].t, times[i].h};
     }
     set_reach(nodes, 0, n);
     for (uint32_t i = 0; i < n; ++i)
-        mp[i].reach = nodes[i].oc_reach;
-    Luminance const lum{{mrs::render_space_y.x, mrs::render_space_y.y, mrs::render_space_y.z}};
+        mp[i].reach = nodes[i].csk_reach;
+    mrs::Vec3f const y = mrs::render_space().y;
+    Luminance const lum{{y.x, y.y, y.z}};
     int found = 0;
     for (int k = 0; k < 20000; ++k) {
         bool const timed = k % 4 < 2;

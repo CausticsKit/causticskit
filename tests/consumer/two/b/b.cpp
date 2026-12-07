@@ -1,10 +1,19 @@
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
+#include <causticskit/causticskit_gpu.h>
 
-OC_NAMESPACE_USE
+#include <cstdlib>
 
-static_assert(sizeof(&oc_b::ocGetVersion) > 0, "copy b lives in oc_b");
+CSK_NAMESPACE_USE
+
+static_assert(sizeof(&csk_b::cskGetVersion) > 0, "copy b lives in csk_b");
 
 int run_b() {
-    oc::Device d(oc::DeviceDesc::defaults());
-    return d && d.error() == OC_ERROR_NONE && ocGetVersion() == OC_VERSION ? 0 : 1;
+    csk::Device d(csk::DeviceDesc::defaults());
+    CSKGpuDeviceDesc gd;
+    cskGpuDeviceDescInit(&gd);
+    CSKDevice const g = cskNewGpuDevice(d.get(), &gd); // each copy's own, on CUDA device 0
+    bool const gpu =
+        (g != nullptr) == (d.supports("gpu") && !std::getenv("CSK_CONSUMER_NO_CUDA_DEVICE"));
+    cskReleaseDevice(g);
+    return d && d.error() == CSK_ERROR_NONE && cskGetVersion() == CSK_VERSION && gpu ? 0 : 1;
 }

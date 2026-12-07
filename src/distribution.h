@@ -2,19 +2,19 @@
 // Distribution2D, over buffers the device accounts for.
 #pragma once
 
-#include <opencaustics/math.h>
+#include <causticskit/math.h>
 
 #include <cstddef>
 
 #include "object.h"
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace detail {
 
 // nv rows of nu: resize() sizes it, the caller fills func, and build() makes the cdfs,
 // so a table can be rebuilt in place without allocating.
 struct Distribution2D {
-    explicit Distribution2D(OCDeviceImpl* d) : func(d), cdf(d), row_int(d), marg_cdf(d) {}
+    explicit Distribution2D(CSKDeviceImpl* d) : func(d), cdf(d), row_int(d), marg_cdf(d) {}
 
     void resize(int nu_, int nv_, char const* what) {
         func.resize(static_cast<size_t>(nv_) * static_cast<size_t>(nu_), what);
@@ -43,4 +43,4 @@ struct Distribution2D {
 };
 
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

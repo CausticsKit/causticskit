@@ -27,7 +27,7 @@ threads splitting the top two levels; PLAN.md 5), so the `build/lib`, `lookup/pi
 - **Before v0.1** (below) replaced the permute with a parallel gather. That
   closed the regression (0.982 and 0.984 at 1M) and made the builds up to 2.7 times
   faster on twelve threads, with one 10K case 1% slower. At the default thread count,
-  `ocref c1` no longer uses 2.6 times the CPU time of one thread. A rerun found Q17's
+  `cskref c1` no longer uses 2.6 times the CPU time of one thread. A rerun found Q17's
   one-thread margin at 1M varying between processes by several points; the split still
   won every run.
 - **SPPM at 0.2** (the last section) times the library's side of the pbrt-v4 fork's two
@@ -41,7 +41,7 @@ bench/README.md's protocol as it stood at M1, run by one script (52 minutes, wit
 else running), and then its twelve-thread Q17 ABBA again with longer repetitions (13
 minutes). README now runs that second form, after a soak.
 
-- Build: gcc 16.2.1 with `-DCMAKE_BUILD_TYPE=Release -DOPENCAUSTICS_BUILD_BENCHMARKS=ON`:
+- Build: gcc 16.2.1 with `-DCMAKE_BUILD_TYPE=Release -DCAUSTICSKIT_BUILD_BENCHMARKS=ON`:
   `-O3 -DNDEBUG` plus the project's `-ffp-contract=off -fno-math-errno`, the static
   runtime, google-benchmark 1.10.0 (fetched), oneTBB 2023.2 and Embree 4.4.1. Warnings
   were not errors. At `-O3`, gcc 16 reports a false `-Wmaybe-uninitialized` in
@@ -274,7 +274,7 @@ in parallel, where M1 permuted it in place on one thread. efdaabf and d7aa2a5 ru
 copies and fills of up to 2^14 deposits (mr-sanders' `kSerialRange`), and the tree's
 root range, on the calling thread. The maps are bitwise identical to before's: a scratch
 hash of nodes, records and times matched for Knn, timed Knn, Global and Deposited at
-4.4K, 100K and 1M. `ocref c1` printed the same output in all 16 runs.
+4.4K, 100K and 1M. `cskref c1` printed the same output in all 16 runs.
 
 - **The 1M Knn regression is closed, so the permute was its cause.** A 1M Knn build
   takes 0.982 (caustic) and 0.984 (uniform) of mr-sanders' time, against 1.024 and 1.021
@@ -291,7 +291,7 @@ hash of nodes, records and times matched for Knn, timed Knn, Global and Deposite
   mode in 8 of 60; before's binary never did. So after's 10K builds have a slow mode,
   about 4% slower, that some processes and repetitions hit and others do not. Its cause
   was not found.
-- **`ocref c1` no longer burns CPU at the default thread count.** User time fell from
+- **`cskref c1` no longer burns CPU at the default thread count.** User time fell from
   23.8 to 10.8 s and sys from 5.70 to 0.49 s, with wall time 11.55 → 11.28 s. That is now
   the same as on one thread. On one thread only sys moved, 0.41 → 0.48 s: 9 µs over each
   of C1's 8192 builds, not investigated.
@@ -300,7 +300,7 @@ hash of nodes, records and times matched for Knn, timed Knn, Global and Deposite
 ### Method
 
 - Both trees were built alike: gcc 16.2.1 with `-DCMAKE_BUILD_TYPE=Release
-  -DOPENCAUSTICS_BUILD_BENCHMARKS=ON`, examples on, tests off, and google-benchmark
+  -DCAUSTICSKIT_BUILD_BENCHMARKS=ON`, examples on, tests off, and google-benchmark
   1.10.0 from one source tree for both. The flags are as above.
 - README's `run()`, with its pinning. Every A/B pair ran in ABBA order, each run in its
   own process.
@@ -312,8 +312,8 @@ hash of nodes, records and times matched for Knn, timed Knn, Global and Deposite
     repetitions a run.
   - Twelve-thread builds (`^build/lib/.*/threads:all/`): ABBA after a discarded soak
     run.
-  - `ocref c1` at its default of 16 seeds, timed with bash `time`, before and after in
-    ABBA order twice (four runs a side). One thread is `taskset -c 4`: ocref takes no
+  - `cskref c1` at its default of 16 seeds, timed with bash `time`, before and after in
+    ABBA order twice (four runs a side). One thread is `taskset -c 4`: cskref takes no
     thread count, and its default TBB arena follows the affinity mask (user + sys equals
     wall). The default thread count is unpinned, on all 20 CPUs.
 - Machine and power as above. The package ran at 47-77 °C in the one-thread runs, with
@@ -379,16 +379,16 @@ Builds by policy, before → after, with after/before ratios:
 | `timed_knn` | uniform | 100K | 442.5 → 443 | 1.001 (0.997-1.005) | 54.66 → 53.72 | 0.983 (0.976-0.985) | 8.1× → 8.2× |
 | `timed_knn` | uniform | 1M | 7246 → 7139 | 0.985 (0.983-0.986) | 910.5 → 827.3 | 0.909 (0.902-0.919) | 8.0× → 8.6× |
 
-`ocref c1`: the median of four runs, with their range:
+`cskref c1`: the median of four runs, with their range:
 
-| `ocref c1` (16 seeds) | Wall | User | Sys |
+| `cskref c1` (16 seeds) | Wall | User | Sys |
 |---|---|---|---|
 | One thread, before | 11.30 s (11.29-11.30) | 10.86 s (10.83-10.89) | 0.41 s (0.38-0.44) |
 | One thread, after | 11.27 s (11.25-11.27) | 10.76 s (10.73-10.79) | 0.48 s (0.45-0.52) |
 | Default threads, before | 11.55 s (11.52-11.63) | 23.78 s (21.62-24.87) | 5.70 s (5.32-5.98) |
 | Default threads, after | 11.28 s (11.26-11.29) | 10.77 s (10.74-10.79) | 0.49 s (0.46-0.50) |
 
-ocref traces its photons on the calling thread, so its only parallel work is the
+cskref traces its photons on the calling thread, so its only parallel work is the
 library's builds, of about 4.4K deposits each in C1. Before, each build woke the
 arena's workers for a few tiny tasks. That cost 2.6 times the CPU time of one thread
 (user + sys, 29.5 s against 11.3 s) for no gain in wall time.
@@ -537,4 +537,4 @@ visible point. Without the cull it stores every deposit; with it, those kept.
 - Each kept dataset also builds its copy of the visible points: those Deposited builds
   took 0.986-1.006 of the table's.
 - These time the library alone, one query at a time on one thread, without pbrt's work
-  per pair or its threads. The in-situ timings are in the fork's OPENCAUSTICS.md.
+  per pair or its threads. The in-situ timings are in the fork's CAUSTICSKIT.md.

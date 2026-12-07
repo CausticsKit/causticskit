@@ -1,0 +1,99 @@
+// GPU objects released after a sticky fault (critic G16, plan-m3 GL11). The fault ends CUDA in the
+// process (driver_types.h, cudaErrorIllegalAddress: "the process must be terminated and
+// relaunched"), hence an executable of its own; it faults the GPU on purpose (an MMU fault, Xid 31
+// in the kernel log), so it runs only where CSK_TEST_STICKY_FAULT is set.
+#include <causticskit/causticskit_gpu.hpp>
+
+#include <cstdlib>
+#include <cuda_runtime_api.h>
+#include <thread>
+
+#include <gtest/gtest.h>
+
+#include "devices.h"
+
+CSK_NAMESPACE_USE
+using csk::RgbPhoton;
+
+// Queues a store through a null pointer on `stream` (fault.cu).
+void queue_fault(cudaStream_t stream);
+
+// Every GPU object, holding device memory and, for the guide's tables and a download's copy, the
+// parent's, then the GPU devices, released after the fault from a thread with no context current:
+// each allocation is freed through the host's allocator or cudaFree, every byte returns to its
+// device, and no release throws (a throw out of the noexcept C ABI would end the process). On the
+// legacy stream, as the test could not destroy a stream of its own.
+TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
+    if (!std::getenv("CSK_TEST_STICKY_FAULT"))
+        GTEST_SKIP() << "faults the GPU on purpose: set CSK_TEST_STICKY_FAULT";
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    csk::Device const cpu(csk::DeviceDesc::defaults());
+    csk::PhotonPass<RgbPhoton> photons(cpu);
+    photons.block(0).push({{0.0f, 0.0f, 0.0f}, 0.1f}, {});
+    csk::PhotonMap pm(cpu);
+    ASSERT_TRUE(pm.build(photons, csk::Radius::deposited()));
+    bool const beams = cpu.supports("beams");
+    csk::BeamMap bm(cpu);
+    if (beams) {
+        csk::BeamPass<csk::RgbBeam> pass(cpu);
+        csk::beam::Header h{};
+        h.p1 = {1.0f, 0.0f, 0.0f};
+        h.radius = 0.1f;
+        pass.block(0).push(h, {});
+        ASSERT_TRUE(bm.build(pass, 0.1f));
+    }
+    CSKEmitter const em{7, 0};
+    CSKCaster const ca{3, {0.0f, 0.0f, 0.0f}, 0.5f};
+    float const prior = 1.0f;
+    csk::Guide g(cpu);
+    ASSERT_TRUE(g.build(csk::GuideDesc::pairs(&em, 1, &ca, 1, &prior)));
+
+    Refuser r;
+    csk::Device const parent = r.parent();
+    csk::gpu::Device gdev[2] = {on(0, nullptr, &parent, &r), on(0, nullptr, &parent)};
+    struct Objects {
+        csk::gpu::PhotonMap pm;
+        csk::gpu::BeamMap bm;
+        csk::gpu::Guide guide;
+        csk::gpu::Deposits<RgbPhoton> dep;
+    } o[2];
+    csk::gpu::MapDesc md;
+    md.accel = CSK_GPU_ACCEL_NONE;
+    for (int i = 0; i < 2; ++i) {
+        o[i].pm = csk::gpu::PhotonMap(gdev[i], md);
+        ASSERT_TRUE(o[i].pm.upload(pm));
+        if (beams) {
+            o[i].bm = csk::gpu::BeamMap(gdev[i], md);
+            ASSERT_TRUE(o[i].bm.upload(bm));
+        }
+        o[i].guide = csk::gpu::Guide(gdev[i]);
+        ASSERT_TRUE(o[i].guide.upload(g));
+        o[i].dep = csk::gpu::Deposits<RgbPhoton>(gdev[i], 8);
+        csk::gpu::DepositSlots<RgbPhoton> const s = o[i].dep.slots();
+        ASSERT_EQ(cudaMemset(s.nodes, 0, 8 * sizeof(csk::PhotonNode)), cudaSuccess); // finite
+        ASSERT_EQ(cudaMemset(s.stored, 1, 8), cudaSuccess);
+        ASSERT_TRUE(o[i].dep.compact(8));
+        csk::PhotonPass<RgbPhoton> pass(cpu);
+        ASSERT_TRUE(o[i].dep.download(pass, 0));
+        EXPECT_EQ(pass.count(), 8);
+    }
+    EXPECT_GT(parent.stat("memory.bytes"), 0.0);
+
+    queue_fault(nullptr);
+    ASSERT_EQ(cudaDeviceSynchronize(), cudaErrorIllegalAddress);
+    r.faulted = true;
+    std::thread([&] {
+        EXPECT_EQ(current(), nullptr);
+        for (Objects& x : o)
+            x = {};
+        for (csk::gpu::Device& d : gdev) {
+            EXPECT_EQ(d.stat("memory.bytes"), 0.0);
+            d = {};
+        }
+        EXPECT_EQ(current(), nullptr);
+    }).join();
+    EXPECT_EQ(parent.stat("memory.bytes"), 0.0);
+    EXPECT_GT(r.allocs, 0);
+    EXPECT_EQ(r.frees, r.allocs);
+}
