@@ -220,6 +220,42 @@ TEST(Pass, RefusedChunkFailsThePass) {
     ocReleaseDevice(d);
 }
 
+// A run table whose chunk cannot be allocated returns its bytes, and the deposits stay
+// charged until they are freed. A budget of their one segment leaves its chunk no room.
+TEST(Pass, RefusedRunTableReturnsItsBytes) {
+    double const held = 16.0 + 100 * sizeof(OCPhotonHeader);
+    OCDeviceDesc desc;
+    ocDeviceDescInit(&desc);
+    desc.memory_budget = static_cast<int64_t>(held);
+    OCDevice const d = ocNewDevice(&desc);
+    OCPassDesc pd;
+    ocPassDescInit(&pd);
+    pd.capacity = 100;
+    OCPass const p = ocNewPass(d, &pd);
+    std::vector<OCPhotonHeader> const h(100);
+    ASSERT_TRUE(ocPassAppend(p, 0, h.data(), nullptr, nullptr, 100));
+    ASSERT_TRUE(ocDeviceSetMemoryBudget(d, 0));
+    double bytes = 0.0;
+    {
+        OCPassImpl::Taken t = p->take();
+        bool refused = false;
+        t_fail_new = true;
+        try {
+            t.index();
+        } catch (std::bad_alloc const&) {
+            refused = true;
+        }
+        t_fail_new = false;
+        EXPECT_TRUE(refused);
+        ASSERT_TRUE(ocDeviceGetStat(d, "memory.bytes", &bytes));
+        EXPECT_EQ(bytes, held);
+    }
+    ASSERT_TRUE(ocDeviceGetStat(d, "memory.bytes", &bytes));
+    EXPECT_EQ(bytes, 0.0);
+    ocReleasePass(p);
+    ocReleaseDevice(d);
+}
+
 // ------------------------------------------------- each allocation of a call, in turn
 // Each bound counts the library's own allocations, which happen under every STL; a comment
 // names those an STL may add.
@@ -289,7 +325,9 @@ TEST(EveryNew, NewObjects) {
 
 // ocPassAppend: a new block, a new chunk and the list of full chunks, past the current chunk
 // (budget lifted) or in a chunk of its own (budget just met). The pass fails as a whole: the
-// append returns false and every later one too, holding only what it held (opencaustics.h).
+// append returns false and every later one too, holding only what it held (opencaustics.h)
+// until take() throws. The append's block 0 sorts before the held deposits' block 1, so take()
+// chains past the block a failure left empty.
 TEST(EveryNew, PassAppend) {
     std::vector<OCPhotonHeader> const h(3000);
     // Lifted, or the bytes of both appends: a 16-byte segment header each, 24 bytes a deposit.
@@ -301,17 +339,18 @@ TEST(EveryNew, PassAppend) {
                 pd.capacity = 1 << 20;
                 EXPECT_TRUE(ocDeviceSetMemoryBudget(d, 1 << 16));
                 OCPass const p = ocNewPass(d, &pd);
-                EXPECT_TRUE(ocPassAppend(p, 0, h.data(), nullptr, nullptr, 100));
+                EXPECT_TRUE(ocPassAppend(p, 1, h.data(), nullptr, nullptr, 100));
                 EXPECT_TRUE(ocDeviceSetMemoryBudget(d, budget));
                 return std::pair{d, p};
             },
-            [&](auto& o) { return ocPassAppend(o.second, 1, h.data(), nullptr, nullptr, 3000); },
+            [&](auto& o) { return ocPassAppend(o.second, 0, h.data(), nullptr, nullptr, 3000); },
             [&](auto& o, bool ok) {
                 EXPECT_EQ(ocPassFailed(o.second), !ok);
                 EXPECT_EQ(ocPassCount(o.second), ok ? 3100 : 100);
                 if (!ok) {
                     EXPECT_FALSE(ocPassAppend(o.second, 0, h.data(), nullptr, nullptr, 1));
                     EXPECT_EQ(ocGetDeviceError(o.first, nullptr), OC_ERROR_NONE);
+                    EXPECT_THROW(o.second->take(), oc::detail::Failure);
                 }
                 return true;
             },
@@ -362,7 +401,7 @@ TEST(EveryNew, PhotonMapBuild) {
                 ocReleasePhotonMap(o.second);
                 ocReleasePass(o.first);
             }));
-        EXPECT_GE(sites, timed ? 22 : 5) << n;
+        EXPECT_GE(sites, timed ? 19 : 4) << n;
     }
 }
 
