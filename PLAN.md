@@ -266,7 +266,7 @@ oc::Device dev(dd);
 oc::Guide guide(dev);
 guide.build(oc::GuideDesc::pairs(emitters, n_e, casters, n_c, priors));   // L*C weights, e.g. from oc::guide::ck20_prior; or GuideDesc::power(emitters, n_e, powers)
 oc::PhotonPass<MyPhoton> pass(dev, capacity, timed);   // typed; capacity 0 (the default): from the budget (§7)
-pass.block(b).push({pos}, rec, time);         // a block per thread at a time, flushed when destroyed; joined by block; fails the pass if over capacity
+pass.block(b).push({pos}, rec, time);         // a block per thread at a time, flushed when destroyed; taken in block order; fails the pass if over capacity
 oc::PhotonMap map(dev);
 bool ok = map.build(pass, oc::Radius::knn(16));   // takes the deposits; on failure: error set, map empty
 map.run_passes(pass, n, oc::Radius::per_query(), trace, use);   // or: trace, build and use over as many ranges as memory allows (§7)
@@ -432,7 +432,7 @@ A tier whose example needs a custom record, functor or allocator fails this test
 - **Floating-point mode.** mr-sanders sets FTZ/DAZ on every TBB worker with an observer, and `PhotonMap::build` inherits it. A library arena or a host dispatcher doesn't. Runtime tasks therefore set FTZ/DAZ on entry and restore the caller's mode on exit, so a build doesn't depend on who schedules it; Embree asks hosts for the same mode [Emb]. Core-header lookups run in the calling thread's mode, which the host owns.
 - **Threads.**
   - Builds call one internal `parallel_for`. By default it runs in a library-owned `tbb::task_arena` with no `global_control` [PGLfork row 1].
-  - A host with its own job system passes a dispatcher callback instead, the PhysX `PxCpuDispatcher` and Jolt `JobSystem` pattern [Tasking]. Results don't depend on the scheduler, because joins happen in block order.
+  - A host with its own job system passes a dispatcher callback instead, the PhysX `PxCpuDispatcher` and Jolt `JobSystem` pattern [Tasking]. Results don't depend on the scheduler, because builds take blocks in block order.
   - Lookups are `const`; credits are relaxed atomics (§6 Feedback).
 
 ## 6. GPU design (OptiX)
