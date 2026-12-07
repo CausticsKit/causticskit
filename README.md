@@ -19,7 +19,7 @@ Status: pre-release (0.x). The design is in `PLAN.md`.
 Link the runtime:
 
 ```cmake
-find_package(CausticsKit 0.3 REQUIRED CONFIG)
+find_package(CausticsKit 0.4 REQUIRED CONFIG)
 target_link_libraries(my_renderer PRIVATE CausticsKit::runtime)
 ```
 
@@ -48,17 +48,50 @@ csk::gather(view, csk::Query{x}, csk::Kernel::Cone, [&](uint32_t i, float w) {
 });
 ```
 
-`examples/cskref/cskref.cpp` is a complete CPU host to copy (PLAN.md 4.6's tiers 1 and 2),
-built as `build/bin/cskref`:
+`examples/cskref/` is a complete CPU host to copy, a file per mode family (PLAN.md 4.6),
+built as `build/bin/cskref`. S0, a point light, a mirror and the mirror's exact caustic, and
+its photon walk, emission, lookup and passes are in `s0.h`; S1, a quad light, a Phong
+caster or a sphere and a medium box, is in `s1.h`, with a path tracer in `pt.h`.
 
 - `cskref tier1`: one pass from a `Power` guide (`trace`), the photon walk with roulette
-  and the adjoint factor (`walk_photon`), a `Knn` map and a cone-filtered gather;
+  and the adjoint factor (`walk_photon`), a `Knn` map and a cone-filtered gather
+  (`tier12.cpp`);
+- `cskref tier1 knn`: Jensen's caustic map, the k nearest photons by `csk::gather_knn` in a
+  `PerQuery` map (`flavours.cpp`);
 - `cskref tier2`: progressive photon mapping, a new map each pass with `Radius::global`;
-- `cskref c1`: tier 2's convergence to an exact caustic (the test `cskref_c1`).
+- `cskref c1`: tier 2's convergence to the exact caustic (the test `cskref_c1`);
+  `cskref c1 klist`, the same through `csk::KList<3>` (`cskref_c1_klist`);
+- `cskref tier3`: a `Pairs` guide that learns from the lookups (`guided.cpp`); `cskref c1
+  pairs`, C1 under it (`cskref_c1_pairs`);
+- `cskref sppm`: SPPM in both library styles, photon storing and classic, against C1's
+  exact caustic (`sppm.cpp`, the test `cskref_sppm`);
+- `cskref s1`: the path tracer's next-event estimation, BSDF sampling and MIS against each
+  other, and the photon walk against them (the test `cskref_s1`);
+- `cskref c3`, `cskref c2`: tier 4, the path tracer and a photon map under CK20's MIS
+  (`hybrid.cpp`), against path tracing on a glossy caster's caustic (C3), and with an IOR-1
+  sphere that must change nothing (C2);
+- `cskref motion`: C5, C3's light and caster moving under a sensor that tracks them, the
+  hybrid's timed photons against path tracing, moving and still (the test `cskref_c5`);
+  `--static`, C3's hybrid image bitwise through timed photons that met nothing moving
+  (`cskref_c5_static`);
+- `cskref fog`: tier 5, S1's caster lighting a medium box, imaged by volume points
+  (`csk::gather_ray`), beams and path tracing against each other (the tests `cskref_fog` and
+  `cskref_fog_collision`, points stored at scatter events or at first collisions);
+  `cskref fog --progressive`, both converging under shrinking radii (the test
+  `cskref_fog_progressive`).
+
+S1's modes (`s1`, `c3`, `c2`, `motion`, `fog`) take `aa`, which calibrates their checks.
+`docs/validation-0.4.md` gives their results at 16 times CI's samples.
+
+The integration pages walk through what each tier adds:
+[tier 3, guided emission](docs/tier3-guided.md); [tier 4, the hybrid with path
+tracing](docs/tier4-hybrid.md); [SPPM](docs/sppm.md); [tier 5, volumes, motion blur and the
+GPU](docs/tier5-extras.md). They cite sources as PLAN.md 1 does, mr-sanders at 230e2ac.
 
 `docs/conventions.md` says what a deposit's flux, the kernel weights and `Picked::scale`
-mean, which side the cosine is on, what the walk owes adjoint scattering, what is
-deterministic, and what the GPU runtime asks of a host's device code and OptiX pipeline.
+mean, which side the cosine is on, what the walk owes adjoint scattering, what a volume
+point's record and `gather_ray`'s kernel mean, what is deterministic, and what the GPU
+runtime asks of a host's device code and OptiX pipeline.
 
 ## Building
 

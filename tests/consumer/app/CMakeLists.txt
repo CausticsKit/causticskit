@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 project(csk_consumer LANGUAGES C CXX)
 
-find_package(CausticsKit 0.3 REQUIRED CONFIG)
+find_package(CausticsKit 0.4 REQUIRED CONFIG)
 # The public headers' standards: C++17 here, C99 below.
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)

@@ -5,6 +5,7 @@
 #include <causticskit/beam.h>
 #include <causticskit/gpu.h>
 #include <causticskit/guide.h>
+#include <causticskit/klist.h>
 
 #include <cstdint>
 
@@ -38,6 +39,13 @@ struct LinkParams {
     uint64_t* sums; // its gather's FixedSum
     uint32_t words;
     uint32_t mask; // the rays' visibility mask
+};
+
+// The KList test (klist.cu): query y's KList<3> seeded x, through csk::optix::gather.
+struct KListParams {
+    csk::optix::Photons<csk::RgbPhoton> photons;
+    csk::Query const* queries;
+    csk::KList<3>* lists;
 };
 
 // The beam test (beam.cu): each query's window traced through a gpu::BeamMap's handle, its

@@ -482,6 +482,36 @@ TEST(Beams, TimeWidthsMatchMrSandersOnAnyThreads) {
     }
 }
 
+// A timed pass whose every h is 1 is static: its map and gathers are the untimed pass's bits
+// (PLAN.md 9, C5). As in PhotonMap.StaticTimedIsUntimed, a tenth sit on the shutter's ends.
+TEST(Beams, StaticTimedIsUntimed) {
+    Beams b = random_beams(2000, 0.1f, 16);
+    for (std::size_t i = 0; i < b.t.size(); ++i)
+        b.t[i] = {i < b.t.size() / 10 ? std::round(b.t[i].t) : b.t[i].t, 1.f};
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap timed(d), untimed(d);
+    ASSERT_TRUE(timed.build(fill(d, b.h, &b.t), kInf));
+    ASSERT_TRUE(untimed.build(fill(d, b.h), kInf));
+    auto const s = timed.view<RgbBeam>(), u = untimed.view<RgbBeam>();
+    ASSERT_EQ(s.n, u.n);
+    ASSERT_EQ(std::memcmp(s.times, b.t.data(), u.n * sizeof(csk::PhotonTime)), 0);
+    ASSERT_EQ(std::memcmp(s.headers, u.headers, u.n * sizeof(Header)), 0);
+    std::mt19937 rng(17);
+    std::uniform_real_distribution<float> u01(0.f, 1.f);
+    std::size_t visits = 0;
+    for (int j = 0; j < 40; ++j) {
+        Vec3f const o{u01(rng), u01(rng), u01(rng)};
+        auto q = query(o, normalize(Vec3f{u01(rng), u01(rng), u01(rng)} - Vec3f(0.5f)), kInf);
+        for (float const time : {-1.f, 0.f, 0.3f, 1.f}) {
+            q.time = time;
+            auto const v = gather(timed, q);
+            expect_same(v, gather(untimed, q));
+            visits += v.size();
+        }
+    }
+    EXPECT_GT(visits, 500u);
+}
+
 // ------------------------------------------------------------- failures and memory
 
 TEST(Beams, FailedPassLeavesTheMapEmpty) {

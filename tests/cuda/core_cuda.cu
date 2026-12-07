@@ -21,6 +21,9 @@ __global__ void csk_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* 
     q.time = 0.5f;
     Luminance const lum{{0.2126f, 0.7152f, 0.0722f}};
     gather(m, q, Kernel::Cone, [&](uint32_t i, float w) { s += w * m[i].flux.x; });
+    KList<3> list{threadIdx.x};
+    gather(m, q, Kernel::Cone, list);
+    list.replay([&](uint32_t i, float w) { s += w * m[i].flux.x; });
     Picked const p = pick(m, q, Kernel::Uniform, FluxLuminance<RgbPhoton>{m, lum},
                           [](uint32_t i) { return i % 2 == 0; });
     if (p)
@@ -49,6 +52,15 @@ __global__ void csk_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* 
         }
     }
     s += sum.value(0) + hg_phase(0.3f, bq.dir, -bq.dir);
+
+    // Volume points.
+    RayQuery rq;
+    rq.d = Vec3f{0.0f, 0.0f, 1.0f};
+    rq.r0 = 0.1f;
+    rq.dr = 0.01f;
+    gather_ray(
+        m, rq, Kernel::Biweight, [&](uint32_t i, float t, float w) { s += w * med(m[i], t, rq).x; },
+        [](uint32_t i) { return i % 2 == 0; });
 
     // Guiding.
     guide::Sample const gs = guide::sample(g, 7, {0.25f, 0.5f}, {0.5f, 0.75f});

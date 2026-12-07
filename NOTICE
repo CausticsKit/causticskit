@@ -9,7 +9,7 @@ under Apache-2.0 OR MIT.
 
 Third-party code
 ----------------
-Only tests/test_core.cpp carries any. It is test-only and not installed.
+Only tests/test_core.cpp and examples/cskref/ carry any. Neither is installed.
 
 pbrt-v3 (github.com/mmp/pbrt-v3 at 13d871f): parts of integrators/sppm.cpp,
 integrators/bdpt.cpp, core/spectrum.h and core/geometry.h, under the
@@ -39,8 +39,13 @@ BSD-2-Clause license:
   (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
   SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-pbrt-v4 (github.com/mmp/pbrt-v4 at 20e41fd): SampleDiscrete from
-util/sampling.h, under the Apache License, Version 2.0 (LICENSE-APACHE):
+pbrt-v4 (github.com/mmp/pbrt-v4 at 20e41fd): from util/sampling.h,
+SampleDiscrete in tests/test_core.cpp and SampleUniformSphere,
+SampleUniformDiskConcentric, SampleCosineHemisphere, PowerHeuristic,
+SampleExponential and SampleUniformCone in examples/cskref/, with
+util/vecmath.h's Bounds3::IntersectP, whose pt.h and fog.cpp follow
+cpu/integrators.cpp's PathIntegrator::Li, SampleLd and VolPathIntegrator,
+under the Apache License, Version 2.0 (LICENSE-APACHE):
 
   pbrt is Copyright(c) 1998-2020 Matt Pharr, Wenzel Jakob, and Greg Humphreys.
 

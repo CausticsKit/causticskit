@@ -27,6 +27,7 @@ another project keeps its notice in `NOTICE`.
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-ctest --test-dir build -LE consumer   # unit tests
-ctest --test-dir build -L consumer    # install and link tests (slow)
+ctest --test-dir build -LE 'consumer|consistency'   # unit tests
+ctest --test-dir build -L consistency               # cskref's statistical gates (slow; CI runs them in Release)
+ctest --test-dir build -L consumer                  # install and link tests (slow)
 ```

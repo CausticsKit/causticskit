@@ -145,8 +145,8 @@ __forceinline__ __device__ void photon_anyhit() {
 }
 
 // Every photon within its kernel radius of q.x, as csk::gather: the any-hit program calls
-// visit(i, kernel x time kernel), in an order OptiX does not specify, so a visitor sums
-// order-independently, e.g. with FixedSum. Payload words 0-1 hold the address of q and
+// visit(i, kernel x time kernel) in an order OptiX does not specify, so a visitor sums order-
+// independently (FixedSum) or is unbiased in any order (KList). Payload words 0-1 point to q and
 // visit on the caller's stack (Kern et al. 2023 sec. 3.6). A map with n = 0 traces nothing.
 template <class R, class V>
 __forceinline__ __device__ void gather(Photons<R> const& m, Query const& q, V& visit,

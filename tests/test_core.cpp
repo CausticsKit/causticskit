@@ -217,8 +217,9 @@ pbrt3::Vector3f P(Vec3f v) {
 // ---- kernels
 
 TEST(Kernel, IntegratesToOneOverTheDisc) {
-    // The photon kernels are 2D [Jen01c eq. 2.11 with k = 1; HJ09]: the midpoint rule in s.
-    for (Kernel const k : {Kernel::Cone, Kernel::Uniform})
+    // The photon kernels are 2D [Jen01c eq. 2.11 with k = 1; HJ09; Jar08 eq. 22]: the
+    // midpoint rule in s.
+    for (Kernel const k : {Kernel::Cone, Kernel::Uniform, Kernel::Biweight})
         for (float const r : {1e-3f, 0.37f, 1.0f, 250.0f}) {
             int const n = 1 << 16;
             long double const h = ld(r) / n;
@@ -447,12 +448,12 @@ TEST(Credit, SumsDoNotDependOnOrderOrThreads) {
 
 // ---- radius
 
-TEST(Radius, GlobalMatchesKz11) {
+TEST(Radius, GlobalMatchesKz11AndPpb11) {
     // KZ11 eq. 16, r_i^2 = r_1^2 (prod_{k<i} (k + alpha) / k) / i for pass i - 1, the same
-    // product giving r_i^3 in a volume (eq. 20).
+    // product giving r_i^3 in a volume (eq. 20) and a beam's r_i [PPB11 eq. 17].
     float const r1 = 0.37f;
     for (float const alpha : {0.1f, 0.5f, 2.0f / 3.0f, 0.9f})
-        for (int const dims : {2, 3}) {
+        for (int const dims : {1, 2, 3}) {
             long double prod = 1;
             uint32_t k = 1;
             for (uint32_t const pass : {0u, 1u, 2u, 3u, 10u, 100u, 1000u, 100000u}) {
@@ -884,6 +885,112 @@ TEST(Records, HgPhaseMatchesMrs) {
     }
 }
 
+// A volume point's term [Jar08 eq. 21]: flux x sigma_s x the transmittance from q.t0 x HG
+// at its forward peak, (1 + g) / (4 pi (1 - g)^2), for a photon travelling on to the camera;
+// sigma_cull is the beams'.
+TEST(Records, HgMediumVolumePoint) {
+    HgMedium const med{{0.5f, 0.25f, 0.125f}, {1.0f, 2.0f, 4.0f}, 0.6f, 9.0f};
+    RayQuery q;
+    q.d = {0.0f, 0.6f, 0.8f};
+    q.t0 = 0.25f;
+    RgbPhoton p;
+    p.dir = q.d;
+    p.flux = {1.0f, 2.0f, 3.0f};
+    Vec3f const c = med(p, 1.25f, q);
+    double const peak = 1.6 / (4.0 * pi<double> * 0.4 * 0.4);
+    EXPECT_NEAR(static_cast<double>(c.x), 1.0 * 0.5 * std::exp(-1.0) * peak,
+                1e-6 * static_cast<double>(c.x));
+    EXPECT_NEAR(static_cast<double>(c.y), 2.0 * 0.25 * std::exp(-2.0) * peak,
+                1e-6 * static_cast<double>(c.y));
+    EXPECT_NEAR(static_cast<double>(c.z), 3.0 * 0.125 * std::exp(-4.0) * peak,
+                1e-6 * static_cast<double>(c.z));
+}
+
+// The slab test keeps a -0's sign [Williams et al. 2005], drops the NaN of an origin on the
+// plane of a slab its ray parallels [Ize 2013 Listing 1], and, padded [Ize 2013 4.2], meets
+// rays that cross a box near an edge for a few ulps, as exact arithmetic (double) says.
+TEST(Slab, ZerosNansAndGrazes) {
+    Vec3f const lo{0.0f, 0.0f, 0.0f}, hi{1.0f, 1.0f, 1.0f};
+    auto const meets = [&](Vec3f o, Vec3f d, float t1) {
+        return detail::slab(o, {1.0f / d.x, 1.0f / d.y, 1.0f / d.z}, lo, hi, 0.0f, t1);
+    };
+    for (float const z : {0.0f, -0.0f}) {
+        EXPECT_TRUE(meets({0.5f, -1.0f, 0.5f}, {z, 1.0f, z}, kInf)) << z;
+        EXPECT_TRUE(meets({0.0f, -1.0f, 1.0f}, {z, 1.0f, z}, kInf)) << z;
+        EXPECT_FALSE(meets({0.5f, -1.0f, 1.5f}, {z, 1.0f, z}, kInf)) << z;
+        EXPECT_FALSE(meets({0.5f, -1.0f, 0.5f}, {z, 1.0f, z}, 0.5f)) << z;
+        EXPECT_TRUE(meets({1.0f, 0.5f, 0.5f}, {1.0f, z, z}, kInf)) << z; // t0 = t1 = 0: Ize's <=
+    }
+    // Through a point within 2^-22 of the edge x = 1, y = 0: in through y = 0, out through
+    // x = 1 at once.
+    Rng rng{29};
+    for (int i = 0; i < 20000; ++i) {
+        Vec3f const p{1.0f - 0x1p-22f * rng.u(), 0x1p-22f * rng.u(), 0.5f};
+        Vec3f const v{1.0f, rng.in(0.2f, 1.2f), rng.in(-0.5f, 0.5f)};
+        Vec3f const d = v / length(v);
+        Vec3f const o = p - d * rng.in(1.0f, 2.0f);
+        double t0 = 0.0, t1 = std::numeric_limits<double>::infinity();
+        auto const clip = [&](float oa, float da) {
+            double const ta = -static_cast<double>(oa) / static_cast<double>(da),
+                         tb = (1.0 - static_cast<double>(oa)) / static_cast<double>(da);
+            t0 = std::max(t0, std::min(ta, tb));
+            t1 = std::min(t1, std::max(ta, tb));
+        };
+        clip(o.x, d.x);
+        clip(o.y, d.y);
+        clip(o.z, d.z);
+        if (t1 - t0 > 1e-12) {
+            ASSERT_TRUE(meets(o, d, kInf)) << i;
+        }
+    }
+}
+
+namespace {
+
+// gather_ray's hits on a map of one photon.
+int hits_on(PhotonNode const& p, RayQuery const& q) {
+    PhotonMapView<int> v;
+    v.nodes = &p;
+    v.n = 1;
+    v.lo = v.hi = p.pos;
+    int hits = 0;
+    gather_ray(v, q, Kernel::Uniform, [&](uint32_t, float, float) { ++hits; });
+    return hits;
+}
+
+} // namespace
+
+// A deposit at 8192, where floats are 2^-10 apart, with a radius of 4.45 spacings: its box
+// grown by that rounds to 4. A ray 4 spacings off at t = 0, drifting out 0.3 a unit, passes it
+// at 4.3, outside the rounded box, so walk_ray steps the box out.
+TEST(RayGather, KeepsWhatTheGrownBoxRoundsOff) {
+    float const ulp = 0x1p-10f;
+    PhotonNode p;
+    p.pos = {8192.5f, 8192.25f, 8192.75f};
+    p.radius = p.csk_reach = 4.45f * ulp;
+    RayQuery q;
+    float const dx = 0.3f * ulp;
+    q.d = {dx, std::sqrt(1.0f - dx * dx), 0.0f};
+    q.o = {p.pos.x + 4.0f * ulp, p.pos.y - 1.0f, p.pos.z};
+    EXPECT_EQ(hits_on(p, q), 1);
+}
+
+// A photon at t = 1 is [1, 2)'s, not [0, 1)'s, so segments tiling a ray count it once
+// [Jar08 eq. 18].
+TEST(RayGather, TilingSegmentsCountAPhotonOnce) {
+    PhotonNode p;
+    p.pos = {0.5f, 0.5f, 1.0f};
+    p.radius = p.csk_reach = 0.1f;
+    RayQuery q;
+    q.o = {0.5f, 0.5f, 0.0f};
+    q.d = {0.0f, 0.0f, 1.0f};
+    q.t1 = 1.0f;
+    EXPECT_EQ(hits_on(p, q), 0);
+    q.t0 = 1.0f;
+    q.t1 = 2.0f;
+    EXPECT_EQ(hits_on(p, q), 1);
+}
+
 // ---- guide
 
 TEST(Guide, PowerMatchesPbrtV4SampleDiscrete) {
@@ -1010,6 +1117,17 @@ TEST(Guide, Ck20PriorMatchesMrs) {
 }
 
 // ---- math substrate
+
+// Jarzynski & Olano 2020's listing (supplement p. 49), evaluated outside the library.
+TEST(KList, PcgIsJarzynskiAndOlanos) {
+    EXPECT_EQ(detail::pcg(0u), 129708002u);
+    EXPECT_EQ(detail::pcg(1u), 2831084092u);
+}
+
+// operator[] past x is a constant expression, which (&x)[i] is not.
+constexpr Vec3f kXyz{1.0f, 2.0f, 3.0f};
+static_assert(kXyz[2] == 3.0f && Vec3f{1.0f, 2.0f, 3.0f}[2] == 3.0f &&
+              Vec2f{1.0f, 2.0f}[1] == 2.0f);
 
 TEST(Math, FrameAndDisksMatchMrs) {
     Rng rng{19};

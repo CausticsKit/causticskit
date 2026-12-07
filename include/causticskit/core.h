@@ -6,6 +6,7 @@
 #include <causticskit/cull.h>
 #include <causticskit/gpu.h>
 #include <causticskit/guide.h>
+#include <causticskit/klist.h>
 #include <causticskit/math.h>
 #include <causticskit/mis.h>
 #include <causticskit/photon.h>

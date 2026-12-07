@@ -24,6 +24,7 @@ namespace {
 
 using csk::guide::Channel;
 using csktest::chi2_test;
+using csktest::mean_test;
 
 // Uniform in (0, 1), on 2^23 midpoints (exact in float); PairsWithoutMassAreLeftOut tries
 // the ends.
@@ -290,12 +291,8 @@ TEST(Guide, AimFollowsTheConeAndKeepsThePower) {
             expected[b] = n_local * p[(b / bins / 2) * res + b % bins / 2] / p_local / 4.0;
         EXPECT_TRUE(chi2_test(obs, expected));
 
-        auto const expect_mean = [](double sum, double sum2, double truth) {
-            double const mean = sum / n, sd = std::sqrt((sum2 / n - mean * mean) / n);
-            EXPECT_NEAR(mean, truth, 3.0 * sd);
-        };
-        expect_mean(sum_local, sum2_local, 2.0 * csk::pi<double> * cone);
-        expect_mean(sum_inf, sum2_inf, csk::pi<double>);
+        EXPECT_TRUE(mean_test(sum_local, sum2_local, n, 2.0 * csk::pi<double> * cone, 3.0));
+        EXPECT_TRUE(mean_test(sum_inf, sum2_inf, n, csk::pi<double>, 3.0));
     }
 }
 

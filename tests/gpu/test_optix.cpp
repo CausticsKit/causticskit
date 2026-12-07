@@ -1,8 +1,8 @@
 // OptiX pipelines through the harness (optix_harness.h): two modules that both include the CSK
 // headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
 // through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), uploaded or built on the device (GL9),
-// beams through gpu::BeamMap's, both on two GPUs (GL12), the kd walk on the device (GL10) and
-// the miscompile canary (critic G12).
+// beams through gpu::BeamMap's, both on two GPUs (GL12), KList as a gather's visitor (plan-m4
+// GM14), the kd walk on the device (GL10) and the miscompile canary (critic G12).
 #include "kd_walk.h"
 #include "optix_harness.h"
 #include "programs.h"
@@ -18,6 +18,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <set>
 #include <vector>
 
 #include "../support.h"
@@ -93,6 +94,41 @@ Linked link_launch(csktest::Pipeline const& pipe, optix::Photons<RgbPhoton> cons
 
 class OptixLink : public OptixTest {
   protected:
+    csk::Device dev{csk::DeviceDesc::defaults()};
+    csk::PhotonMap map{dev};
+    PhotonMapView<RgbPhoton> v;
+    std::vector<Query> queries;
+
+    // 512 photons, `infinite` more of infinite radius, and link_queries' queries about them.
+    void build(int infinite) {
+        std::mt19937 rng(7);
+        std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+        auto const u = [&] { return u01(rng); };
+        csk::PhotonPass<RgbPhoton> pass(dev, 0);
+        {
+            auto block = pass.block(0);
+            for (int i = 0; i < 512 + infinite; ++i) {
+                Deposit const d{{u(), u(), u()},
+                                i < 512 ? 0.05f + 0.1f * u()
+                                        : std::numeric_limits<float>::infinity()};
+                block.push(d, {{0.0f, 0.0f, 1.0f}, {u(), u(), u()}});
+            }
+        }
+        ASSERT_TRUE(map.build(pass, csk::Radius::deposited()));
+        v = map.view<RgbPhoton>();
+        queries = link_queries(v, u);
+    }
+
+    std::vector<OptixAabb> boxes() const {
+        std::vector<OptixAabb> b;
+        for (uint32_t i = 0; i < v.n; ++i) {
+            Vec3f const p = v.nodes[i].pos;
+            float const r = v.nodes[i].radius;
+            b.push_back({p.x - r, p.y - r, p.z - r, p.x + r, p.y + r, p.z + r});
+        }
+        return b;
+    }
+
     // pick and gather over 512 photons through link_raygen.cu's raygen and link_hit.cu's hit
     // groups, against the CPU map's gather: the same candidate sets, and with IEEE modules
     // the same FixedSum. A pick's photon is a candidate, its scale x weight the gather's
@@ -108,31 +144,7 @@ class OptixLink : public OptixTest {
               uint32_t instance_mask = 0xFF, uint32_t ray_mask = 0xFF, int devices = 1) {
         bool const uploaded = accel != CSK_GPU_ACCEL_NONE;
         bool const visible = (instance_mask & ray_mask) != 0;
-        std::mt19937 rng(7);
-        std::uniform_real_distribution<float> u01(0.0f, 1.0f);
-        auto const u = [&] { return u01(rng); };
-        csk::Device dev(csk::DeviceDesc::defaults());
-        csk::PhotonPass<RgbPhoton> pass(dev, 0);
-        {
-            auto block = pass.block(0);
-            for (int i = 0; i < (uploaded ? 520 : 512); ++i) {
-                Deposit const d{{u(), u(), u()},
-                                i < 512 ? 0.05f + 0.1f * u()
-                                        : std::numeric_limits<float>::infinity()};
-                block.push(d, {{0.0f, 0.0f, 1.0f}, {u(), u(), u()}});
-            }
-        }
-        csk::PhotonMap map(dev);
-        ASSERT_TRUE(map.build(pass, csk::Radius::deposited()));
-        PhotonMapView<RgbPhoton> const v = map.view<RgbPhoton>();
-        std::vector<OptixAabb> boxes;
-        for (uint32_t i = 0; i < v.n; ++i) {
-            Vec3f const p = v.nodes[i].pos;
-            float const r = v.nodes[i].radius;
-            boxes.push_back({p.x - r, p.y - r, p.z - r, p.x + r, p.y + r, p.z + r});
-        }
-
-        std::vector<Query> const queries = link_queries(v, u);
+        ASSERT_NO_FATAL_FAILURE(build(uploaded ? 8 : 0));
 
         uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
         LinkWeight const weight{{{0.2126f, 0.7152f, 0.0722f}}};
@@ -145,7 +157,7 @@ class OptixLink : public OptixTest {
             DeviceArray<optix::Photon<RgbPhoton>> const elems(elements);
             std::optional<csktest::Gas> gas;
             if (!uploaded)
-                gas.emplace(ctx, boxes);
+                gas.emplace(ctx, boxes());
             csk::gpu::DeviceDesc gd;
             gd.optix_context = ctx;
             gd.cuda_device = d;
@@ -277,7 +289,8 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
         auto const cpu_gather = [&](Query const& q, FixedSum<1>* sum = nullptr) {
             std::map<uint32_t, double> found;
             gather(v, q, Kernel::Cone, [&](uint32_t j, float w) {
-                found[v.records[j].guide] = double{w} * double{weight(v.records[j], 0)};
+                found[v.records[j].guide] =
+                    static_cast<double>(w) * static_cast<double>(weight(v.records[j], 0));
                 if (sum)
                     sum->add(0, w);
             });
@@ -372,6 +385,64 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
     }
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Plan-m4 GM14: KList<3> as csk::optix::gather's visitor (klist.cu): n <= 3 replays the gather's
+// pairs in OptiX's order; past 3, the mean over seeds is the gather's within 4 SE, as
+// KList.IsUnbiasedAndUniform (6e-5 a query).
+TEST_F(OptixLink, KListReplaysTheGatherUpTo3AndIsUnbiased) {
+    ASSERT_NO_FATAL_FAILURE(build(0));
+    uint32_t const n = 1024, seeds = 4096;
+    std::vector<optix::Photon<RgbPhoton>> elements;
+    for (uint32_t i = 0; i < v.n; ++i)
+        elements.push_back({v.records[i], v.nodes[i]});
+    DeviceArray<optix::Photon<RgbPhoton>> const elems(elements);
+    DeviceArray<Query> const q({queries.begin(), queries.begin() + n});
+    DeviceArray<KList<3>> lists(std::size_t{n} * seeds);
+    csktest::Gas const gas(context, boxes());
+    csktest::Programs p;
+    p.modules = {CSK_IR_klist_ieee};
+    p.raygen = {0, "__raygen__klist"};
+    p.hit = {{{0, "__intersection__klist"}, {0, "__anyhit__klist"}, {}}};
+    csktest::Pipeline const pipe(context, p);
+    ASSERT_TRUE(pipe);
+    KListParams const kp{{elems.get(), nullptr, gas.handle, v.n}, q.get(), lists.get()};
+    pipe.launch(kp, seeds, n);
+    std::vector<KList<3>> const gpu = lists.download();
+    int few = 0, many = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        std::vector<float> want(v.n, 0.0f);
+        uint32_t found = 0;
+        double full = 0.0, sum = 0.0, sum2 = 0.0;
+        gather(v, queries[i], Kernel::Cone, [&](uint32_t j, float w) {
+            want[j] = w;
+            ++found;
+            full += double(v.records[j].flux.x * w);
+        });
+        few += found > 0 && found <= 3;
+        many += found > 3;
+        for (uint32_t s = 0; s < seeds; ++s) {
+            KList<3> const& l = gpu[i * seeds + s];
+            ASSERT_EQ(l.n, found) << "query " << i;
+            uint32_t const m = std::min(l.n, 3u);
+            ASSERT_EQ(std::set<uint32_t>(l.index, l.index + m).size(), m) << "query " << i;
+            bool ok = true;
+            double e = 0.0;
+            l.replay([&](uint32_t j, float w) {
+                ok &= j < v.n && want[j] > 0.0f &&
+                      w == want[j] * (static_cast<float>(l.n) / static_cast<float>(m));
+                e += ok ? double(v.records[j].flux.x * w) : 0.0;
+            });
+            ASSERT_TRUE(ok) << "query " << i << ", seed " << s;
+            sum += e;
+            sum2 += e * e;
+        }
+        if (found > 3) {
+            EXPECT_TRUE(csktest::mean_test(sum, sum2, seeds, full, 4.0)) << "query " << i;
+        }
+    }
+    EXPECT_GE(few, 256);
+    EXPECT_GE(many, 32);
 }
 
 // Plan-m3 GL5: a gpu::BeamMap's handle traced under IAS and GAS, beam.cu's intersection program

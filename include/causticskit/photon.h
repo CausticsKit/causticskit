@@ -49,14 +49,19 @@ CSK_HD inline float time_kernel(PhotonTime const* d, float u) {
 }
 
 enum class Kernel : uint8_t {
-    Cone,    // Jensen's cone filter with k = 1 [Jen01c 2.3.2]
-    Uniform, // [HJ09]
+    Cone,     // Jensen's cone filter with k = 1 [Jen01c 2.3.2]
+    Uniform,  // [HJ09]
+    Biweight, // Silverman's 2D biweight, the beam radiance estimate's [Jar08 eq. 22]
 };
 
 // w times the kernel at squared distance d2 < r^2, each integrating to 1 over the disc.
 CSK_HD inline float kernel(Kernel k, float w, float d2, float r) {
     if (k == Kernel::Cone)
         return w * 3.0f * (1.0f - std::sqrt(d2) / r) / (pi<float> * r * r);
+    if (k == Kernel::Biweight) {
+        float const s = 1.0f - d2 / (r * r);
+        return w * 3.0f * s * s / (pi<float> * r * r);
+    }
     return w / (pi<float> * r * r);
 }
 
@@ -89,7 +94,8 @@ template <class R> struct PhotonMapView {
     // The box of the deposits' positions, not their balls (reach covers those): a lookup
     // starts at its query's distance to it. It must hold every deposit, or a lookup misses
     // those outside, so a view filled by hand takes it from cskPhotonMapGetBounds or keeps
-    // this default, which rejects nothing (0.1's walk).
+    // this default, which rejects nothing (0.1's walk) but makes gather_ray along an
+    // unbounded segment prune far less (conventions.md, Volume points).
     Vec3f lo{-detail::kInfinity}, hi{detail::kInfinity};
 
     CSK_HD R const& operator[](uint32_t i) const { return records[i]; }
@@ -261,6 +267,127 @@ inline float gather_knn(PhotonMapView<R> const& m, Query const& q, uint32_t k, f
     for (uint32_t j = 0; j < size; ++j)
         visit(heap[j].i, heap[j].d2);
     return r2;
+}
+
+// A camera ray's segment o + t d, t0 <= t < t1, for the beam radiance estimate [Jar08
+// eq. 21]: d unit length, t0 >= 0 as beam::Query::t_near. r(t) = r0 + dr t, dr >= 0, clips
+// each photon's radius as Query::r does, a cone for dr > 0 [Sik25 4.1], which then needs
+// r0 > 0; r0 = dr = 0, or r0 = inf, leaves the photons' own.
+struct RayQuery {
+    Vec3f o, d;
+    float t0 = 0.0f, t1 = detail::kInfinity;
+    float r0 = 0.0f, dr = 0.0f;
+    float time = -1.0f; // as Query::time
+
+    CSK_HD float r(float t) const { return dr > 0.0f ? r0 + dr * t : r0; } // no 0 * inf
+};
+
+namespace detail {
+
+// Whether o + t d, t0 <= t <= t1, meets the box [lo, hi]: the slab test [Kay & Kajiya 1986]
+// on inv = 1 / d, whose sign keeps a -0's [Williams et al. 2005]. A NaN, 0 * inf for an o on
+// the plane of a slab d parallels, loses each ternary [Ize 2013 Listing 1], and t1 grows by
+// Ize's MaxMult (sec. 4.2), so rounding never misses a box the exact segment meets.
+CSK_HD inline bool slab(Vec3f o, Vec3f inv, Vec3f lo, Vec3f hi, float t0, float t1) {
+    for (int a = 0; a < 3; ++a) {
+        float const tl = (lo[a] - o[a]) * inv[a], th = (hi[a] - o[a]) * inv[a];
+        bool const back = inv[a] < 0.0f;
+        float const t_in = back ? th : tl, t_out = back ? tl : th;
+        t0 = t_in > t0 ? t_in : t0;
+        t1 = t_out < t1 ? t_out : t1;
+    }
+    t1 *= 1.00000024f;
+    return t0 <= t1;
+}
+
+// walk's ray twin: visits every node of the ranges whose region box (the root box, cut at
+// each node's plane) grown by e = reach(mid, t) the segment crosses, t bounding the box's
+// projections on d, so that a cone's radius there bounds its photons'. Only right sides
+// are pushed: one a level.
+template <class Reach, class Visit>
+CSK_HD inline void walk_ray(PhotonNode const* nodes, uint32_t n, Vec3f lo, Vec3f hi,
+                            RayQuery const& q, Reach&& reach, Visit&& visit) {
+    struct Range {
+        uint32_t lo, hi;
+        Vec3f blo, bhi;
+    };
+    Vec3f const inv{1.0f / q.d.x, 1.0f / q.d.y, 1.0f / q.d.z};
+    Range todo[32];
+    int top = 0;
+    if (n)
+        todo[top++] = {0u, n, lo, hi};
+    while (top > 0) {
+        for (Range r = todo[--top];;) {
+            uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
+            // No photon in the box projects past its farthest corner along d, in float too
+            // (rounding is monotone); a NaN, 0 * inf, is the segment's end.
+            Vec3f const c{inv.x < 0.0f ? r.blo.x : r.bhi.x, inv.y < 0.0f ? r.blo.y : r.bhi.y,
+                          inv.z < 0.0f ? r.blo.z : r.bhi.z};
+            float t = dot(c - q.o, q.d);
+            t = t < q.t1 ? t : q.t1;
+            if (!(t >= q.t0))
+                break;
+            // gather_ray's float test can accept a photon whose o + t_i d is r_i + gamma_5 (r_i
+            // + t_i) from it on an axis (our bound, by Higham 2002 Lemma 3.1); 2^-21 covers that
+            // after e's own rounding. MaxMult and the step below leave more slack in practice,
+            // so no test isolates it. Each grown bound x then steps out by |x| 2^-23, at least
+            // the float spacing at x [Higham 2002 2.1], so its own rounding cuts nothing (a 0
+            // or subnormal x is exact, without FTZ).
+            float e = reach(mid, t);
+            e += (e + t) * 0x1p-21f;
+            Vec3f glo, ghi;
+            for (int a = 0; a < 3; ++a) {
+                float const l = r.blo[a] - e, h = r.bhi[a] + e;
+                glo[a] = l - std::abs(l) * 0x1p-23f;
+                ghi[a] = h + std::abs(h) * 0x1p-23f;
+            }
+            if (!slab(q.o, inv, glo, ghi, q.t0, q.t1))
+                break;
+            if (r.hi - r.lo <= kLeaf) {
+                for (uint32_t i = r.lo; i < r.hi; ++i)
+                    visit(i);
+                break;
+            }
+            int const a = nodes[mid].csk_axis;
+            float const s = nodes[mid].pos[a];
+            visit(mid);
+            todo[top] = r;
+            todo[top].lo = mid + 1;
+            todo[top++].blo[a] = s;
+            r.hi = mid;
+            r.bhi[a] = s;
+        }
+    }
+}
+
+} // namespace detail
+
+// Every photon whose kernel disc, facing the ray, the segment crosses [Jar08 3.5]: its
+// projection t_i = (x_i - o).d in [t0, t1), Jar08 eq. 18's cylinder, so segments tiling a
+// ray count it once, and its distance to the ray below r_i = kernel_radius(radius_i,
+// q.r(t_i)). visit(i, t_i, w), w the 2D kernel there [Jar08 eqs. 21-22] times the time
+// kernel; accept(i) runs first, as in gather. The estimate is the sum of w times the host's
+// functor, e.g. HgMedium's.
+template <class R, class V, class A = AcceptAll>
+CSK_HD inline void gather_ray(PhotonMapView<R> const& m, RayQuery const& q, Kernel k, V&& visit,
+                              A&& accept = {}) {
+    detail::walk_ray(
+        m.nodes, m.n, m.lo, m.hi, q,
+        [&](uint32_t i, float t) { return kernel_radius(m.nodes[i].csk_reach, q.r(t)); },
+        [&](uint32_t i) {
+            Vec3f const v = m.nodes[i].pos - q.o;
+            float const t = dot(v, q.d);
+            if (!(t >= q.t0 && t < q.t1))
+                return;
+            float const d2 = length_squared(v - q.d * t); // |v|^2 - t^2 would cancel
+            float const r = kernel_radius(m.nodes[i].radius, q.r(t));
+            if (!(d2 < r * r) || !accept(i))
+                return;
+            float const w =
+                kernel(k, 1.0f, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
+            if (w > 0.0f)
+                visit(i, t, w);
+        });
 }
 
 CSK_NAMESPACE_END

@@ -1,7 +1,8 @@
 # Correctness only; performance and GPU tests run on fixed machines (PLAN.md §8).
 # CI minutes cost money (GitHub Free: macOS minutes count 10x, Windows 2x): Linux and CUDA
 # run on pushes and pull requests to main; Windows and macOS only on a manual run with
-# all_platforms, which a release passes before it is tagged.
+# all_platforms, which a release passes before it is tagged. cskref's statistical gates (ctest
+# label consistency) run in linux-gcc alone, a Release build; every other job excludes them.
 name: ci
 
 on:
@@ -31,12 +32,12 @@ jobs:
         include:
           # Release with the microbench, as bench/README.md builds it: -O3 warns where -O2 does not.
           - { name: gcc,   cc: gcc,   cxx: g++,     flags: "", type: Release }
-          - { name: clang, cc: clang, cxx: clang++, flags: "" }
-          - { name: asan,  cc: clang, cxx: clang++, flags: "-DCAUSTICSKIT_ENABLE_SANITIZERS=ON" }
+          - { name: clang, cc: clang, cxx: clang++, flags: "", ctest: "-LE consistency" }
+          - { name: asan,  cc: clang, cxx: clang++, flags: "-DCAUSTICSKIT_ENABLE_SANITIZERS=ON", ctest: "-LE 'consumer|consistency'" }
           # libtbb and libembree are not instrumented, so TSan runs without them: the
           # parallel tests then go through a std::thread dispatcher. Nor is libcuda, so TSan
           # builds keep the GPU runtime off (CAUSTICSKIT_ENABLE_GPU's default).
-          - { name: tsan,  cc: clang, cxx: clang++, flags: "-DCAUSTICSKIT_ENABLE_TSAN=ON -DCAUSTICSKIT_TASKING=HOST -DCAUSTICSKIT_ENABLE_BEAMS=OFF" }
+          - { name: tsan,  cc: clang, cxx: clang++, flags: "-DCAUSTICSKIT_ENABLE_TSAN=ON -DCAUSTICSKIT_TASKING=HOST -DCAUSTICSKIT_ENABLE_BEAMS=OFF", ctest: "-LE 'consumer|consistency'" }
     name: linux-${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -49,7 +50,7 @@ jobs:
           -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
           -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON ${{ matrix.flags }}
       - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure ${{ matrix.flags != '' && '-LE consumer' || '' }}
+      - run: ctest --test-dir build --output-on-failure ${{ matrix.ctest }}
 
   # The GPU runtime built by nvcc, tested and packaged without a GPU, and the core and the
   # csk::optix programs compiled for the device by nvcc and by clang CUDA (tests/cuda/): one job,
@@ -76,7 +77,7 @@ jobs:
       # Without a GPU the gpu tests skip and the consumer's hosts expect the GPU device's refusal
       # (tests/consumer/run.cmake). The gpu tests' executables need the libcuda.so.1 that
       # nvidia-cuda-toolkit brings (libnvidia-compute), even to list their tests.
-      - run: ctest --test-dir build-nvcc --output-on-failure
+      - run: ctest --test-dir build-nvcc --output-on-failure -LE consistency
         env:
           CSK_CONSUMER_NO_CUDA_DEVICE: 1
       # Clang 18 cannot compile libstdc++ 14's numeric_limits<__float128> for the device, so
@@ -115,10 +116,12 @@ jobs:
           "-Dembree_DIR=$pwd/deps/embree-4.4.1.x64.windows/lib/cmake/embree-4.4.1"
           "-DTBB_DIR=$pwd/deps/oneapi-tbb-2022.3.0/lib/cmake/tbb"
           -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON
-      - run: cmake --build build --config RelWithDebInfo
+      # Release, as hosts ship: /Ob2 lets MSVC inline any function, RelWithDebInfo's /Ob1 only those
+      # marked inline or defined in-class, and C4723 comes after inlining, so the two can differ.
+      - run: cmake --build build --config Release
       - run: |
           $env:PATH = "$pwd\deps\oneapi-tbb-2022.3.0\redist\intel64\vc14;$pwd\deps\embree-4.4.1.x64.windows\bin;$env:PATH"
-          ctest --test-dir build -C RelWithDebInfo --output-on-failure
+          ctest --test-dir build -C Release --output-on-failure -LE consistency
 
   macos:
     if: github.event_name == 'workflow_dispatch' && inputs.all_platforms
@@ -129,4 +132,4 @@ jobs:
       - run: brew install ninja tbb embree googletest
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON
       - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure
+      - run: ctest --test-dir build --output-on-failure -LE consistency

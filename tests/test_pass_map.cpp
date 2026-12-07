@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "mrs/photon_map_ref.h"
+#include "support.h"
 
 CSK_NAMESPACE_USE
 
@@ -771,6 +772,136 @@ TEST(PhotonMap, PickAveragesToTheGather) {
         }
 }
 
+namespace {
+
+using Pairs = std::vector<std::pair<uint32_t, float>>;
+
+// A PerQuery map, where a query's radius sets how many photons it finds.
+Map per_query_map(CSKDevice d) {
+    Map map = new_map(d);
+    Pass p = fill(d, random_input(3000, 41, false));
+    CSKRadiusDesc const r = policy(CSK_RADIUS_PER_QUERY);
+    EXPECT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
+    return map;
+}
+
+Pairs gathered(csk::PhotonMapView<Payload> const& m, csk::Query const& q,
+               csk::Kernel k = csk::Kernel::Cone) {
+    Pairs v;
+    csk::gather(m, q, k, [&](uint32_t i, float w) { v.push_back({i, w}); });
+    return v;
+}
+
+// KList<K> over q's gather `want` counts its n photons and replays min(n, K) distinct ones at
+// their weights times n / min(n, K): the gather itself for n <= K.
+template <uint32_t K>
+void expect_replay(csk::PhotonMapView<Payload> const& m, csk::Query const& q, uint32_t seed,
+                   Pairs const& want) {
+    csk::KList<K> l{seed};
+    csk::gather(m, q, csk::Kernel::Cone, l);
+    ASSERT_EQ(l.n, want.size());
+    Pairs got;
+    l.replay([&](uint32_t i, float w) { got.push_back({i, w}); });
+    if (l.n <= K) {
+        EXPECT_EQ(got, want);
+        return;
+    }
+    ASSERT_EQ(got.size(), K);
+    for (auto const& [i, w] : got) {
+        auto const it =
+            std::find_if(want.begin(), want.end(), [&](auto const& p) { return p.first == i; });
+        ASSERT_NE(it, want.end());
+        EXPECT_EQ(w, it->second * (static_cast<float>(l.n) / static_cast<float>(K)));
+    }
+    std::sort(got.begin(), got.end());
+    EXPECT_EQ(std::adjacent_find(got.begin(), got.end(),
+                                 [](auto const& a, auto const& b) { return a.first == b.first; }),
+              got.end());
+}
+
+// Over 4096 seeds, KList<K>'s estimate has the gather's mean, within 4 standard errors (6e-5 of
+// a normal, 1% over 150 checks), and keeps each photon K / n of the time, by chi-square.
+template <uint32_t K>
+void expect_unbiased(csk::PhotonMapView<Payload> const& m, csk::Query const& q, Pairs const& want,
+                     int checks) {
+    uint32_t const seeds = 4096;
+    std::vector<uint32_t> at(m.n); // a photon's place in want
+    double full = 0.0;
+    for (uint32_t j = 0; j < want.size(); ++j) {
+        at[want[j].first] = j;
+        full += double(m[want[j].first].flux.x * want[j].second);
+    }
+    double sum = 0.0, sum2 = 0.0;
+    std::vector<double> kept(want.size(), 0.0);
+    for (uint32_t s = 0; s < seeds; ++s) {
+        csk::KList<K> l{s};
+        csk::gather(m, q, csk::Kernel::Cone, l);
+        double e = 0.0;
+        l.replay([&](uint32_t i, float w) {
+            e += double(m[i].flux.x * w);
+            ++kept[at[i]];
+        });
+        sum += e;
+        sum2 += e * e;
+    }
+    double const n = double(want.size());
+    EXPECT_TRUE(csktest::mean_test(sum, sum2, seeds, full, 4.0)) << "K " << K << ", n " << n;
+    EXPECT_TRUE(csktest::chi2_test(kept, std::vector<double>(want.size(), seeds * K / n), 1, checks,
+                                   (n - K) / (n - 1)))
+        << "K " << K << ", n " << n;
+}
+
+} // namespace
+
+// Kern et al. 2023 sec. 3.8's list as gather's visitor, for any n against K.
+TEST(KList, ReplaysTheGatherUpToK) {
+    Device d = new_device();
+    Map const map = per_query_map(d.get());
+    csk::PhotonMapView<Payload> const m = view(data(map.get()));
+    std::mt19937 rng(9);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    int none = 0, few = 0, many = 0;
+    for (int t = 0; t < 300; ++t) {
+        csk::Query q;
+        q.x = t % 4 ? m.nodes[rng() % m.n].pos : csk::Vec3f{u(rng), u(rng), u(rng)};
+        q.r = 0.002f * static_cast<float>(1 + t % 10);
+        Pairs const want = gathered(m, q);
+        none += want.empty();
+        few += !want.empty() && want.size() <= 8;
+        many += want.size() > 8;
+        expect_replay<1>(m, q, static_cast<uint32_t>(rng()), want);
+        expect_replay<3>(m, q, static_cast<uint32_t>(rng()), want);
+        expect_replay<8>(m, q, static_cast<uint32_t>(rng()), want);
+    }
+    EXPECT_GE(none, 10);
+    EXPECT_GE(few, 30);
+    EXPECT_GE(many, 30);
+}
+
+// 50 queries of 20 to 200 photons, three lists each. Which photons a list keeps depends only on
+// (n, K, seed), so queries of equal n repeat a chi-square, and the checks are correlated: Sidak
+// over them is conservative.
+TEST(KList, IsUnbiasedAndUniform) {
+    int const queries = 50, checks = 3 * queries;
+    Device d = new_device();
+    Map const map = per_query_map(d.get());
+    csk::PhotonMapView<Payload> const m = view(data(map.get()));
+    std::mt19937 rng(10);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    for (int found = 0; found < queries;) {
+        csk::Query q;
+        q.x = m.nodes[rng() % m.n].pos;
+        q.r = 0.01f + 0.05f * u(rng);
+        Pairs const want = gathered(m, q);
+        if (want.size() < 20 || want.size() > 200)
+            continue;
+        ++found;
+        expect_unbiased<1>(m, q, want, checks);
+        expect_unbiased<3>(m, q, want, checks);
+        expect_unbiased<8>(m, q, want, checks);
+    }
+}
+
 // mr-sanders' EmptyMapFindsNothing, from an empty pass.
 TEST(PhotonMap, EmptyMapFindsNothing) {
     Device d = new_device();
@@ -1493,6 +1624,51 @@ TEST(PhotonMap, AbiGatherStartsFromTheBox) {
     EXPECT_EQ(all, v.n);
 }
 
+// A timed pass whose paths all met nothing that moves (every h = 1) is static: its map and
+// lookups are the untimed pass's bits (PLAN.md 9, C5; CSKPhotonTime).
+TEST(PhotonMap, StaticTimedIsUntimed) {
+    Input timed = random_input(3000, 21, true);
+    // A tenth on the shutter's ends, where a reflected box of width 1 is 0 at the other end.
+    for (uint32_t i = 0; i < timed.size(); ++i)
+        timed.times[i] = {i < 300 ? std::round(timed.times[i].t) : timed.times[i].t, 1.0f};
+    Input untimed = timed;
+    untimed.times.clear();
+    Device d = new_device();
+    Map const maps[] = {new_map(d.get()), new_map(d.get())};
+    for (int m = 0; m < 2; ++m) {
+        Pass p = fill(d.get(), m ? untimed : timed);
+        CSKRadiusDesc const r = knn();
+        ASSERT_TRUE(cskPhotonMapBuild(maps[m].get(), p.get(), &r));
+    }
+    Built a(maps[0].get());
+    ASSERT_EQ(a.times.size(), timed.size());
+    for (CSKPhotonTime const& t : a.times)
+        ASSERT_EQ(bits(t.h), bits(1.0f));
+    a.times.clear();
+    ASSERT_TRUE(a == Built(maps[1].get())); // nodes (radii, reach, axes) and records
+
+    csk::PhotonMapView<Payload> const s = bounded_view(maps[0].get());
+    csk::PhotonMapView<Payload> const u = bounded_view(maps[1].get());
+    auto const weight = [&](uint32_t i) { return kLum(s[i].flux); };
+    std::mt19937 rng(22);
+    std::uniform_real_distribution<float> u01(0.f, 1.f);
+    std::size_t visits = 0;
+    for (csk::Vec3f const& x : queries(timed, 21))
+        for (float r : {0.0f, 0.004f, 0.03f, 1.0f})
+            for (float time : {-1.0f, 0.0f, 0.3f, 1.0f})
+                for (csk::Kernel k : {csk::Kernel::Cone, csk::Kernel::Uniform}) {
+                    csk::Query const q{x, u01(rng), r, time};
+                    Pairs const g = gathered(s, q, k);
+                    ASSERT_EQ(g, gathered(u, q, k));
+                    visits += g.size();
+                    csk::Picked const ps = csk::pick(s, q, k, weight);
+                    csk::Picked const pu = csk::pick(u, q, k, weight);
+                    ASSERT_EQ(ps.index, pu.index);
+                    ASSERT_EQ(bits(ps.scale), bits(pu.scale));
+                }
+    EXPECT_GT(visits, 10000u);
+}
+
 // What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
 // the same accepted nodes in the same order, of raw visits that are a subsequence of its,
 // for gather, pick and gather_knn from the root box, and knn_radii from no box.
@@ -1575,6 +1751,244 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
             }
             EXPECT_LE(raw_new, raw_old);
         }
+}
+
+// ---- volume points: gather_ray
+
+namespace {
+
+struct RayCase {
+    csk::RayQuery q;
+    csk::Kernel k = csk::Kernel::Cone;
+    bool odd_out = false; // accept rejects odd i
+};
+
+// Rays from inside the deposits' box, from around it and from or toward deposits, some along an
+// axis with a -0 among their zeros (on the unbounded view, a corner's 0 * inf), some from a
+// root-box face they parallel; segments [0, inf), [a, b) and empty [a, a); radii, kernels, times
+// and accept tests drawn in turn. Every fifth grazes a deposit on a root-box face at its kernel
+// radius times 1 -+ 2^-23, off the face along its normal tilted up to 0.01.
+std::vector<RayCase> ray_cases(csk::PhotonMapView<Payload> const& v, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.f, 1.f), around(-1.f, 2.f);
+    std::normal_distribution<float> g;
+    auto const unit = [&] {
+        csk::Vec3f const x{g(rng), g(rng), g(rng)};
+        return x / length(x);
+    };
+    float const radii[][2] = {{0.0f, 0.0f},     {0.004f, 0.0f},   {0.03f, 0.0f}, {1.0f, 0.0f},
+                              {0.002f, 0.005f}, {0.0005f, 0.01f}, {kInf, 0.0f}};
+    csk::Kernel const kernels[] = {csk::Kernel::Cone, csk::Kernel::Uniform, csk::Kernel::Biweight};
+    csk::Vec3f const lo = v.n ? v.lo : csk::Vec3f(0.0f),
+                     size = v.n ? v.hi - v.lo : csk::Vec3f(1.0f);
+    std::vector<std::pair<uint32_t, csk::Vec3f>> faces; // a deposit and its face's normal
+    for (uint32_t i = 0; i < v.n; ++i)
+        for (int a = 0; a < 3; ++a)
+            if (v.nodes[i].pos[a] == v.lo[a] || v.nodes[i].pos[a] == v.hi[a]) {
+                csk::Vec3f n(0.0f);
+                n[a] = v.nodes[i].pos[a] == v.lo[a] ? -1.0f : 1.0f;
+                faces.emplace_back(i, n);
+            }
+    std::vector<RayCase> cases(200);
+    for (uint32_t c = 0; c < cases.size(); ++c) {
+        csk::RayQuery& q = cases[c].q;
+        csk::Vec3f const at = c % 3 == 0 ? csk::Vec3f{u(rng), u(rng), u(rng)}
+                                         : csk::Vec3f{around(rng), around(rng), around(rng)};
+        q.o = c % 3 == 2 && v.n ? v.nodes[rng() % v.n].pos : lo + size * at;
+        if (c % 4 == 0) {
+            int const a = static_cast<int>(c / 4 % 3), b = (a + 1) % 3;
+            q.d = {0.0f, 0.0f, 0.0f};
+            q.d[a] = c % 8 ? 1.0f : -1.0f;
+            q.d[b] = -0.0f;
+            if (c % 12 == 0 && v.n)
+                q.o[b] = c % 24 ? v.lo[b] : v.hi[b];
+        } else {
+            q.d = unit();
+        }
+        if (c % 6 == 5 && v.n)
+            q.o = q.o - q.d * (1.0f + u(rng)); // a cone meets the deposit grown
+        float const ta = u(rng);
+        q.t0 = c / 3 % 3 == 0 ? 0.0f : ta;
+        q.t1 = c / 3 % 3 == 0 ? kInf : c / 3 % 3 == 1 ? ta + 2.0f * u(rng) : ta;
+        float const* r = radii[rng() % 7];
+        q.r0 = r[0];
+        q.dr = r[1];
+        q.time = rng() % 2 ? -1.0f : 0.3f;
+        cases[c].k = kernels[rng() % 3];
+        cases[c].odd_out = rng() % 2;
+        if (c % 5 == 4 && !faces.empty()) {
+            auto const& [j, normal] = faces[rng() % faces.size()];
+            csk::Vec3f const p = cross(normal, unit()),
+                             n0 = normal + p * (0.01f * u(rng) / length(p));
+            csk::Vec3f const n = n0 / length(n0), d = cross(n, unit());
+            q.d = d / length(d);
+            q.t0 = 0.0f;
+            q.t1 = kInf;
+            q.r0 = 0.004f; // clips, so the deposit's radius is its box's
+            q.dr = 0.0f;
+            float const rj = csk::kernel_radius(v.nodes[j].radius, q.r0);
+            float const s = rj * (c % 10 == 4 ? 1.0f - 0x1p-23f : 1.0f + 0x1p-23f);
+            q.o = v.nodes[j].pos - q.d * (1.0f + u(rng)) + n * s;
+        }
+    }
+    return cases;
+}
+
+// (i, t, w) as bits, sorted.
+using RayHits = std::vector<std::tuple<uint32_t, uint32_t, uint32_t>>;
+
+RayHits ray_hits(csk::PhotonMapView<Payload> const& v, RayCase const& c) {
+    RayHits hits;
+    auto const visit = [&](uint32_t i, float t, float w) {
+        hits.emplace_back(i, bits(t), bits(w));
+    };
+    if (c.odd_out)
+        csk::gather_ray(v, c.q, c.k, visit, [](uint32_t i) { return i % 2 == 0; });
+    else
+        csk::gather_ray(v, c.q, c.k, visit);
+    std::sort(hits.begin(), hits.end());
+    return hits;
+}
+
+} // namespace
+
+// Every policy's gather_ray finds what brute force over Jar08's estimate finds, with the
+// same t and weight, from the root box and from none; a static pass's map (h = 1) finds the
+// untimed one's.
+TEST(PhotonMap, RayGatherIsBruteForce) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Input const timed = random_input(3000, 21, true), deposited = deposited_input(3000, 22),
+                small = random_input(5, 23, false), empty;
+    Input untimed = timed, still = timed, far = deposited;
+    untimed.times.clear();
+    for (CSKPhotonTime& t : still.times)
+        t.h = 1.0f;
+    for (CSKPhotonHeader& h : far.headers)
+        for (float& x : h.pos)
+            x += 10000.0f;
+    std::pair<Input const*, CSKRadiusDesc> const builds[] = {
+        {&untimed, knn()},
+        {&still, knn()},
+        {&timed, knn()},
+        {&untimed, knn(4, 0.02f)},
+        {&untimed, policy(CSK_RADIUS_GLOBAL)},
+        {&untimed, policy(CSK_RADIUS_PER_QUERY)},
+        {&deposited, policy(CSK_RADIUS_DEPOSITED)},
+        {&far, policy(CSK_RADIUS_DEPOSITED)},
+        {&small, knn()},
+        {&empty, knn()}};
+    std::vector<RayHits> untimed_hits;
+    std::size_t found = 0, misses = 0;
+    for (auto const& [in, r] : builds) {
+        SCOPED_TRACE(testing::Message()
+                     << "policy " << r.policy << " n " << in->size() << " timed " << in->timed());
+        Pass p = fill(d.get(), *in);
+        ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
+        csk::PhotonMapView<Payload> const v = bounded_view(map.get());
+        csk::PhotonMapView<Payload> unbounded = v;
+        unbounded.lo = csk::Vec3f(-kInf);
+        unbounded.hi = csk::Vec3f(kInf);
+        std::vector<RayCase> const cases = ray_cases(v, 9);
+        for (std::size_t c = 0; c < cases.size(); ++c) {
+            SCOPED_TRACE(testing::Message() << "ray " << c);
+            RayCase const& rc = cases[c];
+            csk::RayQuery const& q = rc.q;
+            RayHits want;
+            for (uint32_t i = 0; i < v.n; ++i) {
+                csk::Vec3f const x = v.nodes[i].pos - q.o;
+                float const t = dot(x, q.d);
+                float const rr =
+                    csk::kernel_radius(v.nodes[i].radius, q.dr > 0.0f ? q.r0 + q.dr * t : q.r0);
+                float const d2 = length_squared(x - q.d * t);
+                if (!(t >= q.t0 && t < q.t1 && d2 < rr * rr) || (rc.odd_out && i % 2))
+                    continue;
+                float const w = csk::kernel(rc.k, 1.0f, d2, rr) *
+                                csk::time_kernel(v.times ? v.times + i : nullptr, q.time);
+                if (w > 0.0f)
+                    want.emplace_back(i, bits(t), bits(w));
+            }
+            ASSERT_EQ(ray_hits(v, rc), want);
+            ASSERT_EQ(ray_hits(unbounded, rc), want);
+            found += want.size();
+            misses += want.empty();
+            if (in == &untimed && r.policy == CSK_RADIUS_KNN && r.knn == 16)
+                untimed_hits.push_back(want);
+            if (in == &still) {
+                ASSERT_EQ(want, untimed_hits[c]);
+            }
+        }
+    }
+    EXPECT_GE(found, 10000u);
+    EXPECT_GT(misses, 0u);
+}
+
+// The walk visits the right photons, and the estimate is right: in a stationary process of
+// density rho, E[sum w] = rho (t1 - t0) along any segment whose kernels stay inside it, for
+// any 2D kernel and radius rule [Jar08 eq. 20; our derivation by Campbell's theorem]. Per
+// policy, kernel and query radius, a t-test over 32 maps' means of 64 rays, fixed seeds. Its
+// standard errors are 1-2%, so it resolves biases of about 7%; a kernel's norm is
+// Kernel.IntegratesToOneOverTheDisc's to check.
+TEST(PhotonMap, RayGatherIsUnbiased) {
+    csk::Device dev(csk::DeviceDesc::defaults());
+    csk::PhotonMap map(dev);
+    csk::Radius const policies[] = {csk::Radius::global(0.04f, 1.0f, 0), csk::Radius::knn(8, 0.08f),
+                                    csk::Radius::deposited()};
+    csk::Kernel const kernels[] = {csk::Kernel::Cone, csk::Kernel::Uniform, csk::Kernel::Biweight};
+    float const radii[][2] = {{0.0f, 0.0f}, {0.03f, 0.0f}, {0.01f, 0.1f}};
+    uint32_t const n = 16384, maps = 32, rays = 64;
+    float const t0 = 0.05f, t1 = 0.2f;
+    double const expect =
+        n * (static_cast<double>(t1) - static_cast<double>(t0)); // the box's volume is 1
+    for (csk::Radius const& pol : policies) {
+        double sum[3][3] = {}, sum2[3][3] = {};
+        for (uint32_t s = 0; s < maps; ++s) {
+            std::mt19937 rng(s);
+            std::uniform_real_distribution<float> u(0.f, 1.f);
+            std::normal_distribution<float> g;
+            csk::PhotonPass<uint32_t> pass(dev);
+            auto block = pass.block(0);
+            for (uint32_t i = 0; i < n; ++i)
+                block.push({csk::Vec3f{u(rng), u(rng), u(rng)}, 0.02f + 0.04f * u(rng)}, i);
+            block.flush();
+            ASSERT_TRUE(map.build(pass, pol));
+            csk::PhotonMapView<uint32_t> const v = map.view<uint32_t>();
+            double mean[3][3] = {};
+            for (uint32_t j = 0; j < rays; ++j) {
+                // Segments within [0.2, 0.8]^3, so kernels (at most 0.08) and the Knn
+                // radii's neighbourhoods stay inside the box.
+                csk::RayQuery q;
+                q.o = {0.4f + 0.2f * u(rng), 0.4f + 0.2f * u(rng), 0.4f + 0.2f * u(rng)};
+                csk::Vec3f const x{g(rng), g(rng), g(rng)};
+                q.d = x / length(x);
+                q.t0 = t0;
+                q.t1 = t1;
+                for (int k = 0; k < 3; ++k)
+                    for (int r = 0; r < 3; ++r) {
+                        q.r0 = radii[r][0];
+                        q.dr = radii[r][1];
+                        double w = 0.0;
+                        csk::gather_ray(v, q, kernels[k], [&](uint32_t, float, float wi) {
+                            w += static_cast<double>(wi);
+                        });
+                        mean[k][r] += w / expect / rays;
+                    }
+            }
+            for (int k = 0; k < 3; ++k)
+                for (int r = 0; r < 3; ++r) {
+                    sum[k][r] += mean[k][r];
+                    sum2[k][r] += mean[k][r] * mean[k][r];
+                }
+        }
+        for (int k = 0; k < 3; ++k)
+            for (int r = 0; r < 3; ++r) {
+                double const m = sum[k][r] / maps;
+                double const se = std::sqrt((sum2[k][r] / maps - m * m) / (maps - 1));
+                EXPECT_LT(std::abs(m - 1.0) / se, 4.0)
+                    << "policy " << pol.desc.policy << " kernel " << k << " radius " << r << ": "
+                    << m << " +- " << se;
+            }
+    }
 }
 
 // ---- the C++ wrapper

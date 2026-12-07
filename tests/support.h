@@ -1,4 +1,4 @@
-// What the CPU and GPU tests share: random inputs, bitwise equality and the chi-square test.
+// What the CPU and GPU tests share: random inputs, bitwise equality, chi-square and mean tests.
 #pragma once
 
 #include <causticskit/beam.h>
@@ -57,11 +57,16 @@ inline void beam_case(Rng& rng, bool aimed, csk::beam::Header& b, csk::beam::Que
 
 // Mitsuba's chi-square test (mitsuba 0.5, src/libcore/chisquare.cpp): cells expected
 // fewer than 5 times are pooled, an observation where none is expected fails, and the
-// statistic's p-value must be at least 1%. The p-value is Wilson & Hilferty's (1931)
-// normal approximation, close at these degrees of freedom. `totals`: the distributions
-// the cells hold, each of a fixed total.
+// statistic's p-value must be at least 1%, Sidak-corrected for `tests` tests (its runTest).
+// The p-value is Wilson & Hilferty's (1931) normal approximation, close at these degrees of
+// freedom. `totals`: the distributions the cells hold, each of a fixed total. Counts of
+// uniform K-subsets of N cells, rather than of single draws, have the multinomial's covariance
+// times fpc = (N - K) / (N - 1) (the multivariate hypergeometric's), so every design effect is
+// fpc, and Rao & Scott's (1981, JASA 76) first-order correction, the statistic over fpc, is
+// exact.
 inline ::testing::AssertionResult chi2_test(std::vector<double> const& obs,
-                                            std::vector<double> const& expected, int totals = 1) {
+                                            std::vector<double> const& expected, int totals = 1,
+                                            int tests = 1, double fpc = 1.0) {
     std::vector<size_t> order(obs.size());
     std::iota(order.begin(), order.end(), size_t{0});
     std::sort(order.begin(), order.end(),
@@ -84,14 +89,26 @@ inline ::testing::AssertionResult chi2_test(std::vector<double> const& obs,
         chi2 += (pooled_obs - pooled_exp) * (pooled_obs - pooled_exp) / pooled_exp;
         ++dof;
     }
+    chi2 /= fpc;
     dof -= totals;
     if (dof < 1)
         return ::testing::AssertionFailure() << "no degrees of freedom";
     double const k = dof, v = 2.0 / (9.0 * k);
     double const p = 0.5 * std::erfc((std::cbrt(chi2 / k) - (1.0 - v)) / std::sqrt(2.0 * v));
-    if (p >= 0.01)
+    if (p >= 1.0 - std::pow(1.0 - 0.01, 1.0 / tests))
         return ::testing::AssertionSuccess();
     return ::testing::AssertionFailure() << "chi2 " << chi2 << ", " << dof << " dof, p " << p;
+}
+
+// The mean of `count` samples is within z standard errors of `truth`.
+inline ::testing::AssertionResult mean_test(double sum, double sum2, double count, double truth,
+                                            double z) {
+    double const mean = sum / count;
+    double const se = std::sqrt((sum2 / count - mean * mean) / (count - 1.0));
+    if (std::abs(mean - truth) <= z * se)
+        return ::testing::AssertionSuccess();
+    return ::testing::AssertionFailure()
+           << "mean " << mean << ", truth " << truth << ", " << (mean - truth) / se << " se";
 }
 
 } // namespace csktest

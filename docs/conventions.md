@@ -1,6 +1,6 @@
 # Conventions
 
-What the library's numbers mean and what a host must supply, for CausticsKit 0.3.
+What the library's numbers mean and what a host must supply, for CausticsKit 0.4.
 These are the places an integration goes wrong without a crash. Sources are cited as in
 PLAN.md 1; Jen01c is Jensen, Christensen and Suykens, *A Practical Guide to Global
 Illumination using Photon Mapping*, SIGGRAPH 2001 Course 38.
@@ -44,7 +44,8 @@ found by every query with r > 0, at radius r, and gets weight 0 from a query wit
 - `csk::kernel(k, w, d², r)` is w times a kernel that integrates to 1 over the disc of
   radius r, so it includes the estimate's 1 / area: `Cone` is 3 w (1 − d/r) / (π r²),
   Jensen's cone filter with k = 1 and its normalisation [Jen01c eqs. 2.10–2.11];
-  `Uniform` is w / (π r²).
+  `Uniform` is w / (π r²); `Biweight` is 3 w (1 − d²/r²)² / (π r²), Silverman's 2D
+  biweight as Jar08 eq. 22 uses it (core only: `CSKKernel` has no biweight).
 - `csk::gather` calls `visit(i, weight)` with the kernel times the time kernel. The
   estimate is Σ f · flux_i · weight, with nothing more to divide.
 - `csk::pick` chooses photon i with probability kernel × `weight(i)` × time kernel over
@@ -56,8 +57,54 @@ found by every query with r > 0, at radius r, and gets weight 0 from a query wit
   with d² < `r_max`², the search shrinking to the farthest kept one's distance once it
   holds k [Jen01c 2.3.4], visits each with its d², and returns the r² that holds them
   (`r_max`² with fewer than k), r being the radius of Jensen's estimate (eq. 2.8).
+- `csk::KList<K>{seed}`, as the visitor of `csk::gather` or `csk::optix::gather`, keeps
+  min(n, K) of the n photons visited, each with probability min(n, K) / n [Kern et al.
+  2023 sec. 3.8], and `replay(visit)` calls `visit(i, weight)` for each, the weight being
+  the gather's times n / min(n, K). The estimate Σ f · flux · weight over the replay has
+  the gather's as its mean, and is the gather's for n ≤ K (tests `KList.*`). `seed` is
+  the host's, distinct for each lookup, e.g. from its pixel and pass.
 - The candidate test `accept(i)` runs before a photon enters any of these, so a
-  rejection biases neither the pick's sum nor the k nearest.
+  rejection biases neither the pick's sum, the k nearest, nor a list's n.
+
+## Volume points
+
+`csk::gather_ray` is the beam radiance estimate [Jar08 §3.4–4]: a camera ray's segment
+gathers the volume photons of a second `PhotonMap`, deposited at medium scatter vertices.
+
+- `RayQuery` is o + t d with d unit length, and t0 ≥ 0. A photon counts when its
+  projection tᵢ = (xᵢ − o)·d is in [t0, t1), the cylinder of Jar08 eq. 18, so segments that
+  tile a ray count each photon once. (`beam::Query`'s window is closed, as mr-sanders'.)
+- Its kernel radius is its own, clipped as `Query::r` clips, by r(tᵢ) = r0 + dr tᵢ with
+  dr ≥ 0: a cone from a ray differential when dr > 0 [Šik25 §4.1], which then needs r0 > 0.
+  r0 = dr = 0, or r0 = +inf, leaves the photons' radii (`Knn`'s are Jar08 §4's).
+- `visit(i, tᵢ, w)`: w is a 2D kernel at the photon's distance to the ray (Jar08 §3.4:
+  the estimate already integrates along the ray), times the time kernel. A progressive
+  radius is therefore `Radius::global(r0, alpha, pass, 2)` [PPB11 §4]; a beam's, whose
+  kernel is 1D, is the host's `beam::Header::radius`, `csk::radius::global(r0, alpha,
+  pass, 1)` [PPB11 eqs. 16–17].
+- A record's flux is Φ / c, Jar08 eq. 21's αᵢ / N: Φ is the photon's power arriving at
+  the deposit, as the host's walk carries it, and c the density per unit length at which
+  the walk deposits:
+  - c = σ_s for an analog walk that deposits at scatter events [Šik25 §4.2];
+  - c = σ_t for one that deposits at every collision;
+  - when the walk samples distances with channel 0's coefficients (pbrt-v4
+    `VolPathIntegrator`), c is channel 0's and Φ carries each channel's Tr_c / Tr_0.
+
+  A record of Φ itself is wrong by c.
+- `csk::HgMedium`'s `operator()(RgbPhoton, t, RayQuery)` is the rest of eq. 21 for a
+  homogeneous medium: flux · σ_s · exp(−σ_t (t − t0)) · HG between the photon's arrival
+  and the camera. The estimate is Σ w · that; the camera's transmittance to t0 is the
+  host's. `sigma_cull` applies to beams only.
+- Volume points credit visibility as surface picks do, to `guide::Channel::Surface`
+  (PLAN.md 3.1).
+- `gather_ray` is core only; a C host reaches it through the C++ headers, as `pick`.
+- Along a segment with t1 = +inf, a range whose box is unbounded toward d is never pruned
+  (its grown radius is infinite there), so a view filled by hand takes its box from
+  `cskPhotonMapGetBounds`, as `PhotonMap::view` does. The default infinite box gave 25 times
+  the candidates (2¹⁸ uniform photons, r = 0.01, rays over [0, +inf)).
+- `gather_ray` finds every photon only under IEEE compares and correctly rounded division
+  [Ize13 §3]: not with `-ffast-math` or `-ffinite-math-only`, nor nvcc's `--use_fast_math`
+  (mr-sanders' module flag), whose `--prec-div=false` approximates 1 / d.
 
 ## Adjoint scattering
 
@@ -93,6 +140,8 @@ does, and then:
   mode (FTZ/DAZ). The runtime's own tasks set FTZ/DAZ and restore the caller's mode.
 - A beam gather visits beams in Embree's order, which is unspecified. A host that sums
   with `csk::FixedSum` (fixed point) gets a sum that does not depend on it.
+- A `KList` is a function of its seed and the visit order: fixed on the CPU, and on the
+  GPU only as far as OptiX's any-hit order repeats.
 - On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread
   stored first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`); lookups are
   under GPU's "Bits" below. OptiX documents neither build determinism nor any-hit order,
@@ -165,7 +214,7 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   (`gpu.h` asserts it). A NONE map, the kd walk's, keeps the CPU map's arrays, whose nodes
   the walk reads 24 B apart.
 - Each view is standard layout and trivially copyable (`gpu.h`:74-88 asserts it for all
-  but `PhotonMapView`, whose members are plain: `photon.h`:84-93), so params copy it as
+  but `PhotonMapView`, whose members are plain: `photon.h`:89-99), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values
   (`OptixModuleCompileOptions::boundValues`). mr-sanders binds its map's count to 0
   without surface caustics and its times to null in an untimed render
