@@ -160,7 +160,7 @@ inline OCPass new_pass(Device const& d, OCPassKind kind, std::size_t record_byte
 
 // A pass's deposits of the host's record R, which must be trivially copyable and need
 // no more alignment than malloc gives (std::max_align_t). Blocks are filled from any
-// threads, each by one thread at a time, and joined in block order. A block buffers its
+// threads, each by one thread at a time, and taken in block order. A block buffers its
 // deposits and appends them when it is flushed or destroyed, so every block must be
 // flushed or destroyed before the pass is built: what it still holds goes into the next
 // build.
