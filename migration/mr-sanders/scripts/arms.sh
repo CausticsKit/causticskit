@@ -1,5 +1,6 @@
 #!/bin/bash
 # arms.sh OUT SCENE W H SPP SEEDS ARM=BIN:DEVICE:GUIDING[:extra --set pairs]... : seed images OUT/<arm>/s<k>.exr, seeds k*65536.
+# GUIDING is off, on or auto (true or false before mr-sanders 81275e4).
 # GPU arms on the 4070 unless GPUS is set (CUDA_VISIBLE_DEVICES). A run that failed, fell back or was interrupted
 # (r.sh's tests) fails the batch, its image renamed s<k>.exr.flagged so a rerun renders it again; other warnings print.
 # WRAP prefixes each render (e.g. a lock).
