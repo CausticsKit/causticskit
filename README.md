@@ -19,7 +19,7 @@ Status: pre-release (0.x). The design is in `PLAN.md`.
 Link the runtime:
 
 ```cmake
-find_package(OpenCaustics 0.2 REQUIRED CONFIG)
+find_package(OpenCaustics 0.3 REQUIRED CONFIG)
 target_link_libraries(my_renderer PRIVATE OpenCaustics::runtime)
 ```
 
