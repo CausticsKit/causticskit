@@ -161,7 +161,7 @@ void OCDeviceImpl::set_budget(int64_t b) {
     budget_.store(b == OC_MEMORY_BUDGET_AUTO ? automatic_budget() : b, std::memory_order_relaxed);
 }
 
-void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn) {
+void OCDeviceImpl::parallel_for(uint32_t n, Call call, void const* fn) {
     if (n == 0)
         return;
     add_stat("device.dispatches", 1.0);
@@ -169,12 +169,14 @@ void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const&
         // Nothing may unwind into the host's job system: keep the first exception and
         // skip the remaining tasks.
         struct Run {
-            std::function<void(uint32_t)> const* fn;
+            Call call;
+            void const* fn;
             std::atomic<bool> failed{false};
             std::mutex mutex;
             std::exception_ptr error;
         } run;
-        run.fn = &fn;
+        run.call = call;
+        run.fn = fn;
         desc.dispatch(
             desc.dispatch_user, n,
             [](void* u, uint32_t i) {
@@ -183,7 +185,7 @@ void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const&
                     return;
                 try {
                     oc::detail::FtzScope const ftz;
-                    (*r.fn)(i);
+                    r.call(r.fn, i);
                 } catch (...) {
                     std::lock_guard<std::mutex> lock(r.mutex);
                     if (!r.failed.exchange(true))
@@ -195,9 +197,9 @@ void OCDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const&
             std::rethrow_exception(run.error);
         return;
     }
-    auto const task = [&fn](uint32_t i) {
+    auto const task = [call, fn](uint32_t i) {
         oc::detail::FtzScope const ftz;
-        fn(i);
+        call(fn, i);
     };
 #if OC_TASKING_TBB
     // TBB cancels the rest and rethrows the first exception here.
