@@ -1,6 +1,6 @@
 # Conventions
 
-What the library's numbers mean and what a host must supply, for OpenCaustics 0.2.
+What the library's numbers mean and what a host must supply, for OpenCaustics 0.4.
 These are the places an integration goes wrong without a crash. Sources are cited as in
 PLAN.md 1; Jen01c is Jensen, Christensen and Suykens, *A Practical Guide to Global
 Illumination using Photon Mapping*, SIGGRAPH 2001 Course 38.
@@ -302,8 +302,8 @@ and its OptiX programs call `oc::optix`'s bodies (`optix_programs.h`).
     `((sigma_s * flux) * Tr) * c`, 1-3 ulps off on 24159-24277 of 52411 hits per
     channel. Across a branch's merge the order held, so a host that needs another
     implementation's bits keeps the flux multiply after the branch, as mr-sanders does
-    (`beam_estimate`, then `beam_seen`); `oc::HgMedium` multiplies within its block
-    (`records.h`:83);
+    (`beam::hit`, `beam_term` in the hit's branch, then `beam_seen` after the merge);
+    `oc::HgMedium` multiplies within its block (`records.h`:83);
   - given nvcc's PTX rather than OptiX-IR, OptiX compiled `div.approx(x, sqrt.approx(y))`
     differently with the sqrt in another block (16604 of 52411 hits differ). Give OptiX
     OptiX-IR, as mr-sanders does.

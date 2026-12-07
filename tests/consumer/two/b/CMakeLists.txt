@@ -1,4 +1,4 @@
 set(OpenCaustics_DIR "${OC_B_DIR}")
-find_package(OpenCaustics 0.2 REQUIRED CONFIG)
+find_package(OpenCaustics 0.4 REQUIRED CONFIG)
 add_library(use_b STATIC b.cpp)
 target_link_libraries(use_b PRIVATE OpenCaustics::runtime)
