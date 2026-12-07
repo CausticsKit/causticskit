@@ -11,14 +11,29 @@
 OC_NAMESPACE_BEGIN
 namespace optix {
 
-// A GPU photon map, as oc::optix's programs read it. A device-built map has no kd order, so
-// it is no PhotonMapView: oc::pick and oc::gather would find nothing in it.
+// One photon of a GPU photon map under an IAS or GAS: its record, then its node. For an
+// oc::RgbPhoton the bytes a lookup reads (flux, position, radius) lie in two 32 B sectors at
+// any alignment, as in mr-sanders' SurfacePhoton (PLAN.md Q17; M3's ablation).
+template <class R> struct Photon {
+    R record;
+    PhotonNode node;
+};
+
+// A GPU photon map under an IAS or GAS, as oc::optix's programs read it. The kd walk reads a
+// NONE map's PhotonMapView (gpu::PhotonMap::view).
 template <class R> struct Photons {
-    PhotonNode const* nodes = nullptr;
-    R const* records = nullptr;
+    // OCGpuPhotonMapData's layout: the node at the record's size rounded up to 4 B
+    static_assert(sizeof(Photon<R>) == (sizeof(R) + 3) / 4 * 4 + sizeof(PhotonNode),
+                  "a GPU map's record needs at most 8 B alignment");
+
+    Photon<R> const* photons = nullptr;
     PhotonTime const* times = nullptr; // a timed map's
     uint64_t handle = 0;               // OptixTraversableHandle: an IAS or a bare GAS
     uint32_t n = 0;                    // 0: no map, which a host may bind (mr-sanders 4cf0b4c)
+
+    OC_HD R const& operator[](uint32_t i) const { return photons[i].record; }
+    OC_HD PhotonNode const& node(uint32_t i) const { return photons[i].node; }
+    OC_HD uint16_t host_bits(uint32_t i) const { return photons[i].node.host_bits; }
 };
 
 } // namespace optix

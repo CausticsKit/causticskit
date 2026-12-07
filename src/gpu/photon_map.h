@@ -1,5 +1,6 @@
-// The GPU photon map: a CPU map's arrays on the device and the acceleration structure over its
-// deposits' balls (plan-m3 2.3-2.5).
+// The GPU photon map: a CPU map's deposits on the device, each record and node interleaved
+// (optix::Photon), and the acceleration structure over their balls (plan-m3 2.3-2.5); under
+// NONE, the kd walk's, the CPU map's arrays (PLAN.md Q17).
 #pragma once
 
 #include <opencaustics/opencaustics_gpu.h>
@@ -20,13 +21,25 @@ struct OCGpuPhotonMapImpl : oc::detail::Object {
     // emptied map: over a's deposits, the store's taken or else a's copied; a failure leaves
     // the map empty.
     void build(OCGpuDepositArrays const& a, OCGpuDepositsImpl* store, OCRadiusDesc const& radius);
+    // Empties the map, keeping its photons' memory for the next upload or build.
+    void empty() noexcept;
     void clear() noexcept;
     OCGpuPhotonMapData data() const { return data_; }
     OCGpuMapDesc const& desc() const { return desc_; }
 
   private:
+    // photons_ for n photons of record_bytes; throws a Failure.
+    void reserve(uint32_t n, uint32_t record_bytes, char const* what);
+    // Queues the copy of n packed rows of `bytes` from device memory into each photon at
+    // `offset` (record 0, node record_bytes rounded up to 4).
+    void interleave(void const* from, std::size_t bytes, std::size_t offset, uint32_t n);
+    // The accel over n nodes' boxes, which overwrite `nodes`, already interleaved; frees it.
+    void build_accel(oc::detail::DeviceMemory nodes, uint32_t n, char const* what);
+
     OCGpuMapDesc desc_;
-    oc::detail::GpuMap map_;
+    oc::detail::GpuMap map_; // under NONE its arrays and times; else its times and structure
+    oc::detail::DeviceMemory photons_; // under an accel
+    std::size_t pitch_ = 0;            // a photon's bytes
     OCGpuPhotonMapData data_;
 };
 

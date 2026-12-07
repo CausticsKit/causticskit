@@ -8,11 +8,12 @@
 OC_API_NAMESPACE_BEGIN
 
 using oc::detail::check_cuda;
+using oc::detail::DeviceMemory;
 using oc::detail::Failure;
 
 namespace {
 
-OCGpuPhotonMapData empty() {
+OCGpuPhotonMapData empty_data() {
     OCGpuPhotonMapData d{};
     d.kd = 1;
     for (int a = 0; a < 3; ++a) {
@@ -22,33 +23,99 @@ OCGpuPhotonMapData empty() {
     return d;
 }
 
+cudaStream_t stream(OCDeviceImpl* d) {
+    return static_cast<cudaStream_t>(d->gpu->desc.stream);
+}
+
+// optix::Photon's node offset for records of record_bytes (OCGpuPhotonMapData).
+std::size_t node_offset(uint32_t record_bytes) {
+    return (std::size_t{record_bytes} + 3) / 4 * 4;
+}
+
 } // namespace
 
 OCGpuPhotonMapImpl::OCGpuPhotonMapImpl(OCDeviceImpl* d, OCGpuMapDesc const& desc)
-    : Object(d), desc_(desc), data_(empty()) {
+    : Object(d), desc_(desc), data_(empty_data()) {
     // oc::optix's pick and gather (optix_programs.h), as mr-sanders' (path_pool.cpp:689)
     if (desc_.geometry_flags == OC_GPU_GEOMETRY_FLAGS_DEFAULT)
         desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;
 }
 
-// mr-sanders AoPool::upload_caustics (path_pool.cpp:670-693)
+// Grown only, as deposits.cpp's scratch, and none for an empty map.
+void OCGpuPhotonMapImpl::reserve(uint32_t n, uint32_t record_bytes, char const* what) {
+    pitch_ = node_offset(record_bytes) + sizeof(oc::PhotonNode);
+    if (!n)
+        photons_.reset();
+    else if (n * pitch_ > photons_.bytes())
+        photons_.allocate(device, n * pitch_, 16, (std::string(what) + ": photons").c_str());
+}
+
+void OCGpuPhotonMapImpl::interleave(void const* from, std::size_t bytes, std::size_t offset,
+                                    uint32_t n) {
+    if (bytes && n)
+        check_cuda(cudaMemcpy2DAsync(static_cast<char*>(photons_.get()) + offset, pitch_, from,
+                                     bytes, bytes, n, cudaMemcpyDeviceToDevice, stream(device)),
+                   "cudaMemcpy2DAsync");
+}
+
+void OCGpuPhotonMapImpl::build_accel(DeviceMemory nodes, uint32_t n, char const* what) {
+    if (!n)
+        return;
+    static_assert(sizeof(oc::detail::Box) == sizeof(oc::PhotonNode));
+    check_cuda(oc::detail::photon_boxes(nodes.get(), n, static_cast<oc::detail::Box*>(nodes.get()),
+                                        device->gpu->desc.stream),
+               (std::string(what) + ": boxes").c_str());
+    map_.accel.build(device, std::move(nodes), n, desc_);
+}
+
+// mr-sanders AoPool::upload_caustics (path_pool.cpp:670-693). Under an accel it interleaves on
+// the device, as that did on the host: the records' staging is freed before the nodes' is
+// allocated, the boxes overwrite the latter, and the structure is built last, as over arrays.
 void OCGpuPhotonMapImpl::upload(OCPhotonMapImpl const& cpu) {
     OCPhotonMapData const m = cpu.data();
     if (m.generation == data_.generation)
         return; // critic G9: no CUDA call
     oc::detail::Scope const scope(*device->gpu);
-    clear(); // a refusal or failure leaves no generation, so the next upload copies
+    empty(); // a refusal or failure leaves no generation, so the next upload copies
     // A PerQuery map's radii are infinite until its query's (plan-m3 graft 12); an empty map,
     // whatever its last build, has none.
     if (desc_.accel != OC_GPU_ACCEL_NONE && m.count && cpu.policy() == OC_RADIUS_PER_QUERY)
         throw Failure(OC_ERROR_UNSUPPORTED,
                       "ocGpuPhotonMapUpload: a PerQuery map takes OC_GPU_ACCEL_NONE");
-    map_.upload(device, desc_, "ocGpuPhotonMapUpload", "deposits", m.nodes, sizeof(oc::PhotonNode),
-                m.records, m.record_bytes, m.times, m.count, oc::detail::photon_boxes);
+    char const* const what = "ocGpuPhotonMapUpload";
+    uint32_t const n = m.count;
+    if (desc_.accel == OC_GPU_ACCEL_NONE) {
+        map_.upload(device, desc_, what, "deposits", m.nodes, sizeof(oc::PhotonNode), m.records,
+                    m.record_bytes, m.times, n, oc::detail::photon_boxes);
+    } else {
+        oc::detail::GpuMap::check_capacity(*device->gpu, desc_, what, "deposits", n);
+        std::string const w = std::string(what) + ": ";
+        try {
+            reserve(n, m.record_bytes, what);
+            {
+                DeviceMemory records;
+                records.upload(device, m.records, std::size_t{n} * m.record_bytes,
+                               (w + "records").c_str());
+                interleave(records.get(), m.record_bytes, 0, n);
+            }
+            map_.times.upload(device, m.times, m.times ? n * sizeof(oc::PhotonTime) : 0,
+                              (w + "times").c_str());
+            DeviceMemory nodes;
+            nodes.upload(device, m.nodes, n * sizeof(oc::PhotonNode), (w + "deposits").c_str());
+            interleave(nodes.get(), sizeof(oc::PhotonNode), node_offset(m.record_bytes), n);
+            build_accel(std::move(nodes), n, what);
+            if (n) // critic G9: only a call that copies waits
+                check_cuda(cudaStreamSynchronize(stream(device)), "cudaStreamSynchronize");
+        } catch (...) {
+            clear();
+            throw;
+        }
+    }
     data_.nodes = static_cast<OCPhotonHeader const*>(map_.items.get());
     data_.records = map_.records.get();
+    data_.photons = photons_.get();
     data_.times = static_cast<OCPhotonTime const*>(map_.times.get());
-    data_.count = m.count;
+    data_.count = n;
     data_.record_bytes = m.record_bytes;
     data_.generation = m.generation;
     data_.handle = map_.accel.handle();
@@ -56,52 +123,69 @@ void OCGpuPhotonMapImpl::upload(OCPhotonMapImpl const& cpu) {
 }
 
 // Kern et al. 2023 sec. 3.5's per-iteration build, from deposits of a known count (plan-m3 2.3
-// Build): the radius of the policy, then the boxes and the GAS, all on the device.
+// Build): the radius of the policy, then under an accel the interleave, the boxes and the GAS,
+// all on the device. The records are interleaved before the radii's readback, which waits for
+// both, so a store's are freed with no wait of their own.
 void OCGpuPhotonMapImpl::build(OCGpuDepositArrays const& a, OCGpuDepositsImpl* store,
                                OCRadiusDesc const& radius) {
     char const* const what = store ? "ocGpuPhotonMapBuildDeposits" : "ocGpuPhotonMapBuild";
     std::string const w = std::string(what) + ": ";
     uint32_t const n = a.count;
-    auto const stream = static_cast<cudaStream_t>(device->gpu->desc.stream);
+    bool const split = desc_.accel == OC_GPU_ACCEL_NONE;
     try {
+        if (!split)
+            reserve(n, a.record_bytes, what); // first, so that its refusal leaves the store
         if (n) {
+            DeviceMemory nodes, records;
             if (store) {
-                store->take(map_.items, map_.records);
+                store->take(nodes, records);
             } else {
-                map_.items.upload(device, a.nodes, n * sizeof(oc::PhotonNode),
-                                  (w + "deposits").c_str());
-                map_.records.upload(device, a.records, std::size_t{n} * a.record_bytes,
-                                    (w + "records").c_str());
+                nodes.upload(device, a.nodes, n * sizeof(oc::PhotonNode), (w + "deposits").c_str());
+                if (split)
+                    records.upload(device, a.records, std::size_t{n} * a.record_bytes,
+                                   (w + "records").c_str());
             }
+            if (!split)
+                interleave(store ? records.get() : a.records, a.record_bytes, 0, n);
             // One readback finds a refused deposit (plan-m3 2.3).
-            oc::detail::DeviceMemory refused;
+            DeviceMemory refused;
             refused.allocate(device, sizeof(uint32_t), alignof(uint32_t), (w + "a flag").c_str());
-            check_cuda(cudaMemsetAsync(refused.get(), 0, sizeof(uint32_t), stream),
+            check_cuda(cudaMemsetAsync(refused.get(), 0, sizeof(uint32_t), stream(device)),
                        "cudaMemsetAsync");
             float const r = radius.policy == OC_RADIUS_GLOBAL
                                 ? oc::radius::global(radius.r0, radius.alpha, radius.pass,
                                                      static_cast<int>(radius.dims))
                                 : -1.0f;
             auto* const flag = static_cast<uint32_t*>(refused.get());
-            check_cuda(oc::detail::deposit_radii(map_.items.get(), n, r, flag, stream),
+            check_cuda(oc::detail::deposit_radii(nodes.get(), n, r, flag, stream(device)),
                        (w + "radii").c_str());
             uint32_t bad = 0;
             // Into pageable memory, so it has completed on return (as Accel::build's readback).
-            check_cuda(cudaMemcpyAsync(&bad, flag, sizeof(bad), cudaMemcpyDeviceToHost, stream),
-                       "cudaMemcpyAsync");
+            check_cuda(
+                cudaMemcpyAsync(&bad, flag, sizeof(bad), cudaMemcpyDeviceToHost, stream(device)),
+                "cudaMemcpyAsync");
             if (bad)
                 throw Failure(OC_ERROR_INVALID_ARGUMENT,
                               w + "a Deposited radius is NaN or negative, or a position is not "
                                   "finite");
             refused.reset();
-            map_.build(device, desc_, what, n, oc::detail::photon_boxes);
+            if (split) {
+                map_.items = std::move(nodes);
+                map_.records = std::move(records);
+            } else {
+                records.reset();
+                interleave(nodes.get(), sizeof(oc::PhotonNode), node_offset(a.record_bytes), n);
+                build_accel(std::move(nodes), n, what);
+            }
+            check_cuda(cudaStreamSynchronize(stream(device)), "cudaStreamSynchronize");
         }
     } catch (...) {
-        map_.reset();
+        clear();
         throw;
     }
     data_.nodes = static_cast<OCPhotonHeader const*>(map_.items.get());
     data_.records = map_.records.get();
+    data_.photons = photons_.get();
     data_.count = n;
     data_.record_bytes = a.record_bytes;
     data_.generation = oc::detail::next_generation();
@@ -109,9 +193,14 @@ void OCGpuPhotonMapImpl::build(OCGpuDepositArrays const& a, OCGpuDepositsImpl* s
     data_.kd = 0;
 }
 
-void OCGpuPhotonMapImpl::clear() noexcept {
+void OCGpuPhotonMapImpl::empty() noexcept {
     map_.reset();
-    data_ = empty();
+    data_ = empty_data();
+}
+
+void OCGpuPhotonMapImpl::clear() noexcept {
+    empty();
+    photons_.reset();
 }
 
 OC_API_NAMESPACE_END

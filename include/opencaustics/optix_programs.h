@@ -63,19 +63,23 @@ template <class H> __forceinline__ __device__ decltype(auto) host() {
         return *pointer<H const>(optixGetPayload_5(), optixGetPayload_6());
 }
 
-// Both lookups' intersection program: photon i's kernel x weight(i) x time kernel at the
-// ray's object-space origin, reported at tmax as attribute 0 if positive, as oc::pick's walk
-// weighs i (photon.h). Its record is read only inside its kernel radius (PLAN.md Q17).
+// Both lookups' intersection program: photon i's kernel x weight(its record) x time kernel at
+// the ray's object-space origin, reported at tmax as attribute 0 if positive, as oc::pick's
+// walk weighs i (photon.h). Its record is loaded with its node, so that both loads are issued
+// before the radius test (driver 615.78 keeps that order; nothing forces it), and weighed only
+// inside its kernel radius (PLAN.md Q17; M3's ablation).
 template <class R, class W, class A>
 __forceinline__ __device__ void report(Photons<R> const& m, Kernel k, float qr, float qt,
                                        W const& weight, A const& accept) {
     uint32_t const i = optixGetPrimitiveIndex();
     float3 const o = optixGetObjectRayOrigin();
-    float const r = kernel_radius(m.nodes[i].radius, qr);
-    float const d2 = length_squared(m.nodes[i].pos - Vec3f{o.x, o.y, o.z});
+    R const record = m[i];
+    float const r = kernel_radius(m.node(i).radius, qr);
+    float const d2 = length_squared(m.node(i).pos - Vec3f{o.x, o.y, o.z});
     if (!(d2 < r * r) || !accept(i))
         return;
-    float const w = kernel(k, weight(i), d2, r) * time_kernel(m.times ? m.times + i : nullptr, qt);
+    float const w =
+        kernel(k, weight(record), d2, r) * time_kernel(m.times ? m.times + i : nullptr, qt);
     if (w > 0.0f)
         optixReportIntersection(optixGetRayTmax(), 0, __float_as_uint(w));
 }
@@ -91,7 +95,7 @@ static_assert(std::is_standard_layout_v<Query>, "pointer-interconvertible with a
 } // namespace detail
 
 // One photon chosen in proportion to kernel x weight x time kernel, as oc::pick, and its
-// scale: {index, sum / weight(records[index], host)} (mr-sanders photon_picked,
+// scale: {index, sum / weight(m[index], host)} (mr-sanders photon_picked,
 // photon_tree.h:103-117). Payload words 0-4 are the pick's sum, uniform and index, q.r and
 // q.time (mr-sanders' order, shade.cu:351-355). `host` is what the weight and the
 // intersection program's accept read, an H, as photon_intersection<H> names it. The default,
@@ -114,7 +118,7 @@ __forceinline__ __device__ Picked pick(Photons<R> const& m, Query const& q,
     } else {
         detail::trace_pointer(m.handle, q.x, t, &host, sum, u, k, r, time);
     }
-    return k == kNone ? Picked{} : Picked{k, __uint_as_float(sum) / weight(m.records[k], host)};
+    return k == kNone ? Picked{} : Picked{k, __uint_as_float(sum) / weight(m[k], host)};
 }
 
 // pick's intersection program, for its H: weight(R const&, H const&) and
@@ -125,7 +129,7 @@ __forceinline__ __device__ void photon_intersection(Photons<R> const& m, Kernel 
     decltype(auto) h = detail::host<H>();
     detail::report(
         m, k, __uint_as_float(optixGetPayload_3()), __uint_as_float(optixGetPayload_4()),
-        [&](uint32_t i) { return weight(m.records[i], h); },
+        [&](R const& record) { return weight(record, h); },
         [&](uint32_t i) { return accept(i, h); });
 }
 
@@ -158,7 +162,7 @@ template <class R, class A = AcceptAll>
 __forceinline__ __device__ void gather_intersection(Photons<R> const& m, Kernel k,
                                                     A const& accept = {}) {
     Query const& q = *detail::pointer<Query const>(optixGetPayload_0(), optixGetPayload_1());
-    detail::report(m, k, q.r, q.time, [](uint32_t) { return 1.0f; }, accept);
+    detail::report(m, k, q.r, q.time, [](R const&) { return 1.0f; }, accept);
 }
 
 // gather's any-hit program, for its V.

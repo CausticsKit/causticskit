@@ -85,7 +85,7 @@ extern "C" __global__ void __raygen__pick() {
     o.hero = oc::optix::pick(params.map, in.q, in.s.hero, weight, {1});
     o.shaded = oc::optix::pick<Shading>(params.map, in.q, in.s, weight, {2});
     if (o.hero)
-        o.flux = params.map.records[o.hero.index].flux * o.hero.scale;
+        o.flux = params.map[o.hero.index].flux * o.hero.scale;
     o.mrs = mrs::photon_lookup({in.q.x.x, in.q.x.y, in.q.x.z}, in.q.u, in.q.r, in.q.time,
                                static_cast<int32_t>(in.s.hero));
     params.out[i] = o;

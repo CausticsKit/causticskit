@@ -545,7 +545,7 @@ OC_API bool ocGpuPhotonMapBuild(OCGpuPhotonMap m, OCGpuDepositArrays const* a,
         return false;
     return guarded(m->device, false, [&] {
         oc::detail::Scope const s(*m->device->gpu);
-        m->clear();
+        m->empty();
         check_desc(a, "OCGpuDepositArrays: size < sizeof(OCGpuDepositArrays)");
         check(!a->count || (a->nodes && (a->records || !a->record_bytes)),
               "ocGpuPhotonMapBuild: null arrays");
@@ -561,7 +561,7 @@ OC_API bool ocGpuPhotonMapBuildDeposits(OCGpuPhotonMap m, OCGpuDeposits g,
         return false;
     return guarded(m->device, false, [&] {
         oc::detail::Scope const s(*m->device->gpu);
-        m->clear();
+        m->empty();
         check(g != nullptr, "ocGpuPhotonMapBuildDeposits: null deposits");
         check_device(m, g);
         OCGpuDepositArrays const a = g->arrays(); // a failed store's OC_ERROR_CAPACITY
