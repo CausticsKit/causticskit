@@ -2,7 +2,7 @@
 // that runs its tasks on the calling thread and refuses the reservation the input picks.
 #pragma once
 
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <bit>
 #include <cstdint>
@@ -14,10 +14,10 @@
 #include "support.h"
 
 // A broken contract aborts, so libFuzzer keeps the input (libxml2 fuzz/fuzz.c).
-#define OC_FUZZ_CHECK(c)                                                                           \
+#define CSK_FUZZ_CHECK(c)                                                                          \
     ((c) ? void(0) : (std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c), std::abort()))
 
-namespace ocfuzz {
+namespace cskfuzz {
 
 // Uber H3's fuzzers read raw doubles: NaNs, infinities and subnormals come for free.
 inline float any_float(FuzzedDataProvider& p) {
@@ -32,18 +32,18 @@ struct Serial {
     uint64_t calls = 0, refuse = 0; // 1-based; 0 refuses none
     bool refused = false;
     int64_t granted = 0;
-    oc::Device device;
+    csk::Device device;
 
     Serial() {
-        oc::DeviceDesc d;
-        d.dispatch = octest::serial_dispatch;
+        csk::DeviceDesc d;
+        d.dispatch = csktest::serial_dispatch;
         d.memory = memory;
         d.memory_user = this;
-        device = oc::Device(d);
-        OC_FUZZ_CHECK(device);
+        device = csk::Device(d);
+        CSK_FUZZ_CHECK(device);
     }
 
-    // OCMemoryFunction, in the shape of Embree's monitor too.
+    // CSKMemoryFunction, in the shape of Embree's monitor too.
     static bool memory(void* user, int64_t bytes, bool post) {
         auto& s = *static_cast<Serial*>(user);
         if (!post && ++s.calls == s.refuse) {
@@ -54,22 +54,22 @@ struct Serial {
         return true;
     }
 
-    // An input's budget is 1 to 64 MiB, never 0, which is unlimited (opencaustics.h).
+    // An input's budget is 1 to 64 MiB, never 0, which is unlimited (causticskit.h).
     void start(FuzzedDataProvider& p) {
         calls = 0;
         refuse = p.ConsumeIntegral<uint8_t>();
-        OC_FUZZ_CHECK(device.set_memory_budget(p.ConsumeIntegralInRange<int64_t>(1, 64 << 20)));
+        CSK_FUZZ_CHECK(device.set_memory_budget(p.ConsumeIntegralInRange<int64_t>(1, 64 << 20)));
     }
-    // The call's error, taken: OC_ERROR_OUT_OF_MEMORY if the refusal met it (libxml2's fuzzers).
-    OCError error() {
-        OCError const e = device.error();
-        OC_FUZZ_CHECK(!std::exchange(refused, false) || e == OC_ERROR_OUT_OF_MEMORY);
+    // The call's error, taken: CSK_ERROR_OUT_OF_MEMORY if the refusal met it (libxml2's fuzzers).
+    CSKError error() {
+        CSKError const e = device.error();
+        CSK_FUZZ_CHECK(!std::exchange(refused, false) || e == CSK_ERROR_OUT_OF_MEMORY);
         return e;
     }
     // Everything released: the device holds nothing, and the granted bytes balance.
     void finish() {
-        OC_FUZZ_CHECK(error() == OC_ERROR_NONE);
-        OC_FUZZ_CHECK(device.stat("memory.bytes") == 0.0 && granted == 0);
+        CSK_FUZZ_CHECK(error() == CSK_ERROR_NONE);
+        CSK_FUZZ_CHECK(device.stat("memory.bytes") == 0.0 && granted == 0);
     }
 };
 
@@ -78,4 +78,4 @@ inline Serial& serial() {
     return s;
 }
 
-} // namespace ocfuzz
+} // namespace cskfuzz

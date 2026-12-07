@@ -1,5 +1,5 @@
 // Photon beams [Jar11 7.3, CK20 6.2]: a pass's BVH build and a camera ray's gather.
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <benchmark/benchmark.h>
@@ -10,13 +10,13 @@
 #include <string>
 #include <vector>
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
-using oc::RgbBeam;
-using oc::Vec3f;
-using oc::beam::Header;
+using csk::RgbBeam;
+using csk::Vec3f;
+using csk::beam::Header;
 using Clock = std::chrono::steady_clock;
 
 constexpr uint32_t kBlock = 4096; // beams a host task pushes
@@ -24,8 +24,8 @@ constexpr uint32_t kQueries = 1u << 12;
 
 // mr-sanders' query medium, isotropic, albedo 1 and culled at half density, and its beams'
 // record (the beam tests').
-oc::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
-RgbBeam const kRecord{Vec3f(1.f), Vec3f(0.5f), oc::kNone, std::numeric_limits<float>::infinity()};
+csk::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
+RgbBeam const kRecord{Vec3f(1.f), Vec3f(0.5f), csk::kNone, std::numeric_limits<float>::infinity()};
 
 Vec3f normalize(Vec3f v) {
     return v / length(v);
@@ -49,7 +49,7 @@ std::vector<Header> beams(uint32_t n) {
     return b;
 }
 
-void fill(oc::BeamPass<RgbBeam> const& pass, std::vector<Header> const& hs) {
+void fill(csk::BeamPass<RgbBeam> const& pass, std::vector<Header> const& hs) {
     auto const n = static_cast<uint32_t>(hs.size());
     for (uint32_t b = 0; b * kBlock < n; ++b) {
         auto block = pass.block(b);
@@ -61,11 +61,11 @@ void fill(oc::BeamPass<RgbBeam> const& pass, std::vector<Header> const& hs) {
 // A build alone, its beams already pushed by the host's tasks.
 void build(benchmark::State& state, uint32_t n, uint32_t threads) {
     std::vector<Header> const hs = beams(n);
-    oc::DeviceDesc dd;
+    csk::DeviceDesc dd;
     dd.threads = threads;
-    oc::Device const dev(dd);
-    oc::BeamPass<RgbBeam> const pass(dev, n);
-    oc::BeamMap map(dev);
+    csk::Device const dev(dd);
+    csk::BeamPass<RgbBeam> const pass(dev, n);
+    csk::BeamMap map(dev);
     for (auto _ : state) {
         fill(pass, hs);
         auto const t0 = Clock::now();
@@ -81,28 +81,28 @@ void build(benchmark::State& state, uint32_t n, uint32_t threads) {
 
 // A map and camera rays across the cube, upward, each window its whole crossing.
 struct Scene {
-    oc::Device dev{oc::DeviceDesc{}};
-    oc::BeamMap map{dev};
-    oc::BeamMapView<RgbBeam> view;
-    std::vector<oc::beam::Query> q;
+    csk::Device dev{csk::DeviceDesc{}};
+    csk::BeamMap map{dev};
+    csk::BeamMapView<RgbBeam> view;
+    std::vector<csk::beam::Query> q;
     double found = 0.0; // beams a window meets, on average
     bool ok;
 
     explicit Scene(uint32_t n) : q(kQueries) {
-        oc::BeamPass<RgbBeam> const pass(dev, n);
+        csk::BeamPass<RgbBeam> const pass(dev, n);
         fill(pass, beams(n));
         ok = map.build(pass, 1.0f);
         view = map.view<RgbBeam>();
         std::mt19937 rng(2);
         std::uniform_real_distribution<float> u(0.f, 1.f);
         uint64_t total = 0;
-        for (oc::beam::Query& x : q) {
+        for (csk::beam::Query& x : q) {
             x.origin = {u(rng), u(rng), -0.5f};
             x.dir = normalize(Vec3f{u(rng), u(rng), 1.5f} - x.origin);
             x.t_far = 3.0f;
             x.u_width = u(rng);
             x.w_pixel = 0.001f;
-            ok = ok && map.gather(x, [&](uint32_t, oc::beam::Hit const&, float) { ++total; });
+            ok = ok && map.gather(x, [&](uint32_t, csk::beam::Hit const&, float) { ++total; });
         }
         found = static_cast<double>(total) / kQueries;
     }
@@ -118,9 +118,9 @@ void gather(benchmark::State& state, uint32_t n) {
     }
     uint32_t j = 0;
     for (auto _ : state) {
-        oc::beam::Query const& q = s.q[j++ & (kQueries - 1)];
+        csk::beam::Query const& q = s.q[j++ & (kQueries - 1)];
         Vec3f sum;
-        s.map.gather(q, [&](uint32_t i, oc::beam::Hit const& h, float kt) {
+        s.map.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
             sum = sum + kMedium(s.view[i], h, q) * kt;
         });
         benchmark::DoNotOptimize(sum);

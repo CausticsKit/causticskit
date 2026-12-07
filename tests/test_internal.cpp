@@ -10,15 +10,15 @@
 #include "device.h"
 #include "support.h"
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
-OCDeviceDesc desc(bool dispatcher) {
-    OCDeviceDesc d;
-    ocDeviceDescInit(&d);
+CSKDeviceDesc desc(bool dispatcher) {
+    CSKDeviceDesc d;
+    cskDeviceDescInit(&d);
     if (dispatcher)
-        d.dispatch = octest::threads_dispatch;
+        d.dispatch = csktest::threads_dispatch;
     return d;
 }
 
@@ -32,7 +32,7 @@ bool flushes_denormals() {
 class Tasks : public ::testing::TestWithParam<bool> {};
 
 TEST_P(Tasks, RunEveryIndexWithFtz) {
-    OCDeviceImpl d(desc(GetParam()));
+    CSKDeviceImpl d(desc(GetParam()));
     std::vector<std::atomic<int>> seen(64);
     std::atomic<int> ftz{0};
     d.parallel_for(64, [&](uint32_t i) {
@@ -46,43 +46,43 @@ TEST_P(Tasks, RunEveryIndexWithFtz) {
 }
 
 TEST_P(Tasks, RethrowOnTheCaller) {
-    OCDeviceImpl d(desc(GetParam()));
+    CSKDeviceImpl d(desc(GetParam()));
     EXPECT_THROW(d.parallel_for(16,
                                 [](uint32_t i) {
                                     if (i == 3)
-                                        throw oc::detail::Failure(OC_ERROR_CAPACITY, "full");
+                                        throw csk::detail::Failure(CSK_ERROR_CAPACITY, "full");
                                 }),
-                 oc::detail::Failure);
+                 csk::detail::Failure);
 }
 
 INSTANTIATE_TEST_SUITE_P(Device, Tasks, ::testing::Values(false, true));
 
 TEST(Device, ErrorsArePerThread) {
-    OCDeviceImpl d(desc(false));
-    d.record(OC_ERROR_CAPACITY, "first");
-    d.record(OC_ERROR_UNKNOWN, "second"); // the first is kept
+    CSKDeviceImpl d(desc(false));
+    d.record(CSK_ERROR_CAPACITY, "first");
+    d.record(CSK_ERROR_UNKNOWN, "second"); // the first is kept
     std::thread([&] {
         char const* m = nullptr;
-        EXPECT_EQ(d.take_error(&m), OC_ERROR_NONE);
+        EXPECT_EQ(d.take_error(&m), CSK_ERROR_NONE);
         EXPECT_STREQ(m, "");
     }).join();
     char const* m = nullptr;
-    EXPECT_EQ(d.take_error(&m), OC_ERROR_CAPACITY);
+    EXPECT_EQ(d.take_error(&m), CSK_ERROR_CAPACITY);
     EXPECT_STREQ(m, "first");
-    EXPECT_EQ(d.take_error(nullptr), OC_ERROR_NONE);
+    EXPECT_EQ(d.take_error(nullptr), CSK_ERROR_NONE);
 }
 
 TEST(Device, Budget) {
-    OCDeviceDesc dd = desc(false);
+    CSKDeviceDesc dd = desc(false);
     dd.memory_budget = 100;
-    OCDeviceImpl d(dd);
+    CSKDeviceImpl d(dd);
     d.reserve(60, "a");
-    EXPECT_THROW(d.reserve(60, "b"), oc::detail::Failure);
+    EXPECT_THROW(d.reserve(60, "b"), csk::detail::Failure);
     EXPECT_EQ(d.bytes(), 60);
-    EXPECT_THROW(d.reserve(std::numeric_limits<int64_t>::max(), "c"), oc::detail::Failure);
+    EXPECT_THROW(d.reserve(std::numeric_limits<int64_t>::max(), "c"), csk::detail::Failure);
     EXPECT_EQ(d.bytes(), 60);
     d.set_budget(50); // below what is held: nothing more
-    EXPECT_THROW(d.reserve(1, "d"), oc::detail::Failure);
+    EXPECT_THROW(d.reserve(1, "d"), csk::detail::Failure);
     d.set_budget(0);
     d.reserve(60, "e");
     EXPECT_EQ(d.bytes(), 120);
@@ -91,47 +91,47 @@ TEST(Device, Budget) {
 }
 
 TEST(Device, MonitorRefuses) {
-    OCDeviceDesc dd = desc(false);
+    CSKDeviceDesc dd = desc(false);
     dd.memory = [](void*, int64_t bytes, bool) { return bytes < 10; };
-    OCDeviceImpl d(dd);
+    CSKDeviceImpl d(dd);
     d.reserve(5, "a");
-    EXPECT_THROW(d.reserve(20, "b"), oc::detail::Failure);
+    EXPECT_THROW(d.reserve(20, "b"), csk::detail::Failure);
     EXPECT_EQ(d.bytes(), 5);
 }
 
 TEST(Device, OverflowWithoutBudget) {
-    OCDeviceDesc dd = desc(false);
+    CSKDeviceDesc dd = desc(false);
     dd.memory_budget = 0;
-    OCDeviceImpl d(dd);
+    CSKDeviceImpl d(dd);
     d.reserve(10, "a");
-    EXPECT_THROW(d.reserve(std::numeric_limits<int64_t>::max(), "b"), oc::detail::Failure);
+    EXPECT_THROW(d.reserve(std::numeric_limits<int64_t>::max(), "b"), csk::detail::Failure);
     EXPECT_EQ(d.bytes(), 10);
 }
 
 // A thread that exits with an unread error does not pass it on to a later thread, which
 // may get the same std::thread::id.
 TEST(Device, ErrorsDieWithTheirThread) {
-    OCDeviceImpl d(desc(false));
-    std::thread([&] { d.record(OC_ERROR_CAPACITY, "unread"); }).join();
+    CSKDeviceImpl d(desc(false));
+    std::thread([&] { d.record(CSK_ERROR_CAPACITY, "unread"); }).join();
     std::atomic<int> seen{-1};
     std::thread([&] { seen = d.take_error(nullptr); }).join();
-    EXPECT_EQ(seen.load(), OC_ERROR_NONE);
+    EXPECT_EQ(seen.load(), CSK_ERROR_NONE);
 }
 
 // A host's thread_local object may read errors as its thread exits, after the library's
 // own thread-local state would have been destroyed.
 TEST(Device, ErrorsReadDuringThreadExit) {
-    OCDeviceImpl d(desc(false));
+    CSKDeviceImpl d(desc(false));
     std::atomic<int> seen{-1};
     std::thread([&] {
         struct Ctx {
-            OCDeviceImpl* d;
+            CSKDeviceImpl* d;
             std::atomic<int>* seen;
             ~Ctx() { *seen = d->take_error(nullptr); }
         };
         thread_local Ctx ctx{&d, &seen};
         (void)ctx;
-        d.record(OC_ERROR_CAPACITY, "at exit");
+        d.record(CSK_ERROR_CAPACITY, "at exit");
     }).join();
-    EXPECT_EQ(seen.load(), OC_ERROR_CAPACITY);
+    EXPECT_EQ(seen.load(), CSK_ERROR_CAPACITY);
 }

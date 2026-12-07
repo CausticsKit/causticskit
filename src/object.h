@@ -14,26 +14,26 @@
 
 #include "device.h"
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace detail {
 
-inline void retain(OCDeviceImpl* d) noexcept {
+inline void retain(CSKDeviceImpl* d) noexcept {
     d->refs.fetch_add(1, std::memory_order_relaxed);
 }
-inline void release(OCDeviceImpl* d) noexcept {
+inline void release(CSKDeviceImpl* d) noexcept {
     if (d->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
         delete d;
 }
 
 // An object of the C ABI; it keeps its device alive.
 struct Object {
-    explicit Object(OCDeviceImpl* d) : device(d) { retain(d); }
+    explicit Object(CSKDeviceImpl* d) : device(d) { retain(d); }
     ~Object() { release(device); }
     Object(Object const&) = delete;
     Object& operator=(Object const&) = delete;
 
     std::atomic<int> refs{1};
-    OCDeviceImpl* const device;
+    CSKDeviceImpl* const device;
 };
 
 template <class T> void release_object(T* o) noexcept {
@@ -72,7 +72,7 @@ template <class T> struct NoFill : std::allocator<T> {
 template <class T, class Alloc = std::allocator<T>> class Buffer {
   public:
     Buffer() = default;
-    explicit Buffer(OCDeviceImpl* d) : d_(d) {}
+    explicit Buffer(CSKDeviceImpl* d) : d_(d) {}
     Buffer(Buffer&& o) noexcept
         : d_(o.d_), v_(std::move(o.v_)), charged_(std::exchange(o.charged_, 0)) {
         o.v_.clear();
@@ -147,7 +147,7 @@ template <class T, class Alloc = std::allocator<T>> class Buffer {
   private:
     void charge(std::size_t n, char const* what) {
         if (n > static_cast<std::size_t>(std::numeric_limits<int64_t>::max()) / sizeof(T))
-            throw Failure(OC_ERROR_OUT_OF_MEMORY, std::string(what) + ": too large");
+            throw Failure(CSK_ERROR_OUT_OF_MEMORY, std::string(what) + ": too large");
         int64_t const need = static_cast<int64_t>(n * sizeof(T));
         if (need > charged_) {
             if (d_)
@@ -156,7 +156,7 @@ template <class T, class Alloc = std::allocator<T>> class Buffer {
         }
     }
 
-    OCDeviceImpl* d_ = nullptr;
+    CSKDeviceImpl* d_ = nullptr;
     std::vector<T, Alloc> v_;
     int64_t charged_ = 0;
 };
@@ -165,4 +165,4 @@ template <class T, class Alloc = std::allocator<T>> class Buffer {
 template <class T> using OverwriteBuffer = Buffer<T, NoFill<T>>;
 
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

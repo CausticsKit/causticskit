@@ -1,10 +1,10 @@
 // mr-sanders at 230e2ac, render/caustics/photon_beams.{h,cpp} and beam_gather.h: the beam
 // BVH's build and its time widths, verbatim, for the parity test. Left out: the gather, and
-// the PhotonBeam fields only it reads. Adapted: oc's copies of sanders/math, bvh::new_scene
+// the PhotonBeam fields only it reads. Adapted: csk's copies of sanders/math, bvh::new_scene
 // inlined (compact off), and tbb::parallel_for's range run whole (each width is its own).
 #pragma once
 
-#include <opencaustics/math.h>
+#include <causticskit/math.h>
 
 #include <algorithm>
 #include <cmath>
@@ -13,10 +13,10 @@
 #include <utility>
 #include <vector>
 
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 namespace mrs {
 
-using oc::Vec3f;
+using csk::Vec3f;
 
 inline constexpr int kCausticNp = 16;
 
@@ -192,4 +192,4 @@ class PhotonBeamBvh {
 };
 
 } // namespace mrs
-OC_API_NAMESPACE_END
+CSK_API_NAMESPACE_END

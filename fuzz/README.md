@@ -1,23 +1,23 @@
 # Fuzzing
 
 libFuzzer targets over the runtime's inputs (PLAN.md 9). Each aborts where an outcome breaks
-`opencaustics.h`, and each refuses the memory reservation the input picks, which the call
-that meets it must report as `OC_ERROR_OUT_OF_MEMORY`.
+`causticskit.h`, and each refuses the memory reservation the input picks, which the call
+that meets it must report as `CSK_ERROR_OUT_OF_MEMORY`.
 
-- `fuzz_photon_map`: appends, `ocPhotonMapBuild` under a budget of 1 to 64 MiB, then
-  `ocPhotonMapGather` against brute force and `oc::gather_ray`; the same map on four threads
+- `fuzz_photon_map`: appends, `cskPhotonMapBuild` under a budget of 1 to 64 MiB, then
+  `cskPhotonMapGather` against brute force and `csk::gather_ray`; the same map on four threads
   must match bitwise.
-- `fuzz_guide`: Pairs and Power builds, credits, `ocGuideAddFeedback`, `ocGuideUpdate`, a
-  store and load round trip, and `ocGuideLoad` on the input's bytes.
-- `fuzz_beam_map` (with `OPENCAUSTICS_ENABLE_BEAMS`): a beam pass, `ocBeamMapBuild` on a host
-  Embree device whose memory monitor refuses as the library's does, then `ocBeamMapGather`.
+- `fuzz_guide`: Pairs and Power builds, credits, `cskGuideAddFeedback`, `cskGuideUpdate`, a
+  store and load round trip, and `cskGuideLoad` on the input's bytes.
+- `fuzz_beam_map` (with `CAUSTICSKIT_ENABLE_BEAMS`): a beam pass, `cskBeamMapBuild` on a host
+  Embree device whose memory monitor refuses as the library's does, then `cskBeamMapGather`.
 
 Build with clang, ASan and UBSan; ctest runs each target over `corpus/` and `regress/`
 (label `fuzz`):
 
 ```sh
 cmake -S . -B build-fuzz -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-    -DOPENCAUSTICS_ENABLE_SANITIZERS=ON -DOPENCAUSTICS_BUILD_FUZZERS=ON
+    -DCAUSTICSKIT_ENABLE_SANITIZERS=ON -DCAUSTICSKIT_BUILD_FUZZERS=ON
 cmake --build build-fuzz && ctest --test-dir build-fuzz -L fuzz
 ```
 

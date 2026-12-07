@@ -2,7 +2,7 @@
 // density, beside mr-sanders' (tests/mrs/photon_map_ref.h) on the same input where it has
 // them, Q17's two layouts of one tree (PLAN.md 12), and SPPM's two library styles as
 // pbrt-v4's fork runs them.
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <benchmark/benchmark.h>
@@ -31,17 +31,17 @@
 
 #include "mrs/photon_map_ref.h"
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
-using oc::RgbPhoton;
-using oc::Vec3f;
+using csk::RgbPhoton;
+using csk::Vec3f;
 using Clock = std::chrono::steady_clock;
 
-float const kSceneRadius = 1.0f;                       // Knn's cap, the receiver's size
-oc::Luminance const kLum{{0.2722f, 0.6741f, 0.0537f}}; // the reference's (ACEScg)
-constexpr uint32_t kBlock = 4096;                      // deposits a host task pushes
+float const kSceneRadius = 1.0f;                        // Knn's cap, the receiver's size
+csk::Luminance const kLum{{0.2722f, 0.6741f, 0.0537f}}; // the reference's (ACEScg)
+constexpr uint32_t kBlock = 4096;                       // deposits a host task pushes
 constexpr uint32_t kQueries = 1u << 16;
 constexpr uint32_t kChecked = 4096; // queries whose results are compared across layouts
 constexpr uint32_t kMaxDensity = 128;
@@ -72,9 +72,9 @@ template <class V, class... K> V const& last(K const&... key) {
 // uniform over the unit square; uniform, the unit square. Times as the map tests': a third
 // of the paths meet nothing that moves. A payload's guide id is its deposit's index.
 struct Deposits {
-    std::vector<oc::Deposit> d;
+    std::vector<csk::Deposit> d;
     std::vector<RgbPhoton> rec;
-    std::vector<oc::PhotonTime> t;
+    std::vector<csk::PhotonTime> t;
 
     Deposits(Dist dist, uint32_t n, uint32_t seed = 1) : d(n), rec(n), t(n) {
         std::mt19937 rng(seed);
@@ -94,50 +94,50 @@ struct Deposits {
 };
 
 // Block b, deposits [b * size, (b + 1) * size), pushed as a host's task does.
-void push_block(oc::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed, uint32_t b,
+void push_block(csk::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed, uint32_t b,
                 uint32_t size) {
     auto const n = static_cast<uint32_t>(in.d.size());
     auto block = pass.block(b);
     for (uint32_t i = b * size; i < std::min(n, (b + 1) * size); ++i)
-        block.push(in.d[i], in.rec[i], timed ? in.t[i] : oc::PhotonTime{});
+        block.push(in.d[i], in.rec[i], timed ? in.t[i] : csk::PhotonTime{});
 }
 
-void fill(oc::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed) {
+void fill(csk::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed) {
     for (uint32_t b = 0; b * kBlock < in.d.size(); ++b)
         push_block(pass, in, timed, b, kBlock);
 }
 
 // A node and its payload as mr-sanders' record.
-mrs::SurfacePhoton surface_photon(oc::PhotonNode const& n, RgbPhoton const& r) {
+mrs::SurfacePhoton surface_photon(csk::PhotonNode const& n, RgbPhoton const& r) {
     mrs::SurfacePhoton p;
     p.pos = n.pos;
     p.dir_in = r.dir;
     p.flux = {r.flux.x, r.flux.y, r.flux.z};
     p.radius = n.radius;
-    p.reach = n.oc_reach;
+    p.reach = n.csk_reach;
     p.guide_pair = r.guide;
-    p.axis = n.oc_axis & 3u;
+    p.axis = n.csk_axis & 3u;
     p.light_pdf = r.light_pdf;
     return p;
 }
 
 // Global: KZ11's alpha at its first pass; Knn: mr-sanders' Np.
-oc::Radius radius(Policy p) {
+csk::Radius radius(Policy p) {
     if (p == kGlobal)
-        return oc::Radius::global(0.01f, 2.0f / 3.0f, 0);
+        return csk::Radius::global(0.01f, 2.0f / 3.0f, 0);
     if (p == kDeposited)
-        return oc::Radius::deposited();
+        return csk::Radius::deposited();
     if (p == kPerQuery)
-        return oc::Radius::per_query();
-    return oc::Radius::knn(mrs::kCausticNp, kSceneRadius);
+        return csk::Radius::per_query();
+    return csk::Radius::knn(mrs::kCausticNp, kSceneRadius);
 }
 
 double seconds(Clock::time_point t0) {
     return std::chrono::duration<double>(Clock::now() - t0).count();
 }
 
-// A device's builds by phase (ocDeviceGetStat) in ms, and its dispatches, per iteration.
-void build_counters(benchmark::State& state, oc::Device const& dev) {
+// A device's builds by phase (cskDeviceGetStat) in ms, and its dispatches, per iteration.
+void build_counters(benchmark::State& state, csk::Device const& dev) {
     double const n =
         static_cast<double>(std::max<benchmark::IterationCount>(state.iterations(), 1));
     for (char const* p : {"take", "copy", "top", "bottom", "payload", "radius", "reach"})
@@ -151,13 +151,13 @@ void build_counters(benchmark::State& state, oc::Device const& dev) {
 // for its next fill.
 void build_lib(benchmark::State& state, Dist dist, uint32_t n, Policy policy, uint32_t threads) {
     Deposits const& in = last<Deposits>(dist, n);
-    oc::DeviceDesc dd;
+    csk::DeviceDesc dd;
     dd.threads = threads;
-    oc::Device const dev(dd);
+    csk::Device const dev(dd);
     bool const timed = policy == kTimedKnn;
-    oc::PhotonPass<RgbPhoton> const pass(dev, n, timed);
-    oc::PhotonMap map(dev);
-    oc::Radius const r = radius(policy);
+    csk::PhotonPass<RgbPhoton> const pass(dev, n, timed);
+    csk::PhotonMap map(dev);
+    csk::Radius const r = radius(policy);
     for (auto _ : state) {
         fill(pass, in, timed);
         auto const t0 = Clock::now();
@@ -191,9 +191,9 @@ std::vector<T> join(std::vector<std::vector<T>> const& blocks) {
 void build_mrs(benchmark::State& state, Dist dist, uint32_t n, Policy policy) {
     Deposits const& in = last<Deposits>(dist, n);
     std::vector<std::vector<mrs::SurfacePhoton>> photons((n + kBlock - 1) / kBlock);
-    std::vector<std::vector<oc::PhotonTime>> times(photons.size());
+    std::vector<std::vector<csk::PhotonTime>> times(photons.size());
     for (uint32_t i = 0; i < n; ++i) {
-        oc::PhotonNode node;
+        csk::PhotonNode node;
         node.pos = in.d[i].pos;
         photons[i / kBlock].push_back(surface_photon(node, in.rec[i]));
         if (policy == kTimedKnn)
@@ -213,16 +213,16 @@ void build_mrs(benchmark::State& state, Dist dist, uint32_t n, Policy policy) {
 }
 
 // Q17: the library's layout, 24 B nodes and the payload beside them, and mr-sanders', the
-// tree's fields inside its 56 B record. Each walks with its own walk (oc::detail::walk,
+// tree's fields inside its 56 B record. Each walks with its own walk (csk::detail::walk,
 // mrs::walk_photons; the same walk up to 0.1, since 0.2 the library's pushes fewer
 // ranges), and pick and gather below are written once.
 struct Split {
-    oc::PhotonMapView<RgbPhoton> m;
+    csk::PhotonMapView<RgbPhoton> m;
     template <class R2, class V> void walk(Vec3f x, R2&& reach2, V&& visit) const {
-        oc::detail::walk(m.nodes, m.n, x, reach2, visit);
+        csk::detail::walk(m.nodes, m.n, x, reach2, visit);
     }
     float radius(uint32_t i) const { return m.nodes[i].radius; }
-    float reach(uint32_t i) const { return m.nodes[i].oc_reach; }
+    float reach(uint32_t i) const { return m.nodes[i].csk_reach; }
     Vec3f flux(uint32_t i) const { return m.records[i].flux; }
 };
 
@@ -239,43 +239,43 @@ struct Interleaved {
     }
 };
 
-// oc::pick's and oc::gather's bodies with a luminance weight and no times: the payload is
+// csk::pick's and csk::gather's bodies with a luminance weight and no times: the payload is
 // read only for photons in the kernel.
-template <class L> Vec3f q17_pick(L const& l, oc::Query const& q) {
-    oc::detail::StreamPick sp{0.0f, q.u};
-    uint32_t chosen = oc::kNone;
+template <class L> Vec3f q17_pick(L const& l, csk::Query const& q) {
+    csk::detail::StreamPick sp{0.0f, q.u};
+    uint32_t chosen = csk::kNone;
     float chosen_w = 0.0f;
     l.walk(
         q.x,
         [&](uint32_t i) {
-            float const r = oc::kernel_radius(l.reach(i), q.r);
+            float const r = csk::kernel_radius(l.reach(i), q.r);
             return r * r;
         },
         [&](uint32_t i, float d2) {
-            float const r = oc::kernel_radius(l.radius(i), q.r);
+            float const r = csk::kernel_radius(l.radius(i), q.r);
             if (!(d2 < r * r))
                 return;
             float const hw = kLum(l.flux(i));
-            if (sp.add(oc::kernel(oc::Kernel::Cone, hw, d2, r))) {
+            if (sp.add(csk::kernel(csk::Kernel::Cone, hw, d2, r))) {
                 chosen = i;
                 chosen_w = hw;
             }
         });
-    return chosen == oc::kNone ? Vec3f{} : l.flux(chosen) * (sp.sum / chosen_w);
+    return chosen == csk::kNone ? Vec3f{} : l.flux(chosen) * (sp.sum / chosen_w);
 }
 
-template <class L> Vec3f q17_gather(L const& l, oc::Query const& q) {
+template <class L> Vec3f q17_gather(L const& l, csk::Query const& q) {
     Vec3f sum;
     l.walk(
         q.x,
         [&](uint32_t i) {
-            float const r = oc::kernel_radius(l.reach(i), q.r);
+            float const r = csk::kernel_radius(l.reach(i), q.r);
             return r * r;
         },
         [&](uint32_t i, float d2) {
-            float const r = oc::kernel_radius(l.radius(i), q.r);
+            float const r = csk::kernel_radius(l.radius(i), q.r);
             if (d2 < r * r)
-                sum = sum + l.flux(i) * oc::kernel(oc::Kernel::Cone, 1.0f, d2, r);
+                sum = sum + l.flux(i) * csk::kernel(csk::Kernel::Cone, 1.0f, d2, r);
         });
     return sum;
 }
@@ -284,21 +284,21 @@ template <class L> Vec3f q17_gather(L const& l, oc::Query const& q) {
 // in about as many photons' discs as each disc holds. Beside it, its tree as mr-sanders'
 // records, and queries drawn as the deposits are, in random order.
 struct LookupMap {
-    oc::Device dev{oc::DeviceDesc{}};
-    oc::PhotonMap map{dev};
+    csk::Device dev{csk::DeviceDesc{}};
+    csk::PhotonMap map{dev};
     uint32_t density;
-    oc::PhotonMapView<RgbPhoton> view;
+    csk::PhotonMapView<RgbPhoton> view;
     std::vector<mrs::SurfacePhoton> tree;
     Split split;
     Interleaved interleaved;
-    std::vector<oc::Query> q;
+    std::vector<csk::Query> q;
     double found = 0.0; // photons in a query's kernel, on average
     std::string error;
 
     LookupMap(Dist dist, uint32_t n, uint32_t k) : density(k), q(kQueries) {
-        oc::PhotonPass<RgbPhoton> const pass(dev, n);
+        csk::PhotonPass<RgbPhoton> const pass(dev, n);
         fill(pass, Deposits(dist, n), false);
-        if (!map.build(pass, oc::Radius::knn(k, kSceneRadius))) {
+        if (!map.build(pass, csk::Radius::knn(k, kSceneRadius))) {
             error = "the build failed";
             return;
         }
@@ -315,20 +315,20 @@ struct LookupMap {
         for (uint32_t j = 0; j < kQueries; ++j) {
             q[j].x = at.d[j].pos;
             q[j].u = u(rng);
-            oc::gather(view, q[j], oc::Kernel::Cone, [&](uint32_t, float) { ++total; });
+            csk::gather(view, q[j], csk::Kernel::Cone, [&](uint32_t, float) { ++total; });
         }
         found = static_cast<double>(total) / kQueries;
 
         // The same photons, picked and summed alike in every layout and implementation.
-        oc::FluxLuminance<RgbPhoton> const w{view, kLum};
+        csk::FluxLuminance<RgbPhoton> const w{view, kLum};
         for (uint32_t j = 0; j < kChecked && error.empty(); ++j) {
-            oc::Picked const p = oc::pick(view, q[j], oc::Kernel::Cone, w);
+            csk::Picked const p = csk::pick(view, q[j], csk::Kernel::Cone, w);
             Vec3f const lib = p ? view[p.index].flux * p.scale : Vec3f{};
             mrs::PhotonQuery const ref =
                 mrs::photon_query(interleaved.m, q[j].x, q[j].u, q[j].r, q[j].time, -1);
             Vec3f sum;
-            oc::gather(view, q[j], oc::Kernel::Cone,
-                       [&](uint32_t i, float wi) { sum = sum + view[i].flux * wi; });
+            csk::gather(view, q[j], csk::Kernel::Cone,
+                        [&](uint32_t i, float wi) { sum = sum + view[i].flux * wi; });
             if (lib != Vec3f{ref.flux.r, ref.flux.g, ref.flux.b} || lib != q17_pick(split, q[j]) ||
                 lib != q17_pick(interleaved, q[j]) || sum != q17_gather(split, q[j]) ||
                 sum != q17_gather(interleaved, q[j]))
@@ -355,30 +355,30 @@ void lookup(benchmark::State& state, Dist dist, uint32_t n, uint32_t density, F 
 }
 
 // Lookups as closures, so each inlines into its loop.
-auto const pick_lib = [](LookupMap const& m, oc::Query const& q) {
-    oc::Picked const p =
-        oc::pick(m.view, q, oc::Kernel::Cone, oc::FluxLuminance<RgbPhoton>{m.view, kLum});
+auto const pick_lib = [](LookupMap const& m, csk::Query const& q) {
+    csk::Picked const p =
+        csk::pick(m.view, q, csk::Kernel::Cone, csk::FluxLuminance<RgbPhoton>{m.view, kLum});
     return p ? m.view[p.index].flux * p.scale : Vec3f{};
 };
 
-auto const pick_mrs = [](LookupMap const& m, oc::Query const& q) {
+auto const pick_mrs = [](LookupMap const& m, csk::Query const& q) {
     return mrs::photon_query(m.interleaved.m, q.x, q.u, q.r, q.time, -1);
 };
 
-auto const gather_lib = [](LookupMap const& m, oc::Query const& q) {
+auto const gather_lib = [](LookupMap const& m, csk::Query const& q) {
     Vec3f sum;
-    oc::gather(m.view, q, oc::Kernel::Cone,
-               [&](uint32_t i, float w) { sum = sum + m.view[i].flux * w; });
+    csk::gather(m.view, q, csk::Kernel::Cone,
+                [&](uint32_t i, float w) { sum = sum + m.view[i].flux * w; });
     return sum;
 };
 
 // Jensen's estimate over the `density` nearest, within the receiver [Jen01c 2.3.1].
-auto const gather_knn_lib = [](LookupMap const& m, oc::Query const& q) {
-    oc::HeapEntry heap[kMaxDensity];
+auto const gather_knn_lib = [](LookupMap const& m, csk::Query const& q) {
+    csk::HeapEntry heap[kMaxDensity];
     Vec3f sum;
-    float const r2 = oc::gather_knn(m.view, q, m.density, kSceneRadius, heap,
-                                    [&](uint32_t i, float) { sum = sum + m.view[i].flux; });
-    return sum / (oc::pi<float> * r2);
+    float const r2 = csk::gather_knn(m.view, q, m.density, kSceneRadius, heap,
+                                     [&](uint32_t i, float) { sum = sum + m.view[i].flux; });
+    return sum / (csk::pi<float> * r2);
 };
 
 // The CPUs this process may run on, as taskset leaves them.
@@ -418,8 +418,8 @@ class PbrtPool {
             w.join();
     }
 
-    // OCDeviceDesc::dispatch.
-    static void dispatch(void* user, uint32_t n, OCTaskFunction task, void* task_user) {
+    // CSKDeviceDesc::dispatch.
+    static void dispatch(void* user, uint32_t n, CSKTaskFunction task, void* task_user) {
         auto& p = *static_cast<PbrtPool*>(user);
         std::unique_lock<std::mutex> lock(p.m_);
         p.loop_ = {task, task_user, 0, n, std::max(1u, n / (8 * p.threads_)), 0};
@@ -430,7 +430,7 @@ class PbrtPool {
 
   private:
     struct Loop {
-        OCTaskFunction task = nullptr;
+        CSKTaskFunction task = nullptr;
         void* user = nullptr;
         uint32_t next = 0, end = 0, chunk = 1, active = 0;
     };
@@ -443,7 +443,7 @@ class PbrtPool {
             return;
         }
         uint32_t const lo = l.next, hi = lo + std::min(l.chunk, l.end - lo);
-        OCTaskFunction const task = l.task;
+        CSKTaskFunction const task = l.task;
         void* const user = l.user;
         l.next = hi;
         ++l.active;
@@ -539,7 +539,8 @@ struct SppmData {
 
 // The host's tasks' blocks: SPPM's visible points at their radii, or its deposits.
 template <class R>
-void push_block(oc::PhotonPass<R> const& pass, SppmData const& d, bool, uint32_t b, uint32_t size) {
+void push_block(csk::PhotonPass<R> const& pass, SppmData const& d, bool, uint32_t b,
+                uint32_t size) {
     constexpr bool kVp = std::is_same_v<R, VisiblePoint>;
     auto const n = static_cast<uint32_t>(kVp ? d.vp.size() : d.ph.size());
     auto block = pass.block(b);
@@ -550,7 +551,7 @@ void push_block(oc::PhotonPass<R> const& pass, SppmData const& d, bool, uint32_t
             block.push({d.ph[i]}, SppmPhoton{{0.f, 0.f, 1.f}, {1.f, 1.f, 1.f, 1.f}});
 }
 
-template <class R> void fill(oc::PhotonPass<R> const& pass, SppmData const& d) {
+template <class R> void fill(csk::PhotonPass<R> const& pass, SppmData const& d) {
     auto const n = std::is_same_v<R, VisiblePoint> ? d.vp.size() : d.ph.size();
     for (uint32_t b = 0; b * kBlock < n; ++b)
         push_block(pass, d, false, b, kBlock);
@@ -570,16 +571,16 @@ void build_sppm(benchmark::State& state, uint32_t threads, bool pool, bool fresh
         return;
     }
     std::optional<PbrtPool> pbrt;
-    oc::DeviceDesc dd;
+    csk::DeviceDesc dd;
     dd.threads = threads;
     if (pool) {
         pbrt.emplace(static_cast<uint32_t>(cpus()));
         dd.dispatch = PbrtPool::dispatch;
         dd.dispatch_user = &*pbrt;
     }
-    oc::Device const dev(dd);
-    oc::PhotonPass<R> const pass(dev);
-    oc::PhotonMap map(dev);
+    csk::Device const dev(dd);
+    csk::PhotonPass<R> const pass(dev);
+    csk::PhotonMap map(dev);
     uint32_t seed = 1;
     for (auto _ : state) {
         if constexpr (std::is_constructible_v<SppmData, K..., uint32_t>)
@@ -607,10 +608,10 @@ template <class R, class D>
 void push(benchmark::State& state, D const& d, uint32_t n, uint32_t size, bool timed,
           Policy policy) {
     PbrtPool pool(static_cast<uint32_t>(cpus()));
-    oc::Device const dev(oc::DeviceDesc{});
-    oc::PhotonPass<R> const pass(dev, 0, timed);
-    oc::PhotonMap map(dev);
-    oc::Radius const r = radius(policy);
+    csk::Device const dev(csk::DeviceDesc{});
+    csk::PhotonPass<R> const pass(dev, 0, timed);
+    csk::PhotonMap map(dev);
+    csk::Radius const r = radius(policy);
     auto task = [&](uint32_t b) { push_block(pass, d, timed, b, size); };
     double pushed = 0.0;
     for (auto _ : state) {
@@ -629,29 +630,30 @@ void push(benchmark::State& state, D const& d, uint32_t n, uint32_t size, bool t
     state.SetItemsProcessed(state.iterations() * n);
     build_counters(state, dev);
     state.counters["push_ms"] =
-        1e3 * pushed / static_cast<double>(std::max<benchmark::IterationCount>(state.iterations(), 1));
+        1e3 * pushed /
+        static_cast<double>(std::max<benchmark::IterationCount>(state.iterations(), 1));
 }
 
-// Per query, the pairs found and, as oc::gather walks (detail::walk with counting
+// Per query, the pairs found and, as csk::gather walks (detail::walk with counting
 // lambdas), the ranges popped (calls to reach2) and the nodes visited.
 struct WalkCounts {
     double found = 0.0, pops = 0.0, visits = 0.0;
     uint64_t pairs = 0;
 };
 template <class R>
-WalkCounts walk_counts(oc::PhotonMapView<R> const& m, std::vector<oc::Query> const& qs) {
+WalkCounts walk_counts(csk::PhotonMapView<R> const& m, std::vector<csk::Query> const& qs) {
     WalkCounts c;
     uint64_t pops = 0, visits = 0;
-    for (oc::Query const& q : qs) {
-        oc::detail::walk(
+    for (csk::Query const& q : qs) {
+        csk::detail::walk(
             m.nodes, m.n, q.x,
             [&](uint32_t i) {
                 ++pops;
-                float const r = oc::kernel_radius(m.nodes[i].oc_reach, q.r);
+                float const r = csk::kernel_radius(m.nodes[i].csk_reach, q.r);
                 return r * r;
             },
-            [&](uint32_t, float) { ++visits; }, oc::detail::box_offset(q.x, m.lo, m.hi));
-        oc::gather(m, q, oc::Kernel::Uniform, [&](uint32_t, float) { ++c.pairs; });
+            [&](uint32_t, float) { ++visits; }, csk::detail::box_offset(q.x, m.lo, m.hi));
+        csk::gather(m, q, csk::Kernel::Uniform, [&](uint32_t, float) { ++c.pairs; });
     }
     double const n = static_cast<double>(std::max<std::size_t>(qs.size(), 1));
     c.found = static_cast<double>(c.pairs) / n;
@@ -664,19 +666,19 @@ WalkCounts walk_counts(oc::PhotonMapView<R> const& m, std::vector<oc::Query> con
 // point queries over the visible points, and the visible points' ball queries over the
 // photons. Both must find the same pairs (PhotonMap.StylesFindTheSamePairs).
 struct SppmMaps {
-    oc::Device dev{oc::DeviceDesc{}};
-    oc::PhotonMap vp_map{dev}, photon_map{dev};
-    oc::PhotonMapView<VisiblePoint> vps;
-    oc::PhotonMapView<SppmPhoton> photons;
-    std::vector<oc::Query> point, ball;
+    csk::Device dev{csk::DeviceDesc{}};
+    csk::PhotonMap vp_map{dev}, photon_map{dev};
+    csk::PhotonMapView<VisiblePoint> vps;
+    csk::PhotonMapView<SppmPhoton> photons;
+    std::vector<csk::Query> point, ball;
     WalkCounts point_counts, ball_counts;
     std::string error;
 
     template <class... K> explicit SppmMaps(K... key) {
         SppmData const d(key...);
         error = d.error;
-        oc::PhotonPass<VisiblePoint> const vp_pass(dev);
-        oc::PhotonPass<SppmPhoton> const photon_pass(dev);
+        csk::PhotonPass<VisiblePoint> const vp_pass(dev);
+        csk::PhotonPass<SppmPhoton> const photon_pass(dev);
         fill(vp_pass, d);
         fill(photon_pass, d);
         if (error.empty() && (!vp_map.build(vp_pass, radius(kDeposited)) ||
@@ -702,7 +704,7 @@ struct SppmMaps {
 // pixel) or a visible point's ball query (photon storing, reading its photon).
 template <bool Point, class... K> void sppm_lookup(benchmark::State& state, K... key) {
     SppmMaps const& m = last<SppmMaps>(key...);
-    std::vector<oc::Query> const& qs = Point ? m.point : m.ball;
+    std::vector<csk::Query> const& qs = Point ? m.point : m.ball;
     if (!m.error.empty() || qs.empty()) {
         state.SkipWithError(m.error.empty() ? "no queries" : m.error);
         return;
@@ -712,13 +714,13 @@ template <bool Point, class... K> void sppm_lookup(benchmark::State& state, K...
         float sum = 0.0f;
         uint64_t pixels = 0;
         if constexpr (Point)
-            oc::gather(m.vps, qs[j], oc::Kernel::Uniform, [&](uint32_t i, float w) {
+            csk::gather(m.vps, qs[j], csk::Kernel::Uniform, [&](uint32_t i, float w) {
                 pixels += m.vps[i];
                 sum += w;
             });
         else
-            oc::gather(m.photons, qs[j], oc::Kernel::Uniform,
-                       [&](uint32_t i, float w) { sum += w * m.photons[i].beta[0]; });
+            csk::gather(m.photons, qs[j], csk::Kernel::Uniform,
+                        [&](uint32_t i, float w) { sum += w * m.photons[i].beta[0]; });
         benchmark::DoNotOptimize(sum);
         benchmark::DoNotOptimize(pixels);
         if (++j == qs.size())
@@ -795,13 +797,13 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
                         add(name, f)->Threads(threads);
                 };
                 q17("q17/pick/split",
-                    [](LookupMap const& m, oc::Query const& q) { return q17_pick(m.split, q); });
-                q17("q17/pick/interleaved", [](LookupMap const& m, oc::Query const& q) {
+                    [](LookupMap const& m, csk::Query const& q) { return q17_pick(m.split, q); });
+                q17("q17/pick/interleaved", [](LookupMap const& m, csk::Query const& q) {
                     return q17_pick(m.interleaved, q);
                 });
                 q17("q17/gather/split",
-                    [](LookupMap const& m, oc::Query const& q) { return q17_gather(m.split, q); });
-                q17("q17/gather/interleaved", [](LookupMap const& m, oc::Query const& q) {
+                    [](LookupMap const& m, csk::Query const& q) { return q17_gather(m.split, q); });
+                q17("q17/gather/interleaved", [](LookupMap const& m, csk::Query const& q) {
                     return q17_gather(m.interleaved, q);
                 });
             }
@@ -849,8 +851,8 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
                 ->UseManualTime()
                 ->Unit(benchmark::kMillisecond);
 
-    // Real iterations: every <name>.vp in OC_BENCH_SPPM_DIR, beside its <name>.ph.
-    if (char const* dir = std::getenv("OC_BENCH_SPPM_DIR")) {
+    // Real iterations: every <name>.vp in CSK_BENCH_SPPM_DIR, beside its <name>.ph.
+    if (char const* dir = std::getenv("CSK_BENCH_SPPM_DIR")) {
         std::vector<std::filesystem::path> dumps;
         std::error_code ec;
         for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;

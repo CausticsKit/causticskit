@@ -1,7 +1,7 @@
 // The OptiX test harness (critic G4): a context on each CUDA device a test uses, a pipeline over
-// OptiX-IR modules (oc_optix_ir), a GAS over boxes and device arrays. Pipelines compile at OptiX's
-// default optimization level, or at level 0 where the environment sets OC_OPTIX_LEVEL_0=1;
-// contexts run in validation mode where it sets OC_OPTIX_VALIDATION=1 (critic G13), as
+// OptiX-IR modules (csk_optix_ir), a GAS over boxes and device arrays. Pipelines compile at OptiX's
+// default optimization level, or at level 0 where the environment sets CSK_OPTIX_LEVEL_0=1;
+// contexts run in validation mode where it sets CSK_OPTIX_VALIDATION=1 (critic G13), as
 // tests/gpu/CMakeLists.txt runs every test. Arrays, pipelines and GASes are made and used with
 // their context's CUDA device current. Failures are gtest's.
 #pragma once
@@ -16,7 +16,7 @@
 
 #include <gtest/gtest.h>
 
-namespace octest {
+namespace csktest {
 
 // Device memory for n Ts, zeroed.
 template <class T> class DeviceArray {
@@ -74,7 +74,7 @@ struct HitGroup {
     Entry is, ah, ch;
 };
 struct Programs {
-    std::vector<char const*> modules; // OptiX-IR files: OC_IR_<name>
+    std::vector<char const*> modules; // OptiX-IR files: CSK_IR_<name>
     Entry raygen;
     std::vector<Entry> miss{Entry{}};      // no program, as OptiX allows (optix_types.h)
     std::vector<HitGroup> hit{HitGroup{}}; // SBT offset i is hit[i]
@@ -123,4 +123,4 @@ class Gas {
     void* buffer_ = nullptr;
 };
 
-} // namespace octest
+} // namespace csktest

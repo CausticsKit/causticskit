@@ -1,1 +1,1 @@
-add_subdirectory(ocref)
+add_subdirectory(cskref)

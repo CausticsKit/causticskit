@@ -1,7 +1,7 @@
 # Correctness only; performance and GPU tests run on fixed machines (PLAN.md §8).
 # CI minutes cost money (GitHub Free: macOS minutes count 10x, Windows 2x): Linux and CUDA
 # run on pushes and pull requests to main; Windows and macOS only on a manual run with
-# all_platforms, which a release passes before it is tagged. ocref's statistical gates (ctest
+# all_platforms, which a release passes before it is tagged. cskref's statistical gates (ctest
 # label consistency) run in linux-gcc alone, a Release build; every other job excludes them.
 name: ci
 
@@ -34,11 +34,11 @@ jobs:
           - { name: gcc,   cc: gcc,   cxx: g++,     flags: "", type: Release }
           - { name: clang, cc: clang, cxx: clang++, flags: "", ctest: "-LE consistency" }
           # Its ctest replays fuzz/corpus and fuzz/regress (label fuzz), blocking.
-          - { name: asan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_SANITIZERS=ON -DOPENCAUSTICS_BUILD_FUZZERS=ON", ctest: "-LE 'consumer|consistency'" }
+          - { name: asan,  cc: clang, cxx: clang++, flags: "-DCAUSTICSKIT_ENABLE_SANITIZERS=ON -DCAUSTICSKIT_BUILD_FUZZERS=ON", ctest: "-LE 'consumer|consistency'" }
           # libtbb and libembree are not instrumented, so TSan runs without them: the
           # parallel tests then go through a std::thread dispatcher. Nor is libcuda, so TSan
-          # builds keep the GPU runtime off (OPENCAUSTICS_ENABLE_GPU's default).
-          - { name: tsan,  cc: clang, cxx: clang++, flags: "-DOPENCAUSTICS_ENABLE_TSAN=ON -DOPENCAUSTICS_TASKING=HOST -DOPENCAUSTICS_ENABLE_BEAMS=OFF", ctest: "-LE 'consumer|consistency'" }
+          # builds keep the GPU runtime off (CAUSTICSKIT_ENABLE_GPU's default).
+          - { name: tsan,  cc: clang, cxx: clang++, flags: "-DCAUSTICSKIT_ENABLE_TSAN=ON -DCAUSTICSKIT_TASKING=HOST -DCAUSTICSKIT_ENABLE_BEAMS=OFF", ctest: "-LE 'consumer|consistency'" }
     name: linux-${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -47,9 +47,9 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libtbb-dev libembree-dev libgtest-dev
       - run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type || 'RelWithDebInfo' }}
-          -DOPENCAUSTICS_BUILD_BENCHMARKS=${{ matrix.type == 'Release' }}
+          -DCAUSTICSKIT_BUILD_BENCHMARKS=${{ matrix.type == 'Release' }}
           -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
-          -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON ${{ matrix.flags }}
+          -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON ${{ matrix.flags }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure ${{ matrix.ctest }}
       # 20 s a target finds what the corpus misses. A crash is a new finding, not the pull
@@ -73,7 +73,7 @@ jobs:
           if-no-files-found: ignore
 
   # The GPU runtime built by nvcc, tested and packaged without a GPU, and the core and the
-  # oc::optix programs compiled for the device by nvcc and by clang CUDA (tests/cuda/): one job,
+  # csk::optix programs compiled for the device by nvcc and by clang CUDA (tests/cuda/): one job,
   # as CI minutes cost money.
   cuda:
     runs-on: ubuntu-24.04
@@ -88,26 +88,26 @@ jobs:
       # Ubuntu's nvcc is CUDA 12.0, which takes GCC up to 12. The configure fetches the OptiX
       # headers the GPU runtime pins.
       - run: >
-          cmake -S . -B build-nvcc -G Ninja -DOPENCAUSTICS_ENABLE_GPU=ON
-          -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON -DCMAKE_CUDA_ARCHITECTURES=75
+          cmake -S . -B build-nvcc -G Ninja -DCAUSTICSKIT_ENABLE_GPU=ON
+          -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON -DCMAKE_CUDA_ARCHITECTURES=75
         env:
           CUDAHOSTCXX: g++-12
       # The OptiX-IR programs named, so a configure that skips them fails here.
-      - run: cmake --build build-nvcc --target all oc_optix_programs_ir
+      - run: cmake --build build-nvcc --target all csk_optix_programs_ir
       # Without a GPU the gpu tests skip and the consumer's hosts expect the GPU device's refusal
       # (tests/consumer/run.cmake). The gpu tests' executables need the libcuda.so.1 that
       # nvidia-cuda-toolkit brings (libnvidia-compute), even to list their tests.
       - run: ctest --test-dir build-nvcc --output-on-failure -LE consistency
         env:
-          OC_CONSUMER_NO_CUDA_DEVICE: 1
+          CSK_CONSUMER_NO_CUDA_DEVICE: 1
       # Clang 18 cannot compile libstdc++ 14's numeric_limits<__float128> for the device, so
       # it gets GCC 12's, as nvcc does. The OptiX headers are the nvcc configure's fetch, in
       # FetchContent's default source directory.
       - run: >
-          cmake -S . -B build-clang -G Ninja -DOPENCAUSTICS_OPTIX_INCLUDE=$PWD/build-nvcc/_deps/oc_optix-src/include
-          -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_COMPILER=clang++
+          cmake -S . -B build-clang -G Ninja -DCAUSTICSKIT_OPTIX_INCLUDE=$PWD/build-nvcc/_deps/csk_optix-src/include
+          -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_COMPILER=clang++
           -DCMAKE_CUDA_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/12
-      - run: cmake --build build-clang --target oc_cuda_core oc_optix_programs
+      - run: cmake --build build-clang --target csk_cuda_core csk_optix_programs
 
   windows:
     if: github.event_name == 'workflow_dispatch' && inputs.all_platforms
@@ -135,7 +135,7 @@ jobs:
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64
           "-Dembree_DIR=$pwd/deps/embree-4.4.1.x64.windows/lib/cmake/embree-4.4.1"
           "-DTBB_DIR=$pwd/deps/oneapi-tbb-2022.3.0/lib/cmake/tbb"
-          -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON
+          -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON
       # Release, as hosts ship: /Ob2 lets MSVC inline any function, RelWithDebInfo's /Ob1 only those
       # marked inline or defined in-class, and C4723 comes after inlining, so the two can differ.
       - run: cmake --build build --config Release
@@ -150,6 +150,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: brew install ninja tbb embree googletest
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENCAUSTICS_WARNINGS_AS_ERRORS=ON
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -LE consistency

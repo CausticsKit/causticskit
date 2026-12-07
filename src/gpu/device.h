@@ -1,7 +1,7 @@
 // The GPU runtime's device (oc-work plan-m3 2.5), declared without CUDA's or OptiX's headers.
 #pragma once
 
-#include <opencaustics/opencaustics_gpu.h>
+#include <causticskit/causticskit_gpu.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -10,29 +10,29 @@
 #include "../device.h"
 #include "kernels.h"
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// A GPU device's state (OCDeviceImpl::gpu), fixed at its creation.
+// A GPU device's state (CSKDeviceImpl::gpu), fixed at its creation.
 struct Gpu {
     Gpu() = default;
     Gpu(Gpu const&) = delete;
     Gpu& operator=(Gpu const&) = delete;
     ~Gpu();
 
-    OCGpuDeviceDesc desc{};
-    OCDeviceImpl* parent = nullptr; // retained
-    void* context = nullptr;        // CUcontext: desc.cuda_context, or the primary one, retained
-    int primary = -1;               // the CUdevice whose primary context is retained
+    CSKGpuDeviceDesc desc{};
+    CSKDeviceImpl* parent = nullptr; // retained
+    void* context = nullptr;         // CUcontext: desc.cuda_context, or the primary one, retained
+    int primary = -1;                // the CUdevice whose primary context is retained
     // OptiX's limits (critic G15), 0 without OptiX
     uint32_t max_primitives_per_gas = 0, max_sbt_offset = 0, visibility_mask_bits = 0;
 };
 
-// ocNewGpuDevice after its argument checks: the device, or a Failure.
-OCDeviceImpl* new_gpu_device(OCDeviceImpl* parent, OCGpuDeviceDesc const& gd, OCDeviceDesc d);
+// cskNewGpuDevice after its argument checks: the device, or a Failure.
+CSKDeviceImpl* new_gpu_device(CSKDeviceImpl* parent, CSKGpuDeviceDesc const& gd, CSKDeviceDesc d);
 
 // A device's AUTO budget while it holds nothing: the free memory cudaMemGetInfo reports, less
-// 256 MiB (PLAN.md 7); ocDeviceSetMemoryBudget adds what it holds. An entry point's work (Scope).
+// 256 MiB (PLAN.md 7); cskDeviceSetMemoryBudget adds what it holds. An entry point's work (Scope).
 int64_t automatic_gpu_budget(Gpu const& g);
 
 // The device's context current while it lives, the caller's restored after (critic G6),
@@ -74,20 +74,20 @@ class DeviceMemory {
     ~DeviceMemory() { reset(); }
 
     // Frees what it holds, then allocates `bytes` on d (a GPU device) or throws a Failure.
-    void allocate(OCDeviceImpl* d, std::size_t bytes, std::size_t alignment, char const* what);
+    void allocate(CSKDeviceImpl* d, std::size_t bytes, std::size_t alignment, char const* what);
     // Allocates `bytes` at max_align_t's 16 B, a record's most (is_record), and queues their
     // copy from host or device memory (cudaMemcpyDefault, by unified addressing) on the
     // device's stream.
-    void upload(OCDeviceImpl* d, void const* from, std::size_t bytes, char const* what);
+    void upload(CSKDeviceImpl* d, void const* from, std::size_t bytes, char const* what);
     void reset() noexcept;
     void* get() const { return p_; }
     std::size_t bytes() const { return bytes_; }
 
   private:
-    OCDeviceImpl* d_ = nullptr;
+    CSKDeviceImpl* d_ = nullptr;
     void* p_ = nullptr;
     std::size_t bytes_ = 0, alignment_ = 0;
 };
 
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

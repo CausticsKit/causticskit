@@ -11,7 +11,7 @@
 // Kept in mr-sanders' formatting (clang-format off), so it diffs against the original.
 #pragma once
 
-#include <opencaustics/photon.h>
+#include <causticskit/photon.h>
 
 #include <algorithm>
 #include <cmath>
@@ -20,13 +20,13 @@
 
 namespace mrs {
 
-using oc::PhotonTime;
-using oc::pi;
-using oc::time_kernel;
-using oc::Vec3f;
-using oc::detail::Bounds3f;
-using oc::detail::expand;
-using oc::detail::StreamPick;
+using csk::PhotonTime;
+using csk::pi;
+using csk::time_kernel;
+using csk::Vec3f;
+using csk::detail::Bounds3f;
+using csk::detail::expand;
+using csk::detail::StreamPick;
 
 // tbb's calls, run serially.
 namespace serial_tbb {

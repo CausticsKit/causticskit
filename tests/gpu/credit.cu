@@ -6,12 +6,12 @@ namespace {
 
 // guide::credit with its add a compare-and-swap loop that stops at UINT64_MAX, as Cycles makes
 // an atomic the hardware lacks (intern/cycles/util/atomic.h:63-80).
-__device__ void credit_cas(oc::guide::FeedbackView const& f, Credit const& c) {
+__device__ void credit_cas(csk::guide::FeedbackView const& f, Credit const& c) {
     if (c.id >= f.n)
         return;
-    if (unsigned long long const q = oc::guide::quantize(c.w)) {
+    if (unsigned long long const q = csk::guide::quantize(c.w)) {
         auto* const p = reinterpret_cast<unsigned long long*>(
-            (c.channel == oc::guide::Channel::Surface ? f.surface : f.beam) + c.id);
+            (c.channel == csk::guide::Channel::Surface ? f.surface : f.beam) + c.id);
         unsigned long long s = *p, old;
         while ((old = atomicCAS(p, s, s + q < s ? ~0ull : s + q)) != s)
             s = old;
@@ -19,19 +19,19 @@ __device__ void credit_cas(oc::guide::FeedbackView const& f, Credit const& c) {
 }
 
 template <bool kCas>
-__global__ void credit_kernel(oc::guide::FeedbackView f, Credit const* c, uint32_t n) {
+__global__ void credit_kernel(csk::guide::FeedbackView f, Credit const* c, uint32_t n) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n)
         return;
     if constexpr (kCas)
         credit_cas(f, c[i]);
     else
-        oc::guide::credit(f, c[i].channel, c[i].id, c[i].w);
+        csk::guide::credit(f, c[i].channel, c[i].id, c[i].w);
 }
 
 } // namespace
 
-void queue_credits(oc::guide::FeedbackView const& f, Credit const* credits, uint32_t n,
+void queue_credits(csk::guide::FeedbackView const& f, Credit const* credits, uint32_t n,
                    void* stream, bool cas) {
     auto const k = cas ? credit_kernel<true> : credit_kernel<false>;
     k<<<(n + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(f, credits, n);
