@@ -37,20 +37,18 @@ struct ShadedLuminance {
     }
 };
 struct FacesNormal {
-    RgbPhoton const* records;
-    OC_HD bool operator()(uint32_t i, Shading const& s) const {
-        return dot(records[i].dir, s.n) > 0.0f;
-    }
+    optix::Photons<RgbPhoton> m;
+    OC_HD bool operator()(uint32_t i, Shading const& s) const { return dot(m[i].dir, s.n) > 0.0f; }
 };
 
 // An order-independent gather (FixedSum).
 struct FluxSum {
-    RgbPhoton const* records;
+    optix::Photons<RgbPhoton> m;
     FixedSum<3> sum;
     OC_HD void operator()(uint32_t i, float w) {
-        sum.add(0, records[i].flux.x * w);
-        sum.add(1, records[i].flux.y * w);
-        sum.add(2, records[i].flux.z * w);
+        sum.add(0, m[i].flux.x * w);
+        sum.add(1, m[i].flux.y * w);
+        sum.add(2, m[i].flux.z * w);
     }
 };
 
@@ -104,8 +102,7 @@ extern "C" __global__ void __raygen__pick_shading() {
 }
 extern "C" __global__ void __intersection__pick_shading() {
     optix::photon_intersection<Shading>(params.photons, Kernel::Uniform,
-                                        ShadedLuminance{params.lum},
-                                        FacesNormal{params.photons.records});
+                                        ShadedLuminance{params.lum}, FacesNormal{params.photons});
 }
 
 // The library's weight.
@@ -122,7 +119,7 @@ extern "C" __global__ void __intersection__pick_luminance() {
 
 extern "C" __global__ void __raygen__gather() {
     uint32_t const i = optixGetLaunchIndex().x;
-    FluxSum visit{params.photons.records, {}};
+    FluxSum visit{params.photons, {}};
     optix::gather(params.photons, query(i), visit);
     params.out[i] = visit.sum.value(0) + visit.sum.value(1) + visit.sum.value(2);
 }

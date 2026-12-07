@@ -97,6 +97,26 @@ template <class T> std::vector<unsigned char> device_bytes(T const* p, std::size
     return v;
 }
 
+// n photons' bytes as a GPU map holds them (optix::Photon): each record, then its node.
+std::vector<unsigned char> photon_bytes(PhotonNode const* nodes, RgbPhoton const* records,
+                                        std::size_t n) {
+    static_assert(sizeof(optix::Photon<RgbPhoton>) == sizeof(RgbPhoton) + sizeof(PhotonNode));
+    std::vector<unsigned char> v;
+    for (std::size_t i = 0; i < n; ++i) {
+        std::vector<unsigned char> const r = host_bytes(records + i, 1),
+                                         d = host_bytes(nodes + i, 1);
+        v.insert(v.end(), r.begin(), r.end());
+        v.insert(v.end(), d.begin(), d.end());
+    }
+    return v;
+}
+
+template <class T> std::vector<T> download(T const* p, std::size_t n) {
+    std::vector<T> v(n);
+    EXPECT_EQ(cudaMemcpy(v.data(), p, n * sizeof(T), cudaMemcpyDeviceToHost), cudaSuccess);
+    return v;
+}
+
 oc::gpu::MapDesc with(OCGpuAccel accel, bool compact = true) {
     oc::gpu::MapDesc md;
     md.accel = accel;
@@ -161,8 +181,10 @@ oc::BeamMap cpu_beams(oc::Device const& d, uint32_t n, bool timed = false) {
 
 } // namespace
 
-// Plan-m3 GL5: the device's arrays are the CPU map's bytes, in its kd order, with its box and
-// generation, under every accel, compacted or not; Knn, Global and Deposited maps, timed or not.
+// Plan-m3 GL5: the device holds the CPU map's bytes, in its kd order, with its times, box and
+// generation, under every accel, compacted or not: under NONE its arrays, under an IAS or GAS
+// its records and nodes interleaved; Knn, Global and Deposited maps, timed or not. Each GPU map
+// takes all four in turn, so its photons' memory grows and is reused for fewer.
 TEST(GpuPhotonMap, CopiesTheCpuMap) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -170,49 +192,60 @@ TEST(GpuPhotonMap, CopiesTheCpuMap) {
     oc::Device const dev(oc::DeviceDesc::defaults());
     oc::gpu::Device const gd = gpu_device(optix.context);
     ASSERT_TRUE(gd);
+    uint32_t const sizes[] = {1000, 1500, 600, 1200};
+    oc::gpu::PhotonMap g[6];
+    for (int i = 0; i < 6; ++i)
+        g[i] = oc::gpu::PhotonMap(gd, with(kAccels[i % 3], i < 3));
     for (int policy = 0; policy < 4; ++policy) {
         oc::Radius const r = policy == 0   ? oc::Radius::knn(8, 0.1f)
                              : policy == 3 ? oc::Radius::deposited()
                                            : oc::Radius::global(0.05f, 2.0f / 3.0f, 0);
-        oc::PhotonMap const m = cpu_map(dev, 1000, r, policy == 0);
+        uint32_t const n = sizes[policy];
+        oc::PhotonMap const m = cpu_map(dev, n, r, policy == 0);
         PhotonMapView<RgbPhoton> const v = m.view<RgbPhoton>();
-        ASSERT_EQ(v.n, 1000u);
+        ASSERT_EQ(v.n, n);
         ASSERT_EQ(v.times != nullptr, policy == 0);
         for (int i = 0; i < 6; ++i) {
             OCGpuAccel const accel = kAccels[i % 3];
-            oc::gpu::PhotonMap g(gd, with(accel, i < 3));
-            ASSERT_TRUE(g.upload(m)) << accel;
-            EXPECT_EQ(g.generation(), m.generation());
-            EXPECT_EQ(g.handle() != 0, accel != OC_GPU_ACCEL_NONE);
-            PhotonMapView<RgbPhoton> const gv = g.view<RgbPhoton>();
-            ASSERT_EQ(gv.n, v.n);
-            EXPECT_EQ(device_bytes(gv.nodes, v.n), host_bytes(v.nodes, v.n));
-            EXPECT_EQ(device_bytes(gv.records, v.n), host_bytes(v.records, v.n));
-            if (v.times) {
-                EXPECT_EQ(device_bytes(gv.times, v.n), host_bytes(v.times, v.n));
-            } else {
-                EXPECT_EQ(gv.times, nullptr);
-            }
+            ASSERT_TRUE(g[i].upload(m)) << accel;
+            EXPECT_EQ(g[i].generation(), m.generation());
+            EXPECT_EQ(g[i].handle() != 0, accel != OC_GPU_ACCEL_NONE);
+            OCGpuPhotonMapData d{};
+            ASSERT_TRUE(ocGpuPhotonMapGetData(g[i].get(), &d));
             for (int a = 0; a < 3; ++a) {
-                EXPECT_EQ(gv.lo[a], v.lo[a]);
-                EXPECT_EQ(gv.hi[a], v.hi[a]);
+                EXPECT_EQ(d.lo[a], v.lo[a]);
+                EXPECT_EQ(d.hi[a], v.hi[a]);
             }
-            optix::Photons<RgbPhoton> const p = g.photons<RgbPhoton>();
-            EXPECT_EQ(p.nodes, gv.nodes);
-            EXPECT_EQ(p.records, gv.records);
-            EXPECT_EQ(p.times, gv.times);
-            EXPECT_EQ(p.handle, g.handle());
-            EXPECT_EQ(p.n, v.n);
-            EXPECT_EQ(g.photons<SpectralPhoton<4>>().n, 0u); // another record
-            EXPECT_EQ(g.view<SpectralPhoton<4>>().n, 0u);
+            PhotonMapView<RgbPhoton> const gv = g[i].view<RgbPhoton>();
+            optix::Photons<RgbPhoton> const p = g[i].photons<RgbPhoton>();
+            if (accel == OC_GPU_ACCEL_NONE) {
+                ASSERT_EQ(gv.n, n);
+                EXPECT_EQ(device_bytes(gv.nodes, n), host_bytes(v.nodes, n));
+                EXPECT_EQ(device_bytes(gv.records, n), host_bytes(v.records, n));
+                EXPECT_EQ(p.n, 0u);
+            } else {
+                ASSERT_EQ(p.n, n);
+                EXPECT_EQ(device_bytes(p.photons, n), photon_bytes(v.nodes, v.records, n));
+                EXPECT_EQ(p.handle, g[i].handle());
+                EXPECT_EQ(gv.n, 0u);
+            }
+            PhotonTime const* const times = accel == OC_GPU_ACCEL_NONE ? gv.times : p.times;
+            if (v.times) {
+                EXPECT_EQ(device_bytes(times, n), host_bytes(v.times, n));
+            } else {
+                EXPECT_EQ(times, nullptr);
+            }
+            EXPECT_EQ(g[i].photons<SpectralPhoton<4>>().n, 0u); // another record
+            EXPECT_EQ(g[i].view<SpectralPhoton<4>>().n, 0u);
         }
     }
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 // Critic G9: an upload at the map's generation makes no CUDA call, so it finds no host error
-// pending; a map built again has another generation and is uploaded again. Critic G18: Clear
-// forgets the generation. A cleared CPU map empties the GPU map, at its generation.
+// pending; a map built again has another generation and is uploaded again, into the photons'
+// memory of the last. Critic G18: Clear forgets the generation and frees it. A cleared CPU map
+// empties the GPU map, at its generation, and frees it too.
 TEST(GpuPhotonMap, SkipsTheGenerationItHolds) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -222,8 +255,9 @@ TEST(GpuPhotonMap, SkipsTheGenerationItHolds) {
     oc::gpu::Device const gd = gpu_device(optix.context, &h);
     oc::gpu::PhotonMap g(gd);
     oc::PhotonMap m = cpu_map(dev, 500, oc::Radius::deposited());
+    int const before = h.allocs;
     ASSERT_TRUE(g.upload(m));
-    int const allocs = h.allocs;
+    int const allocs = h.allocs, fresh = allocs - before;
     uint32_t const first = m.generation();
     ASSERT_TRUE(host_error());
     EXPECT_TRUE(g.upload(m));
@@ -237,7 +271,7 @@ TEST(GpuPhotonMap, SkipsTheGenerationItHolds) {
     EXPECT_EQ(g.size(), 500u);
     ASSERT_TRUE(g.upload(m));
     EXPECT_EQ(g.generation(), m.generation());
-    EXPECT_GT(h.allocs, allocs);
+    EXPECT_EQ(h.allocs - allocs, fresh - 1); // all but the photons'
 
     g.clear();
     EXPECT_EQ(g.size(), 0u);
@@ -254,14 +288,15 @@ TEST(GpuPhotonMap, SkipsTheGenerationItHolds) {
     EXPECT_EQ(g.size(), 0u);
     EXPECT_EQ(g.generation(), m.generation());
     EXPECT_EQ(g.handle(), 0u);
-    EXPECT_EQ(g.view<RgbPhoton>().n, 0u);
+    EXPECT_EQ(g.photons<RgbPhoton>().n, 0u);
     EXPECT_EQ(h.held, 0);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 // Plan-m3 GL5 and graft 9: the build's temp is freed before the compacted structure is
-// allocated, so an upload holds at most its arrays, its boxes and max(temp + output, output +
-// compacted) of OptiX's sizes, and afterwards what the device charges.
+// allocated, so an upload holds at most its photons, its boxes (over its nodes' copy) and
+// max(temp + output, output + compacted) of OptiX's sizes, and afterwards what the device
+// charges.
 TEST(GpuPhotonMap, PeaksWithinOptixsSizing) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -346,8 +381,9 @@ TEST(GpuPhotonMap, ARefusalLeavesItEmpty) {
             }
             EXPECT_EQ(cudaGetLastError(), cudaSuccess);
         }
-        // nodes, records, times; with an accel the boxes, the IAS's instance, and each build's
-        // temp, output and, compacting, its size word
+        // NONE: nodes, records, times. With an accel the photons, the records' copy, times, the
+        // nodes' copy, the IAS's instance, and each build's temp, output and, compacting, its
+        // size word
         int const build = compact ? 3 : 2;
         EXPECT_EQ(refused, accel == OC_GPU_ACCEL_NONE  ? 3
                            : accel == OC_GPU_ACCEL_GAS ? 4 + build
@@ -504,13 +540,12 @@ TEST(GpuPhotonMap, TwoGpusTakeOneCpuMap) {
         ASSERT_TRUE(g[i].set_memory_budget(0));
         ASSERT_TRUE(gm[i].upload(m));
         EXPECT_EQ(current(), primary[1 - i]);
-        PhotonMapView<RgbPhoton> const gv = gm[i].view<RgbPhoton>();
+        optix::Photons<RgbPhoton> const gv = gm[i].photons<RgbPhoton>();
         ASSERT_EQ(gv.n, v.n);
         cudaPointerAttributes a{};
-        ASSERT_EQ(cudaPointerGetAttributes(&a, gv.nodes), cudaSuccess);
+        ASSERT_EQ(cudaPointerGetAttributes(&a, gv.photons), cudaSuccess);
         EXPECT_EQ(a.device, i);
-        EXPECT_EQ(device_bytes(gv.nodes, v.n), host_bytes(v.nodes, v.n));
-        EXPECT_EQ(device_bytes(gv.records, v.n), host_bytes(v.records, v.n));
+        EXPECT_EQ(device_bytes(gv.photons, v.n), photon_bytes(v.nodes, v.records, v.n));
         EXPECT_EQ(device_bytes(gv.times, v.n), host_bytes(v.times, v.n));
     }
     double const held = g[1].stat("memory.bytes");
@@ -583,12 +618,20 @@ TEST(GpuPhotonMap, BuildsOnTheDevice) {
             EXPECT_GT(g.generation(), std::max(last, cpu.generation()));
             last = g.generation();
             EXPECT_EQ(g.handle() != 0, accel != OC_GPU_ACCEL_NONE);
-            EXPECT_EQ(g.view<RgbPhoton>().n, 0u);
+            EXPECT_EQ(g.view<RgbPhoton>().n, 0u); // no kd order
+            OCGpuPhotonMapData d{};
+            ASSERT_TRUE(ocGpuPhotonMapGetData(g.get(), &d));
             optix::Photons<RgbPhoton> const p = g.photons<RgbPhoton>();
-            ASSERT_EQ(p.n, n);
-            EXPECT_EQ(device_bytes(p.nodes, n), host_bytes(want.data(), n));
-            EXPECT_EQ(device_bytes(p.records, n), host_bytes(records.data(), n));
-            EXPECT_EQ(p.times, nullptr);
+            if (accel == OC_GPU_ACCEL_NONE) {
+                EXPECT_EQ(p.n, 0u);
+                EXPECT_EQ(device_bytes(d.nodes, n), host_bytes(want.data(), n));
+                EXPECT_EQ(device_bytes(static_cast<RgbPhoton const*>(d.records), n),
+                          host_bytes(records.data(), n));
+            } else {
+                ASSERT_EQ(p.n, n);
+                EXPECT_EQ(device_bytes(p.photons, n), photon_bytes(want.data(), records.data(), n));
+            }
+            EXPECT_EQ(d.times, nullptr);
             EXPECT_EQ(device_bytes(dn.get(), n), host_bytes(nodes.data(), n));
             ASSERT_TRUE(g.upload(cpu));
             EXPECT_EQ(g.size(), 10u);
@@ -643,8 +686,9 @@ TEST(GpuPhotonMap, BuildsOnTheDevice) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Critic G17: a build over a store of deposits on the map's device takes its arrays, copying
-// nothing, and leaves it empty, without arrays until the next Compact allocates them again.
+// Critic G17: a build over a store of deposits on the map's device takes its arrays and leaves
+// it empty, without arrays until the next Compact allocates them again: a map with an accel
+// frees them once its photons hold their copy, a NONE map holds them.
 // Refused arguments leave the store as it was: Knn, a timed store, another device's deposits,
 // a store that has failed (OC_ERROR_CAPACITY). A NaN Deposited radius fails the build after the
 // store is taken, as ocPhotonMapBuild takes its pass.
@@ -687,11 +731,12 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
     oc::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
     ASSERT_EQ(a.count, n);
 
+    std::vector<PhotonNode> const nodes = download(a.nodes, n);
+    std::vector<RgbPhoton> const records = download(a.records, n);
     ASSERT_TRUE(g.build(dep, r));
     optix::Photons<RgbPhoton> const p = g.photons<RgbPhoton>();
     EXPECT_EQ(p.n, n);
-    EXPECT_EQ(p.nodes, a.nodes);
-    EXPECT_EQ(p.records, a.records);
+    EXPECT_EQ(device_bytes(p.photons, n), photon_bytes(nodes.data(), records.data(), n));
     EXPECT_NE(g.handle(), 0u);
     EXPECT_EQ(dep.arrays().count, 0u);
     EXPECT_EQ(dep.arrays().nodes, nullptr);
@@ -699,8 +744,8 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
     oc::gpu::DepositArrays<RgbPhoton> const again = dep.arrays();
     EXPECT_EQ(again.count, n);
     EXPECT_NE(again.nodes, nullptr);
-    EXPECT_NE(again.nodes, p.nodes);
-    EXPECT_EQ(device_bytes(again.nodes, n), device_bytes(p.nodes, n));
+    EXPECT_EQ(photon_bytes(download(again.nodes, n).data(), download(again.records, n).data(), n),
+              device_bytes(p.photons, n));
     // Plan-m3 2.5: with the host's CUDA error pending, either build does nothing, leaving it.
     uint32_t const built = g.generation();
     auto const pending = [&](bool ok) {
@@ -715,6 +760,14 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
     pending(g.build(again, r));
     ASSERT_TRUE(host_error());
     pending(g.build(dep, r));
+    oc::gpu::PhotonMap none(gd, with(OC_GPU_ACCEL_NONE));
+    oc::gpu::DepositArrays<RgbPhoton> const held = dep.arrays();
+    ASSERT_TRUE(none.build(dep, r));
+    OCGpuPhotonMapData d{};
+    ASSERT_TRUE(ocGpuPhotonMapGetData(none.get(), &d));
+    EXPECT_EQ(static_cast<void const*>(d.nodes), static_cast<void const*>(held.nodes));
+    EXPECT_EQ(d.records, static_cast<void const*>(held.records));
+    EXPECT_EQ(dep.arrays().count, 0u);
 
     w[n / 2].d.radius = std::numeric_limits<float>::quiet_NaN();
     DeviceArray<Stored> const bad(w);
@@ -726,13 +779,82 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
+// OCGpuPhotonMapData's rule under an accel for records of any size or none: each photon is its
+// record's bytes, then at the next multiple of 4 B its node, whether built over a store's arrays
+// or taking the store.
+TEST(GpuPhotonMap, InterleavesRecordsOfAnySizeOrNone) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    oc::gpu::Device const gd = gpu_device(optix.context);
+    uint32_t const n = 1000;
+    std::vector<PhotonNode> nodes(n);
+    for (Stored const& d : deposits(n)) {
+        uint32_t const i = d.record.guide;
+        nodes[i].pos = d.d.pos;
+        nodes[i].radius = d.d.radius;
+        nodes[i].host_bits = static_cast<uint16_t>(i);
+    }
+    std::vector<uint8_t> const stored(n, 1);
+    oc::Radius const r = oc::Radius::deposited();
+    oc::gpu::PhotonMap g(gd, with(OC_GPU_ACCEL_GAS));
+    for (uint32_t const rb : {6u, 0u}) {
+        SCOPED_TRACE(testing::Message() << "record_bytes " << rb);
+        OCGpuDepositsDesc dd;
+        ocGpuDepositsDescInit(&dd);
+        dd.slots = n;
+        dd.record_bytes = rb;
+        oc::Handle<OCGpuDeposits, ocRetainGpuDeposits, ocReleaseGpuDeposits> const dep(
+            ocNewGpuDeposits(gd.get(), &dd));
+        OCGpuDepositSlots v{};
+        ASSERT_TRUE(ocGpuDepositsGetSlots(dep.get(), &v));
+        std::vector<unsigned char> records(std::size_t{n} * rb);
+        for (std::size_t b = 0; b < records.size(); ++b)
+            records[b] = static_cast<unsigned char>(b * 7 + 1);
+        ASSERT_EQ(cudaMemcpy(v.nodes, nodes.data(), n * sizeof(PhotonNode), cudaMemcpyHostToDevice),
+                  cudaSuccess);
+        if (rb) {
+            ASSERT_EQ(cudaMemcpy(v.records, records.data(), records.size(), cudaMemcpyHostToDevice),
+                      cudaSuccess);
+        }
+        ASSERT_EQ(cudaMemcpy(v.stored, stored.data(), n, cudaMemcpyHostToDevice), cudaSuccess);
+        ASSERT_TRUE(ocGpuDepositsCompact(dep.get(), n));
+        OCGpuDepositArrays a{};
+        ASSERT_TRUE(ocGpuDepositsGetArrays(dep.get(), &a));
+        ASSERT_EQ(a.count, n);
+        std::vector<unsigned char> const node_bytes = host_bytes(nodes.data(), n);
+        std::size_t const at = (rb + 3) / 4 * 4, pitch = at + sizeof(PhotonNode);
+        auto const holds_the_rule = [&] {
+            OCGpuPhotonMapData d{};
+            ASSERT_TRUE(ocGpuPhotonMapGetData(g.get(), &d));
+            ASSERT_EQ(d.count, n);
+            EXPECT_EQ(d.record_bytes, rb);
+            std::vector<unsigned char> const got =
+                device_bytes(static_cast<unsigned char const*>(d.photons), n * pitch);
+            for (std::size_t i = 0; i < n; ++i) {
+                unsigned char const* const p = got.data() + i * pitch;
+                unsigned char const* const rec = records.data() + i * rb;
+                unsigned char const* const node = node_bytes.data() + i * sizeof(PhotonNode);
+                ASSERT_TRUE(std::equal(rec, rec + rb, p)) << i;
+                ASSERT_TRUE(std::equal(node, node + sizeof(PhotonNode), p + at)) << i;
+            }
+        };
+        ASSERT_TRUE(ocGpuPhotonMapBuild(g.get(), &a, &r.desc));
+        holds_the_rule();
+        ASSERT_TRUE(ocGpuPhotonMapBuildDeposits(g.get(), dep.get(), &r.desc));
+        holds_the_rule();
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
 // Plan-m3 GL11 at GL9's sites: each allocation of a build on the device refused in turn
 // (without compaction, whose refused buffer only warns: ARefusalLeavesItEmpty) fails it with
-// the map empty, and a retry builds. Over arrays: the copies, the flag, then the boxes and
-// structures, with the store as it was; over a store: the flag on, with the store taken, every
-// byte of it returned; and the Compact after a take, whose store arrays a refusal leaves
-// unallocated, the wave in its slots for the retry. Each with every later allocation refused too
-// (plan-m5 GH3e).
+// the map empty, and a retry builds. Over arrays, with the store as it was: with an accel the
+// photons and the nodes' copy, under NONE the nodes' and the records' copies, then the flag and
+// the structures. Over a store: with an accel the photons, with the store as it was, then the
+// flag on, with it taken, every byte of it returned. And the Compact after a take, whose store
+// arrays a refusal leaves unallocated, the wave in its slots for the retry. Each with every
+// later allocation refused too (plan-m5 GH3e).
 TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -760,8 +882,8 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
             EXPECT_EQ(g.generation(), 0u);
             EXPECT_EQ(g.handle(), 0u);
         };
-        // boxes, then each structure's temp and output; an IAS's instance and its own
-        int const sites = accel == OC_GPU_ACCEL_NONE ? 0 : accel == OC_GPU_ACCEL_GAS ? 3 : 6;
+        // each structure's temp and output; an IAS's instance and its own
+        int const sites = accel == OC_GPU_ACCEL_NONE ? 0 : accel == OC_GPU_ACCEL_GAS ? 2 : 5;
         oc::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
         EXPECT_EQ(each_refusal(
                       h, gd, [&] { return g.build(a, r); },
@@ -772,6 +894,7 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
                       }),
                   3 + sites);
         g.clear();
+        int kept = 0;
         EXPECT_EQ(each_refusal(
                       h, gd,
                       [&] {
@@ -782,10 +905,12 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
                       },
                       [&] {
                           empty();
-                          EXPECT_EQ(dep.arrays().count, 0u);
-                          EXPECT_EQ(gd.stat("memory.bytes"), held - store);
+                          bool const taken = dep.arrays().count == 0;
+                          kept += !taken;
+                          EXPECT_EQ(gd.stat("memory.bytes"), taken ? held - store : held);
                       }),
-                  1 + sites);
+                  (accel == OC_GPU_ACCEL_NONE ? 1 : 2) + sites);
+        EXPECT_EQ(kept, accel == OC_GPU_ACCEL_NONE ? 0 : 1);
         EXPECT_EQ(dep.arrays().nodes, nullptr);
         double const built = gd.stat("memory.bytes");
         EXPECT_EQ(each_refusal(h, gd, compact,

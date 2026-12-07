@@ -211,8 +211,8 @@ and its OptiX programs call `oc::optix`'s bodies (`optix_programs.h`).
 
 | View | From | For |
 |---|---|---|
-| `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `oc::optix::pick`, `gather` |
-| `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`oc::pick`, `oc::gather`) in a kernel or raygen; empty for a map built on the device, which has no kd order |
+| `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `oc::optix::pick`, `gather`; empty for a NONE map |
+| `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`oc::pick`, `oc::gather`) in a kernel or raygen; empty but for an uploaded NONE map (the others have an accel or no kd order) |
 | `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()` |
 | `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
@@ -221,7 +221,14 @@ and its OptiX programs call `oc::optix`'s bodies (`optix_programs.h`).
   slots until the release. The call that replaces or clears them frees or overwrites them
   at once (the host's allocator gets the device's stream), so launches that read them are
   queued on that stream before it or have finished.
-- Each view is standard layout and trivially copyable (`gpu.h`:59-73 asserts it for all
+- `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
+  Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two
+  32 B sectors at any alignment, as in mr-sanders' `SurfacePhoton`, and `report`
+  (`optix_programs.h`) loads them before its radius test. `m[i]` (the record), `node(i)`
+  and `host_bits(i)` read photon i. A record for a GPU map is aligned to at most 8 B
+  (`gpu.h` asserts it). A NONE map, the kd walk's, keeps the CPU map's arrays, whose nodes
+  the walk reads 24 B apart.
+- Each view is standard layout and trivially copyable (`gpu.h`:74-88 asserts it for all
   but `PhotonMapView`, whose members are plain: `photon.h`:89-99), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values
   (`OptixModuleCompileOptions::boundValues`). mr-sanders binds its map's count to 0
