@@ -70,21 +70,22 @@ class PhotonMap : public Handle<OCGpuPhotonMap, ocRetainGpuPhotonMap, ocReleaseG
         return ocGpuPhotonMapBuild(get(), &c, &r.desc);
     }
     void clear() { ocGpuPhotonMapClear(get()); }
-    // oc::optix's programs' map (IAS or GAS); empty if R is not the map's record.
+    // oc::optix's programs' map (IAS or GAS); empty if R is not the map's record, or under NONE.
     template <class R> optix::Photons<R> photons() const {
         static_assert(detail::is_record<R>());
         OCGpuPhotonMapData const d = data();
-        if (d.count && d.record_bytes != sizeof(R))
+        if (d.count && (!d.photons || d.record_bytes != sizeof(R)))
             return {};
-        return {reinterpret_cast<PhotonNode const*>(d.nodes), static_cast<R const*>(d.records),
+        return {static_cast<optix::Photon<R> const*>(d.photons),
                 reinterpret_cast<PhotonTime const*>(d.times), d.handle, d.count};
     }
-    // The core's kd walk over device memory (oc::pick, oc::gather in a kernel); empty if R is
-    // not the map's record, or the map has no kd order.
+    // The core's kd walk over device memory (oc::pick, oc::gather in a kernel): an uploaded
+    // NONE map's arrays; empty if R is not the map's record, or the map has an accel or no kd
+    // order.
     template <class R> PhotonMapView<R> view() const {
         static_assert(detail::is_record<R>());
         OCGpuPhotonMapData const d = data();
-        if (!d.kd || (d.count && d.record_bytes != sizeof(R)))
+        if (!d.kd || (d.count && (!d.nodes || d.record_bytes != sizeof(R))))
             return {};
         return {reinterpret_cast<PhotonNode const*>(d.nodes),
                 static_cast<R const*>(d.records),

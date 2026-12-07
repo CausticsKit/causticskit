@@ -5,7 +5,7 @@
 
 /* Layout of the views the core reads from runtime-built data. The host's copy is
    compiled in through ocDeviceDescInit and checked at device creation. */
-#define OC_VIEW_VERSION 2
+#define OC_VIEW_VERSION 3
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 #define OC_HD __host__ __device__
