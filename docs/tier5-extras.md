@@ -131,6 +131,6 @@ extern "C" __global__ void __anyhit__gather() { oc::optix::gather_anyhit<Sum>();
 - Beam programs keep their own traversal. The intersection program sums through
   `oc::optix::fixed_sum_payload` and `set_fixed_sum_payload`; the raygen packs the six
   payload words itself (`tests/gpu/beam.cu`).
-- Without a ray-tracing pipeline, an uploaded map's `gmap.view<R>()` is a `PhotonMapView`
-  over device memory, and `oc::pick` and `oc::gather` run in a plain CUDA kernel
-  (`tests/gpu/kd_walk_kernel.cu`).
+- Without a ray-tracing pipeline, a map uploaded with `MapDesc::accel = OC_GPU_ACCEL_NONE`
+  gives a `PhotonMapView` over device memory through `view<R>()`, and `oc::pick` and
+  `oc::gather` run in a plain CUDA kernel (`tests/gpu/kd_walk_kernel.cu`).
