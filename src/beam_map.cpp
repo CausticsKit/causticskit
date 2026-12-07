@@ -312,7 +312,7 @@ void OCBeamMapImpl::clear() noexcept {
 void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
     State& s = *s_;
     auto const start = std::chrono::steady_clock::now();
-    oc::detail::Joined j = pass.take();
+    oc::detail::Joined j = pass.take().join();
     try {
         s.record_bytes = pass.desc.record_bytes;
         s.headers = std::move(j.headers);
