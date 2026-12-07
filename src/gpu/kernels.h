@@ -24,8 +24,8 @@ struct Box {
 
 // Queues the boxes of n > 0 deposits' balls (PhotonNodes) on `stream` (a cudaStream_t): pos -+
 // radius, as mr-sanders' (path_pool.cpp:682-684), clamped to -+FLT_MAX where it overflows, as an
-// infinite radius's does (plan-m3 graft 10: OptiX documents no infinite box). The launch's
-// cudaError_t.
+// infinite radius's does (plan-m3 graft 10: OptiX documents no infinite box); `boxes` may be
+// `nodes`, each box over its node. The launch's cudaError_t.
 int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexcept;
 // The same for n > 0 beams (beam::Headers): beam::bounds, the box mr-sanders gives OptiX
 // (path_pool.cpp:914), unclamped: ocBeamMapBuild refuses a box past 1.844e18.

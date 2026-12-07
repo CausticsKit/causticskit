@@ -33,7 +33,7 @@ __global__ void oc_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* b
     PhotonTime const t{0.5f, 0.1f};
     s += time_kernel(&t, 0.45f) + kernel(Kernel::Cone, 1.0f, 0.01f, kernel_radius(0.2f, 0.1f));
     if (photons.n)
-        slots.store(threadIdx.x, {q.x, q.r, 1}, photons.records[0], &t);
+        slots.store(threadIdx.x, {q.x, q.r, 1}, photons[0], &t);
 
     // Beams.
     beam::Query bq;

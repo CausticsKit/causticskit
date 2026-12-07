@@ -114,14 +114,19 @@ static inline void ocGpuMapDescInit(OCGpuMapDesc* d) {
 typedef struct OCGpuPhotonMapImpl* OCGpuPhotonMap;
 
 typedef struct OCGpuPhotonMapData {
-    const OCPhotonHeader* nodes; /* device memory, as OCPhotonMapData's */
+    /* Device memory, as OCPhotonMapData's. NONE: count nodes and records. IAS or GAS: count
+       photons (oc::optix::Photon<R>), each a record of record_bytes, then at the next multiple
+       of 4 B its OCPhotonHeader, so ((record_bytes + 3) & ~3) + 24 B a photon, as records
+       aligned to at most 8 B fit them. */
+    const OCPhotonHeader* nodes;
     const void* records;
+    const void* photons;
     const OCPhotonTime* times;
     uint32_t count;
     uint32_t record_bytes;
     uint32_t generation; /* the CPU map's last uploaded, a device build's own, or 0 */
     uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
-    uint32_t kd;         /* 1: kd order, a PhotonMapView's (uploaded); 0: built on the device */
+    uint32_t kd;         /* 1: kd order (uploaded; under NONE a PhotonMapView's); 0: device-built */
     float lo[3], hi[3];  /* an uploaded map's box (ocPhotonMapGetBounds); else lo > hi */
 } OCGpuPhotonMapData;
 
@@ -132,14 +137,17 @@ OC_API void ocReleaseGpuPhotonMap(OCGpuPhotonMap map) OC_NOEXCEPT;
 
 /* Copies a CPU map (any CPU device's) to the device, in its kd order, and builds the
    acceleration structure over its deposits' balls, pos +- radius clamped to +-FLT_MAX where
-   it overflows, as an infinite radius's does; it waits for the work. At the GPU map's
-   generation it returns true at once, with no CUDA call. Otherwise, unless a CUDA error not
-   the library's is pending (when it does nothing), it first empties the GPU map, so a refused
-   or failed upload leaves it empty and without a generation, and the next one copies again.
-   An empty CPU map, whatever its last build, leaves it empty at the CPU map's generation. A
-   PerQuery build's deposits are refused with an acceleration structure (OC_ERROR_UNSUPPORTED),
-   and more deposits than OptiX's GAS holds (OC_ERROR_CAPACITY). The CPU map must not be built
-   or cleared meanwhile. */
+   it overflows, as an infinite radius's does; it waits for the work. Under an IAS or GAS, each
+   deposit's record and node are interleaved (OCGpuPhotonMapData) by strided copies on the
+   device into memory the map keeps across uploads and builds, grown as they need it, until a
+   clear, a failure or an empty map frees it. At the GPU map's generation it returns true at
+   once, with no CUDA call.
+   Otherwise, unless a CUDA error not the library's is pending (when it does nothing), it first
+   empties the GPU map, so a refused or failed upload leaves it empty and without a
+   generation, and the next one copies again. An empty CPU map, whatever its last build,
+   leaves it empty at the CPU map's generation. A PerQuery build's deposits are refused with an
+   acceleration structure (OC_ERROR_UNSUPPORTED), and more deposits than OptiX's GAS holds
+   (OC_ERROR_CAPACITY). The CPU map must not be built or cleared meanwhile. */
 OC_API bool ocGpuPhotonMapUpload(OCGpuPhotonMap map, OCPhotonMap cpu) OC_NOEXCEPT;
 /* Frees what the map holds and forgets its generation. It queues no work and does not wait
    itself; the free it calls may (cudaFree, the default, "may perform implicit
@@ -291,12 +299,14 @@ OC_API bool ocGpuDepositsClear(OCGpuDeposits deposits) OC_NOEXCEPT;
    holds with an acceleration structure (OC_ERROR_CAPACITY). */
 OC_API bool ocGpuPhotonMapBuild(OCGpuPhotonMap map, const OCGpuDepositArrays* arrays,
                                 const OCRadiusDesc* radius) OC_NOEXCEPT;
-/* The same over the store of deposits on the map's device, taking its arrays instead of
-   copying them, as ocPhotonMapBuild takes its pass: the store is left empty, and the next
-   ocGpuDepositsCompact allocates its arrays again; to hold one store's memory, not two, clear
-   the map before it. Refused arguments leave the store as it was: those above, deposits of
-   another device, and a store that has failed (OC_ERROR_CAPACITY); a refused deposit or
-   allocation fails the build after the store is taken. */
+/* The same over the store of deposits on the map's device, taking its arrays as
+   ocPhotonMapBuild takes its pass: the store is left empty, and the next ocGpuDepositsCompact
+   allocates its arrays again. Under NONE the map holds them, so to hold one store's memory,
+   not two, clear the map before that; under an IAS or GAS it frees them once its photons hold
+   their copy. Refused arguments leave the store as it was: those above, deposits of another
+   device, and a store that has failed (OC_ERROR_CAPACITY), and so does a refused allocation
+   of the photons; a refused deposit or any other allocation fails the build after the store
+   is taken. */
 OC_API bool ocGpuPhotonMapBuildDeposits(OCGpuPhotonMap map, OCGpuDeposits deposits,
                                         const OCRadiusDesc* radius) OC_NOEXCEPT;
 
