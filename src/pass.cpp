@@ -138,11 +138,19 @@ bool OCPassImpl::append(uint32_t block, void const* headers, void const* records
 }
 
 oc::detail::Joined OCPassImpl::take() {
-    std::map<uint32_t, Block> blocks;
+    Segment* head = nullptr;
     Region region(device); // freed, and its charge released, when take() returns
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        blocks.swap(blocks_);
+        // The blocks' segments chained in block order, and the map cleared: a new map to swap
+        // with may allocate (MSVC's sentinel node), which could throw before the pass empties.
+        Segment** tail = &head;
+        for (auto const& kv : blocks_)
+            if (kv.second.head) {
+                *tail = kv.second.head;
+                tail = &kv.second.tail->next;
+            }
+        blocks_.clear();
         region.swap(region_);
         count_.store(0, std::memory_order_relaxed);
         if (failed_.exchange(false, std::memory_order_relaxed))
@@ -150,9 +158,8 @@ oc::detail::Joined OCPassImpl::take() {
                                       std::exchange(failure_message_, {}));
     }
     std::size_t n = 0;
-    for (auto const& kv : blocks)
-        for (Segment const* s = kv.second.head; s; s = s->next)
-            n += s->n;
+    for (Segment const* s = head; s; s = s->next)
+        n += s->n;
     if (n > std::numeric_limits<uint32_t>::max())
         throw oc::detail::Failure(OC_ERROR_CAPACITY, "a pass holds more than 2^32 - 1 deposits");
 
@@ -164,18 +171,17 @@ oc::detail::Joined OCPassImpl::take() {
     if (desc.timed)
         j.times.reserve(n, "pass times");
     // MRS photon_tracer.cpp join(): each block's segments in append order.
-    for (auto const& kv : blocks)
-        for (Segment const* s = kv.second.head; s; s = s->next) {
-            auto const* p = reinterpret_cast<uint8_t const*>(s + 1);
-            j.headers.append(p, s->n * hb, "pass headers");
-            p += s->n * hb;
-            if (desc.timed) {
-                j.times.append(static_cast<oc::PhotonTime const*>(static_cast<void const*>(p)),
-                               s->n, "pass times");
-                p += s->n * sizeof(OCPhotonTime);
-            }
-            j.records.append(p, s->n * rb, "pass records");
+    for (Segment const* s = head; s; s = s->next) {
+        auto const* p = reinterpret_cast<uint8_t const*>(s + 1);
+        j.headers.append(p, s->n * hb, "pass headers");
+        p += s->n * hb;
+        if (desc.timed) {
+            j.times.append(static_cast<oc::PhotonTime const*>(static_cast<void const*>(p)), s->n,
+                           "pass times");
+            p += s->n * sizeof(OCPhotonTime);
         }
+        j.records.append(p, s->n * rb, "pass records");
+    }
     // The pass keeps the chunk it claimed from last, at most 32 MiB, for its next fill, as
     // Embree's FastAllocator::reset keeps its blocks: a pass refilled every iteration (as
     // pbrt-v4's SPPM refills its two) writes pages it already has instead of new ones,
