@@ -3,13 +3,13 @@
 // any-hit disabled (trace.cu:751-797).
 #include "programs.h"
 
-#include <opencaustics/optix_programs.h>
+#include <causticskit/optix_programs.h>
 
 extern "C" __constant__ BeamParams params;
 
 extern "C" __global__ void __raygen__beam() {
     uint32_t const i = optixGetLaunchIndex().x;
-    oc::beam::Query const q = params.queries[i];
+    csk::beam::Query const q = params.queries[i];
     uint64_t* const sum = params.sums + 3 * i;
     unsigned p[6];
     for (int c = 0; c < 3; ++c) {
@@ -25,12 +25,12 @@ extern "C" __global__ void __raygen__beam() {
 
 extern "C" __global__ void __intersection__beam() {
     uint32_t const i = optixGetPrimitiveIndex(), q = optixGetLaunchIndex().x;
-    oc::beam::Hit h;
-    if (!oc::beam::hit(params.headers[i], params.queries[q], h))
+    csk::beam::Hit h;
+    if (!csk::beam::hit(params.headers[i], params.queries[q], h))
         return;
     params.sets[q * params.words + i / 32] |= 1u << i % 32;
-    oc::FixedSum<3> s = oc::optix::fixed_sum_payload();
+    csk::FixedSum<3> s = csk::optix::fixed_sum_payload();
     for (int c = 0; c < 3; ++c)
         s.add(c, params.records[i].flux[c] * h.k);
-    oc::optix::set_fixed_sum_payload(s);
+    csk::optix::set_fixed_sum_payload(s);
 }

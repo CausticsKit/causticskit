@@ -1,7 +1,7 @@
 // Volume points (plan-m4 4.5): gather_ray, the library's walk over implicit boxes and scalar
 // reach (arm A), beside Jar08 Alg. 1's per-node boxes (arm B, here only), on the fog's map and
 // a synthetic light shaft.
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <benchmark/benchmark.h>
@@ -17,25 +17,25 @@
 #include <utility>
 #include <vector>
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
-using oc::RayQuery;
-using oc::RgbPhoton;
-using oc::Vec3f;
-using oc::detail::Bounds3f;
-using View = oc::PhotonMapView<RgbPhoton>;
+using csk::RayQuery;
+using csk::RgbPhoton;
+using csk::Vec3f;
+using csk::detail::Bounds3f;
+using View = csk::PhotonMapView<RgbPhoton>;
 
 constexpr uint32_t kRes = 128; // a camera's pixels a side, the fog's
-constexpr oc::Kernel kKernel = oc::Kernel::Biweight;
-oc::HgMedium const kMedium{{0.9f, 0.5f, 1.4f}, {1.3f, 0.8f, 1.7f}, 0.3f}; // ocref's fog's
-RgbPhoton const kRecord{{0.f, 0.f, 1.f}, Vec3f(1.f), oc::kNone, 1.f};
+constexpr csk::Kernel kKernel = csk::Kernel::Biweight;
+csk::HgMedium const kMedium{{0.9f, 0.5f, 1.4f}, {1.3f, 0.8f, 1.7f}, 0.3f}; // cskref's fog's
+RgbPhoton const kRecord{{0.f, 0.f, 1.f}, Vec3f(1.f), csk::kNone, 1.f};
 
 enum Arm { kLib, kBoxes };
 char const* const kArmName[] = {"lib", "boxes"};
 // An orthographic camera's rays and a pinhole's cones, clipping each photon's radius to a pixel's,
-// and the orthographic rays again at the photons' own, as Jar08's estimate and ocref's
+// and the orthographic rays again at the photons' own, as Jar08's estimate and cskref's
 // progressive fog query.
 enum Rays { kStraight, kCone, kUnclipped };
 char const* const kRaysName[] = {"straight", "cone", "unclipped"};
@@ -53,7 +53,7 @@ Bounds3f build_boxes(View const& m, Bounds3f* box, uint32_t lo, uint32_t hi) {
             b.hi[a] = (std::max)(b.hi[a], h + std::abs(h) * 0x1p-23f);
         }
     };
-    if (hi - lo <= oc::detail::kLeaf) {
+    if (hi - lo <= csk::detail::kLeaf) {
         for (uint32_t i = lo; i < hi; ++i)
             ball(i);
     } else {
@@ -79,7 +79,7 @@ void walk_boxes(View const& m, Bounds3f const* box, RayQuery const& q, Pop&& pop
     t = t < q.t1 ? t : q.t1;
     if (!(t >= q.t0))
         return;
-    float const e = (m.nodes[m.n / 2].oc_reach + t) * 0x1p-21f;
+    float const e = (m.nodes[m.n / 2].csk_reach + t) * 0x1p-21f;
     struct Range {
         uint32_t lo, hi;
     };
@@ -96,9 +96,9 @@ void walk_boxes(View const& m, Bounds3f const* box, RayQuery const& q, Pop&& pop
                 glo[a] = l - std::abs(l) * 0x1p-23f;
                 ghi[a] = h + std::abs(h) * 0x1p-23f;
             }
-            if (!oc::detail::slab(q.o, inv, glo, ghi, q.t0, q.t1))
+            if (!csk::detail::slab(q.o, inv, glo, ghi, q.t0, q.t1))
                 break;
-            if (r.hi - r.lo <= oc::detail::kLeaf) {
+            if (r.hi - r.lo <= csk::detail::kLeaf) {
                 for (uint32_t i = r.lo; i < r.hi; ++i)
                     visit(i);
                 break;
@@ -122,10 +122,10 @@ void gather_boxes(View const& m, Bounds3f const* box, RayQuery const& q, Visit&&
             if (!(t >= q.t0 && t < q.t1))
                 return;
             float const d2 = length_squared(v - q.d * t);
-            float const r = oc::kernel_radius(m.nodes[i].radius, q.r(t));
+            float const r = csk::kernel_radius(m.nodes[i].radius, q.r(t));
             if (!(d2 < r * r))
                 return;
-            float const w = oc::kernel(kKernel, 1.0f, d2, r);
+            float const w = csk::kernel(kKernel, 1.0f, d2, r);
             if (w > 0.0f)
                 visit(i, t, w);
         });
@@ -143,7 +143,7 @@ std::vector<RayQuery> camera(Vec3f lo, Vec3f hi, Rays rays) {
         RayQuery& q = v[p];
         q.o = {pinhole.x + w * at(p % kRes), pinhole.y + w * at(p / kRes), lo.z};
         q.d = rays == kCone ? (q.o - pinhole) / length(q.o - pinhole) : Vec3f{0.f, 0.f, 1.f};
-        q.t1 = oc::detail::kInfinity;
+        q.t1 = csk::detail::kInfinity;
         for (int a = 0; a < 3; ++a)
             q.t1 = (std::min)(q.t1, ((q.d[a] < 0.0f ? lo[a] : hi[a]) - q.o[a]) / q.d[a]);
         q.dr = rays == kCone ? 0.5f / kRes : 0.0f;
@@ -160,13 +160,13 @@ struct Counts {
 
 // A map's photons, its radius policy and its straight rays, the camera's if none.
 struct Input {
-    std::vector<oc::Deposit> d;
-    oc::Radius radius = oc::Radius::deposited();
+    std::vector<csk::Deposit> d;
+    csk::Radius radius = csk::Radius::deposited();
     std::vector<RayQuery> straight;
     std::string error;
 };
 
-// ocref fog --dump's file (fog.cpp dump): n and m, uint32, then n photons' x, y, z and radius,
+// cskref fog --dump's file (fog.cpp dump): n and m, uint32, then n photons' x, y, z and radius,
 // Knn(32)'s, and m rays' o, d, t0, t1 and r0, floats.
 Input fog_input(char const* path) {
     Input in;
@@ -192,11 +192,11 @@ Input fog_input(char const* path) {
 // sigma^2 of it for each uniform photon. The shape is unsourced.
 Input shaft_input() {
     Input in;
-    in.radius = oc::Radius::knn(32);
+    in.radius = csk::Radius::knn(32);
     std::mt19937 rng(1);
     std::uniform_real_distribution<float> u(0.f, 1.f);
     std::normal_distribution<float> g(0.5f, 0.05f);
-    float const k = 20.0f * oc::pi<float> * 0.05f * 0.05f;
+    float const k = 20.0f * csk::pi<float> * 0.05f * 0.05f;
     for (uint32_t i = 0; i < (1u << 20); ++i)
         in.d.push_back({u(rng) < k / (1.0f + k) ? Vec3f{u(rng), g(rng), g(rng)}
                                                 : Vec3f{u(rng), u(rng), u(rng)}});
@@ -207,8 +207,8 @@ using Hits = std::vector<std::tuple<uint32_t, uint32_t, uint32_t>>; // (i, t, w)
 
 // A map, arm B's boxes and the rays, along which both arms find the same photons.
 struct Data {
-    oc::Device dev{oc::DeviceDesc{}};
-    oc::PhotonMap map{dev};
+    csk::Device dev{csk::DeviceDesc{}};
+    csk::PhotonMap map{dev};
     View view;
     std::vector<Bounds3f> boxes;
     std::vector<RayQuery> rays[3];
@@ -218,8 +218,8 @@ struct Data {
     explicit Data(Input const& in) : error(in.error) {
         if (!error.empty())
             return;
-        oc::PhotonPass<RgbPhoton> const pass(dev, static_cast<int64_t>(in.d.size()));
-        for (auto block = pass.block(0); oc::Deposit const& d : in.d)
+        csk::PhotonPass<RgbPhoton> const pass(dev, static_cast<int64_t>(in.d.size()));
+        for (auto block = pass.block(0); csk::Deposit const& d : in.d)
             block.push(d, kRecord);
         if (!map.build(pass, in.radius)) {
             error = "the build failed";
@@ -245,14 +245,14 @@ struct Data {
                                              std::bit_cast<uint32_t>(w));
                     };
                 };
-                oc::gather_ray(view, q, kKernel, into(kLib));
+                csk::gather_ray(view, q, kKernel, into(kLib));
                 gather_boxes(view, boxes.data(), q, into(kBoxes));
                 // gather_ray's walk; its reach must stay gather_ray's (photon.h).
-                oc::detail::walk_ray(
+                csk::detail::walk_ray(
                     view.nodes, view.n, view.lo, view.hi, q,
                     [&](uint32_t i, float t) {
                         ++c[kLib]->pops;
-                        return oc::kernel_radius(view.nodes[i].oc_reach, q.r(t));
+                        return csk::kernel_radius(view.nodes[i].csk_reach, q.r(t));
                     },
                     [&](uint32_t) { ++c[kLib]->visits; });
                 walk_boxes(
@@ -274,7 +274,7 @@ struct Data {
 };
 
 Data const& fog() {
-    static Data const d(fog_input(std::getenv("OC_BENCH_FOG")));
+    static Data const d(fog_input(std::getenv("CSK_BENCH_FOG")));
     return d;
 }
 Data const& shaft() {
@@ -282,7 +282,7 @@ Data const& shaft() {
     return d;
 }
 
-// Every ray's gather_ray an iteration, through the fog's functor as ocref's host does; `ray` is
+// Every ray's gather_ray an iteration, through the fog's functor as cskref's host does; `ray` is
 // the time a ray.
 template <Arm A> void lookup(benchmark::State& state, Data const& (*data)(), Rays s) {
     Data const& d = data();
@@ -297,7 +297,7 @@ template <Arm A> void lookup(benchmark::State& state, Data const& (*data)(), Ray
                 sum = sum + kMedium(d.view[i], t, q) * w;
             };
             if constexpr (A == kLib)
-                oc::gather_ray(d.view, q, kKernel, visit);
+                csk::gather_ray(d.view, q, kKernel, visit);
             else
                 gather_boxes(d.view, d.boxes.data(), q, visit);
             benchmark::DoNotOptimize(sum);
@@ -333,7 +333,7 @@ void build(benchmark::State& state, Data const& (*data)()) {
 
 [[maybe_unused]] bool const registered = [] {
     std::vector<std::pair<char const*, Data const& (*)()>> data;
-    if (std::getenv("OC_BENCH_FOG"))
+    if (std::getenv("CSK_BENCH_FOG"))
         data.emplace_back("fog", fog);
     data.emplace_back("shaft", shaft);
     for (auto const& [name, f] : data) {

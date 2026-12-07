@@ -1,5 +1,5 @@
-OpenCaustics
-Copyright 2026 The OpenCaustics Authors
+CausticsKit
+Copyright 2026 The CausticsKit Authors
 
 Licensed under the Apache License, Version 2.0 (LICENSE-APACHE) or the MIT
 license (LICENSE-MIT), at your option.
@@ -9,7 +9,7 @@ under Apache-2.0 OR MIT.
 
 Third-party code
 ----------------
-Only tests/test_core.cpp and examples/ocref/ carry any. Neither is installed.
+Only tests/test_core.cpp and examples/cskref/ carry any. Neither is installed.
 
 pbrt-v3 (github.com/mmp/pbrt-v3 at 13d871f): parts of integrators/sppm.cpp,
 integrators/bdpt.cpp, core/spectrum.h and core/geometry.h, under the
@@ -42,7 +42,7 @@ BSD-2-Clause license:
 pbrt-v4 (github.com/mmp/pbrt-v4 at 20e41fd): from util/sampling.h,
 SampleDiscrete in tests/test_core.cpp and SampleUniformSphere,
 SampleUniformDiskConcentric, SampleCosineHemisphere, PowerHeuristic,
-SampleExponential and SampleUniformCone in examples/ocref/, with
+SampleExponential and SampleUniformCone in examples/cskref/, with
 util/vecmath.h's Bounds3::IntersectP, whose pt.h and fog.cpp follow
 cpu/integrators.cpp's PathIntegrator::Li, SampleLd and VolPathIntegrator,
 under the Apache License, Version 2.0 (LICENSE-APACHE):

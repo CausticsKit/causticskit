@@ -1,4 +1,4 @@
-set(OpenCaustics_DIR "${OC_A_DIR}")
-find_package(OpenCaustics 0.4 REQUIRED CONFIG)
+set(CausticsKit_DIR "${CSK_A_DIR}")
+find_package(CausticsKit 0.4 REQUIRED CONFIG)
 add_library(use_a STATIC a.cpp)
-target_link_libraries(use_a PRIVATE OpenCaustics::runtime)
+target_link_libraries(use_a PRIVATE CausticsKit::runtime)

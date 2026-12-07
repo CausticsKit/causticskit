@@ -2,7 +2,7 @@
 // widths against mr-sanders' (tests/mrs/beams_ref.h), the failure contract and the budget,
 // a host RTCDevice, and mr-sanders' tests/render/test_photon_beams.cpp (disabled there and
 // stale) on the library.
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -19,7 +19,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-#if OC_TASKING_TBB
+#if CSK_TASKING_TBB
 #include <tbb/global_control.h>
 #endif
 
@@ -27,13 +27,13 @@ RTC_NAMESPACE_USE // before the verbatim reference, which names Embree's types u
 
 #include "mrs/beams_ref.h"
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
-using oc::RgbBeam;
-using oc::Vec3f;
-using oc::beam::Header;
+using csk::RgbBeam;
+using csk::Vec3f;
+using csk::beam::Header;
 
 float const kInf = std::numeric_limits<float>::infinity();
 
@@ -47,8 +47,8 @@ RgbBeam record() {
 }
 
 // A window of a ray, u_width 1 making the width the beam's own (mr-sanders' query()).
-oc::beam::Query query(Vec3f o, Vec3f d, float t1) {
-    oc::beam::Query q;
+csk::beam::Query query(Vec3f o, Vec3f d, float t1) {
+    csk::beam::Query q;
     q.origin = o;
     q.dir = d;
     q.t_far = t1;
@@ -58,36 +58,36 @@ oc::beam::Query query(Vec3f o, Vec3f d, float t1) {
 }
 
 // mr-sanders' query medium: isotropic, albedo 1, culled at half density.
-oc::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
+csk::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
 
 Vec3f normalize(Vec3f v) {
     return v / length(v);
 }
 
 // Pushes beams over `blocks` blocks of the pass.
-oc::BeamPass<RgbBeam> fill(oc::Device const& d, std::vector<Header> const& hs,
-                           std::vector<oc::PhotonTime> const* ts = nullptr, uint32_t blocks = 1,
-                           int64_t capacity = 0) {
-    oc::BeamPass<RgbBeam> pass(d, capacity, ts != nullptr);
+csk::BeamPass<RgbBeam> fill(csk::Device const& d, std::vector<Header> const& hs,
+                            std::vector<csk::PhotonTime> const* ts = nullptr, uint32_t blocks = 1,
+                            int64_t capacity = 0) {
+    csk::BeamPass<RgbBeam> pass(d, capacity, ts != nullptr);
     std::size_t const per = (hs.size() + blocks - 1) / blocks;
     for (uint32_t b = 0; b < blocks; ++b) {
         auto block = pass.block(b);
         for (std::size_t i = b * per; i < std::min(hs.size(), (b + 1) * per); ++i)
-            block.push(hs[i], record(), ts ? (*ts)[i] : oc::PhotonTime{});
+            block.push(hs[i], record(), ts ? (*ts)[i] : csk::PhotonTime{});
     }
     return pass;
 }
 
 struct Visit {
     uint32_t i;
-    OCBeamHit h;
+    CSKBeamHit h;
     float kt;
 };
 
-std::vector<Visit> gather(oc::BeamMap const& m, oc::beam::Query const& q) {
+std::vector<Visit> gather(csk::BeamMap const& m, csk::beam::Query const& q) {
     std::vector<Visit> v;
-    EXPECT_TRUE(m.gather(q, [&](uint32_t i, oc::beam::Hit const& h, float kt) {
-        OCBeamHit out;
+    EXPECT_TRUE(m.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
+        CSKBeamHit out;
         std::memcpy(&out, &h, sizeof(out));
         v.push_back({i, out, kt});
     }));
@@ -96,14 +96,14 @@ std::vector<Visit> gather(oc::BeamMap const& m, oc::beam::Query const& q) {
 }
 
 // Every beam beam::hit finds, in index order: what a gather must visit.
-std::vector<Visit> brute_force(oc::BeamMapView<RgbBeam> const& m, oc::beam::Query const& q) {
+std::vector<Visit> brute_force(csk::BeamMapView<RgbBeam> const& m, csk::beam::Query const& q) {
     std::vector<Visit> v;
     for (uint32_t i = 0; i < m.n; ++i) {
-        float const kt = oc::time_kernel(m.times ? m.times + i : nullptr, q.time);
-        oc::beam::Hit h{};
-        if (!(kt > 0.f) || !oc::beam::hit(m.headers[i], q, h))
+        float const kt = csk::time_kernel(m.times ? m.times + i : nullptr, q.time);
+        csk::beam::Hit h{};
+        if (!(kt > 0.f) || !csk::beam::hit(m.headers[i], q, h))
             continue;
-        OCBeamHit out;
+        CSKBeamHit out;
         std::memcpy(&out, &h, sizeof(out));
         v.push_back({i, out, kt});
     }
@@ -114,7 +114,7 @@ void expect_same(std::vector<Visit> const& a, std::vector<Visit> const& b) {
     ASSERT_EQ(a.size(), b.size());
     for (std::size_t j = 0; j < a.size(); ++j) {
         EXPECT_EQ(a[j].i, b[j].i);
-        EXPECT_EQ(std::memcmp(&a[j].h, &b[j].h, sizeof(OCBeamHit)), 0) << "beam " << a[j].i;
+        EXPECT_EQ(std::memcmp(&a[j].h, &b[j].h, sizeof(CSKBeamHit)), 0) << "beam " << a[j].i;
         EXPECT_EQ(a[j].kt, b[j].kt);
     }
 }
@@ -123,7 +123,7 @@ void expect_same(std::vector<Visit> const& a, std::vector<Visit> const& b) {
 // quarter of the photons met nothing that moves (h = 1).
 struct Beams {
     std::vector<Header> h;
-    std::vector<oc::PhotonTime> t;
+    std::vector<csk::PhotonTime> t;
 };
 
 Beams random_beams(uint32_t photons, float len, uint32_t seed) {
@@ -131,7 +131,7 @@ Beams random_beams(uint32_t photons, float len, uint32_t seed) {
     std::uniform_real_distribution<float> u(0.f, 1.f);
     Beams b;
     for (uint32_t p = 0; p < photons; ++p) {
-        oc::PhotonTime const t{u(rng), u(rng) < 0.25f ? 1.f : 0.5f};
+        csk::PhotonTime const t{u(rng), u(rng) < 0.25f ? 1.f : 0.5f};
         Vec3f x{u(rng), u(rng), u(rng)};
         for (int c = 1 + int(4.f * u(rng)); c > 0; --c) {
             Vec3f const y = x + normalize(Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f)) * len;
@@ -144,7 +144,7 @@ Beams random_beams(uint32_t photons, float len, uint32_t seed) {
 }
 
 // A host job system of plain threads.
-void threads_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_user) {
+void threads_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
     std::vector<std::thread> ts;
     for (uint32_t i = 0; i < count; ++i)
         ts.emplace_back(task, task_user, i);
@@ -154,10 +154,10 @@ void threads_dispatch(void*, uint32_t count, OCTaskFunction task, void* task_use
 
 struct Errors {
     std::atomic<int> n{0};
-    std::atomic<int> last{OC_ERROR_NONE};
+    std::atomic<int> last{CSK_ERROR_NONE};
 };
 
-void on_error(void* u, OCError code, OCSeverity, char const*) {
+void on_error(void* u, CSKError code, CSKSeverity, char const*) {
     auto& e = *static_cast<Errors*>(u);
     e.n++;
     e.last = code;
@@ -189,24 +189,25 @@ testing::AssertionResult newer(uint32_t g, uint32_t& last) {
 
 // Jarosz et al. 2011 eq. 38 for one beam crossed at right angles mid-length.
 TEST(PhotonBeams, BeamBeam1DMatchesAnalytic) {
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, {{{-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.1f}}), kInf));
     auto const q = query({0.f, -2.f, 0.f}, {0.f, 1.f, 0.f}, 4.f);
     auto const v = m.view<RgbBeam>();
     float L = 0.f;
-    ASSERT_TRUE(m.gather(
-        q, [&](uint32_t i, oc::beam::Hit const& h, float kt) { L += kMedium(v[i], h, q).x * kt; }));
+    ASSERT_TRUE(m.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
+        L += kMedium(v[i], h, q).x * kt;
+    }));
 
     // f K Tr_beam Tr_resid: tc = 2 and s = 1, w_r = w.
-    float const want = 0.5f / (4.f * oc::pi<float>) / (2.f * 0.1f) * std::exp(-0.5f * 1.f) *
+    float const want = 0.5f / (4.f * csk::pi<float>) / (2.f * 0.1f) * std::exp(-0.5f * 1.f) *
                        std::exp(-0.25f * 2.f);
     EXPECT_NEAR(L, want, 1e-6f);
 }
 
 TEST(PhotonBeams, ParallelAndMissedBeamsAddNothing) {
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, {{{-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.1f}}), kInf));
     EXPECT_TRUE(gather(m, query({-2.f, -0.05f, 0.f}, {1.f, 0.f, 0.f}, 4.f)).empty());
     EXPECT_TRUE(gather(m, query({0.f, -2.f, 1.f}, {0.f, 1.f, 0.f}, 4.f)).empty());
@@ -219,14 +220,14 @@ TEST(PhotonBeams, GatherMatchesBruteForce) {
     std::uniform_real_distribution<float> u(0.f, 1.f);
     auto const point = [&] { return Vec3f{u(rng), u(rng), u(rng)}; };
     std::vector<Header> all;
-    std::vector<oc::PhotonTime> times;
+    std::vector<csk::PhotonTime> times;
     for (int i = 0; i < 3000; ++i) {
         Vec3f const p0 = point();
         all.push_back({p0, p0 + (point() - Vec3f(0.5f)) * 0.3f, 0.005f + 0.03f * u(rng) * u(rng)});
         times.push_back({u(rng), 0.5f});
     }
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap untimed(d), timed(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap untimed(d), timed(d);
     ASSERT_TRUE(untimed.build(fill(d, all), kInf));
     ASSERT_TRUE(timed.build(fill(d, all, &times), kInf));
     std::size_t visits = 0, timed_visits = 0;
@@ -249,10 +250,10 @@ TEST(PhotonBeams, GatherMatchesBruteForce) {
 // Gathers from many threads at once see what one thread sees.
 TEST(Beams, ConcurrentGathers) {
     Beams const b = random_beams(2000, 0.1f, 8);
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, b.h, &b.t), kInf));
-    std::vector<oc::beam::Query> qs;
+    std::vector<csk::beam::Query> qs;
     std::mt19937 rng(8);
     std::uniform_real_distribution<float> u(0.f, 1.f);
     for (int k = 0; k < 400; ++k) {
@@ -282,8 +283,8 @@ TEST(Beams, ConcurrentGathers) {
 // reaching infinity matches brute force.
 TEST(Beams, GatherTakesEmbreeRaySegments) {
     Beams const b = random_beams(2000, 0.1f, 10);
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, b.h), kInf));
     auto q = query({0.5f, 0.5f, 0.5f}, {0.f, 0.f, 1.f}, kInf);
     auto const v = gather(m, q);
@@ -291,9 +292,9 @@ TEST(Beams, GatherTakesEmbreeRaySegments) {
     expect_same(v, brute_force(m.view<RgbBeam>(), q));
 
     int visits = 0;
-    auto const refused = [&](oc::beam::Query const& r) {
-        EXPECT_FALSE(m.gather(r, [&](uint32_t, oc::beam::Hit const&, float) { ++visits; }));
-        EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+    auto const refused = [&](csk::beam::Query const& r) {
+        EXPECT_FALSE(m.gather(r, [&](uint32_t, csk::beam::Hit const&, float) { ++visits; }));
+        EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
     };
     float const nan = std::numeric_limits<float>::quiet_NaN();
     q.t_far = 2.f;
@@ -319,43 +320,43 @@ TEST(Beams, ThrowingVisitFailsTheGather) {
     std::vector<Header> hs;
     for (int i = 0; i < 10; ++i)
         hs.push_back({{-1.f, 0.f, 0.1f * float(i)}, {1.f, 0.f, 0.1f * float(i)}, 0.02f});
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, hs), kInf));
     auto const q = query({0.f, 0.f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
     ASSERT_EQ(gather(m, q).size(), hs.size());
     int seen = 0;
-    EXPECT_FALSE(m.gather(q, [&](uint32_t, oc::beam::Hit const&, float) {
+    EXPECT_FALSE(m.gather(q, [&](uint32_t, csk::beam::Hit const&, float) {
         if (++seen == 3)
             throw std::runtime_error("visit failed");
     }));
     EXPECT_EQ(seen, 3);
     std::string message;
-    EXPECT_EQ(d.error(&message), OC_ERROR_UNKNOWN);
+    EXPECT_EQ(d.error(&message), CSK_ERROR_UNKNOWN);
     EXPECT_EQ(message, "visit failed");
     EXPECT_EQ(gather(m, q).size(), hs.size());
 }
 
 // A beam's host bits, all 16 of them, reach the view beside the rest of its header, in the
-// order its blocks join, where a gather's index finds them; oc_reserved is the build's 0
+// order its blocks join, where a gather's index finds them; csk_reserved is the build's 0
 // whatever the host left there.
 TEST(Beams, HostBitsReachTheViewAndTheGather) {
     Beams b = random_beams(2000, 0.1f, 14);
     for (std::size_t i = 0; i < b.h.size(); ++i) {
         b.h[i].host_bits = static_cast<uint16_t>(0xFFFFu - i);
-        b.h[i].oc_reserved = static_cast<uint16_t>(i + 1);
+        b.h[i].csk_reserved = static_cast<uint16_t>(i + 1);
     }
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, b.h, &b.t, 7), 0.1f));
     auto const v = m.view<RgbBeam>();
     ASSERT_EQ(v.n, b.h.size());
     for (Header& h : b.h)
-        h.oc_reserved = 0;
+        h.csk_reserved = 0;
     EXPECT_EQ(std::memcmp(v.headers, b.h.data(), b.h.size() * sizeof(Header)), 0);
     int visits = 0, same = 0;
     EXPECT_TRUE(m.gather(query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f),
-                         [&](uint32_t i, oc::beam::Hit const&, float) {
+                         [&](uint32_t i, csk::beam::Hit const&, float) {
                              ++visits;
                              same += v.headers[i].host_bits == b.h[i].host_bits;
                          }));
@@ -377,7 +378,7 @@ TEST(Beams, HitIsTheClosestApproach) {
         q.t_near = 0.5f * u(rng);
         q.u_width = u(rng);
 
-        using V = oc::Vec3<double>;
+        using V = csk::Vec3<double>;
         auto const dv = [](Vec3f a) { return V{double(a.x), double(a.y), double(a.z)}; };
         V const o = dv(q.origin), w = dv(q.dir), p0 = dv(b.p0);
         double const len = length(dv(b.p1) - p0);
@@ -396,8 +397,8 @@ TEST(Beams, HitIsTheClosestApproach) {
             continue;
         bool const want = s > 0 && s < len && tc > t0 && tc < t1 && dist < wr;
 
-        oc::beam::Hit h{};
-        ASSERT_EQ(oc::beam::hit(b, q, h), want) << k;
+        csk::beam::Hit h{};
+        ASSERT_EQ(csk::beam::hit(b, q, h), want) << k;
         if (!want)
             continue;
         ++hits;
@@ -420,7 +421,7 @@ TEST(Beams, BoundsAreMrSanders) {
     b.h.push_back({{0.25f, -1.f, 3.f}, {-0.5f, 2.f, 3.f}, 0.f});
     for (size_t i = 0; i < b.h.size(); ++i) {
         Header const& h = b.h[i];
-        oc::detail::Bounds3f const got = oc::beam::bounds(h);
+        csk::detail::Bounds3f const got = csk::beam::bounds(h);
         mrs::Bounds3f const want = mrs::beam_bounds({h.p0, h.p1, h.radius});
         ASSERT_EQ(std::memcmp(&got.lo, &want.lo, sizeof(Vec3f)), 0) << i;
         ASSERT_EQ(std::memcmp(&got.hi, &want.hi, sizeof(Vec3f)), 0) << i;
@@ -467,16 +468,16 @@ TEST(Beams, TimeWidthsMatchMrSandersOnAnyThreads) {
     EXPECT_GE(too_few, 200);
 
     for (int config = 0; config < 3; ++config) {
-        oc::DeviceDesc dd;
+        csk::DeviceDesc dd;
         dd.threads = config == 1 ? 1 : 0;
         dd.dispatch = config == 2 ? threads_dispatch : nullptr;
-        oc::Device d(dd);
-        oc::BeamMap m(d);
+        csk::Device d(dd);
+        csk::BeamMap m(d);
         ASSERT_TRUE(m.build(fill(d, b.h, &b.t, 7), max_radius));
         auto const v = m.view<RgbBeam>();
         ASSERT_EQ(v.n, want.size());
         ASSERT_NE(v.times, nullptr);
-        EXPECT_EQ(std::memcmp(v.times, want.data(), want.size() * sizeof(oc::PhotonTime)), 0)
+        EXPECT_EQ(std::memcmp(v.times, want.data(), want.size() * sizeof(csk::PhotonTime)), 0)
             << "config " << config;
     }
 }
@@ -487,13 +488,13 @@ TEST(Beams, StaticTimedIsUntimed) {
     Beams b = random_beams(2000, 0.1f, 16);
     for (std::size_t i = 0; i < b.t.size(); ++i)
         b.t[i] = {i < b.t.size() / 10 ? std::round(b.t[i].t) : b.t[i].t, 1.f};
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap timed(d), untimed(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap timed(d), untimed(d);
     ASSERT_TRUE(timed.build(fill(d, b.h, &b.t), kInf));
     ASSERT_TRUE(untimed.build(fill(d, b.h), kInf));
     auto const s = timed.view<RgbBeam>(), u = untimed.view<RgbBeam>();
     ASSERT_EQ(s.n, u.n);
-    ASSERT_EQ(std::memcmp(s.times, b.t.data(), u.n * sizeof(oc::PhotonTime)), 0);
+    ASSERT_EQ(std::memcmp(s.times, b.t.data(), u.n * sizeof(csk::PhotonTime)), 0);
     ASSERT_EQ(std::memcmp(s.headers, u.headers, u.n * sizeof(Header)), 0);
     std::mt19937 rng(17);
     std::uniform_real_distribution<float> u01(0.f, 1.f);
@@ -515,15 +516,15 @@ TEST(Beams, StaticTimedIsUntimed) {
 
 TEST(Beams, FailedPassLeavesTheMapEmpty) {
     Errors errors;
-    oc::DeviceDesc dd;
+    csk::DeviceDesc dd;
     dd.error = on_error;
     dd.error_user = &errors;
-    oc::Device d(dd);
-    oc::BeamMap m(d);
+    csk::Device d(dd);
+    csk::BeamMap m(d);
     Beams const b = random_beams(100, 0.05f, 1);
     ASSERT_TRUE(m.build(fill(d, b.h), kInf));
-    OCBeamMapData data{};
-    ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+    CSKBeamMapData data{};
+    ASSERT_TRUE(cskBeamMapGetData(m.get(), &data));
     EXPECT_EQ(data.count, b.h.size());
     uint32_t generation = 0;
     EXPECT_TRUE(newer(data.generation, generation));
@@ -532,20 +533,20 @@ TEST(Beams, FailedPassLeavesTheMapEmpty) {
 
     auto over = fill(d, b.h, nullptr, 1, 10);
     EXPECT_TRUE(over.failed());
-    EXPECT_EQ(d.error(), OC_ERROR_CAPACITY); // the append's
+    EXPECT_EQ(d.error(), CSK_ERROR_CAPACITY); // the append's
     errors.n = 0;
     EXPECT_FALSE(m.build(over, kInf));
     EXPECT_EQ(errors.n.load(), 1);
-    EXPECT_EQ(d.error(), OC_ERROR_CAPACITY);
-    ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+    EXPECT_EQ(d.error(), CSK_ERROR_CAPACITY);
+    ASSERT_TRUE(cskBeamMapGetData(m.get(), &data));
     EXPECT_EQ(data.count, 0u);
     EXPECT_EQ(data.headers, nullptr);
     EXPECT_TRUE(newer(data.generation, generation));
     EXPECT_TRUE(gather(m, query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f)).empty());
 
     // An empty pass builds an empty map.
-    EXPECT_TRUE(m.build(oc::BeamPass<RgbBeam>(d, 0), kInf));
-    ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+    EXPECT_TRUE(m.build(csk::BeamPass<RgbBeam>(d, 0), kInf));
+    ASSERT_TRUE(cskBeamMapGetData(m.get(), &data));
     EXPECT_EQ(data.count, 0u);
     EXPECT_TRUE(newer(data.generation, generation));
     over = {};
@@ -556,20 +557,20 @@ TEST(Beams, FailedPassLeavesTheMapEmpty) {
 // A refused build after a good one leaves the map empty with its generation bumped, as a
 // failed one does, and the pass as it was; the good ones count in the device's stats.
 TEST(Beams, RefusedArgumentsLeaveTheMapEmpty) {
-    oc::Device d{oc::DeviceDesc()}, other{oc::DeviceDesc()};
+    csk::Device d{csk::DeviceDesc()}, other{csk::DeviceDesc()};
     EXPECT_EQ(d.stat("beam_map.beams"), 0.0);
-    oc::BeamMap m(d);
+    csk::BeamMap m(d);
     Beams const b = random_beams(100, 0.05f, 1);
     auto const pass = fill(d, b.h), foreign = fill(other, b.h);
-    oc::PhotonPass<RgbBeam> const photons(d, 0);
+    csk::PhotonPass<RgbBeam> const photons(d, 0);
     uint32_t generation = 0;
-    auto const refused = [&](OCPass p, float max_radius) {
+    auto const refused = [&](CSKPass p, float max_radius) {
         ASSERT_TRUE(m.build(fill(d, b.h), kInf));
         EXPECT_TRUE(newer(m.generation(), generation));
-        EXPECT_FALSE(ocBeamMapBuild(m.get(), p, max_radius));
-        EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
-        OCBeamMapData data{};
-        ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+        EXPECT_FALSE(cskBeamMapBuild(m.get(), p, max_radius));
+        EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
+        CSKBeamMapData data{};
+        ASSERT_TRUE(cskBeamMapGetData(m.get(), &data));
         EXPECT_EQ(data.count, 0u);
         EXPECT_EQ(data.headers, nullptr);
         EXPECT_EQ(data.record_bytes, 0u);
@@ -592,8 +593,8 @@ TEST(Beams, RefusedArgumentsLeaveTheMapEmpty) {
 // Beams Embree would leave out of the BVH (a box with a NaN, an Inf or a value past
 // 1.844e18) are refused, so no gather or time width silently misses one.
 TEST(Beams, BeamsOutsideEmbreesRangeAreRefused) {
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
     Header const good{{-1.f, 0.f, 1.f}, {1.f, 0.f, 1.f}, 0.1f};
     std::vector<Header> const bad = {{good.p0, good.p1, kInf},
                                      {good.p0, good.p1, std::numeric_limits<float>::quiet_NaN()},
@@ -603,9 +604,9 @@ TEST(Beams, BeamsOutsideEmbreesRangeAreRefused) {
     uint32_t generation = 0;
     for (Header const& h : bad) {
         EXPECT_FALSE(m.build(fill(d, {good, h}), kInf));
-        EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
-        OCBeamMapData data{};
-        ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+        EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
+        CSKBeamMapData data{};
+        ASSERT_TRUE(cskBeamMapGetData(m.get(), &data));
         EXPECT_EQ(data.count, 0u);
         EXPECT_TRUE(newer(data.generation, generation));
     }
@@ -625,13 +626,13 @@ TEST(Beams, BudgetRefusesTheBuild) {
     double pass_bytes, built_bytes;
     {
         std::atomic<int64_t> host{0};
-        oc::DeviceDesc dd;
+        csk::DeviceDesc dd;
         dd.memory = count_bytes;
         dd.memory_user = &host;
-        oc::Device d(dd);
+        csk::Device d(dd);
         auto pass = fill(d, b.h, nullptr, blocks);
         pass_bytes = d.stat("memory.bytes");
-        oc::BeamMap m(d);
+        csk::BeamMap m(d);
         ASSERT_TRUE(m.build(pass, kInf));
         built_bytes = d.stat("memory.bytes");
         EXPECT_EQ(double(host.load()), built_bytes);
@@ -645,15 +646,15 @@ TEST(Beams, BudgetRefusesTheBuild) {
     ASSERT_GT(built_bytes, pass_bytes + joined); // the BVH outweighs the pass
 
     Errors errors;
-    oc::DeviceDesc dd;
+    csk::DeviceDesc dd;
     dd.memory_budget = int64_t((pass_bytes + joined + built_bytes) / 2); // the join fits
     dd.error = on_error;
     dd.error_user = &errors;
-    oc::Device d(dd);
-    oc::BeamMap m(d);
+    csk::Device d(dd);
+    csk::BeamMap m(d);
     EXPECT_FALSE(m.build(fill(d, b.h, nullptr, blocks, int64_t(b.h.size())), kInf));
     std::string message;
-    EXPECT_EQ(d.error(&message), OC_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(d.error(&message), CSK_ERROR_OUT_OF_MEMORY);
     EXPECT_NE(message.find("memory budget"), std::string::npos) << message;
     EXPECT_EQ(errors.n.load(), 1);
     EXPECT_EQ(m.view<RgbBeam>().n, 0u);
@@ -672,15 +673,15 @@ TEST(Beams, HostRtcDevice) {
     std::atomic<int64_t> rtc_bytes{0};
     RTCDevice rtc = rtcNewDevice(nullptr);
     rtcSetDeviceMemoryMonitorFunction(rtc, count_rtc_bytes, &rtc_bytes);
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d, rtc);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d, rtc);
     rtcReleaseDevice(rtc); // the map's reference keeps it
 
     Beams const b = random_beams(500, 0.05f, 4);
     ASSERT_TRUE(m.build(fill(d, b.h, &b.t), 0.1f));
     EXPECT_GT(rtc_bytes.load(), 0);
     EXPECT_EQ(d.stat("memory.bytes"),
-              double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam) + sizeof(oc::PhotonTime))));
+              double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam) + sizeof(csk::PhotonTime))));
     auto const q = query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
     auto const v = gather(m, q);
     EXPECT_FALSE(v.empty());
@@ -695,12 +696,12 @@ TEST(Beams, HostRtcDeviceRefusal) {
     RTCDevice rtc = rtcNewDevice(nullptr);
     rtcSetDeviceMemoryMonitorFunction(
         rtc, [](void*, ssize_t bytes, bool) { return bytes <= 0; }, nullptr);
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d, rtc);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d, rtc);
     rtcReleaseDevice(rtc);
     Beams const b = random_beams(100, 0.05f, 6);
     EXPECT_FALSE(m.build(fill(d, b.h), kInf));
-    EXPECT_EQ(d.error(), OC_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(d.error(), CSK_ERROR_OUT_OF_MEMORY);
     EXPECT_EQ(m.view<RgbBeam>().n, 0u);
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
@@ -724,30 +725,30 @@ TEST(Beams, CommitIsALibraryTask) {
         &seen);
     Beams const b = random_beams(100000, 0.01f, 11);
     {
-        oc::DeviceDesc dd;
+        csk::DeviceDesc dd;
         dd.threads = 1;
-        oc::Device d(dd);
-        oc::BeamMap m(d, rtc);
+        csk::Device d(dd);
+        csk::BeamMap m(d, rtc);
         ASSERT_TRUE(m.build(fill(d, b.h), kInf));
         EXPECT_EQ(seen.ids.size(), 1u);
     }
     rtcReleaseDevice(rtc);
 
     std::atomic<int> dispatches{0};
-    oc::DeviceDesc dd;
-    dd.dispatch = [](void* u, uint32_t count, OCTaskFunction task, void* task_user) {
+    csk::DeviceDesc dd;
+    dd.dispatch = [](void* u, uint32_t count, CSKTaskFunction task, void* task_user) {
         ++*static_cast<std::atomic<int>*>(u);
         threads_dispatch(nullptr, count, task, task_user);
     };
     dd.dispatch_user = &dispatches;
-    oc::Device d(dd);
-    oc::BeamMap m(d);
+    csk::Device d(dd);
+    csk::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, b.h), kInf));
     EXPECT_EQ(dispatches.load(), 1);
 }
 
 // With a dispatcher the BVH build runs on Embree's tasking, which a host confines through
-// its own device (OCDeviceDesc.dispatch): "threads=1" keeps it on the dispatcher's thread.
+// its own device (CSKDeviceDesc.dispatch): "threads=1" keeps it on the dispatcher's thread.
 TEST(Beams, DispatcherHostConfinesTheBuildThroughItsDevice) {
     struct Threads {
         std::mutex mutex;
@@ -764,23 +765,23 @@ TEST(Beams, DispatcherHostConfinesTheBuildThroughItsDevice) {
         },
         &seen);
     {
-        oc::DeviceDesc dd;
-        dd.dispatch = [](void*, uint32_t count, OCTaskFunction task, void* task_user) {
+        csk::DeviceDesc dd;
+        dd.dispatch = [](void*, uint32_t count, CSKTaskFunction task, void* task_user) {
             for (uint32_t i = 0; i < count; ++i)
                 task(task_user, i);
         };
-        oc::Device d(dd);
-        oc::BeamMap m(d, rtc);
+        csk::Device d(dd);
+        csk::BeamMap m(d, rtc);
         ASSERT_TRUE(m.build(fill(d, random_beams(100000, 0.01f, 12).h), kInf));
     }
     rtcReleaseDevice(rtc);
     EXPECT_EQ(seen.ids, std::set<std::thread::id>{std::this_thread::get_id()});
 }
 
-#if OC_TASKING_TBB
+#if CSK_TASKING_TBB
 // Embree runs on the most threads its devices ask for, and the library's own device asks for
 // all: a host's "threads=2" lapses for the whole process while a map on that device lives,
-// and holds with a map on the host's device (OCBeamMapDesc.rtc_device).
+// and holds with a map on the host's device (CSKBeamMapDesc.rtc_device).
 TEST(Beams, HostEmbreeThreadCap) {
     auto const cap = [] {
         return tbb::global_control::active_value(tbb::global_control::max_allowed_parallelism);
@@ -792,11 +793,11 @@ TEST(Beams, HostEmbreeThreadCap) {
         GTEST_SKIP() << "needs more than 2 threads and Embree on TBB";
     }
     EXPECT_EQ(cap(), 2u);
-    oc::Device d{oc::DeviceDesc()};
+    csk::Device d{csk::DeviceDesc()};
     {
-        oc::BeamMap const hosts(d, rtc);
+        csk::BeamMap const hosts(d, rtc);
         EXPECT_EQ(cap(), 2u);
-        oc::BeamMap const own(d);
+        csk::BeamMap const own(d);
         EXPECT_EQ(cap(), all);
     }
     EXPECT_EQ(cap(), 2u);
@@ -807,8 +808,8 @@ TEST(Beams, HostEmbreeThreadCap) {
 
 // The wrapper's size and generation, which every build bumps, refused or failed too.
 TEST(Beams, WrapperSizeAndGeneration) {
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
     EXPECT_EQ(m.size(), 0u);
     EXPECT_EQ(m.generation(), 0u);
     uint32_t generation = 0;
@@ -824,7 +825,7 @@ TEST(Beams, WrapperSizeAndGeneration) {
     EXPECT_FALSE(m.build(fill(d, b.h, nullptr, 1, 10), kInf));
     EXPECT_EQ(m.size(), 0u);
     EXPECT_TRUE(newer(m.generation(), generation));
-    EXPECT_TRUE(m.build(oc::BeamPass<RgbBeam>(d, 0), kInf));
+    EXPECT_TRUE(m.build(csk::BeamPass<RgbBeam>(d, 0), kInf));
     EXPECT_EQ(m.size(), 0u);
     EXPECT_TRUE(newer(m.generation(), generation));
 }
@@ -832,8 +833,8 @@ TEST(Beams, WrapperSizeAndGeneration) {
 // Clear (C and C++) empties a map with no pass or radius at a new generation, a new map's too,
 // and frees its beams and BVH; a later build gathers as before. A null map is ignored.
 TEST(Beams, ClearEmptiesTheMap) {
-    oc::Device d{oc::DeviceDesc()};
-    oc::BeamMap m(d);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
     uint32_t generation = 0;
     m.clear();
     EXPECT_TRUE(newer(m.generation(), generation));
@@ -846,10 +847,10 @@ TEST(Beams, ClearEmptiesTheMap) {
     ASSERT_FALSE(hits.empty());
     EXPECT_GT(d.stat("memory.bytes"), 0.0);
 
-    ocBeamMapClear(m.get());
+    cskBeamMapClear(m.get());
     EXPECT_TRUE(newer(m.generation(), generation));
-    OCBeamMapData data{};
-    ASSERT_TRUE(ocBeamMapGetData(m.get(), &data));
+    CSKBeamMapData data{};
+    ASSERT_TRUE(cskBeamMapGetData(m.get(), &data));
     EXPECT_EQ(data.count, 0u);
     EXPECT_EQ(data.headers, nullptr);
     EXPECT_EQ(data.records, nullptr);
@@ -860,7 +861,7 @@ TEST(Beams, ClearEmptiesTheMap) {
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
     ASSERT_TRUE(m.build(fill(d, b.h, &b.t), 0.1f));
     expect_same(gather(m, q), hits);
-    ocBeamMapClear(nullptr);
+    cskBeamMapClear(nullptr);
 }
 
 // The wrapper's desc reaches Embree: LOW keeps a smaller BVH than HIGH, and the compact flag
@@ -870,11 +871,11 @@ TEST(Beams, WrapperTakesTheDesc) {
     double const records = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
     auto const q = query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
     auto const bvh = [&](uint32_t quality, uint32_t flags) {
-        oc::Device d{oc::DeviceDesc()};
-        oc::BeamMapDesc bd;
+        csk::Device d{csk::DeviceDesc()};
+        csk::BeamMapDesc bd;
         bd.rtc_build_quality = quality;
         bd.rtc_scene_flags = flags;
-        oc::BeamMap m(d, bd);
+        csk::BeamMap m(d, bd);
         EXPECT_TRUE(m.build(fill(d, b.h), kInf));
         auto const v = gather(m, q);
         EXPECT_FALSE(v.empty());
@@ -889,22 +890,22 @@ TEST(Beams, WrapperTakesTheDesc) {
 }
 
 // A desc's address does not pass for an RTCDevice.
-static_assert(!std::is_constructible_v<oc::BeamMap, oc::Device const&, oc::BeamMapDesc*> &&
-              !std::is_constructible_v<oc::BeamMap, oc::Device const&, OCBeamMapDesc*> &&
-              std::is_constructible_v<oc::BeamMap, oc::Device const&, RTCDevice>);
+static_assert(!std::is_constructible_v<csk::BeamMap, csk::Device const&, csk::BeamMapDesc*> &&
+              !std::is_constructible_v<csk::BeamMap, csk::Device const&, CSKBeamMapDesc*> &&
+              std::is_constructible_v<csk::BeamMap, csk::Device const&, RTCDevice>);
 
 TEST(Beams, DescIsValidated) {
-    oc::Device d{oc::DeviceDesc()};
-    OCBeamMapDesc bd;
-    ocBeamMapDescInit(&bd);
+    csk::Device d{csk::DeviceDesc()};
+    CSKBeamMapDesc bd;
+    cskBeamMapDescInit(&bd);
     bd.np = 0;
-    EXPECT_EQ(ocNewBeamMap(d.get(), &bd), nullptr);
-    EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskNewBeamMap(d.get(), &bd), nullptr);
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
     bd.np = 1u << 30;
-    EXPECT_EQ(ocNewBeamMap(d.get(), &bd), nullptr);
-    EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskNewBeamMap(d.get(), &bd), nullptr);
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
     bd.np = 16;
     bd.rtc_build_quality = RTC_BUILD_QUALITY_REFIT;
-    EXPECT_EQ(ocNewBeamMap(d.get(), &bd), nullptr);
-    EXPECT_EQ(d.error(), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskNewBeamMap(d.get(), &bd), nullptr);
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
 }

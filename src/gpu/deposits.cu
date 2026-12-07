@@ -8,11 +8,11 @@
 
 #include "kernels.h"
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace detail {
 namespace {
 
-// What ocPassAppend keeps (OCPassImpl::append), of what the host stored.
+// What cskPassAppend keeps (CSKPassImpl::append), of what the host stored.
 struct Keep {
     PhotonNode const* nodes;
     PhotonTime const* times;
@@ -78,4 +78,4 @@ int gather_deposits(DepositArrays const& slots, uint32_t const* index, uint32_t 
 }
 
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END

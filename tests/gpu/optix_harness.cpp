@@ -14,7 +14,7 @@
 #include <iterator>
 #include <string>
 
-namespace octest {
+namespace csktest {
 
 namespace {
 
@@ -43,8 +43,8 @@ struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) Record {
 } // namespace
 
 OptixCompileOptimizationLevel optimization_level() {
-    return env("OC_OPTIX_LEVEL_0") ? OPTIX_COMPILE_OPTIMIZATION_LEVEL_0
-                                   : OPTIX_COMPILE_OPTIMIZATION_DEFAULT;
+    return env("CSK_OPTIX_LEVEL_0") ? OPTIX_COMPILE_OPTIMIZATION_LEVEL_0
+                                    : OPTIX_COMPILE_OPTIMIZATION_DEFAULT;
 }
 
 void OptixTest::SetUp() {
@@ -53,7 +53,7 @@ void OptixTest::SetUp() {
     std::string const d = driver();
     char const* const opt =
         optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0 ? "0" : "default";
-    validation_ = env("OC_OPTIX_VALIDATION");
+    validation_ = env("CSK_OPTIX_VALIDATION");
     std::printf("%s\nOptiX level %s, validation %s\n", d.c_str(), opt, validation_ ? "on" : "off");
     RecordProperty("driver", d);
     RecordProperty("optix_level", opt);
@@ -224,7 +224,7 @@ Gas::Gas(OptixDeviceContext context, std::vector<OptixAabb> const& boxes) {
     EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
 }
 
-} // namespace octest
+} // namespace csktest
 
 // LeakSanitizer's hook (sanitizer/lsan_interface.h): leaks inside NVIDIA's OptiX library and
 // its compiler, which it finds at exit with every handle destroyed (1 MB a run, driver 615.78).

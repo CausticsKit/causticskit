@@ -2,7 +2,7 @@
 // on one GPU and on two (GL12), uploads with nothing to copy (critic G9), the emission's arrays,
 // a refused upload over existing tables, the host copy the parent accounts for (critic G15), and
 // refusals.
-#include <opencaustics/opencaustics_gpu.hpp>
+#include <causticskit/causticskit_gpu.hpp>
 
 #include <array>
 #include <cstddef>
@@ -19,31 +19,31 @@
 #include "credit.h"
 #include "devices.h"
 
-OC_NAMESPACE_USE
+CSK_NAMESPACE_USE
 
 namespace {
 
-constexpr uint32_t kSurface = 1u << OC_CHANNEL_SURFACE, kBeam = 1u << OC_CHANNEL_BEAM;
+constexpr uint32_t kSurface = 1u << CSK_CHANNEL_SURFACE, kBeam = 1u << CSK_CHANNEL_BEAM;
 
 // Two lights, one infinite, over two casters: 4 pairs of 16 x 16 cells.
-oc::Guide built(oc::Device const& d, uint32_t tile_res = 16) {
-    std::vector<OCEmitter> const em{{7, 0}, {9, 1}};
-    std::vector<OCCaster> const ca{{3, {0.0f, 0.0f, 0.0f}, 0.5f}, {4, {2.0f, 1.0f, 0.0f}, 0.25f}};
+csk::Guide built(csk::Device const& d, uint32_t tile_res = 16) {
+    std::vector<CSKEmitter> const em{{7, 0}, {9, 1}};
+    std::vector<CSKCaster> const ca{{3, {0.0f, 0.0f, 0.0f}, 0.5f}, {4, {2.0f, 1.0f, 0.0f}, 0.25f}};
     std::vector<float> const w{1.0f, 2.0f, 3.0f, 4.0f};
-    oc::Guide g(d);
-    EXPECT_TRUE(g.build(oc::GuideDesc::pairs(em.data(), 2, ca.data(), 2, w.data(), tile_res)));
+    csk::Guide g(d);
+    EXPECT_TRUE(g.build(csk::GuideDesc::pairs(em.data(), 2, ca.data(), 2, w.data(), tile_res)));
     return g;
 }
 
-OCGuideData data(oc::Guide const& g) {
-    OCGuideData d{};
-    EXPECT_TRUE(ocGuideGetData(g.get(), &d));
+CSKGuideData data(csk::Guide const& g) {
+    CSKGuideData d{};
+    EXPECT_TRUE(cskGuideGetData(g.get(), &d));
     return d;
 }
 
-OCGuideData data(oc::gpu::Guide const& g) {
-    OCGuideData d{};
-    EXPECT_TRUE(ocGpuGuideGetData(g.get(), &d));
+CSKGuideData data(csk::gpu::Guide const& g) {
+    CSKGuideData d{};
+    EXPECT_TRUE(cskGpuGuideGetData(g.get(), &d));
     return d;
 }
 
@@ -56,31 +56,31 @@ std::vector<Credit> credits(uint32_t cells, uint32_t n, uint32_t seed) {
                          std::numeric_limits<float>::infinity()};
     std::vector<Credit> c(n);
     for (Credit& k : c) {
-        k.channel = rng() % 2 ? oc::guide::Channel::Beam : oc::guide::Channel::Surface;
+        k.channel = rng() % 2 ? csk::guide::Channel::Beam : csk::guide::Channel::Surface;
         k.id = static_cast<uint32_t>(rng() % (cells + 16));
         k.w = rng() % 16 ? u(rng) : odd[rng() % 5];
     }
     return c;
 }
 
-// Adds to g what the credits add, by ocGuideAddFeedback of their quantized sums, made on the
+// Adds to g what the credits add, by cskGuideAddFeedback of their quantized sums, made on the
 // host in reverse order.
-void add(oc::Guide const& g, std::vector<Credit> const& c, uint32_t channels = kSurface | kBeam) {
+void add(csk::Guide const& g, std::vector<Credit> const& c, uint32_t channels = kSurface | kBeam) {
     uint32_t const n = g.feedback().n;
     std::array<std::vector<uint64_t>, 2> sum{std::vector<uint64_t>(n), std::vector<uint64_t>(n)};
     for (auto k = c.rbegin(); k != c.rend(); ++k)
         if (k->id < n)
-            sum[static_cast<std::size_t>(k->channel)][k->id] += oc::guide::quantize(k->w);
+            sum[static_cast<std::size_t>(k->channel)][k->id] += csk::guide::quantize(k->w);
     for (uint32_t ch = 0; ch < 2; ++ch) {
         if (channels >> ch & 1u) {
-            EXPECT_TRUE(g.add_feedback(static_cast<oc::guide::Channel>(ch), sum[ch].data(), n));
+            EXPECT_TRUE(g.add_feedback(static_cast<csk::guide::Channel>(ch), sum[ch].data(), n));
         }
     }
 }
 
 // The cells where two guides' feedback tables differ, of both channels.
-int differ(oc::Guide const& a, oc::Guide const& b) {
-    oc::guide::FeedbackView const x = a.feedback(), y = b.feedback();
+int differ(csk::Guide const& a, csk::Guide const& b) {
+    csk::guide::FeedbackView const x = a.feedback(), y = b.feedback();
     if (x.n != y.n)
         return -1;
     int d = 0;
@@ -93,7 +93,7 @@ int differ(oc::Guide const& a, oc::Guide const& b) {
 // the end of the scope, after the collect that syncs s.
 class Credited {
   public:
-    Credited(oc::gpu::Guide const& g, std::vector<Credit> const& c, Stream const& s) {
+    Credited(csk::gpu::Guide const& g, std::vector<Credit> const& c, Stream const& s) {
         EXPECT_EQ(cudaSetDevice(s.device), cudaSuccess);
         std::size_t const bytes = c.size() * sizeof(Credit);
         EXPECT_EQ(cudaMalloc(reinterpret_cast<void**>(&p_), bytes), cudaSuccess);
@@ -111,18 +111,18 @@ class Credited {
 
 } // namespace
 
-// Plan-m3 GL7: the device's credits, collected, are what ocGuideAddFeedback of the same credits
+// Plan-m3 GL7: the device's credits, collected, are what cskGuideAddFeedback of the same credits
 // gives, bit for bit, in any order; channel by channel too; a collected table is zeroed.
 TEST(GpuGuide, CollectsWhatTheDeviceCredits) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    oc::Device cpu(oc::DeviceDesc::defaults());
-    oc::Guide const got = built(cpu), want = built(cpu);
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    csk::Guide const got = built(cpu), want = built(cpu);
     uint32_t const n = got.feedback().n;
     ASSERT_EQ(n, 4u * 256u);
     Stream s;
-    oc::gpu::Device const gdev = on(s);
-    oc::gpu::Guide gg(gdev);
+    csk::gpu::Device const gdev = on(s);
+    csk::gpu::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(got));
     ASSERT_EQ(gg.feedback().n, n);
     std::vector<Credit> const c = credits(n, 1u << 16, 1);
@@ -154,13 +154,13 @@ TEST(GpuGuide, CollectsWhatTheDeviceCredits) {
 TEST(GpuGuide, DiscardAddsNothing) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    oc::Device cpu(oc::DeviceDesc::defaults());
-    oc::Guide const got = built(cpu), want = built(cpu);
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    csk::Guide const got = built(cpu), want = built(cpu);
     uint32_t const n = got.feedback().n;
     Stream s;
-    oc::gpu::Device const gdev = on(s);
-    oc::gpu::Guide gg(gdev);
-    ASSERT_TRUE(gg.upload(got, OC_GPU_GUIDE_FEEDBACK));
+    csk::gpu::Device const gdev = on(s);
+    csk::gpu::Guide gg(gdev);
+    ASSERT_TRUE(gg.upload(got, CSK_GPU_GUIDE_FEEDBACK));
     {
         Credited const on_device(gg, credits(n, 1u << 12, 3), s);
         EXPECT_TRUE(gg.discard());
@@ -180,20 +180,20 @@ TEST(GpuGuide, DiscardAddsNothing) {
 // collect into one CPU guide alike in either order, each called with b's context current, which
 // it leaves current; their parent accounts for both host copies, each its own tables.
 static void collect_alike(int a, int b) {
-    oc::Device cpu(oc::DeviceDesc::defaults());
-    oc::Guide const want = built(cpu);
-    std::array<oc::Guide, 2> const got{built(cpu), built(cpu)};
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    csk::Guide const want = built(cpu);
+    std::array<csk::Guide, 2> const got{built(cpu), built(cpu)};
     uint32_t const n = want.feedback().n;
     double const tables = 2.0 * n * sizeof(uint64_t);
-    oc::DeviceDesc pd;
+    csk::DeviceDesc pd;
     pd.memory_budget = 0;
-    oc::Device const parent(pd);
+    csk::Device const parent(pd);
     Stream sa(a), sb(b);
     CUcontext const caller = current();
-    oc::gpu::Device const da = on(sa, &parent), db = on(sb, &parent);
-    oc::gpu::Guide ga(da), gb(db);
-    ASSERT_TRUE(ga.upload(want, OC_GPU_GUIDE_FEEDBACK));
-    ASSERT_TRUE(gb.upload(want, OC_GPU_GUIDE_FEEDBACK));
+    csk::gpu::Device const da = on(sa, &parent), db = on(sb, &parent);
+    csk::gpu::Guide ga(da), gb(db);
+    ASSERT_TRUE(ga.upload(want, CSK_GPU_GUIDE_FEEDBACK));
+    ASSERT_TRUE(gb.upload(want, CSK_GPU_GUIDE_FEEDBACK));
     EXPECT_EQ(current(), caller);
     EXPECT_EQ(parent.stat("memory.bytes"), 2 * tables);
     EXPECT_EQ(da.stat("memory.bytes"), tables);
@@ -201,8 +201,8 @@ static void collect_alike(int a, int b) {
     std::vector<Credit> const ca = credits(n, 1u << 15, 5), cb = credits(n, 1u << 15, 6);
     for (std::size_t a_first = 0; a_first < 2; ++a_first) {
         Credited const on_a(ga, ca, sa), on_b(gb, cb, sb);
-        oc::gpu::Guide& first = a_first ? ga : gb;
-        oc::gpu::Guide& second = a_first ? gb : ga;
+        csk::gpu::Guide& first = a_first ? ga : gb;
+        csk::gpu::Guide& second = a_first ? gb : ga;
         EXPECT_TRUE(first.collect(got[a_first]));
         EXPECT_TRUE(second.collect(got[a_first]));
         EXPECT_EQ(current(), caller);
@@ -212,7 +212,7 @@ static void collect_alike(int a, int b) {
     EXPECT_EQ(differ(got[0], want), 0);
     EXPECT_EQ(differ(got[1], want), 0);
     EXPECT_TRUE(ga.discard());
-    ga = oc::gpu::Guide(); // released
+    ga = csk::gpu::Guide(); // released
     EXPECT_EQ(current(), caller);
     EXPECT_EQ(parent.stat("memory.bytes"), tables);
     EXPECT_EQ(da.stat("memory.bytes"), 0.0);
@@ -237,27 +237,27 @@ TEST(GpuGuide, TwoGpusCollectAlike) {
 TEST(GpuGuide, UploadsWithNothingToCopyMakeNoCudaCall) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    oc::Device cpu(oc::DeviceDesc::defaults());
-    oc::Guide g = built(cpu);
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    csk::Guide g = built(cpu);
     Stream s;
-    oc::gpu::Device const gdev = on(s);
-    oc::gpu::Guide gg(gdev), none(gdev);
+    csk::gpu::Device const gdev = on(s);
+    csk::gpu::Guide gg(gdev), none(gdev);
     ASSERT_TRUE(gg.upload(g));
-    OCGuideData const first = data(gg);
+    CSKGuideData const first = data(gg);
     EXPECT_EQ(first.generation, data(g).generation);
-    Credited const on_device(gg, {{oc::guide::Channel::Surface, 5, 1.0f}}, s);
+    Credited const on_device(gg, {{csk::guide::Channel::Surface, 5, 1.0f}}, s);
 
     void* p = nullptr;
     ASSERT_EQ(cudaMalloc(&p, std::size_t{1} << 50), cudaErrorMemoryAllocation); // the host's
     EXPECT_TRUE(gg.upload(g));
     EXPECT_TRUE(none.collect(g));
     EXPECT_TRUE(none.discard());
-    EXPECT_TRUE(none.upload(oc::Guide(cpu))); // unbuilt: generation 0 and no cells, as none's
-    ASSERT_TRUE(g.update(1));                 // a generation the GPU guide has not copied
-    EXPECT_TRUE(gg.upload(g, OC_GPU_GUIDE_FEEDBACK));
+    EXPECT_TRUE(none.upload(csk::Guide(cpu))); // unbuilt: generation 0 and no cells, as none's
+    ASSERT_TRUE(g.update(1));                  // a generation the GPU guide has not copied
+    EXPECT_TRUE(gg.upload(g, CSK_GPU_GUIDE_FEEDBACK));
     std::string m;
-    EXPECT_FALSE(gg.upload(g, OC_GPU_GUIDE_EMISSION)); // it copies, so it finds the error first
-    EXPECT_EQ(gdev.error(&m), OC_ERROR_DEVICE);
+    EXPECT_FALSE(gg.upload(g, CSK_GPU_GUIDE_EMISSION)); // it copies, so it finds the error first
+    EXPECT_EQ(gdev.error(&m), CSK_ERROR_DEVICE);
     EXPECT_NE(m.find("pending"), std::string::npos) << m;
     EXPECT_EQ(data(gg).generation, first.generation); // and does nothing
     EXPECT_EQ(data(gg).pairs, first.pairs);
@@ -268,7 +268,7 @@ TEST(GpuGuide, UploadsWithNothingToCopyMakeNoCudaCall) {
     EXPECT_TRUE(gg.collect(g));
     uint64_t const* const surface = g.feedback().surface;
     ASSERT_NE(surface, nullptr);
-    EXPECT_EQ(surface[5], oc::guide::quantize(1.0f));
+    EXPECT_EQ(surface[5], csk::guide::quantize(1.0f));
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
@@ -277,29 +277,29 @@ TEST(GpuGuide, UploadsWithNothingToCopyMakeNoCudaCall) {
 TEST(GpuGuide, EmissionIsTheGuidesArrays) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    oc::Device cpu(oc::DeviceDesc::defaults());
-    oc::Guide pairs = built(cpu);
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    csk::Guide pairs = built(cpu);
     std::vector<Credit> const c = credits(pairs.feedback().n, 1u << 12, 7);
     add(pairs, c);
     ASSERT_TRUE(pairs.update(1)); // a table the credits shaped
-    std::vector<OCEmitter> const em{{7, 0}, {8, 1}, {9, 0}};
+    std::vector<CSKEmitter> const em{{7, 0}, {8, 1}, {9, 0}};
     std::vector<float> const powers{1.0f, 5.0f, 2.0f};
-    oc::Guide power(cpu);
-    ASSERT_TRUE(power.build(oc::GuideDesc::power(em.data(), 3, powers.data())));
+    csk::Guide power(cpu);
+    ASSERT_TRUE(power.build(csk::GuideDesc::power(em.data(), 3, powers.data())));
     Stream s;
-    oc::gpu::Device gdev = on(s);
-    for (oc::Guide const* g : {&pairs, &power}) {
-        oc::gpu::Guide gg(gdev);
+    csk::gpu::Device gdev = on(s);
+    for (csk::Guide const* g : {&pairs, &power}) {
+        csk::gpu::Guide gg(gdev);
         ASSERT_TRUE(gdev.set_memory_budget(1));
-        EXPECT_FALSE(gg.upload(*g, OC_GPU_GUIDE_EMISSION));
-        EXPECT_EQ(gdev.error(), OC_ERROR_OUT_OF_MEMORY);
+        EXPECT_FALSE(gg.upload(*g, CSK_GPU_GUIDE_EMISSION));
+        EXPECT_EQ(gdev.error(), CSK_ERROR_OUT_OF_MEMORY);
         EXPECT_EQ(data(gg).generation, 0u);
         EXPECT_EQ(gg.view().n_pairs + gg.view().n_lights, 0u);
         EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
         ASSERT_TRUE(gdev.set_memory_budget(0));
-        ASSERT_TRUE(gg.upload(*g, OC_GPU_GUIDE_EMISSION));
+        ASSERT_TRUE(gg.upload(*g, CSK_GPU_GUIDE_EMISSION));
         EXPECT_GT(gdev.stat("memory.bytes"), 0.0);
-        OCGuideData const h = data(*g), d = data(gg);
+        CSKGuideData const h = data(*g), d = data(gg);
         EXPECT_EQ(d.kind, h.kind);
         EXPECT_EQ(d.generation, h.generation);
         EXPECT_EQ(d.n_pairs, h.n_pairs);
@@ -319,7 +319,7 @@ TEST(GpuGuide, EmissionIsTheGuidesArrays) {
         };
         auto const nu = static_cast<std::size_t>(h.table_nu),
                    nv = static_cast<std::size_t>(h.table_nv), nl = std::size_t{h.n_lights};
-        EXPECT_TRUE(same(d.pairs, h.pairs, h.n_pairs * sizeof(OCGuidePair)));
+        EXPECT_TRUE(same(d.pairs, h.pairs, h.n_pairs * sizeof(CSKGuidePair)));
         EXPECT_TRUE(same(d.table_func, h.table_func, nu * nv * sizeof(float)));
         EXPECT_TRUE(same(d.table_cdf, h.table_cdf, (nu + 1) * nv * sizeof(float)));
         EXPECT_TRUE(same(d.table_row_int, h.table_row_int, nv * sizeof(float)));
@@ -339,16 +339,16 @@ TEST(GpuGuide, EmissionIsTheGuidesArrays) {
 TEST(GpuGuide, RefusedUploadOverTablesLeavesThemEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    oc::Device cpu(oc::DeviceDesc::defaults());
-    oc::Guide const g = built(cpu), small = built(cpu, 8), want = built(cpu, 8);
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    csk::Guide const g = built(cpu), small = built(cpu, 8), want = built(cpu, 8);
     Stream s;
-    oc::gpu::Device gdev = on(s);
-    oc::gpu::Guide gg(gdev);
+    csk::gpu::Device gdev = on(s);
+    csk::gpu::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(g));
     ASSERT_TRUE(gdev.set_memory_budget(1));
     EXPECT_FALSE(gg.upload(small)); // the emission's allocation, before the tables', is refused
-    EXPECT_EQ(gdev.error(), OC_ERROR_OUT_OF_MEMORY);
-    oc::guide::FeedbackView const f = gg.feedback();
+    EXPECT_EQ(gdev.error(), CSK_ERROR_OUT_OF_MEMORY);
+    csk::guide::FeedbackView const f = gg.feedback();
     EXPECT_EQ(f.n, 0u);
     EXPECT_EQ(f.surface, nullptr);
     EXPECT_EQ(f.beam, nullptr);
@@ -380,29 +380,29 @@ TEST(GpuGuide, RefusedUploadOverTablesLeavesThemEmpty) {
 TEST(GpuGuide, HostCopyIsTheParents) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    oc::Device cpu(oc::DeviceDesc::defaults()); // a CPU guide may be any CPU device's
-    oc::Guide const g = built(cpu);
+    csk::Device cpu(csk::DeviceDesc::defaults()); // a CPU guide may be any CPU device's
+    csk::Guide const g = built(cpu);
     uint32_t const n = g.feedback().n;
     double const tables = 2.0 * n * sizeof(uint64_t);
-    oc::DeviceDesc pd;
+    csk::DeviceDesc pd;
     pd.memory_budget = 0;
-    oc::Device parent(pd);
+    csk::Device parent(pd);
     Stream s;
-    oc::gpu::Device gdev = on(s, &parent);
+    csk::gpu::Device gdev = on(s, &parent);
     {
-        oc::gpu::Guide gg(gdev);
-        ASSERT_TRUE(gg.upload(g, OC_GPU_GUIDE_FEEDBACK));
+        csk::gpu::Guide gg(gdev);
+        ASSERT_TRUE(gg.upload(g, CSK_GPU_GUIDE_FEEDBACK));
         EXPECT_EQ(parent.stat("memory.bytes"), tables);
         EXPECT_EQ(gdev.stat("memory.bytes"), tables);
     }
     EXPECT_EQ(parent.stat("memory.bytes"), 0.0);
     EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
 
-    oc::gpu::Guide gg(gdev);
+    csk::gpu::Guide gg(gdev);
     ASSERT_TRUE(parent.set_memory_budget(static_cast<int64_t>(tables) - 1));
     std::string m;
     EXPECT_FALSE(gg.upload(g));
-    EXPECT_EQ(gdev.error(&m), OC_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(gdev.error(&m), CSK_ERROR_OUT_OF_MEMORY);
     EXPECT_NE(m.find("on the host"), std::string::npos) << m;
     EXPECT_EQ(gg.feedback().n, 0u);
     EXPECT_EQ(data(gg).generation, 0u); // the emission it was copying too
@@ -414,9 +414,9 @@ TEST(GpuGuide, HostCopyIsTheParents) {
     EXPECT_EQ(parent.stat("memory.bytes"), tables);
     EXPECT_GT(gdev.stat("memory.bytes"), tables);
 
-    oc::gpu::Device const orphan = on(s);
-    oc::gpu::Guide go(orphan);
-    EXPECT_TRUE(go.upload(g, OC_GPU_GUIDE_FEEDBACK));
+    csk::gpu::Device const orphan = on(s);
+    csk::gpu::Guide go(orphan);
+    EXPECT_TRUE(go.upload(g, CSK_GPU_GUIDE_FEEDBACK));
     EXPECT_EQ(orphan.stat("memory.bytes"), tables);
 }
 
@@ -426,13 +426,13 @@ TEST(GpuGuide, HostCopyIsTheParents) {
 TEST(GpuGuide, EachRefusalLeavesItEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    oc::Device cpu(oc::DeviceDesc::defaults());
-    oc::Guide const g = built(cpu);
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    csk::Guide const g = built(cpu);
     Refuser r;
-    oc::Device const parent = r.parent();
+    csk::Device const parent = r.parent();
     Stream s;
-    oc::gpu::Device const gdev = on(s, &parent, &r);
-    oc::gpu::Guide gg(gdev);
+    csk::gpu::Device const gdev = on(s, &parent, &r);
+    csk::gpu::Guide gg(gdev);
     auto const empty = [&] {
         EXPECT_EQ(data(gg).generation, 0u);
         EXPECT_EQ(gg.view().pairs, nullptr);
@@ -447,7 +447,7 @@ TEST(GpuGuide, EachRefusalLeavesItEmpty) {
     std::vector<Credit> const c = credits(g.feedback().n, 1u << 12, 9);
     Credited const on_device(gg, c, s);
     EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.collect(g); }, [] {}), 0);
-    oc::Guide const want = built(cpu);
+    csk::Guide const want = built(cpu);
     add(want, c);
     EXPECT_EQ(differ(g, want), 0);
 }
@@ -457,27 +457,27 @@ TEST(GpuGuide, EachRefusalLeavesItEmpty) {
 TEST(GpuGuide, RefusesWhatItCannotCollect) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    oc::Device cpu(oc::DeviceDesc::defaults());
-    oc::Guide const g = built(cpu), other = built(cpu, 8);
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    csk::Guide const g = built(cpu), other = built(cpu, 8);
     Stream s;
-    oc::gpu::Device const gdev = on(s);
-    oc::gpu::Guide gg(gdev);
+    csk::gpu::Device const gdev = on(s);
+    csk::gpu::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(g));
-    Credited const on_device(gg, {{oc::guide::Channel::Beam, 9, 2.0f}}, s);
+    Credited const on_device(gg, {{csk::guide::Channel::Beam, 9, 2.0f}}, s);
     EXPECT_FALSE(gg.collect(other));
-    EXPECT_EQ(gdev.error(), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(gg.collect(g, 4u));
-    EXPECT_EQ(gdev.error(), OC_ERROR_INVALID_ARGUMENT);
-    EXPECT_FALSE(ocGpuGuideCollect(gg.get(), nullptr, kSurface));
-    EXPECT_EQ(gdev.error(), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_FALSE(cskGpuGuideCollect(gg.get(), nullptr, kSurface));
+    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(gg.upload(g, 4u));
-    EXPECT_EQ(gdev.error(), OC_ERROR_INVALID_ARGUMENT);
-    EXPECT_FALSE(ocGpuGuideUpload(gg.get(), nullptr, OC_GPU_GUIDE_EMISSION));
-    EXPECT_EQ(gdev.error(), OC_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_FALSE(cskGpuGuideUpload(gg.get(), nullptr, CSK_GPU_GUIDE_EMISSION));
+    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_TRUE(gg.collect(g));
     uint64_t const* const beam = g.feedback().beam;
     ASSERT_NE(beam, nullptr);
-    EXPECT_EQ(beam[9], oc::guide::quantize(2.0f));
-    EXPECT_TRUE(oc::gpu::Guide(gdev).collect(g)); // no tables: nothing to add
+    EXPECT_EQ(beam[9], csk::guide::quantize(2.0f));
+    EXPECT_TRUE(csk::gpu::Guide(gdev).collect(g)); // no tables: nothing to add
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

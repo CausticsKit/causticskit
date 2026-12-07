@@ -1,7 +1,7 @@
 // A pass's deposits, appended by blocks from any threads and taken in block order.
 #pragma once
 
-#include <opencaustics/photon.h>
+#include <causticskit/photon.h>
 
 #include <algorithm>
 #include <atomic>
@@ -15,25 +15,25 @@
 
 #include "object.h"
 
-OC_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
 namespace detail {
 
 // A pass's deposits joined in block order: n headers of header_bytes, n records of
 // record_bytes, and n times if timed.
 struct Joined {
-    explicit Joined(OCDeviceImpl* d) : headers(d), records(d), times(d) {}
+    explicit Joined(CSKDeviceImpl* d) : headers(d), records(d), times(d) {}
     Buffer<uint8_t> headers, records;
     Buffer<PhotonTime> times;
     uint32_t n = 0;
 };
 
 } // namespace detail
-OC_NAMESPACE_END
+CSK_NAMESPACE_END
 
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 
-struct OCPassImpl : oc::detail::Object {
-    OCPassImpl(OCDeviceImpl* d, OCPassDesc const& desc);
+struct CSKPassImpl : csk::detail::Object {
+    CSKPassImpl(CSKDeviceImpl* d, CSKPassDesc const& desc);
 
     // Appends to `block`, dropping deposits with a non-finite position (beams: either
     // end) or, in a timed pass, a non-finite t or h. Past the capacity or the budget the
@@ -41,24 +41,24 @@ struct OCPassImpl : oc::detail::Object {
     // every later one returns false without an error; while `retrying`, the failing one
     // too. A failed pass keeps its deposits until take(), since other blocks may still be
     // appending.
-    bool append(uint32_t block, void const* headers, void const* records, OCPhotonTime const* times,
-                uint32_t n);
+    bool append(uint32_t block, void const* headers, void const* records,
+                CSKPhotonTime const* times, uint32_t n);
     // The deposits held: neither dropped nor in a failing append.
     int64_t count() const { return count_.load(std::memory_order_relaxed); }
     bool failed() const { return failed_.load(std::memory_order_acquire); }
 
     // Empties the pass for reuse into a Taken, which holds its deposits where they were
     // appended. A failed pass throws its failure (after emptying, keeping nothing); more
-    // than 2^32 - 1 deposits throw OC_ERROR_CAPACITY.
+    // than 2^32 - 1 deposits throw CSK_ERROR_CAPACITY.
     class Taken;
     Taken take();
 
-    OCPassDesc const desc;
-    uint32_t const header_bytes; // sizeof(OCPhotonHeader) or sizeof(OCBeamHeader)
-    int64_t const capacity;      // desc's, or derived from the budget (OCPassDesc)
-    // The host's photons per build in ocPhotonMapRunPasses, halved by its retries.
+    CSKPassDesc const desc;
+    uint32_t const header_bytes; // sizeof(CSKPhotonHeader) or sizeof(CSKBeamHeader)
+    int64_t const capacity;      // desc's, or derived from the budget (CSKPassDesc)
+    // The host's photons per build in cskPhotonMapRunPasses, halved by its retries.
     uint64_t run_photons = UINT64_MAX;
-    // Set by ocPhotonMapRunPasses while it traces a range whose failure it would retry, so
+    // Set by cskPhotonMapRunPasses while it traces a range whose failure it would retry, so
     // that failure is the run's to report.
     std::atomic<bool> retrying{false};
 
@@ -77,7 +77,7 @@ struct OCPassImpl : oc::detail::Object {
     // BVH's nodes. The device is charged each claim's bytes.
     class Region {
       public:
-        explicit Region(OCDeviceImpl* d) : d_(d) {}
+        explicit Region(CSKDeviceImpl* d) : d_(d) {}
         Region(Region const&) = delete;
         Region& operator=(Region const&) = delete;
         ~Region() { d_->release(charged_); }
@@ -90,7 +90,7 @@ struct OCPassImpl : oc::detail::Object {
         int64_t bytes() const { return charged_; }
 
       private:
-        OCDeviceImpl* d_;
+        CSKDeviceImpl* d_;
         std::vector<std::unique_ptr<std::byte[]>> full_; // and segments' own chunks
         std::unique_ptr<std::byte[]> current_;
         std::byte* next_ = nullptr;
@@ -99,14 +99,14 @@ struct OCPassImpl : oc::detail::Object {
         int64_t charged_ = 0;
     };
     // Keeps f if the pass has not failed yet and throws it unless retrying; else false.
-    bool fail(oc::detail::Failure const& f);
+    bool fail(csk::detail::Failure const& f);
 
     std::mutex mutex_; // guards blocks_, region_ and failure_
     std::map<uint32_t, Block> blocks_;
     Region region_{device};
     std::atomic<int64_t> count_{0};
     std::atomic<bool> failed_{false};
-    OCError failure_code_ = OC_ERROR_NONE;
+    CSKError failure_code_ = CSK_ERROR_NONE;
     std::string failure_message_;
 };
 
@@ -114,15 +114,15 @@ struct OCPassImpl : oc::detail::Object {
 // index order, each block's appends in order. Either join() copies them (a beam map keeps
 // the copy), or index() lets a photon build read them in place. Its chunks are freed when
 // it is reset or destroyed, but for one the pass keeps for its next fill.
-class OCPassImpl::Taken {
+class CSKPassImpl::Taken {
   public:
-    explicit Taken(OCPassImpl& pass);
+    explicit Taken(CSKPassImpl& pass);
     Taken(Taken const&) = delete;
     Taken& operator=(Taken const&) = delete;
     ~Taken() { reset(); }
     void reset() noexcept;
 
-    oc::detail::Joined join() const;
+    csk::detail::Joined join() const;
 
     // Deposits [first, first + n), each part contiguous, as an append's segment holds them.
     struct Run {
@@ -167,17 +167,17 @@ class OCPassImpl::Taken {
     template <class F> void segments(F const& f) const;
     void free_chunks() noexcept;
 
-    OCPassImpl& pass_;
+    CSKPassImpl& pass_;
     std::size_t const hb_, tb_, rb_;
     Segment* head_ = nullptr; // the blocks' segments, chained in block order
     Region region_;
-    oc::detail::OverwriteBuffer<uint8_t> one_; // index()'s copy, where it makes one
+    csk::detail::OverwriteBuffer<uint8_t> one_; // index()'s copy, where it makes one
     uint8_t** at_ = nullptr;
     uint32_t *first_ = nullptr, *dir_ = nullptr;
 };
 
-inline OCPassImpl::Taken OCPassImpl::take() {
+inline CSKPassImpl::Taken CSKPassImpl::take() {
     return Taken(*this);
 }
 
-OC_API_NAMESPACE_END
+CSK_API_NAMESPACE_END

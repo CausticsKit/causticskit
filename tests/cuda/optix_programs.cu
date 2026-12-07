@@ -1,10 +1,10 @@
-// Every oc::optix body in entry programs, as a host's module holds them, so a body that stops
-// compiling for the device fails the build: with nvcc or clang CUDA (oc_optix_programs), and
-// to OptiX-IR under mr-sanders' module flags (oc_optix_programs_ir). Compile only.
-#include <opencaustics/optix_programs.h>
+// Every csk::optix body in entry programs, as a host's module holds them, so a body that stops
+// compiling for the device fails the build: with nvcc or clang CUDA (csk_optix_programs), and
+// to OptiX-IR under mr-sanders' module flags (csk_optix_programs_ir). Compile only.
+#include <causticskit/optix_programs.h>
 
-OC_NAMESPACE_USE
-using namespace oc;
+CSK_NAMESPACE_USE
+using namespace csk;
 
 namespace {
 
@@ -12,7 +12,7 @@ namespace {
 // channels for -1 (photon_tree.h seen_luminance).
 struct SeenLuminance {
     Luminance lum;
-    OC_HD float operator()(RgbPhoton const& p, uint32_t word) const {
+    CSK_HD float operator()(RgbPhoton const& p, uint32_t word) const {
         int32_t const hero = static_cast<int32_t>(word);
         if (hero < 0)
             return lum(p.flux);
@@ -21,7 +21,7 @@ struct SeenLuminance {
     }
     // Any other host type, e.g. an int that pick took as H and sent by pointer, fails the
     // build: pick converts a host value to its H, uint32_t by default.
-    template <class T> OC_HD float operator()(RgbPhoton const&, T const&) const = delete;
+    template <class T> CSK_HD float operator()(RgbPhoton const&, T const&) const = delete;
 };
 
 // Host data past one word: a hero channel and the query's normal, for a face-normal test
@@ -32,20 +32,20 @@ struct Shading {
 };
 struct ShadedLuminance {
     Luminance lum;
-    OC_HD float operator()(RgbPhoton const& p, Shading const& s) const {
+    CSK_HD float operator()(RgbPhoton const& p, Shading const& s) const {
         return SeenLuminance{lum}(p, s.hero);
     }
 };
 struct FacesNormal {
     optix::Photons<RgbPhoton> m;
-    OC_HD bool operator()(uint32_t i, Shading const& s) const { return dot(m[i].dir, s.n) > 0.0f; }
+    CSK_HD bool operator()(uint32_t i, Shading const& s) const { return dot(m[i].dir, s.n) > 0.0f; }
 };
 
 // An order-independent gather (FixedSum).
 struct FluxSum {
     optix::Photons<RgbPhoton> m;
     FixedSum<3> sum;
-    OC_HD void operator()(uint32_t i, float w) {
+    CSK_HD void operator()(uint32_t i, float w) {
         sum.add(0, m[i].flux.x * w);
         sum.add(1, m[i].flux.y * w);
         sum.add(2, m[i].flux.z * w);

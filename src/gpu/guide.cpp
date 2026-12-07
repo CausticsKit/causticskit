@@ -5,15 +5,15 @@
 #include <cuda_runtime_api.h>
 #include <type_traits>
 
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 
 namespace {
 
-using oc::detail::check_cuda;
-using oc::detail::Gpu;
+using csk::detail::check_cuda;
+using csk::detail::Gpu;
 
 // fn(array, count) for each of the emission's arrays in d.
-template <class F> void each_array(OCGuideData& d, F const& fn) {
+template <class F> void each_array(CSKGuideData& d, F const& fn) {
     auto const nu = static_cast<std::size_t>(d.table_nu), nv = static_cast<std::size_t>(d.table_nv),
                n = static_cast<std::size_t>(d.n_lights);
     fn(d.pairs, std::size_t{d.n_pairs});
@@ -28,7 +28,7 @@ template <class F> void each_array(OCGuideData& d, F const& fn) {
 }
 
 // Each array's offset in the allocation: the largest of their elements' alignments.
-constexpr std::size_t kAlign = alignof(OCGuidePair);
+constexpr std::size_t kAlign = alignof(CSKGuidePair);
 static_assert(kAlign >= alignof(float) && kAlign >= alignof(uint32_t), "");
 
 std::size_t aligned(std::size_t at) {
@@ -41,17 +41,17 @@ cudaStream_t stream(Gpu const& g) {
 
 } // namespace
 
-void OCGpuGuideImpl::upload(OCGuideImpl const& cpu, uint32_t parts) {
-    OCGuideData const h = cpu.data();
+void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
+    CSKGuideData const h = cpu.data();
     bool const emission =
-        (parts & OC_GPU_GUIDE_EMISSION) && h.generation != emission_data_.generation;
-    bool const feedback = (parts & OC_GPU_GUIDE_FEEDBACK) && h.n_feedback != n_;
+        (parts & CSK_GPU_GUIDE_EMISSION) && h.generation != emission_data_.generation;
+    bool const feedback = (parts & CSK_GPU_GUIDE_FEEDBACK) && h.n_feedback != n_;
     if (!emission && !feedback)
         return; // critic G9: no CUDA call, so none of the stream's work is waited for
     Gpu const& g = *device->gpu;
-    oc::detail::Scope const s(g);
+    csk::detail::Scope const s(g);
     try {
-        OCGuideData d = h;
+        CSKGuideData d = h;
         if (emission) {
             std::size_t bytes = 0;
             each_array(d, [&](auto& p, std::size_t n) { bytes = aligned(bytes) + n * sizeof(*p); });
@@ -106,14 +106,14 @@ void OCGpuGuideImpl::upload(OCGuideImpl const& cpu, uint32_t parts) {
 
 // Each table is copied out and zeroed in stream order, so a credit queued before the call is
 // added once.
-void OCGpuGuideImpl::collect(OCGuideImpl& cpu, uint32_t channels) {
+void CSKGpuGuideImpl::collect(CSKGuideImpl& cpu, uint32_t channels) {
     if (!n_ || !channels)
         return;
     if (cpu.data().n_feedback != n_)
-        throw oc::detail::Failure(OC_ERROR_INVALID_ARGUMENT,
-                                  "ocGpuGuideCollect: the guide's cells are not the tables'");
+        throw csk::detail::Failure(CSK_ERROR_INVALID_ARGUMENT,
+                                   "cskGpuGuideCollect: the guide's cells are not the tables'");
     Gpu const& g = *device->gpu;
-    oc::detail::Scope const s(g);
+    csk::detail::Scope const s(g);
     std::size_t const bytes = std::size_t{n_} * sizeof(uint64_t);
     for (uint32_t c = 0; c < 2; ++c)
         if (channels >> c & 1u) {
@@ -126,20 +126,20 @@ void OCGpuGuideImpl::collect(OCGuideImpl& cpu, uint32_t channels) {
     check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
     for (uint32_t c = 0; c < 2; ++c)
         if (channels >> c & 1u)
-            cpu.add_feedback(static_cast<OCChannel>(c), staging_.data() + std::size_t{c} * n_, n_);
+            cpu.add_feedback(static_cast<CSKChannel>(c), staging_.data() + std::size_t{c} * n_, n_);
 }
 
-void OCGpuGuideImpl::discard() {
+void CSKGpuGuideImpl::discard() {
     if (!n_)
         return;
     Gpu const& g = *device->gpu;
-    oc::detail::Scope const s(g);
+    csk::detail::Scope const s(g);
     check_cuda(cudaMemsetAsync(feedback_.get(), 0, feedback_.bytes(), stream(g)),
                "cudaMemsetAsync");
 }
 
-OCGuideData OCGpuGuideImpl::data() const {
-    OCGuideData d = emission_data_;
+CSKGuideData CSKGpuGuideImpl::data() const {
+    CSKGuideData d = emission_data_;
     if (n_) {
         d.feedback_surface = static_cast<uint64_t*>(feedback_.get());
         d.feedback_beam = d.feedback_surface + n_;
@@ -148,4 +148,4 @@ OCGuideData OCGpuGuideImpl::data() const {
     return d;
 }
 
-OC_API_NAMESPACE_END
+CSK_API_NAMESPACE_END

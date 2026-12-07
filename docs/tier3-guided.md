@@ -5,7 +5,7 @@ Tier 3 replaces `Power` emission with Conty and Kulla's photon guiding [CK20 §4
 bounding sphere. Photons leave through those cones, and the lookups credit the cells whose
 photons were seen, so later passes emit more where caustics are visible.
 
-`examples/ocref/guided.cpp` runs it on S0 (`ocref tier3`; `ocref c1 pairs` is C1's
+`examples/cskref/guided.cpp` runs it on S0 (`cskref tier3`; `cskref c1 pairs` is C1's
 convergence under it). S0 has one light inside the mirror's bounding sphere and one caster,
 so it never needs three things a real scene does: priors, the first-hit test, and aim's
 cone. This page covers them.
@@ -15,15 +15,15 @@ cone. This page covers them.
 1. **Pairs and priors**, once per scene:
 
    ```cpp
-   std::vector<OCEmitter> emitters = {{light_id, /*infinite*/ 0}, ...};
-   std::vector<OCCaster> casters = {{caster_id, {cx, cy, cz}, radius}, ...};
+   std::vector<CSKEmitter> emitters = {{light_id, /*infinite*/ 0}, ...};
+   std::vector<CSKCaster> casters = {{caster_id, {cx, cy, cz}, radius}, ...};
    std::vector<float> priors(emitters.size() * casters.size());  // emitter-major
    for (e, c)
-       priors[e * casters.size() + c] = oc::guide::ck20_prior(
-           oc::guide::sphere_solid_angle(camera_pos, center[c], radius[c]), p_avg[e][c], w[e][c]);
-   oc::Guide guide(dev);
-   if (!guide.build(oc::GuideDesc::pairs(emitters.data(), n_e, casters.data(), n_c, priors.data())))
-       guide.build(oc::GuideDesc::power(emitters.data(), n_e, powers));  // e.g. over budget
+       priors[e * casters.size() + c] = csk::guide::ck20_prior(
+           csk::guide::sphere_solid_angle(camera_pos, center[c], radius[c]), p_avg[e][c], w[e][c]);
+   csk::Guide guide(dev);
+   if (!guide.build(csk::GuideDesc::pairs(emitters.data(), n_e, casters.data(), n_c, priors.data())))
+       guide.build(csk::GuideDesc::power(emitters.data(), n_e, powers));  // e.g. over budget
    ```
 
    - A caster's sphere must hold the whole caster. Directions to any part outside it are
@@ -40,11 +40,11 @@ cone. This page covers them.
 2. **Emission**: per photon, sample, aim, scale, and keep the cell.
 
    ```cpp
-   oc::guide::Sample const l = oc::guide::sample(g, i, u_point, u_dir);
+   csk::guide::Sample const l = csk::guide::sample(g, i, u_point, u_dir);
    if (!l) continue;
-   oc::guide::Aim const a = l.infinite
-       ? oc::guide::aim_infinite(g, l, host.light_dir(l.light, l.u_point), scene_center, scene_radius)
-       : oc::guide::aim(g, l, host.light_point(l.light, l.u_point));   // offset a.origin off the emitter
+   csk::guide::Aim const a = l.infinite
+       ? csk::guide::aim_infinite(g, l, host.light_dir(l.light, l.u_point), scene_center, scene_radius)
+       : csk::guide::aim(g, l, host.light_point(l.light, l.u_point));   // offset a.origin off the emitter
    Rgb const flux = host.intensity(l.light) * a.power_scale / n;    // power, for an infinite light
    host.walk_photon(a.origin, a.dir, flux, /*record.guide*/ l.id, /*first hit*/ l.target, out);
    ```
@@ -55,13 +55,13 @@ cone. This page covers them.
      table's density, so `flux` is already divided by the photon's pdf.
    - **The first-hit test.** Pairs' cones overlap, so CK20 rejects rather than accounts for
      the overlap (§4.1, Fig. 5). The walk traces the photon's first ray, and if the first
-     surface hit is not caster `l.target` (your id from `OCCaster::id`), the photon stores
+     surface hit is not caster `l.target` (your id from `CSKCaster::id`), the photon stores
      nothing and ends. Each light path is then counted by its own pair only. S0's walk
      drops those photons without a test, because it stores only after a mirror bounce; a
      scene with several casters needs the test.
-   - `l.id` goes into the record (`oc::RgbPhoton::guide`, or your own field) so that a
+   - `l.id` goes into the record (`csk::RgbPhoton::guide`, or your own field) so that a
      lookup can credit it.
-   - Optionally, `oc::Radius::deposited()` with each photon's footprint is CK20's own
+   - Optionally, `csk::Radius::deposited()` with each photon's footprint is CK20's own
      radius [CK20 eq. 5]. `Aim`'s cone is one photon's, so with n photons a pass the
      footprint is `(a.cone_radius + a.cone_spread · distance) / sqrt(n)` (mr-sanders
      `photon_tracer.cpp`:203, for its beams, whose n is the n_photons · p_beam photons that
@@ -70,8 +70,8 @@ cone. This page covers them.
 3. **Credits** at every lookup, from any thread: the luminance a photon adds, to its cell.
 
    ```cpp
-   oc::guide::FeedbackView const fb = guide.feedback();   // once a pass
-   oc::guide::credit(fb, oc::guide::Channel::Surface, rec.guide, lum(contribution));
+   csk::guide::FeedbackView const fb = guide.feedback();   // once a pass
+   csk::guide::credit(fb, csk::guide::Channel::Surface, rec.guide, lum(contribution));
    ```
 
    Beams credit `Channel::Beam`; volume points credit `Channel::Surface`.
@@ -85,9 +85,9 @@ shows what it learned (CK20 Fig. 8).
 
 ## Checks
 
-- `ocref tier3` must store over twice as many photons in its last pass as in its first:
+- `cskref tier3` must store over twice as many photons in its last pass as in its first:
   about a quarter of the first pass's photons reach the mirror.
-- `ocref c1 pairs` passes C1's gate under guided emission: guiding changes the emission
+- `cskref c1 pairs` passes C1's gate under guided emission: guiding changes the emission
   pdf only, so the exact irradiance still holds. A wrong flux scale fails it.
 - The library's own tests check `aim` against the cone (`Guide.AimFollowsTheConeAndKeepsThePower`)
   and the priors against mr-sanders (`Guide.Ck20PriorMatchesMrs`).

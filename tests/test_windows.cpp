@@ -26,9 +26,9 @@
 #define max(a, b) (((a) > (b)) ? (a) : (b))
 #endif
 
-#include <opencaustics/opencaustics.hpp>
+#include <causticskit/causticskit.hpp>
 
 TEST(Headers, CompileAfterWindowsMacros) {
-    EXPECT_EQ(oc::kernel_radius(2.0f, 1.0f), 1.0f);
-    EXPECT_EQ(oc::guide::quantize(2e6f), oc::guide::quantize(1e6f));
+    EXPECT_EQ(csk::kernel_radius(2.0f, 1.0f), 1.0f);
+    EXPECT_EQ(csk::guide::quantize(2e6f), csk::guide::quantize(1e6f));
 }

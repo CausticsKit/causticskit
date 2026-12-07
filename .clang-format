@@ -11,7 +11,7 @@ SpaceAfterCStyleCast: false
 SpaceBeforeParens: ControlStatements
 IncludeBlocks: Regroup
 IncludeCategories:
-  - Regex: '^<opencaustics/'
+  - Regex: '^<causticskit/'
     Priority: 1
   - Regex: '^<gtest/'
     Priority: 3

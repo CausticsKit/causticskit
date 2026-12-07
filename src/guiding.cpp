@@ -12,16 +12,16 @@
 #include "distribution.h"
 #include "fp_env.h"
 
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 
 namespace {
 
-using oc::detail::Buffer;
-using oc::detail::Failure;
+using csk::detail::Buffer;
+using csk::detail::Failure;
 
 void check(bool ok, char const* message) {
     if (!ok)
-        throw Failure(OC_ERROR_INVALID_ARGUMENT, message);
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, message);
 }
 
 // What store() writes before the learned arrays: the guide's kind, its desc's emitter
@@ -42,7 +42,7 @@ template <class T> T read(unsigned char const* p, size_t i) {
     return v;
 }
 
-// A cell's credits, taken with a relaxed exchange as oc::detail::atomic_add adds them
+// A cell's credits, taken with a relaxed exchange as csk::detail::atomic_add adds them
 // (std::atomic_ref needs libc++ 19).
 uint64_t take(uint64_t& v) {
 #if defined(_MSC_VER)
@@ -55,19 +55,19 @@ uint64_t take(uint64_t& v) {
 
 } // namespace
 
-struct OCGuideImpl::State {
-    explicit State(OCDeviceImpl* d)
+struct CSKGuideImpl::State {
+    explicit State(CSKDeviceImpl* d)
         : pairs(d), table(d), vis(d), vis_beam(d), seen(d), seen_beam(d), power(d), power_cdf(d),
           lights(d), infinite(d) {}
 
     bool empty() const { return pairs.empty() && lights.empty(); }
 
     // What a load must match, so learned cells stay with their lights and casters.
-    size_t n_ids() const { return kind == OC_GUIDE_PAIRS ? pairs.size() : lights.size(); }
+    size_t n_ids() const { return kind == CSK_GUIDE_PAIRS ? pairs.size() : lights.size(); }
     BlobId id(size_t i) const {
-        if (kind == OC_GUIDE_PAIRS)
+        if (kind == CSK_GUIDE_PAIRS)
             return {pairs[i].light, pairs[i].target, pairs[i].infinite};
-        return {lights[i], oc::kNone, infinite[i]};
+        return {lights[i], csk::kNone, infinite[i]};
     }
 
     // mr-sanders CausticGuiding::update_from_feedback, given its t: eq. 7 with U each
@@ -107,12 +107,12 @@ struct OCGuideImpl::State {
         fold(0.5f); // its update_from_feedback(0)
     }
 
-    OCGuideKind kind = OC_GUIDE_POWER;
+    CSKGuideKind kind = CSK_GUIDE_POWER;
     uint32_t n_emitters = 0, res = 0, cells = 0;
     // Pairs [CK20 4.1-4.2]: every pair's tile in one table, pair p's at rows p * res;
     // this pass's visibility by cell, surface and beam, and every pass's (eq. 6 V).
-    Buffer<OCGuidePair> pairs;
-    oc::detail::Distribution2D table;
+    Buffer<CSKGuidePair> pairs;
+    csk::detail::Distribution2D table;
     Buffer<uint64_t> vis, vis_beam;
     Buffer<double> seen, seen_beam;
     // Power [Jen96]: the host's powers, their cdf, ids and infinite flags.
@@ -122,29 +122,29 @@ struct OCGuideImpl::State {
     Buffer<uint8_t> infinite;
 };
 
-OCGuideImpl::OCGuideImpl(OCDeviceImpl* d) : Object(d), s_(new State(d)) {}
-OCGuideImpl::~OCGuideImpl() {
+CSKGuideImpl::CSKGuideImpl(CSKDeviceImpl* d) : Object(d), s_(new State(d)) {}
+CSKGuideImpl::~CSKGuideImpl() {
     delete s_;
 }
 
-void OCGuideImpl::clear() noexcept {
-    generation_ = oc::detail::next_generation();
+void CSKGuideImpl::clear() noexcept {
+    generation_ = csk::detail::next_generation();
     *s_ = State(device);
 }
 
-void OCGuideImpl::build(OCGuideDesc const& desc) {
-    oc::detail::FtzScope const ftz;
+void CSKGuideImpl::build(CSKGuideDesc const& desc) {
+    csk::detail::FtzScope const ftz;
     auto const start = std::chrono::steady_clock::now();
     auto const built = [&] {
         std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
         device->add_stat("guide.build_seconds", seconds.count());
     };
     try {
-        bool const is_pairs = desc.kind == OC_GUIDE_PAIRS;
-        check(is_pairs || desc.kind == OC_GUIDE_POWER, "OCGuideDesc: unknown kind");
-        check(desc.n_emitters && desc.emitters, "OCGuideDesc: no emitters");
-        check(!is_pairs || (desc.n_casters && desc.casters), "OCGuideDesc: no casters");
-        check(desc.weights, "OCGuideDesc: no weights");
+        bool const is_pairs = desc.kind == CSK_GUIDE_PAIRS;
+        check(is_pairs || desc.kind == CSK_GUIDE_POWER, "CSKGuideDesc: unknown kind");
+        check(desc.n_emitters && desc.emitters, "CSKGuideDesc: no emitters");
+        check(!is_pairs || (desc.n_casters && desc.casters), "CSKGuideDesc: no casters");
+        check(desc.weights, "CSKGuideDesc: no weights");
         // Cells are int in the table and its samples.
         uint32_t const res = desc.tile_res ? desc.tile_res : 16;
         uint64_t const n_casters = is_pairs ? desc.n_casters : 1;
@@ -152,20 +152,20 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
         uint64_t const cells = is_pairs ? uint64_t{res} * res : 1;
         uint64_t constexpr limit = std::numeric_limits<int32_t>::max() - 1;
         if (cells > limit || n > limit / cells)
-            throw Failure(OC_ERROR_OUT_OF_MEMORY, "OCGuideDesc: more than 2^31 - 2 cells");
+            throw Failure(CSK_ERROR_OUT_OF_MEMORY, "CSKGuideDesc: more than 2^31 - 2 cells");
         for (uint32_t e = 0; e < desc.n_emitters; ++e)
-            check(desc.emitters[e].light != oc::kNone, "OCGuideDesc: an emitter's id is kNone");
+            check(desc.emitters[e].light != csk::kNone, "CSKGuideDesc: an emitter's id is kNone");
         for (uint32_t c = 0; is_pairs && c < desc.n_casters; ++c) {
-            OCCaster const& k = desc.casters[c];
-            check(k.id != oc::kNone, "OCGuideDesc: a caster's id is kNone");
-            check(oc::detail::is_finite(k.center[0]) && oc::detail::is_finite(k.center[1]) &&
-                      oc::detail::is_finite(k.center[2]) && oc::detail::is_finite(k.radius) &&
+            CSKCaster const& k = desc.casters[c];
+            check(k.id != csk::kNone, "CSKGuideDesc: a caster's id is kNone");
+            check(csk::detail::is_finite(k.center[0]) && csk::detail::is_finite(k.center[1]) &&
+                      csk::detail::is_finite(k.center[2]) && csk::detail::is_finite(k.radius) &&
                       k.radius >= 0.0f,
-                  "OCGuideDesc: a caster's sphere is not finite");
+                  "CSKGuideDesc: a caster's sphere is not finite");
         }
         for (uint64_t i = 0; i < n; ++i)
-            check(oc::detail::is_finite(desc.weights[i]) && desc.weights[i] >= 0.0f,
-                  "OCGuideDesc: a weight is negative or not finite");
+            check(csk::detail::is_finite(desc.weights[i]) && desc.weights[i] >= 0.0f,
+                  "CSKGuideDesc: a weight is negative or not finite");
 
         State& s = *s_;
         s.n_emitters = desc.n_emitters;
@@ -179,11 +179,11 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
                 s.lights[e] = desc.emitters[e].light;
                 s.infinite[e] = desc.emitters[e].infinite != 0;
             }
-            oc::detail::build_cdf_1d(s.power.data(), static_cast<int>(n), s.power_cdf.data(),
-                                     s.power_int);
+            csk::detail::build_cdf_1d(s.power.data(), static_cast<int>(n), s.power_cdf.data(),
+                                      s.power_int);
             // sample()'s density divides by n * power_int.
-            check(s.power_int > 0.0f && oc::detail::is_finite(static_cast<float>(n) * s.power_int),
-                  "OCGuideDesc: the weights' sum is 0 or not finite");
+            check(s.power_int > 0.0f && csk::detail::is_finite(static_cast<float>(n) * s.power_int),
+                  "CSKGuideDesc: the weights' sum is 0 or not finite");
             built();
             return;
         }
@@ -195,8 +195,8 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
         float running = 0.f;
         for (uint64_t i = 0; i < n; ++i)
             running += desc.weights[i];
-        check(running > 0.f && oc::detail::is_finite(running),
-              "OCGuideDesc: the weights' sum is 0 or not finite");
+        check(running > 0.f && csk::detail::is_finite(running),
+              "CSKGuideDesc: the weights' sum is 0 or not finite");
         auto const kept = [&](uint64_t i) {
             return desc.weights[i] / running / static_cast<float>(cells) > 0.f;
         };
@@ -204,12 +204,12 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
         for (uint64_t i = 0; i < n; ++i)
             n_kept += kept(i);
         s.pairs.resize(n_kept, "guide pairs");
-        OCGuidePair* p = s.pairs.data();
+        CSKGuidePair* p = s.pairs.data();
         for (uint32_t e = 0; e < desc.n_emitters; ++e)
             for (uint32_t c = 0; c < desc.n_casters; ++c) {
                 if (!kept(e * n_casters + c))
                     continue;
-                OCCaster const& k = desc.casters[c];
+                CSKCaster const& k = desc.casters[c];
                 p->light = desc.emitters[e].light;
                 p->target = k.id;
                 std::memcpy(p->center, k.center, sizeof p->center);
@@ -226,7 +226,7 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
         s.vis_beam.resize(n_kept * cells, "guide feedback");
         s.seen.resize(n_kept * cells, "guide feedback");
         s.seen_beam.resize(n_kept * cells, "guide feedback");
-        s.kind = OC_GUIDE_PAIRS;
+        s.kind = CSK_GUIDE_PAIRS;
         s.reset();
         built();
     } catch (...) {
@@ -235,46 +235,46 @@ void OCGuideImpl::build(OCGuideDesc const& desc) {
     }
 }
 
-void OCGuideImpl::update(uint32_t pass) {
-    oc::detail::FtzScope const ftz;
+void CSKGuideImpl::update(uint32_t pass) {
+    csk::detail::FtzScope const ftz;
     // mr-sanders' t = 1 / (pass_index + 2) with pass_index = pass - 1 [CK20 5: 1/n].
     s_->fold(1.0f / static_cast<float>(uint64_t{pass} + 1));
-    generation_ = oc::detail::next_generation();
+    generation_ = csk::detail::next_generation();
 }
 
-void OCGuideImpl::reset() {
-    oc::detail::FtzScope const ftz;
+void CSKGuideImpl::reset() {
+    csk::detail::FtzScope const ftz;
     s_->reset();
-    generation_ = oc::detail::next_generation();
+    generation_ = csk::detail::next_generation();
 }
 
 // mr-sanders add_visibility: a plain add, as credit()'s, so sums are exact mod 2^64 in any
 // order (PLAN.md 6). Each word is copied out as bytes: a uint64_t (unsigned long on LP64)
 // glvalue may not read an unsigned long long ([basic.lval] p11), but unsigned char may.
-void OCGuideImpl::add_feedback(OCChannel channel, void const* fixed, uint32_t n) {
-    if (s_->kind != OC_GUIDE_PAIRS)
-        throw Failure(OC_ERROR_INVALID_OPERATION, "ocGuideAddFeedback: not a Pairs guide");
-    auto& vis = channel == OC_CHANNEL_BEAM ? s_->vis_beam : s_->vis;
-    check(n == vis.size(), "ocGuideAddFeedback: n is not OCGuideData.n_feedback");
+void CSKGuideImpl::add_feedback(CSKChannel channel, void const* fixed, uint32_t n) {
+    if (s_->kind != CSK_GUIDE_PAIRS)
+        throw Failure(CSK_ERROR_INVALID_OPERATION, "cskGuideAddFeedback: not a Pairs guide");
+    auto& vis = channel == CSK_CHANNEL_BEAM ? s_->vis_beam : s_->vis;
+    check(n == vis.size(), "cskGuideAddFeedback: n is not CSKGuideData.n_feedback");
     auto const* bytes = static_cast<unsigned char const*>(fixed);
     for (size_t i = 0; i < n; ++i) {
         uint64_t f;
         std::memcpy(&f, bytes + i * sizeof f, sizeof f);
         if (f)
-            oc::detail::atomic_add(&vis[i], f);
+            csk::detail::atomic_add(&vis[i], f);
     }
 }
 
-OCGuideData OCGuideImpl::data() const {
+CSKGuideData CSKGuideImpl::data() const {
     State& s = *s_;
-    OCGuideData d{};
+    CSKGuideData d{};
     d.kind = s.kind;
     d.generation = generation_;
-    if (s.kind == OC_GUIDE_PAIRS) {
+    if (s.kind == CSK_GUIDE_PAIRS) {
         d.pairs = s.pairs.data();
         d.n_pairs = static_cast<uint32_t>(s.pairs.size());
         d.cells = s.cells;
-        oc::detail::Distribution2DView const t = s.table.view();
+        csk::detail::Distribution2DView const t = s.table.view();
         d.table_func = t.func;
         d.table_cdf = t.cdf;
         d.table_row_int = t.row_int;
@@ -296,10 +296,10 @@ OCGuideData OCGuideImpl::data() const {
     return d;
 }
 
-std::size_t OCGuideImpl::store(void* buffer, std::size_t size) const {
+std::size_t CSKGuideImpl::store(void* buffer, std::size_t size) const {
     State& s = *s_;
     if (s.empty())
-        throw Failure(OC_ERROR_INVALID_OPERATION, "ocGuideStore: the guide is empty");
+        throw Failure(CSK_ERROR_INVALID_OPERATION, "cskGuideStore: the guide is empty");
     size_t const n = s.seen.size(), m = s.n_ids();
     size_t const need = sizeof(BlobHeader) + m * sizeof(BlobId) + n * kCellBytes;
     if (!buffer || size < need)
@@ -327,35 +327,35 @@ std::size_t OCGuideImpl::store(void* buffer, std::size_t size) const {
     return need;
 }
 
-void OCGuideImpl::load(void const* buffer, std::size_t size) {
+void CSKGuideImpl::load(void const* buffer, std::size_t size) {
     State& s = *s_;
     if (s.empty())
-        throw Failure(OC_ERROR_INVALID_OPERATION, "ocGuideLoad: the guide is empty");
+        throw Failure(CSK_ERROR_INVALID_OPERATION, "cskGuideLoad: the guide is empty");
     BlobHeader h;
-    check(size >= sizeof h, "ocGuideLoad: not a guide's state");
+    check(size >= sizeof h, "cskGuideLoad: not a guide's state");
     std::memcpy(&h, buffer, sizeof h);
     check(h.magic == kMagic && h.version == kVersion,
-          "ocGuideLoad: not a guide's state, or another version's");
+          "cskGuideLoad: not a guide's state, or another version's");
     check(h.kind == static_cast<uint32_t>(s.kind) && h.n_pairs == s.pairs.size() &&
               h.cells == s.cells && h.n_emitters == s.n_emitters,
-          "ocGuideLoad: stored from another guide's desc");
+          "cskGuideLoad: stored from another guide's desc");
     size_t const n = s.seen.size(), m = s.n_ids();
     check(size == sizeof h + m * sizeof(BlobId) + n * kCellBytes,
-          "ocGuideLoad: the size does not match");
+          "cskGuideLoad: the size does not match");
     auto const* const ids = static_cast<unsigned char const*>(buffer) + sizeof h;
     for (size_t i = 0; i < m; ++i)
-        check(read<BlobId>(ids, i) == s.id(i), "ocGuideLoad: stored for other lights or casters");
+        check(read<BlobId>(ids, i) == s.id(i), "cskGuideLoad: stored for other lights or casters");
     auto const* const p = ids + m * sizeof(BlobId);
     auto const* const p_seen = p + n * sizeof(float);
     // A built guide has no cell without mass, which sample() could pick at u = 0; the values
     // are checked under FTZ/DAZ, as the table's build sees them.
-    oc::detail::FtzScope const ftz;
+    csk::detail::FtzScope const ftz;
     for (size_t i = 0; i < n; ++i) {
         float const f = read<float>(p, i);
         double const a = read<double>(p_seen, i), b = read<double>(p_seen, n + i);
-        check(oc::detail::is_finite(f) && f > 0.0f && std::isfinite(a) && a >= 0.0 &&
+        check(csk::detail::is_finite(f) && f > 0.0f && std::isfinite(a) && a >= 0.0 &&
                   std::isfinite(b) && b >= 0.0,
-              "ocGuideLoad: a cell is not positive, or a sum negative, or not finite");
+              "cskGuideLoad: a cell is not positive, or a sum negative, or not finite");
     }
 
     if (n) {
@@ -367,14 +367,14 @@ void OCGuideImpl::load(void const* buffer, std::size_t size) {
                     n * sizeof(uint64_t));
         s.table.build();
     }
-    generation_ = oc::detail::next_generation();
+    generation_ = csk::detail::next_generation();
 }
 
 // The density sample() gives a photon from each cell: the table's pdf, as
 // sample_cdf_1d's, over the pair count [CK20 eqs. 3-4].
-void OCGuideImpl::debug_image(float* out, uint32_t* width, uint32_t* height) const {
+void CSKGuideImpl::debug_image(float* out, uint32_t* width, uint32_t* height) const {
     State const& s = *s_;
-    oc::detail::Distribution2DView const t = s.table.view();
+    csk::detail::Distribution2DView const t = s.table.view();
     *width = s.pairs.empty() ? 0 : s.res;
     *height = static_cast<uint32_t>(t.nv);
     if (!out)
@@ -393,4 +393,4 @@ void OCGuideImpl::debug_image(float* out, uint32_t* width, uint32_t* height) con
     }
 }
 
-OC_API_NAMESPACE_END
+CSK_API_NAMESPACE_END

@@ -8,24 +8,24 @@
 #include "../guiding.h"
 #include "device.h"
 
-OC_API_NAMESPACE_BEGIN
+CSK_API_NAMESPACE_BEGIN
 
-struct OCGpuGuideImpl : oc::detail::Object {
-    explicit OCGpuGuideImpl(OCDeviceImpl* d) : Object(d), staging_(d->gpu->parent) {}
+struct CSKGpuGuideImpl : csk::detail::Object {
+    explicit CSKGpuGuideImpl(CSKDeviceImpl* d) : Object(d), staging_(d->gpu->parent) {}
 
-    // Each throws a Failure; ocGpuGuideUpload, Collect and Discard say what they do.
-    void upload(OCGuideImpl const& cpu, uint32_t parts);
-    void collect(OCGuideImpl& cpu, uint32_t channels);
+    // Each throws a Failure; cskGpuGuideUpload, Collect and Discard say what they do.
+    void upload(CSKGuideImpl const& cpu, uint32_t parts);
+    void collect(CSKGuideImpl& cpu, uint32_t channels);
     void discard();
-    OCGuideData data() const;
+    CSKGuideData data() const;
 
   private:
-    OCGuideData emission_data_{}; // device pointers; no feedback
-    oc::detail::DeviceMemory emission_;
+    CSKGuideData emission_data_{}; // device pointers; no feedback
+    csk::detail::DeviceMemory emission_;
     // Surface's n cells, then beam's, on the device and in the host's copy.
     uint32_t n_ = 0;
-    oc::detail::DeviceMemory feedback_;
-    oc::detail::Buffer<uint64_t> staging_; // the parent's, which accounts for it (critic G15)
+    csk::detail::DeviceMemory feedback_;
+    csk::detail::Buffer<uint64_t> staging_; // the parent's, which accounts for it (critic G15)
 };
 
-OC_API_NAMESPACE_END
+CSK_API_NAMESPACE_END
