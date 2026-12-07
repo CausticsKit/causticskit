@@ -10,6 +10,7 @@
 #include <random>
 #include <span>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -433,7 +434,9 @@ TEST(Guide, CreditOrderDoesNotMatter) {
 
 // One credit saturates at 1e6 in 2^24 fixed point. A cell's sum wraps at 2^64, about
 // 1.1e6 maximal credits, as mr-sanders' does (PLAN.md 6), so a thread's credits and a
-// device's commute even there and the table stays mr-sanders'.
+// device's commute even there and the table stays mr-sanders'. A device's table adds the
+// same as uint64_t or as CUDA's unsigned long long, another type on LP64, through a const
+// guide.
 TEST(Guide, CreditsSaturateAndSumsWrap) {
     uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
     uint64_t constexpr one = 16777216, max_credit = 1000000 * one;
@@ -471,7 +474,7 @@ TEST(Guide, CreditsSaturateAndSumsWrap) {
     };
     std::vector<Credit> const credits{{0, 1.0f}, {1, 1e6f}, {300, 2e6f}, {300, 0.5f}, {7, 3.0f}};
 
-    // a: the device's credits first; b: the threads'.
+    // a: the device's credits first, as uint64_t; b: the threads', then unsigned long long.
     for (Channel c : {Channel::Surface, Channel::Beam}) {
         bool const beam = c == Channel::Beam;
         ASSERT_TRUE(a.add_feedback(c, f.data(), n));
@@ -480,7 +483,7 @@ TEST(Guide, CreditsSaturateAndSumsWrap) {
             oc::guide::credit(b.feedback(), c, k.id, k.w);
             ref.record_visibility(k.id / mrs::kGuideCells, k.id % mrs::kGuideCells, k.w, beam);
         }
-        ASSERT_TRUE(b.add_feedback(c, f.data(), n));
+        ASSERT_TRUE(std::as_const(b).add_feedback(c, ull.data(), n));
         ref.add_visibility(std::span<unsigned long long const>(ull), beam);
     }
     OCGuideData const d = get(a);

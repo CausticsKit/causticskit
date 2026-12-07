@@ -9,7 +9,12 @@ window, and reports per-scene medians and ratios.
                         --reps 3 --scenes teapot,mtlx,hair
 
 Wall clock comes from the `bucket rendering` line of --verbosity 2, which is the
-only number the measurement rules allow.
+only number the measurement rules allow. Each run also reports `render done in`,
+the summed ` caustics pass ... ms` lines (--verbosity 3) and any --metric, and each
+arm after the first its per-rep ratios to the first (ABBA pairs).
+
+  ./scripts/bench_ab.py --arm A=/abs/base --arm B=/abs/cand --reps 4 \
+                        --scenes caustic --verbosity 3
 """
 import argparse
 import os
@@ -19,6 +24,8 @@ import subprocess
 import sys
 import time
 
+P4 = "--set options.caustic_photons_per_spp 4"
+# name: (scene, spp[, WxH, args])
 SCENES = {
     "pav":    ("scenes/blender/pavillon_barcelone_v1.2.sand", 16),
     "city":   ("scenes/city.sand", 8),
@@ -43,21 +50,44 @@ SCENES = {
     "atmdense":  ("scenes/_atm_dense.sand", 16),
     "pavstudio": ("scenes/_prod_pav_studio.sand", 16),
     "pavsoft":   ("scenes/_prod_pav_soft.sand", 16),
+    # caustics at 4 photons a sample: mr-sanders dc89ecc's timing set (wc, misc,
+    # beam), volumetric-caustic, the 5M-photon pass cap (wc5m) and classroom
+    "wc":    ("scenes/water-caustic.sand", 32, "256x256", P4),
+    "misc":  ("scenes/_misc_caustic.sand", 64, "480x270", P4),
+    "beam":  ("scenes/caustic-beam-test.sand", 64, "384x384", P4),
+    "volc":  ("scenes/volumetric-caustic.sand", 32, "320x240", P4),
+    "wc5m":  ("scenes/water-caustic.sand", 64, "512x512", P4),
+    "class": (os.environ.get("CLASSROOM", "~/blend-corpus/exp/classroom_night/classroom_night.sand"),
+              16, "960x540", P4 + " --set options.surface_caustics true"),
 }
 ORDER = ["pav", "city", "mtlx", "teapot", "hair", "nmap", "vdb"]
+PRESETS = {"caustic": "wc,misc,beam,volc,wc5m,class"}
 
 OUT = os.path.expanduser("~/.cache/sanders-bench")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-BUCKET_RE = re.compile(r"bucket rendering\s+(\d+):(\d+\.\d+)")
+# name: regex; a run's value is the sum over its matches, two groups being minutes and seconds
+METRICS = {
+    "bucket": r"bucket rendering\s+(\d+):(\d+\.\d+)",
+    "done": r"render done in (?:(\d+)m )?([0-9.]+)s",
+    "caus_ms": r" caustics pass \d+: .* in ([0-9.]+) ms",
+}
 BUILD_RE = re.compile(r"node initialization done in\s+(\d+):(\d+\.\d+)")
 PEAK_RE = re.compile(r"peak (?:RSS|memory)[^0-9]*([0-9.]+)\s*([KMG]B)", re.I)
 
 
-def run_one(binary, scene, spp, tag, extra, keep_image, env_extra=()):
-    path, _ = SCENES[scene]
+def metric(text, rx):
+    v = [60 * float(m[0] or 0) + float(m[1]) if isinstance(m, tuple) else float(m)
+         for m in re.findall(rx, text)]
+    return sum(v) if v else None
+
+
+def run_one(binary, scene, spp, tag, extra, keep_image, env_extra=(), res=None, verbosity=2):
+    path, _, res0, args = (SCENES[scene] + (None, ""))[:4]
+    res = res or res0
     out = os.path.join(OUT, f"{tag}_{scene}.exr")
-    cmd = [binary, os.path.join(ROOT, path), "-dw", "--verbosity", "2", "-s", str(spp), "-o", out] + extra
+    cmd = [binary, os.path.join(ROOT, os.path.expanduser(path)), "-dw", "--verbosity", str(verbosity),
+           "-s", str(spp), "-o", out] + (["-r", *res.split("x")] if res else []) + args.split() + extra
     env = dict(os.environ)
     for kv in env_extra:
         k, v = kv.split("=", 1)
@@ -68,11 +98,11 @@ def run_one(binary, scene, spp, tag, extra, keep_image, env_extra=()):
     p = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=OUT)
     wall = time.time() - t0
     text = p.stdout + p.stderr
-    m = BUCKET_RE.search(text)
-    if not m:
+    vals = {k: metric(text, rx) for k, rx in METRICS.items()}
+    secs = vals["bucket"]
+    if secs is None:
         sys.stderr.write(f"!! no bucket line for {tag}/{scene}\n{text[-2000:]}\n")
         return None, None, wall, None
-    secs = int(m.group(1)) * 60 + float(m.group(2))
     peak = None
     mp = re.findall(r"^\d\d:\d\d:\d\d\s+(\d+)MB", text, re.M)
     if mp:
@@ -81,7 +111,7 @@ def run_one(binary, scene, spp, tag, extra, keep_image, env_extra=()):
     build = (int(mb.group(1)) * 60 + float(mb.group(2))) if mb else None
     if not keep_image and os.path.exists(out):
         os.remove(out)
-    return secs, peak, wall, build
+    return vals, peak, wall, build
 
 
 def main():
@@ -89,8 +119,12 @@ def main():
     ap.add_argument("--arm", action="append", required=True,
                     help="name=path/to/binary[:extra args]")
     ap.add_argument("--reps", type=int, default=3)
-    ap.add_argument("--scenes", default=",".join(ORDER))
+    ap.add_argument("--scenes", default=",".join(ORDER), help="names, or a preset: " + ", ".join(PRESETS))
     ap.add_argument("--spp", default="", help="scene=spp,scene=spp overrides")
+    ap.add_argument("--res", default="", help="scene=WxH,scene=WxH overrides")
+    ap.add_argument("--verbosity", type=int, default=2, help="3 logs the caustics passes")
+    ap.add_argument("--metric", action="append", default=[],
+                    help="name=regex, summed over a run's log (see METRICS)")
     ap.add_argument("--extra", default="", help="extra args for every arm")
     ap.add_argument("--keep", action="store_true", help="keep output EXRs")
     args = ap.parse_args()
@@ -118,9 +152,11 @@ def main():
         if "=" in kv:
             k, v = kv.split("=")
             spp_over[k] = int(v)
+    res_over = dict(kv.split("=") for kv in args.res.split(",") if "=" in kv)
+    METRICS.update(m.split("=", 1) for m in args.metric)
 
-    scenes = [s for s in args.scenes.split(",") if s]
-    results = {(a[0], s): [] for a in arms for s in scenes}
+    scenes = [s for s in PRESETS.get(args.scenes, args.scenes).split(",") if s]
+    results = {(a[0], s): {} for a in arms for s in scenes}
     peaks = {(a[0], s): [] for a in arms for s in scenes}
     builds = {(a[0], s): [] for a in arms for s in scenes}
 
@@ -132,44 +168,54 @@ def main():
         for scene in scenes:
             spp = spp_over.get(scene, SCENES[scene][1])
             for name, binary, extra, env_extra in order:
-                secs, peak, wall, build = run_one(binary, scene, spp, name, extra, args.keep, env_extra)
-                if secs is None:
+                vals, peak, wall, build = run_one(binary, scene, spp, name, extra, args.keep, env_extra,
+                                                  res_over.get(scene), args.verbosity)
+                if vals is None:
                     continue
+                secs = vals["bucket"]
                 if rep < 0:
                     print(f"  warmup  {scene:7s} {name:12s} {secs:8.3f}s", flush=True)
                     continue
-                results[(name, scene)].append(secs)
+                results[(name, scene)][rep] = vals
                 if peak:
                     peaks[(name, scene)].append(peak)
                 if build is not None:
                     builds[(name, scene)].append(build)
                 print(f"  rep{rep} {scene:7s} {name:12s} {secs:8.3f}s "
-                      f"(wall {wall:6.2f}s, peak {peak}MB)", flush=True)
+                      f"(wall {wall:6.2f}s, peak {peak}MB)"
+                      + "".join(f" {k} {x:.3f}" for k, x in vals.items() if k != "bucket" and x is not None),
+                      flush=True)
 
     base = arms[0][0]
+    for met in METRICS:
+        series = {k: {r: v[met] for r, v in reps.items() if v[met] is not None} for k, reps in results.items()}
+        if not any(series.values()):
+            continue
+        print(f"\n{met}")
+        hdr = f"{'scene':8s}" + "".join(f"{a[0]:>14s}" for a in arms)
+        if len(arms) > 1:
+            hdr += "".join(f"{a[0]+'/'+base:>16s}{'pairs':>18s}" for a in arms[1:])
+        print(hdr)
+        for scene in scenes:
+            row = f"{scene:8s}"
+            meds = {}
+            for name, *_ in arms:
+                v = list(series[(name, scene)].values())
+                if not v:
+                    row += f"{'--':>14s}"
+                    continue
+                meds[name] = statistics.median(v)
+                row += f"{meds[name]:>14.3f}"
+            for name, *_ in arms[1:]:
+                if name in meds and base in meds:
+                    a, b = series[(base, scene)], series[(name, scene)]
+                    pr = [b[r] / a[r] for r in a if r in b and a[r] > 0]
+                    row += f"{meds[name]/meds[base]:>15.4f}x" + (f"   [{min(pr):.4f}, {max(pr):.4f}]" if pr else "")
+            print(row)
     print()
-    hdr = f"{'scene':8s}" + "".join(f"{a[0]:>14s}" for a in arms)
-    if len(arms) > 1:
-        hdr += "".join(f"{a[0]+'/'+base:>16s}" for a in arms[1:])
-    print(hdr)
-    for scene in scenes:
-        row = f"{scene:8s}"
-        meds = {}
-        for name, *_ in arms:
-            v = results[(name, scene)]
-            if not v:
-                row += f"{'--':>14s}"
-                continue
-            meds[name] = statistics.median(v)
-            row += f"{meds[name]:>13.3f}s"
-        for name, *_ in arms[1:]:
-            if name in meds and base in meds:
-                row += f"{meds[name]/meds[base]:>15.4f}x"
-        print(row)
-    print()
     for scene in scenes:
         for name, *_ in arms:
-            v = results[(name, scene)]
+            v = [x["bucket"] for x in results[(name, scene)].values()]
             pk = peaks[(name, scene)]
             if v:
                 spread = (max(v) - min(v)) / statistics.median(v) * 100

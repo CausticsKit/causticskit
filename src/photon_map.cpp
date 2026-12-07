@@ -140,15 +140,23 @@ oc::detail::Bounds3f range_bounds(OCDeviceImpl* d, PhotonNode const* e, uint32_t
     return box;
 }
 
+// Deposits [lo, hi)'s headers into e[lo, hi).
+void copy_headers(OCPassImpl::Taken const& s, PhotonNode* e, uint32_t lo, uint32_t hi) {
+    s.each(lo, hi, [&](OCPassImpl::Taken::Run const& x, uint32_t from, uint32_t to) {
+        std::memcpy(&e[from], x.headers + std::size_t{from - x.first} * sizeof(PhotonNode),
+                    (to - from) * sizeof(PhotonNode));
+    });
+}
+
 // split for a wide range, by all threads: they cooperate on the top levels until there
 // are subtrees enough [Wald et al. 2014, Embree, sec. 5.2.2]. A Floyd & Rivest [1975,
 // Algorithm 489] sample's keys p <= q bracket the median; per-chunk counts, a prefix sum
-// [Blelloch 1990] and a scatter through s (hi - lo nodes) part the range into the keys
-// below p, equal to p, between, equal to q and above q. A median among the equal keys is
-// found; else rounds narrow to its part, which excludes p's and q's, until nth_element
-// can finish it. The chunks do not depend on the threads, nor does the order.
-void split_wide(OCDeviceImpl* d, PhotonNode* e, uint8_t* s, uint32_t lo, uint32_t hi,
-                oc::detail::Bounds3f const* box = nullptr) {
+// [Blelloch 1990] and a scatter through s's headers, node i to deposit i's, part the range
+// into the keys below p, equal to p, between, equal to q and above q. A median among the
+// equal keys is found; else rounds narrow to its part, which excludes p's and q's, until
+// nth_element can finish it. The chunks do not depend on the threads, nor does the order.
+void split_wide(OCDeviceImpl* d, PhotonNode* e, OCPassImpl::Taken const& s, uint32_t lo,
+                uint32_t hi, oc::detail::Bounds3f const* box = nullptr) {
     int const axis = (box ? *box : range_bounds(d, e, lo, hi)).max_extent();
     uint32_t const mid = lo + (hi - lo) / 2;
     uint32_t a = lo, b = hi;
@@ -191,16 +199,28 @@ void split_wide(OCDeviceImpl* d, PhotonNode* e, uint8_t* s, uint32_t lo, uint32_
         }
         start[kParts] = b;
         d->parallel_for(chunks, [&](uint32_t c) {
-            uint32_t slot[kParts]; // a copy: the tasks' slots share cache lines
-            std::copy(&at[kParts * c], &at[kParts * c] + kParts, slot);
-            for (uint32_t i = a + c * kChunk, end = std::min(b, i + kChunk); i < end; ++i)
-                std::memcpy(s + std::size_t{slot[part(e[i])]++} * sizeof(PhotonNode), &e[i],
-                            sizeof(PhotonNode));
+            struct Slot {
+                uint32_t run;
+                uint8_t *next, *end;
+            } slot[kParts]; // a copy: the tasks' slots share cache lines
+            for (uint32_t k = 0; k < kParts; ++k) {
+                uint32_t const i = at[kParts * c + k], r = s.run_of(i);
+                OCPassImpl::Taken::Run const x = s.run(r);
+                slot[k] = {r, x.headers + std::size_t{i - x.first} * sizeof(PhotonNode),
+                           x.headers + std::size_t{x.n} * sizeof(PhotonNode)};
+            }
+            for (uint32_t i = a + c * kChunk, end = std::min(b, i + kChunk); i < end; ++i) {
+                Slot& to = slot[part(e[i])];
+                if (to.next == to.end) {
+                    OCPassImpl::Taken::Run const x = s.run(++to.run);
+                    to = {to.run, x.headers, x.headers + std::size_t{x.n} * sizeof(PhotonNode)};
+                }
+                std::memcpy(to.next, &e[i], sizeof(PhotonNode));
+                to.next += sizeof(PhotonNode);
+            }
         });
-        for_chunks(d, n, kChunk, [&](uint32_t i, uint32_t end) {
-            std::memcpy(&e[a + i], s + (std::size_t{a} + i) * sizeof(PhotonNode),
-                        (end - i) * sizeof(PhotonNode));
-        });
+        for_chunks(d, n, kChunk,
+                   [&](uint32_t i, uint32_t end) { copy_headers(s, e, a + i, a + end); });
         uint32_t k = 0;
         while (mid >= start[k + 1])
             ++k;
@@ -399,9 +419,10 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
             t = now;
         };
         oc::detail::FtzScope const ftz; // the serial steps' mode, as every task's
-        oc::detail::Joined j = pass.take();
+        OCPassImpl::Taken taken = pass.take();
+        taken.index();
         lap();
-        uint32_t const n = j.n;
+        uint32_t const n = taken.n;
         nodes_.resize_for_overwrite(n, "photon map: nodes");
         PhotonNode* const p = nodes_.data();
         OCRadiusPolicy const policy = radius.policy;
@@ -412,9 +433,8 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
                                    : std::numeric_limits<float>::infinity();
         // A node holds its deposit's index in oc_reach until the payload follows it.
         for_chunks(device, n, kSerialRange, [&](uint32_t lo, uint32_t hi) {
+            copy_headers(taken, p, lo, hi);
             for (uint32_t i = lo; i < hi; ++i) {
-                std::memcpy(&p[i], j.headers.data() + std::size_t{i} * sizeof(PhotonNode),
-                            sizeof(PhotonNode));
                 set_source(p[i], i);
                 p[i].oc_axis = 0;
                 if (policy == OC_RADIUS_GLOBAL || policy == OC_RADIUS_PER_QUERY)
@@ -438,19 +458,18 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         uint32_t levels = 0;
         while (n >> levels >= kTreeTask)
             ++levels;
-        // Knn keeps MRS's splits, and so its bits. The headers, copied, are the scratch.
+        // Knn keeps MRS's splits, and so its bits. The pass's headers, copied, are the scratch.
         bool const knn = policy == OC_RADIUS_KNN;
         for (uint32_t l = 0; l < levels; ++l) {
             oc::detail::Bounds3f const* const b = l ? nullptr : &box;
             if (!knn && l < kWideLevels && n >> l >= kWide)
                 for (uint32_t r = 0; r < 1u << l; ++r) {
                     auto const [lo, hi] = level_range(n, l, r);
-                    split_wide(device, p, j.headers.data(), lo, hi, b);
+                    split_wide(device, p, taken, lo, hi, b);
                 }
             else
                 for_level(device, n, l, [&](uint32_t lo, uint32_t hi) { split(p, lo, hi, b); });
         }
-        j.headers.reset();
         lap();
 
         // Records (rb bytes each) and times into their nodes' order, out of place so the
@@ -458,14 +477,16 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         std::size_t const rb = record_bytes_;
         OverwriteBuffer<uint8_t> records(device);
         OverwriteBuffer<oc::PhotonTime> times(device);
-        records.resize_for_overwrite(j.records.size(), "photon map: records");
-        times.resize_for_overwrite(j.times.size(), "photon map: times");
+        records.resize_for_overwrite(n * rb, "photon map: records");
+        times.resize_for_overwrite(pass.desc.timed ? n : 0, "photon map: times");
         auto const payload = [&](uint32_t i) {
             uint32_t const s = source(p[i]);
+            OCPassImpl::Taken::Run const x = taken.run(taken.run_of(s));
             if (rb)
-                std::memcpy(records.data() + i * rb, j.records.data() + s * rb, rb);
+                std::memcpy(records.data() + i * rb, x.records + (s - x.first) * rb, rb);
             if (!times.empty())
-                times[i] = j.times[s];
+                std::memcpy(&times[i], x.times + std::size_t{s - x.first} * sizeof(times[i]),
+                            sizeof(times[i]));
             p[i].oc_reach = 0.0f;
         };
         // One task a subtree: its tree, its payload and, unless its radii need the whole
@@ -481,8 +502,7 @@ void OCPhotonMapImpl::build(OCPassImpl& pass, OCRadiusDesc const& radius) {
         for_top(n, levels, [&](uint32_t lo, uint32_t hi) { payload(lo + (hi - lo) / 2); });
         records_ = std::move(records);
         times_ = std::move(times);
-        j.records.reset();
-        j.times.reset();
+        taken.reset();
         lap();
 
         if (knn) {

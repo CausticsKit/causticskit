@@ -375,8 +375,7 @@ OC_API bool ocGuideReset(OCGuide g) OC_NOEXCEPT {
     });
 }
 
-OC_API bool ocGuideAddFeedback(OCGuide g, OCChannel c, uint64_t const* fixed,
-                               uint32_t n) OC_NOEXCEPT {
+OC_API bool ocGuideAddFeedback(OCGuide g, OCChannel c, void const* fixed, uint32_t n) OC_NOEXCEPT {
     if (!g)
         return false;
     return guarded(g->device, false, [&] {

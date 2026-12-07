@@ -326,6 +326,33 @@ TEST(Beams, ThrowingVisitFailsTheGather) {
     EXPECT_EQ(gather(m, q).size(), hs.size());
 }
 
+// A beam's host bits, all 16 of them, reach the view beside the rest of its header, in the
+// order its blocks join, where a gather's index finds them; oc_reserved is the build's 0
+// whatever the host left there.
+TEST(Beams, HostBitsReachTheViewAndTheGather) {
+    Beams b = random_beams(2000, 0.1f, 14);
+    for (std::size_t i = 0; i < b.h.size(); ++i) {
+        b.h[i].host_bits = static_cast<uint16_t>(0xFFFFu - i);
+        b.h[i].oc_reserved = static_cast<uint16_t>(i + 1);
+    }
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, b.h, &b.t, 7), 0.1f));
+    auto const v = m.view<RgbBeam>();
+    ASSERT_EQ(v.n, b.h.size());
+    for (Header& h : b.h)
+        h.oc_reserved = 0;
+    EXPECT_EQ(std::memcmp(v.headers, b.h.data(), b.h.size() * sizeof(Header)), 0);
+    int visits = 0, same = 0;
+    EXPECT_TRUE(m.gather(query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f),
+                         [&](uint32_t i, oc::beam::Hit const&, float) {
+                             ++visits;
+                             same += v.headers[i].host_bits == b.h[i].host_bits;
+                         }));
+    EXPECT_GT(visits, 0);
+    EXPECT_EQ(same, visits);
+}
+
 // ------------------------------------------------------------------------- geometry
 
 // beam::hit's closest approach against the lines' in double, away from its thresholds.
@@ -538,7 +565,7 @@ TEST(Beams, BeamsOutsideEmbreesRangeAreRefused) {
 // BVH refuses the build, which leaves the map empty and every byte returned.
 TEST(Beams, BudgetRefusesTheBuild) {
     Beams const b = random_beams(2000, 0.05f, 2);
-    uint32_t const blocks = 64; // so the join stays near one copy of the pass
+    uint32_t const blocks = 64; // an append each
     double pass_bytes, built_bytes;
     {
         std::atomic<int64_t> host{0};
@@ -558,13 +585,12 @@ TEST(Beams, BudgetRefusesTheBuild) {
         EXPECT_EQ(d.stat("memory.bytes"), 0.0);
     }
     double const joined = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
-    EXPECT_EQ(pass_bytes, joined);
-    ASSERT_GT(built_bytes - joined,
-              2.0 * double((b.h.size() / blocks + 1) * (sizeof(Header) + sizeof(RgbBeam))));
+    EXPECT_EQ(pass_bytes, joined + 16.0 * blocks);
+    ASSERT_GT(built_bytes, pass_bytes + joined); // the BVH outweighs the pass
 
     Errors errors;
     oc::DeviceDesc dd;
-    dd.memory_budget = int64_t(joined + (built_bytes - joined) / 2);
+    dd.memory_budget = int64_t((pass_bytes + joined + built_bytes) / 2); // the join fits
     dd.error = on_error;
     dd.error_user = &errors;
     oc::Device d(dd);
@@ -723,8 +749,30 @@ TEST(Beams, HostEmbreeThreadCap) {
 }
 #endif
 
+// The wrapper's size and generation, which every build bumps, refused or failed too.
+TEST(Beams, WrapperSizeAndGeneration) {
+    oc::Device d{oc::DeviceDesc()};
+    oc::BeamMap m(d);
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_EQ(m.generation(), 0u);
+    Beams const b = random_beams(100, 0.05f, 1);
+    ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+    EXPECT_EQ(m.size(), b.h.size());
+    EXPECT_EQ(m.generation(), 1u);
+    EXPECT_FALSE(m.build(fill(d, b.h), 0.0f));
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_EQ(m.generation(), 2u);
+    ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+    EXPECT_FALSE(m.build(fill(d, b.h, nullptr, 1, 10), kInf));
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_EQ(m.generation(), 4u);
+    EXPECT_TRUE(m.build(oc::BeamPass<RgbBeam>(d, 0), kInf));
+    EXPECT_EQ(m.size(), 0u);
+    EXPECT_EQ(m.generation(), 5u);
+}
+
 // The wrapper's desc reaches Embree: LOW keeps a smaller BVH than HIGH, and the compact flag
-// one no larger; every map gathers as brute force does.
+// one no larger; every map, COMPACT at LOW too, gathers as brute force does.
 TEST(Beams, WrapperTakesTheDesc) {
     Beams const b = random_beams(20000, 0.01f, 13);
     double const records = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
@@ -745,6 +793,7 @@ TEST(Beams, WrapperTakesTheDesc) {
     EXPECT_LT(bvh(RTC_BUILD_QUALITY_LOW, 0), high);
     // Compact trades a BVH8 for a BVH4 only where Embree uses AVX (Scene::createUserGeometryAccel).
     EXPECT_LE(bvh(RTC_BUILD_QUALITY_HIGH, RTC_SCENE_FLAG_COMPACT), high);
+    bvh(RTC_BUILD_QUALITY_LOW, RTC_SCENE_FLAG_COMPACT);
 }
 
 // A desc's address does not pass for an RTCDevice.

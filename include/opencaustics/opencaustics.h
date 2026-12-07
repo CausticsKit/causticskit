@@ -111,11 +111,11 @@ OC_API bool ocDeviceSetMemoryBudget(OCDevice device, int64_t bytes) OC_NOEXCEPT;
    default backend), "pass.failed" (passes that failed), and of the builds that succeeded,
    "photon_map.deposits", "beam_map.beams", "beam_map.build_seconds",
    "guide.build_seconds" and "photon_map.build_seconds", the sum of its phases'
-   "photon_map.<phase>_seconds": take (joining the pass's blocks), copy (deposits into
-   nodes, with a Global or PerQuery radius), top (the parallel split levels), bottom (the
-   subtrees below them, with their records and times in node order and, but for Knn,
-   their reach), payload (the top levels' records and times), radius (Knn's) and reach
-   (the rest of it). False for another name. */
+   "photon_map.<phase>_seconds": take (the pass's segments indexed, or copied where its run
+   table would not fit), copy (deposits into nodes, with a Global or PerQuery radius), top
+   (the parallel split levels), bottom (the subtrees below them, with their records and
+   times in node order and, but for Knn, their reach), payload (the top levels' records and
+   times), radius (Knn's) and reach (the rest of it). False for another name. */
 OC_API bool ocDeviceGetStat(OCDevice device, const char* name, double* value) OC_NOEXCEPT;
 
 /* ------------------------------------------------------------------ passes */
@@ -130,12 +130,15 @@ typedef struct OCPhotonHeader {
     uint16_t host_bits;
 } OCPhotonHeader;
 
-/* A beam segment and its kernel radius (oc::beam::Header). The radius is >= 0 and each end
-   +- radius within +-1.844e18, Embree's range; a beam map refuses others. */
+/* A beam segment and its kernel radius (oc::beam::Header): the host sets p0, p1, radius
+   and host_bits; the build sets oc_reserved. The radius is >= 0 and each end +- radius
+   within +-1.844e18, Embree's range; a beam map refuses others. */
 typedef struct OCBeamHeader {
     float p0[3];
     float p1[3];
     float radius;
+    uint16_t oc_reserved;
+    uint16_t host_bits;
 } OCBeamHeader;
 
 /* A timed deposit's path time and kernel half width, fractions of the shutter
@@ -158,14 +161,14 @@ typedef struct OCPassDesc {
     bool timed; /* every deposit has an OCPhotonTime */
     /* Deposits (beams: segments), or 0 to derive it once, at ocNewPass, so that the pass and
        its photon build fit in the budget's headroom then (budget - "memory.bytes"): the
-       headroom over 3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak in its
-       blocks grown by doubling and, at the join, a block's copy, and at most 2^32 - 1, the
-       most a build takes. A photon build's later steps peak lower, Knn's scratch included up
-       to knn 500 (PLAN.md 7). Not set aside: memory the device takes after ocNewPass, Knn's
-       scratch past knn 500, and a beam map's BVH and time widths. The BVH's bytes depend on
-       the beams, so a beam pass filled to its derived capacity can fail its build
-       (OC_ERROR_OUT_OF_MEMORY) at any record size, oc::RgbBeam's included (PLAN.md 7).
-       Unlimited under an unlimited budget. */
+       headroom over 3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak: the
+       pass holds under twice its bytes (16 B an append), and its build adds the map. At most
+       2^32 - 1, the most a build takes. A photon build's later steps peak lower, Knn's
+       scratch included up to knn 500 (PLAN.md 7). Not set aside: memory the device takes
+       after ocNewPass, Knn's scratch past knn 500, and a beam map's BVH and time widths. The
+       BVH's bytes depend on the beams, so a beam pass filled to its derived capacity can
+       fail its build (OC_ERROR_OUT_OF_MEMORY) at any record size, oc::RgbBeam's included
+       (PLAN.md 7). Unlimited under an unlimited budget. */
     int64_t capacity;
 } OCPassDesc;
 
@@ -182,7 +185,7 @@ OC_API void ocReleasePass(OCPass pass) OC_NOEXCEPT;
 
 /* Appends n deposits to block `block`: n headers (OCPhotonHeader or OCBeamHeader), n
    records of record_bytes, and n times for a timed pass. Any thread, one at a time per
-   block; a build joins the blocks in increasing index order, so the result does not
+   block; a build takes the blocks in increasing index order, so the result does not
    depend on threads. Deposits with a non-finite position (a beam: either end) or, in a
    timed pass, a non-finite t or h are dropped. Past the capacity or the memory budget
    the pass fails as a whole (PLAN.md 7): false, the error set unless
@@ -430,9 +433,11 @@ OC_API bool ocGuideUpdate(OCGuide guide, uint32_t pass) OC_NOEXCEPT;
 /* Forgets what was learned. */
 OC_API bool ocGuideReset(OCGuide guide) OC_NOEXCEPT;
 /* Adds a device's credits, already in fixed point (oc::guide::quantize), one per cell:
-   n is OCGuideData.n_feedback (else OC_ERROR_INVALID_ARGUMENT), and the guide Pairs (else
-   OC_ERROR_INVALID_OPERATION); a refusal adds nothing. */
-OC_API bool ocGuideAddFeedback(OCGuide guide, OCChannel channel, const uint64_t* fixed,
+   fixed holds n unsigned 64-bit integers, uint64_t or the unsigned long long of CUDA's
+   atomics, read as bytes; n is OCGuideData.n_feedback (else OC_ERROR_INVALID_ARGUMENT),
+   and the guide Pairs (else OC_ERROR_INVALID_OPERATION); a refusal adds nothing. Any
+   thread, as credits. */
+OC_API bool ocGuideAddFeedback(OCGuide guide, OCChannel channel, const void* fixed,
                                uint32_t n) OC_NOEXCEPT;
 OC_API bool ocGuideGetData(OCGuide guide, OCGuideData* data) OC_NOEXCEPT;
 /* The learned state, to load into a guide built from the same desc (a load checks its

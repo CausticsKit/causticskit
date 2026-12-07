@@ -322,7 +322,7 @@ void OCBeamMapImpl::clear() noexcept {
 void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
     State& s = *s_;
     auto const start = std::chrono::steady_clock::now();
-    oc::detail::Joined j = pass.take();
+    oc::detail::Joined j = pass.take().join();
     try {
         s.record_bytes = pass.desc.record_bytes;
         s.headers = std::move(j.headers);
@@ -333,8 +333,11 @@ void OCBeamMapImpl::build(OCPassImpl& pass, float max_radius) {
             return;
         // Embree drops a box with a NaN, an Inf or a value past 1.844e18 [Emb rtcCommitScene],
         // or an empty one (a negative radius), which no gather or time width would then see.
-        Header const* const beams = beams_at(s.headers.data());
+        // oc_reserved is the build's, as a photon node's reserved fields are, so a C host's
+        // unset one never reaches the map.
+        auto* const beams = static_cast<Header*>(static_cast<void*>(s.headers.data()));
         for (uint32_t i = 0; i < s.n; ++i) {
+            beams[i].oc_reserved = 0;
             Box const b = beam_bounds(beams[i]);
             for (int c = 0; c < 3; ++c)
                 if (!(beams[i].radius >= 0.0f && b.lo[c] > -1.844e18f && b.hi[c] < 1.844e18f))

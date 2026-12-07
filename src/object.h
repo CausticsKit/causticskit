@@ -110,13 +110,15 @@ template <class T, class Alloc = std::allocator<T>> class Buffer {
                 v_.reserve(size);
             }
         } else {
-            charge(size, what); // what reserve_uncharged left uncharged; else a no-op
+            charge(size, what); // a no-op within what reserve or a doubling charged
         }
         v_.insert(v_.end(), p, p + n);
     }
-    // Allocates room for n elements but charges only what append fills (pages are backed
-    // as they are written): a join that frees its sources as it fills stays near one copy.
-    void reserve_uncharged(std::size_t n) { v_.reserve(n); }
+    // Charges and allocates room for n elements, which append then fills without growing.
+    void reserve(std::size_t n, char const* what) {
+        charge(n, what);
+        v_.reserve(n);
+    }
     // Frees everything and returns the bytes.
     void reset() noexcept {
         decltype(v_)().swap(v_);

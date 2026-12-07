@@ -69,7 +69,9 @@ class Device : public Handle<OCDevice, ocRetainDevice, ocReleaseDevice> {
 static_assert(sizeof(OCPhotonHeader) == sizeof(PhotonNode) &&
                   offsetof(OCPhotonHeader, host_bits) == offsetof(PhotonNode, host_bits),
               "the C ABI's node");
-static_assert(sizeof(OCBeamHeader) == sizeof(beam::Header), "the C ABI's beam");
+static_assert(sizeof(OCBeamHeader) == sizeof(beam::Header) &&
+                  offsetof(OCBeamHeader, host_bits) == offsetof(beam::Header, host_bits),
+              "the C ABI's beam");
 static_assert(sizeof(OCPhotonTime) == sizeof(PhotonTime), "the C ABI's time");
 static_assert(sizeof(OCQuery) == sizeof(Query) && offsetof(OCQuery, time) == offsetof(Query, time),
               "the C ABI's query");
@@ -158,7 +160,7 @@ inline OCPass new_pass(Device const& d, OCPassKind kind, std::size_t record_byte
 
 // A pass's deposits of the host's record R, which must be trivially copyable and need
 // no more alignment than malloc gives (std::max_align_t). Blocks are filled from any
-// threads, each by one thread at a time, and joined in block order. A block buffers its
+// threads, each by one thread at a time, and taken in block order. A block buffers its
 // deposits and appends them when it is flushed or destroyed, so every block must be
 // flushed or destroyed before the pass is built: what it still holds goes into the next
 // build.
@@ -337,7 +339,10 @@ class Guide : public Handle<OCGuide, ocRetainGuide, ocReleaseGuide> {
     // Before photon pass k >= 1.
     bool update(uint32_t k) { return ocGuideUpdate(get(), k); }
     bool reset() { return ocGuideReset(get()); }
-    bool add_feedback(guide::Channel c, uint64_t const* fixed, uint32_t n) {
+    // A device's credits (ocGuideAddFeedback) as uint64_t or CUDA's unsigned long long,
+    // another type on LP64; any thread.
+    template <class U, class = std::enable_if_t<std::is_unsigned_v<U> && sizeof(U) == 8>>
+    bool add_feedback(guide::Channel c, U const* fixed, uint32_t n) const {
         return ocGuideAddFeedback(get(), static_cast<OCChannel>(c), fixed, n);
     }
 
@@ -420,12 +425,14 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     }
     template <class R> BeamMapView<R> view() const {
         static_assert(detail::is_record<R>());
-        OCBeamMapData d{};
-        if (!ocBeamMapGetData(get(), &d) || (d.count && d.record_bytes != sizeof(R)))
+        OCBeamMapData const d = data();
+        if (d.count && d.record_bytes != sizeof(R))
             return {};
         return {reinterpret_cast<beam::Header const*>(d.headers), static_cast<R const*>(d.records),
                 reinterpret_cast<PhotonTime const*>(d.times), d.count};
     }
+    uint32_t size() const { return data().count; }
+    uint32_t generation() const { return data().generation; }
     // visit(i, hit, time weight) for every beam the window meets; any thread.
     template <class V> bool gather(beam::Query const& q, V&& visit) const {
         using F = std::remove_reference_t<V>;
@@ -437,6 +444,11 @@ class BeamMap : public Handle<OCBeamMap, ocRetainBeamMap, ocReleaseBeamMap> {
     }
 
   private:
+    OCBeamMapData data() const {
+        OCBeamMapData d{};
+        ocBeamMapGetData(get(), &d);
+        return d;
+    }
     static OCBeamMap new_map(Device const& d, void* rtc_device, uint32_t np) {
         BeamMapDesc bd;
         bd.rtc_device = rtc_device;
