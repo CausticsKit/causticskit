@@ -221,6 +221,8 @@ TEST(Pass, RefusedChunkFailsThePass) {
 }
 
 // ------------------------------------------------- each allocation of a call, in turn
+// Each bound counts the library's own allocations, which happen under every STL; a comment
+// names those an STL may add.
 
 // ocNewDevice: null, its error kept for ocGetDeviceError(NULL) (opencaustics.h), the
 // default backend's arena included. AUTO's read of the RAM, on Linux only, may fail with it,
@@ -244,10 +246,13 @@ TEST(EveryNew, NewDevice) {
         EXPECT_EQ(t_live, live);
         return hit;
     });
-    EXPECT_GE(sites, 14); // ocDeviceGetStat's names
+    // The device, a node for each of the 14 summed stats, and the TBB arena. An STL may add
+    // more: each name longer than its short-string buffer, MSVC's map its sentinel and its hash
+    // table a sentinel and buckets, and on Linux the stream that reads the RAM.
+    EXPECT_GE(sites, 15 + OC_TASKING_TBB);
 }
 
-// Each object's creation: null with the error set.
+// Each object's creation: null with the error set. MSVC's map adds a pass's sentinel.
 TEST(EveryNew, NewObjects) {
     auto const created = [](auto make, auto release, bool ours = true) {
         struct O {
@@ -357,7 +362,7 @@ TEST(EveryNew, PhotonMapBuild) {
                 ocReleasePhotonMap(o.second);
                 ocReleasePass(o.first);
             }));
-        EXPECT_GE(sites, timed ? 15 : 9) << n;
+        EXPECT_GE(sites, timed ? 22 : 5) << n;
     }
 }
 
@@ -469,7 +474,7 @@ TEST(EveryNew, BeamMapBuild) {
         }).join();
         return hit;
     });
-    EXPECT_GE(sites, 8); // the library's: Embree's own may come from another runtime's new
+    EXPECT_GE(sites, 7); // the library's: Embree's own may come from another runtime's new
     rtcReleaseDevice(rtc);
 }
 #endif

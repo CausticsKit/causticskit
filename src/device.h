@@ -63,8 +63,11 @@ struct OCDeviceImpl {
     // fn(i) for every i < n, on the host's dispatcher or the device's arena, each task
     // with flush-to-zero and denormals-are-zero set; returns when all have run, then
     // rethrows the first exception a task threw. Each call with n > 0 adds 1 to the stat
-    // "device.dispatches".
-    void parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn);
+    // "device.dispatches". fn is referenced for the call, as C++26's std::function_ref
+    // does [P0792], so nothing is copied or allocated.
+    template <class F> void parallel_for(uint32_t n, F const& fn) {
+        parallel_for(n, [](void const* f, uint32_t i) { (*static_cast<F const*>(f))(i); }, &fn);
+    }
 
     // ocDeviceGetStat's names exist from the start, so adding to one never allocates.
     void add_stat(std::string_view name, double v);
@@ -78,6 +81,9 @@ struct OCDeviceImpl {
     std::shared_ptr<oc::detail::Gpu> gpu;
 
   private:
+    using Call = void (*)(void const* fn, uint32_t i);
+    void parallel_for(uint32_t n, Call call, void const* fn);
+
     // A thread's errors on this device, keyed by an id threads never reuse (Embree keeps
     // per-device storage and only a key in TLS, so nothing in TLS needs destroying).
     struct Slot {
