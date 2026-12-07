@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(OpenCaustics VERSION 0.3.0 LANGUAGES C CXX)
+project(OpenCaustics VERSION 0.4.0 LANGUAGES C CXX)
 
 set(_oc_top OFF)
 if(PROJECT_IS_TOP_LEVEL)

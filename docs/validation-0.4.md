@@ -304,9 +304,9 @@ Line counts against plan-m4 §10, from m3-lib's 3f3a43f:
 
 ## 10. What did not run
 
-- CI has not yet run M4's commits; its first draft-PR run and the final all-platforms run
-  come before the tag.
+- CI has run M4's commits on Linux and CUDA, and on every platform at m6-lib's tip, which
+  holds them; a final all-platforms run comes before the tag.
 - The shaft's ABBA (§6): its setup takes 11 s a process, so 50 runs did not fit a 15-minute
   timing session. It moves to M6 with arm B.
 - The r/2 check on C5 and the fog (§3).
-- The version is still 0.2.0: v0.4 waits for v0.3 (PLAN.md Q29).
+- The version was still 0.2.0 when these ran; 0.4.0 followed 0.3.0 (PLAN.md Q29) and changed no code.
