@@ -64,13 +64,14 @@ so no run edits a script:
 | `HEAVY` | none | a lock for `gc.sh`'s renders and `modules.sh --ir`'s builds |
 
 `cfg.sh SRC BUILD OPENPGL_SRC` configures a checkout offline. Where the checkout pins
-OpenCaustics, it builds it from `OC_PIN` (default `~/Documents/oc-work/oc-pin`) only once
-`pin.sh SRC` has checked that `OC_PIN` is a clean checkout of the full SHA its
-`FetchContent_Declare(opencaustics ...)` gives as `GIT_TAG`, since a source dir bypasses
+OpenCaustics, it builds it from `CSK_PIN` (default `~/Documents/oc-work/oc-pin`) only once
+`pin.sh SRC` has checked that `CSK_PIN` is a clean checkout of the full SHA the checkout's
+`FetchContent_Declare` gives the library as `GIT_TAG`, since a source dir bypasses
 `GIT_TAG`. `build.sh BUILD` repeats the check on the cache's source dir before every
 build, so an edited or moved pin cannot be built. Every M2 build uses these two, never
-gmerge's originals, which check nothing, and passes no
-`-DFETCHCONTENT_SOURCE_DIR_OPENCAUSTICS` itself: `cfg.sh` adds it. Any other configure
+gmerge's originals, which check nothing, and passes no `-DFETCHCONTENT_SOURCE_DIR_` for the
+library itself: `cfg.sh` adds it, under the name the checkout declares (`causticskit`, or
+the old name in a commit from before mr-sanders took the new one). Any other configure
 with it (the LTO preset, say) runs `pin.sh` first. Each gate log keeps the `pin:` line.
 
 `build.sh` builds the OptiX modules, if any, then `TARGETS` (default `sanders-render`;
@@ -227,13 +228,15 @@ bit-identity set, `8/8` for the extras.
 
 The caustic AOV gate is the unguided arm only, 24 seeds of 7 files (168):
 `aov_arms.sh BIN OUT gpu 8 25 48 U`, then `cmp.py BASE/gpu_U OUT/gpu_U`, which must end
-`identical 168/168`. `aov_arms.sh` exits 0 only if every seed finished on its device (a
-guided arm's from the frozen field); a seed that failed, fell back or was interrupted
-moves whole to `OUT/<DEV>_<ARM>.failed/s<k>`, where `cmp.py` does not look, and a rerun
-renders it again. The statistical gates' `arms.sh` exits 0 unless a run failed, fell back
-or was interrupted (`r.sh`'s tests); that run's image is renamed `s<k>.exr.flagged`, which
-`means.py` does not read and a rerun renders again. Other warnings (a scene's unknown
-parameter, a volume march's step cap) are printed, and their images kept.
+`identical 168/168`. BIN is from mr-sanders 81275e4 or later, whose `options.guiding` takes
+`off` and `on` (a bool before); no such build reads the frozen field yet, so only `U` runs.
+`aov_arms.sh` exits 0 only if every seed finished on its device (a guided arm's from the
+frozen field); a seed that failed, fell back or was interrupted moves whole to
+`OUT/<DEV>_<ARM>.failed/s<k>`, where `cmp.py` does not look, and a rerun renders it again.
+The statistical gates' `arms.sh` exits 0 unless a run failed, fell back or was interrupted
+(`r.sh`'s tests); that run's image is renamed `s<k>.exr.flagged`, which `means.py` does not
+read and a rerun renders again. Other warnings (a scene's unknown parameter, a volume
+march's step cap) are printed, and their images kept.
 
 ## Usage and sha256
 
@@ -263,13 +266,13 @@ parameter, a volume march's step cap) are printed, and their images kept.
 `cd scripts && sha256sum -c`:
 
 ```
-b08819fa22e099baf04aa27f9ec43f62877bcad094b8e579c1794d08f97428e5  aov_arms.sh
-4e9eef5488367036efc07d347c9d5b2ae09b4746f70fdcab888508cdd10f326a  arms.sh
+95855fc7324c8312b0a55669b2ee8b7d503b900075e8f09a7504aab2568dd43e  aov_arms.sh
+83bcc241fca82a509775692c033c3edc06d981c4169d6a9326ca9f725e63e030  arms.sh
 4c2a4540a85525531393139b75469510c20e03c4f5c5b89c5d9ebf65ffdc92d3  bench_ab.py
 a88457143b1eb5ca84dded9e82e68c056aec0bfbaf68fa33c843d6bff2bcf0b7  bitid.sh
 451802e37dc869bd399f7394c6bdafda00c00e4d9711361828412a5dcf1b344e  bitid1.sh
-05094c28b02bd81c965213ecfe29dbf0887023320b63481f8437fe6350f17243  build.sh
-5fac6ae0d8e2843083c263d4aa78a4fd4afd61c10e906f8d87ceb0a75ff4eb82  cfg.sh
+e4aee53b46db3f078663f93f2cfad815ee2d7b8e5228c714fd2ec0e5187ccaa6  build.sh
+0fae89cd0cfbb6eaf7d0663030a2ef51ee49248fd10423e0aef7b9229fd3c565  cfg.sh
 e44fb4565fb30876328b71beb8da6a179998ea8a200dda73a21c466dc4f5e42c  cg.sh
 c9ed3eec83e57e3ea26cd848e6d4161f159732dd0e5a489857c69c5a04c13eba  cmp.py
 28c7bc088ce43e0ccd8f613e832edb8f57015526227460168d204a6664132307  demo_hash.sh
@@ -279,7 +282,7 @@ f6a32f0301cecc6a883e9477f00215c24e584d3171615d8614277afccad4b548  means.py
 626a70942b86593a7bd34a9733426378d31e3b64b7a1c69395a72e4621a7dd5f  measure_peak.py
 86fba1e02809edb698ad7749be33aded81c6e5be72fe8964683c085a7684340b  modules.sh
 fa02e20ab6796b06451e9173cb1dcdd435ae05b4303d4fe918f1d6b14aacbc78  peak.py
-7bdde88894acb16bcc4ee280d4eb21a9c88f43f50bd37dc55e1a7e9f1328227b  pin.sh
+b24c484a2d8260a0a7eafd3934908d8ef220be57cc0cebaf68fdcb2b1c91d43b  pin.sh
 952917c3a77eabc0f7b717332b9c958c5ea18a1c3c80f91b3922c9cac973ae3d  r.sh
 432d56400855078297c28150f5225b1b7a040c1e0a4932c7f40e26518161bd4b  regs.py
 37ff879bc79745d1324eae8ac92b1478fe0b06114bf904f6016792d427678f16  relmse.py
