@@ -115,6 +115,10 @@ namespace detail {
 // Nodes in implicit kd order [Jen01c 2.2]: [lo, hi)'s node is its middle, and ranges of
 // kLeaf or fewer are leaves (8: unsourced, mr-sanders).
 inline constexpr uint32_t kLeaf = 8;
+// gather's Scan (walk; 16: unsourced). Against kLeaf's, pbrt-v4's SPPM renders took 0.988-1.004
+// of the time in twelve configurations from 128^2 to 512^2, none measurably more (0.988-1.000
+// at 512^2), and the kd walk's queries on an RTX 3090 took 0.83-0.84 (PLAN.md 23).
+inline constexpr uint32_t kGatherScan = 16;
 
 // x's per-axis distance to the box [lo, hi], 0 inside it (ANN 1.1.2 kd_search.cpp
 // annBoxDistance; nanoflann computeInitialDistances).
@@ -128,11 +132,14 @@ CSK_HD inline Vec3f box_offset(Vec3f x, Vec3f lo, Vec3f hi) {
 // the range (Arya & Mount 1993), from the root's off0. A node and its further side are
 // pushed only if its plane is within its range's reach (nanoflann searchLevel), and the
 // nearer side is walked next without a push (pbrt-v4 aggregates.cpp:558-567). No tree is
-// deeper than 32, so two a level fit.
-template <class Reach2, class Visit>
+// deeper than 32, so two a level fit. A range of Scan nodes or fewer is tested node by node
+// in place of being descended (unsourced): its middle bounds it whether the build split it
+// or not, so every Scan from kLeaf up finds the same nodes within reach, in another order.
+template <uint32_t Scan = kLeaf, class Reach2, class Visit>
 CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& reach2,
                         Visit&& visit, Vec3f off0 = Vec3f(0.0f)) {
     static_assert(kLeaf >= 2, "a node's sides are never empty");
+    static_assert(Scan >= kLeaf, "the build leaves a smaller range unsplit");
     struct Range {
         uint32_t lo, hi;
         Vec3f off;
@@ -147,7 +154,7 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
             auto const reach = reach2(mid);
             if (!(length_squared(r.off) < reach))
                 break;
-            if (r.hi - r.lo <= kLeaf) {
+            if (r.hi - r.lo <= Scan) {
                 for (uint32_t i = r.lo; i < r.hi; ++i)
                     visit(i, length_squared(nodes[i].pos - x));
                 break;
@@ -220,7 +227,7 @@ CSK_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W
 template <class R, class V, class A = AcceptAll>
 CSK_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
                           A&& accept = {}) {
-    detail::walk(
+    detail::walk<detail::kGatherScan>(
         m.nodes, m.n, q.x,
         [&](uint32_t i) {
             float const r = kernel_radius(m.nodes[i].csk_reach, q.r);

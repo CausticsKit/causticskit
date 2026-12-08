@@ -1848,7 +1848,8 @@ TEST(PhotonMap, StaticTimedIsUntimed) {
 
 // What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
 // the same accepted nodes in the same order, of raw visits that are a subsequence of its,
-// for gather, pick and gather_knn from the root box, and knn_radii from no box.
+// for pick and gather_knn from the root box, and knn_radii from no box. gather's are its
+// own scan's: kLeaf's accepted nodes in another order (WalkFindsTheSameAtAnyScan).
 TEST(PhotonMap, WalkVisitsTheSameInOrder) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -1882,6 +1883,10 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
                     auto const now = [&](auto&& reach2, auto&& visit) {
                         csk::detail::walk(v.nodes, n, at, reach2, visit, off0);
                     };
+                    auto const scan = [&](auto&& reach2, auto&& visit) {
+                        csk::detail::walk<csk::detail::kGatherScan>(v.nodes, n, at, reach2, visit,
+                                                                    off0);
+                    };
                     auto const old = [&](auto&& reach2, auto&& visit) {
                         walk_v0_1(v.nodes, n, at, reach2, visit);
                     };
@@ -1913,7 +1918,7 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
                     };
                     if (k == 0) {
                         csk::gather(v, query, csk::Kernel::Cone, [](uint32_t, float) {}, record);
-                        ASSERT_EQ(seen, a.accepted);
+                        ASSERT_EQ(seen, visits(scan, v.nodes, qr, k, r_max).accepted);
                         seen.clear();
                         csk::pick(
                             v, query, csk::Kernel::Cone, [](uint32_t) { return 1.0f; }, record);
@@ -1928,6 +1933,63 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
             }
             EXPECT_LE(raw_new, raw_old);
         }
+}
+
+namespace {
+
+// The nodes a walk accepts at each Scan, sorted, against kLeaf's, whose count it returns. A
+// Scan that holds the map tests every node or, past the root's reach, none: brute force.
+template <uint32_t... Scan>
+std::size_t expect_scans(csk::PhotonMapView<Payload> const& v, csk::Vec3f x, float qr) {
+    csk::Vec3f const off0 = csk::detail::box_offset(x, v.lo, v.hi);
+    auto const sorted = [&](auto const& walk) {
+        Visits s = visits(walk, v.nodes, qr, 0, 0.0f);
+        std::sort(s.accepted.begin(), s.accepted.end());
+        return s;
+    };
+    Visits const leaf = sorted([&](auto&& reach2, auto&& visit) {
+        csk::detail::walk(v.nodes, v.n, x, reach2, visit, off0);
+    });
+    auto const same = [&](uint32_t scan, auto const& walk) {
+        Visits const s = sorted(walk);
+        EXPECT_EQ(s.accepted, leaf.accepted) << "scan " << scan;
+        EXPECT_TRUE(scan < v.n || s.raw.empty() || s.raw.size() == v.n) << "scan " << scan;
+    };
+    (same(Scan,
+          [&](auto&& reach2, auto&& visit) {
+              csk::detail::walk<Scan>(v.nodes, v.n, x, reach2, visit, off0);
+          }),
+     ...);
+    return leaf.accepted.size();
+}
+
+} // namespace
+
+// A walk tests a range of Scan nodes or fewer in place of descending it (photon.h): the
+// accepted nodes are kLeaf's at every Scan, gather's and one that holds the whole map
+// included.
+TEST(PhotonMap, WalkFindsTheSameAtAnyScan) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    std::size_t found = 0;
+    for (CSKRadiusPolicy pol : {CSK_RADIUS_KNN, CSK_RADIUS_DEPOSITED, CSK_RADIUS_PER_QUERY})
+        for (uint32_t n : {9u, 300u, 40000u}) {
+            SCOPED_TRACE(testing::Message() << "policy " << pol << " n " << n);
+            ASSERT_LT(n, 1u << 16); // the last Scan holds the map
+            Input const in = deposited_input(n, 5 * n + static_cast<uint32_t>(pol));
+            Pass p = fill(d.get(), in);
+            CSKRadiusDesc const r = policy(pol);
+            ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
+            csk::PhotonMapView<Payload> const v = bounded_view(map.get());
+            uint32_t q = 0;
+            for (csk::Vec3f const& x : queries(in, n + 11)) {
+                SCOPED_TRACE(testing::Message() << "query " << q);
+                float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
+                found += expect_scans<9, csk::detail::kGatherScan, 32, 64, 1u << 16>(
+                    v, x, radii[q++ / 4 % 4]); // every kind of query at every radius
+            }
+        }
+    EXPECT_GT(found, 100000u);
 }
 
 // ---- volume points: gather_ray

@@ -147,8 +147,14 @@ does, and then:
 - A beam gather visits beams in Embree's order, which is unspecified. A host that sums
   with `csk::FixedSum` (fixed point) gets a sum that does not depend on it
   (`FixedSum.ExactWhateverTheOrder`).
-- A `KList` is a function of its seed and the visit order: fixed on the CPU, and on the
-  GPU only as far as OptiX's any-hit order repeats.
+- `csk::gather` visits a query's photons in an order fixed for a version of the library,
+  not across versions: after 0.4 its kd walk tests ranges of up to 16 nodes one by one,
+  and finds the same photons in another order (`PhotonMap.WalkFindsTheSameAtAnyScan`,
+  `PhotonMap.WalkVisitsTheSameInOrder`). A host that sums a query's visits in float, as
+  SPPM's photon-storing style does a pixel, gets sums that differ by rounding between
+  such versions; a `FixedSum` does not.
+- A `KList` is a function of its seed and the visit order: fixed on the CPU for a
+  version, as that order is, and on the GPU only as far as OptiX's any-hit order repeats.
 - On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread
   stored first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`); lookups are
   under GPU's "Bits" below. One GPU repeats its bits run to run in a test

@@ -35,7 +35,8 @@ Gaussian focus and a third uniform over the square. `uniform` covers the square.
 map's radii are `Knn(K)`, so a query finds about K photons. The queries are drawn like
 the deposits and taken in random order. Before timing, each lookup map checks that the
 library's pick, mr-sanders' `photon_query` and both Q17 layouts return the same bits, and
-the same for gathers; otherwise its benchmarks are skipped with an error.
+that both layouts' gathers do (`csk::gather` visits them in its own scan's order, so its
+sum is not compared); otherwise its benchmarks are skipped with an error.
 
 **Q17** (PLAN.md 12) is answered by `q17/*/split/*` against `q17/*/interleaved/*`. The
 split layout is the library's: 24 B nodes, with the payload in a second array in the same
@@ -44,7 +45,9 @@ inside the record. Both layouts hold the same tree, run the same queries, and sh
 pick and one gather, which read the payload only for photons inside the kernel. Each layout
 walks the tree with its own copy of the walk, which up to 0.1 was the same walk, so the
 layout was the only difference. Since 0.2 the library's walk pushes fewer ranges (the walk
-cuts, `include/causticskit/photon.h`), so `split` measures the library's layout and walk.
+cuts, `include/causticskit/photon.h`), so `split` measures the library's layout and its
+walk at `kLeaf`; `lookup/gather/lib` measures `csk::gather`, which scans ranges of
+`kGatherScan`.
 
 A build's counters are its phases in ms, `<phase>_ms` for take, copy, top, bottom,
 payload, radius and reach (the `photon_map.<phase>_seconds` stats, `causticskit.h`), and
