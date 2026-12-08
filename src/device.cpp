@@ -11,6 +11,7 @@
 #endif
 
 #include "fp_env.h"
+#include "isa.h"
 
 #if CSK_TASKING_TBB
 #include <tbb/parallel_for.h>
@@ -64,7 +65,8 @@ int64_t automatic_budget() {
 } // namespace
 
 CSKDeviceImpl::CSKDeviceImpl(CSKDeviceDesc const& d)
-    : desc(d), serial(g_serial.fetch_add(1, std::memory_order_relaxed)) {
+    : desc(d), serial(g_serial.fetch_add(1, std::memory_order_relaxed)),
+      isa_level(csk::detail::isa_level()) {
     set_budget(desc.memory_budget);
     for (char const* name :
          {"device.dispatches", "pass.failed", "photon_map.deposits", "photon_map.build_seconds",

@@ -384,6 +384,13 @@ struct CSKBeamMapImpl::State {
     RTCDevice rtc = nullptr;
     RTCBVH bvh = nullptr;
     uintptr_t root = 0; // bvh's: a BeamNode or BeamLeaf (beam_bvh.h)
+    // The widest gather the device's CPU runs: x86-64-v3's, unless the library's own object
+    // tests eight lanes already.
+    csk::detail::GatherBeams* const gather =
+#if CSK_ISA_V3 && !defined(__AVX__)
+        device->isa_level >= 3 ? csk::detail::v3::gather_beams :
+#endif
+                               csk::detail::gather_beams;
     csk::detail::Buffer<uint8_t> headers, records;
     csk::detail::Buffer<csk::PhotonTime> times;
     uint32_t n = 0, record_bytes = 0, generation = 0;
@@ -486,15 +493,15 @@ void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, v
                                                   "or an origin or dir past 1.844e18 or NaN");
     if (!s_->root)
         return;
-    csk::detail::gather_beams(s_->root,
-                              {{q.origin[0], q.origin[1], q.origin[2]},
-                               {q.dir[0], q.dir[1], q.dir[2]},
-                               q.t_near,
-                               q.t_far,
-                               q.u_width,
-                               q.w_pixel,
-                               q.time},
-                              s_->times.empty() ? nullptr : s_->times.data(), visit, user);
+    s_->gather(s_->root,
+               {{q.origin[0], q.origin[1], q.origin[2]},
+                {q.dir[0], q.dir[1], q.dir[2]},
+                q.t_near,
+                q.t_far,
+                q.u_width,
+                q.w_pixel,
+                q.time},
+               s_->times.empty() ? nullptr : s_->times.data(), visit, user);
 }
 
 CSK_API_NAMESPACE_END

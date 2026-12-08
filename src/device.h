@@ -76,6 +76,9 @@ struct CSKDeviceImpl {
     std::atomic<int> refs{1};
     CSKDeviceDesc desc;
     uint64_t const serial; // never reused
+    // The CPU's level, by which a kernel's instruction-set variant is picked (isa.h). A test
+    // lowers it.
+    int isa_level;
     // A GPU device's CUDA and OptiX state; null on a CPU device. Shared, so that it is destroyed
     // where it is complete (a build without the GPU runtime never makes one).
     std::shared_ptr<csk::detail::Gpu> gpu;

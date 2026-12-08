@@ -34,8 +34,14 @@ struct alignas(32) BeamLeaf {
 // Calls visit for every beam under root that beam::hit accepts for q, with that Hit's
 // floats; a timed pass's beam is weighed by its time kernel and skipped at 0. q is a ray
 // (cskBeamMapGather). The order is the tree's, not the map's.
-void gather_beams(uintptr_t root, beam::Query const& q, PhotonTime const* times,
-                  CSKBeamVisitFunction visit, void* user);
+using GatherBeams = void(uintptr_t root, beam::Query const& q, PhotonTime const* times,
+                         CSKBeamVisitFunction visit, void* user);
+GatherBeams gather_beams;
+#if CSK_ISA_V3
+namespace v3 {
+GatherBeams gather_beams; // compiled for x86-64-v3 (isa.h): eight lanes a test
+}
+#endif
 
 } // namespace detail
 CSK_NAMESPACE_END

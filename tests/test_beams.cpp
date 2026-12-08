@@ -8,7 +8,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
-#include <embree4/rtcore.h>
 #include <limits>
 #include <mutex>
 #include <random>
@@ -19,6 +18,13 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+
+// csk_tests, or with CSK_TEST_INTERNAL csk_beams_tests, which reaches the device and runs
+// the gather's checks on the object csk_tests' device does not pick (isa.h).
+#if CSK_TEST_INTERNAL
+#include "device.h"
+#else
+#include <embree4/rtcore.h>
 #if CSK_TASKING_TBB
 #include <tbb/global_control.h>
 #endif
@@ -29,6 +35,7 @@
 RTC_NAMESPACE_USE // before the verbatim reference, which names Embree's types unqualified
 
 #include "mrs/beams_ref.h"
+#endif
 #include "support.h"
 
 CSK_NAMESPACE_USE
@@ -60,9 +67,6 @@ csk::beam::Query query(Vec3f o, Vec3f d, float t1) {
     q.w_pixel = 0.01f;
     return q;
 }
-
-// mr-sanders' query medium: isotropic, albedo 1, culled at half density.
-csk::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
 
 Vec3f normalize(Vec3f v) {
     return v / length(v);
@@ -122,6 +126,156 @@ void expect_same(std::vector<Visit> const& a, std::vector<Visit> const& b) {
         EXPECT_EQ(a[j].kt, b[j].kt);
     }
 }
+
+// Traversal visits every beam the window meets once, with beam::hit's values: what brute
+// force over all of them gives, untimed and timed (each with its time kernel).
+void gather_matches_brute_force(csk::Device const& d) {
+    std::mt19937 rng(9);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    auto const point = [&] { return Vec3f{u(rng), u(rng), u(rng)}; };
+    std::vector<Header> all;
+    std::vector<csk::PhotonTime> times;
+    for (int i = 0; i < 3000; ++i) {
+        Vec3f const p0 = point();
+        all.push_back({p0, p0 + (point() - Vec3f(0.5f)) * 0.3f, 0.005f + 0.03f * u(rng) * u(rng)});
+        times.push_back({u(rng), 0.5f});
+    }
+    csk::BeamMap untimed(d), timed(d);
+    ASSERT_TRUE(untimed.build(fill(d, all), kInf));
+    ASSERT_TRUE(timed.build(fill(d, all, &times), kInf));
+    std::size_t visits = 0, timed_visits = 0;
+    for (int k = 0; k < 1000; ++k) {
+        auto q = query(point() * 3.f - Vec3f(1.f), normalize(point() - Vec3f(0.5f)), 3.f);
+        q.u_width = u(rng);
+        q.t_near = 0.5f * u(rng);
+        // unknown twice (0.05 of a beam's radius), among the radii, past them all
+        float const w_pixel[] = {-1.f, 0.f, 0.04f * u(rng), 0.1f};
+        q.w_pixel = w_pixel[k % 4];
+        auto const all_v = gather(untimed, q);
+        expect_same(all_v, brute_force(untimed.view<RgbBeam>(), q));
+        visits += all_v.size();
+        q.time = u(rng);
+        auto const v = gather(timed, q);
+        expect_same(v, brute_force(timed.view<RgbBeam>(), q));
+        timed_visits += v.size();
+    }
+    EXPECT_GT(visits, 300u);
+    EXPECT_GT(timed_visits, 100u);
+}
+
+// The walk's own cases against brute force: a ray along an axis, one in a face of a beam's
+// box, one of no direction (its origin alone, at t = 0) and one with no end, over beams of
+// which a third lie along an axis and forty are one beam, more than a leaf holds.
+void gather_matches_brute_force_on_axes(csk::Device const& d) {
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    auto const point = [&] { return Vec3f{u(rng), u(rng), u(rng)}; };
+    auto const axis = [&] {
+        Vec3f a(0.f);
+        a[int(3.f * u(rng)) % 3] = u(rng) < 0.5f ? 1.f : -1.f;
+        return a;
+    };
+    std::vector<Header> all;
+    for (int i = 0; i < 900; ++i) {
+        Vec3f const p0 = point();
+        Vec3f const e = i % 3 ? (point() - Vec3f(0.5f)) * 0.3f : axis() * (0.3f * u(rng));
+        all.push_back({p0, p0 + e, 0.01f + 0.04f * u(rng)});
+    }
+    Header const pile{{0.45f, 0.5f, 0.5f}, {0.55f, 0.5f, 0.5f}, 0.05f};
+    all.insert(all.end(), 40, pile);
+    csk::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, all), kInf));
+    std::size_t visits[4] = {};
+    for (int k = 0; k < 2000; ++k) {
+        Header const& b = all[std::size_t(u(rng) * 899.f)];
+        // from within b's radius of its p0
+        auto q = query(b.p0 + (point() - Vec3f(0.5f)) * b.radius, axis(), 3.f);
+        switch (k % 4) {
+        case 0:
+            q.origin = q.origin - q.dir;
+            q.u_width = u(rng);
+            break;
+        case 1: { // on an axis across the ray's
+            int const c = q.dir.x != 0.f ? 1 : 0;
+            auto const box = csk::beam::bounds(b);
+            q.origin = q.origin - q.dir;
+            q.origin[c] = (u(rng) < 0.5f ? box.lo : box.hi)[c];
+            break;
+        }
+        case 2:
+            q.origin = q.origin + (b.p1 - b.p0) * u(rng);
+            q.dir = Vec3f(0.f);
+            break;
+        default: // through the pile, across it
+            q.origin = Vec3f{0.5f, 0.5f, -1.f} + (point() - Vec3f(0.5f)) * pile.radius;
+            q.dir = {0.f, 0.f, 1.f};
+            q.t_far = kInf;
+        }
+        auto const v = gather(m, q);
+        expect_same(v, brute_force(m.view<RgbBeam>(), q));
+        visits[k % 4] += v.size();
+    }
+    EXPECT_GT(visits[0], 250u);
+    EXPECT_GT(visits[1], 250u);
+    EXPECT_GT(visits[2], 250u);
+    EXPECT_GE(visits[3], 500u * 40u);
+}
+
+// beam::hit's ties, on values a float holds exactly: a beam's ends and a window's are in
+// (s = 0, s = its length, tc = t_near, tc = t_far), the kernel's edge is out (the distance
+// is wr) and the least length a beam may have is in, each flipped by an ulp.
+void gather_matches_brute_force_on_ties(csk::Device const& d) {
+    csk::BeamMap m(d);
+    float const least = 1e-9f; // sqrt(x * x) is x: the beam at y = 0.5 has this length
+    ASSERT_TRUE(
+        m.build(fill(d, {{{0.25f, 0.5f, 0.5f}, {0.75f, 0.5f, 0.5f}, 0.125f},
+                         {{0.f, 0.5f, 0.5f}, {least, 0.5f, 0.5f}, 0.125f},
+                         {{0.f, 1.5f, 0.5f}, {std::nextafter(least, 0.f), 1.5f, 0.5f}, 0.125f}}),
+                kInf));
+    // Up past the beam at (x, y): s = x - 0.25, tc = 0.5, distance |y - 0.5|, wr = 0.125.
+    auto const meets = [&](float x, float y, float t0, float t1) {
+        auto q = query({x, y, 0.f}, {0.f, 0.f, 1.f}, t1);
+        q.t_near = t0;
+        q.w_pixel = 0.0625f;
+        auto const v = gather(m, q);
+        expect_same(v, brute_force(m.view<RgbBeam>(), q));
+        return v.size();
+    };
+    EXPECT_EQ(meets(0.25f, 0.5f, 0.f, 1.f), 1u);
+    EXPECT_EQ(meets(std::nextafter(0.25f, 0.f), 0.5f, 0.f, 1.f), 0u);
+    EXPECT_EQ(meets(0.75f, 0.5f, 0.f, 1.f), 1u);
+    EXPECT_EQ(meets(std::nextafter(0.75f, 1.f), 0.5f, 0.f, 1.f), 0u);
+    EXPECT_EQ(meets(0.5f, 0.5f, 0.5f, 0.5f), 1u);
+    EXPECT_EQ(meets(0.5f, 0.5f, std::nextafter(0.5f, 1.f), 1.f), 0u);
+    EXPECT_EQ(meets(0.5f, 0.5f, 0.f, std::nextafter(0.5f, 0.f)), 0u);
+    EXPECT_EQ(meets(0.5f, 0.625f, 0.f, 1.f), 0u);
+    EXPECT_EQ(meets(0.5f, std::nextafter(0.625f, 0.f), 0.f, 1.f), 1u);
+    EXPECT_EQ(meets(0.f, 0.5f, 0.f, 1.f), 1u);
+    EXPECT_EQ(meets(0.f, 1.5f, 0.f, 1.f), 0u);
+}
+
+} // namespace
+
+#if CSK_TEST_INTERNAL
+
+// The library's own object where a device of this CPU picks a variant: what a CPU below
+// x86-64-v3 runs. A library compiled for AVX itself has the one object for both.
+TEST(PhotonBeams, OwnObjectMatchesBruteForce) {
+    csk::Device d{csk::DeviceDesc()};
+    if (d.get()->isa_level < 3)
+        GTEST_SKIP() << "the device picks the library's own object, which csk_tests ran";
+    d.get()->isa_level = 0;
+    gather_matches_brute_force(d);
+    gather_matches_brute_force_on_axes(d);
+    gather_matches_brute_force_on_ties(d);
+}
+
+#else
+
+namespace {
+
+// mr-sanders' query medium: isotropic, albedo 1, culled at half density.
+csk::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
 
 // Beams in the unit cube as photons leave them: a photon's chunks share its time, and a
 // quarter of the photons met nothing that moves (h = 1).
@@ -224,134 +378,16 @@ TEST(PhotonBeams, NanWidthVisitsNothing) {
     EXPECT_FALSE(csk::beam::hit(b, q, h));
 }
 
-// Traversal visits every beam the window meets once, with beam::hit's values: what brute
-// force over all of them gives, untimed and timed (each with its time kernel).
 TEST(PhotonBeams, GatherMatchesBruteForce) {
-    std::mt19937 rng(9);
-    std::uniform_real_distribution<float> u(0.f, 1.f);
-    auto const point = [&] { return Vec3f{u(rng), u(rng), u(rng)}; };
-    std::vector<Header> all;
-    std::vector<csk::PhotonTime> times;
-    for (int i = 0; i < 3000; ++i) {
-        Vec3f const p0 = point();
-        all.push_back({p0, p0 + (point() - Vec3f(0.5f)) * 0.3f, 0.005f + 0.03f * u(rng) * u(rng)});
-        times.push_back({u(rng), 0.5f});
-    }
-    csk::Device d{csk::DeviceDesc()};
-    csk::BeamMap untimed(d), timed(d);
-    ASSERT_TRUE(untimed.build(fill(d, all), kInf));
-    ASSERT_TRUE(timed.build(fill(d, all, &times), kInf));
-    std::size_t visits = 0, timed_visits = 0;
-    for (int k = 0; k < 1000; ++k) {
-        auto q = query(point() * 3.f - Vec3f(1.f), normalize(point() - Vec3f(0.5f)), 3.f);
-        q.u_width = u(rng);
-        q.t_near = 0.5f * u(rng);
-        // unknown twice (0.05 of a beam's radius), among the radii, past them all
-        float const w_pixel[] = {-1.f, 0.f, 0.04f * u(rng), 0.1f};
-        q.w_pixel = w_pixel[k % 4];
-        auto const all_v = gather(untimed, q);
-        expect_same(all_v, brute_force(untimed.view<RgbBeam>(), q));
-        visits += all_v.size();
-        q.time = u(rng);
-        auto const v = gather(timed, q);
-        expect_same(v, brute_force(timed.view<RgbBeam>(), q));
-        timed_visits += v.size();
-    }
-    EXPECT_GT(visits, 300u);
-    EXPECT_GT(timed_visits, 100u);
+    gather_matches_brute_force(csk::Device{csk::DeviceDesc()});
 }
 
-// The walk's own cases against brute force: a ray along an axis, one in a face of a beam's
-// box, one of no direction (its origin alone, at t = 0) and one with no end, over beams of
-// which a third lie along an axis and forty are one beam, more than a leaf holds.
 TEST(PhotonBeams, GatherMatchesBruteForceOnAxes) {
-    std::mt19937 rng(11);
-    std::uniform_real_distribution<float> u(0.f, 1.f);
-    auto const point = [&] { return Vec3f{u(rng), u(rng), u(rng)}; };
-    auto const axis = [&] {
-        Vec3f a(0.f);
-        a[int(3.f * u(rng)) % 3] = u(rng) < 0.5f ? 1.f : -1.f;
-        return a;
-    };
-    std::vector<Header> all;
-    for (int i = 0; i < 900; ++i) {
-        Vec3f const p0 = point();
-        Vec3f const d = i % 3 ? (point() - Vec3f(0.5f)) * 0.3f : axis() * (0.3f * u(rng));
-        all.push_back({p0, p0 + d, 0.01f + 0.04f * u(rng)});
-    }
-    Header const pile{{0.45f, 0.5f, 0.5f}, {0.55f, 0.5f, 0.5f}, 0.05f};
-    all.insert(all.end(), 40, pile);
-    csk::Device d{csk::DeviceDesc()};
-    csk::BeamMap m(d);
-    ASSERT_TRUE(m.build(fill(d, all), kInf));
-    std::size_t visits[4] = {};
-    for (int k = 0; k < 2000; ++k) {
-        Header const& b = all[std::size_t(u(rng) * 899.f)];
-        // from within b's radius of its p0
-        auto q = query(b.p0 + (point() - Vec3f(0.5f)) * b.radius, axis(), 3.f);
-        switch (k % 4) {
-        case 0:
-            q.origin = q.origin - q.dir;
-            q.u_width = u(rng);
-            break;
-        case 1: { // on an axis across the ray's
-            int const c = q.dir.x != 0.f ? 1 : 0;
-            auto const box = csk::beam::bounds(b);
-            q.origin = q.origin - q.dir;
-            q.origin[c] = (u(rng) < 0.5f ? box.lo : box.hi)[c];
-            break;
-        }
-        case 2:
-            q.origin = q.origin + (b.p1 - b.p0) * u(rng);
-            q.dir = Vec3f(0.f);
-            break;
-        default: // through the pile, across it
-            q.origin = Vec3f{0.5f, 0.5f, -1.f} + (point() - Vec3f(0.5f)) * pile.radius;
-            q.dir = {0.f, 0.f, 1.f};
-            q.t_far = kInf;
-        }
-        auto const v = gather(m, q);
-        expect_same(v, brute_force(m.view<RgbBeam>(), q));
-        visits[k % 4] += v.size();
-    }
-    EXPECT_GT(visits[0], 250u);
-    EXPECT_GT(visits[1], 250u);
-    EXPECT_GT(visits[2], 250u);
-    EXPECT_GE(visits[3], 500u * 40u);
+    gather_matches_brute_force_on_axes(csk::Device{csk::DeviceDesc()});
 }
 
-// beam::hit's ties, on values a float holds exactly: a beam's ends and a window's are in
-// (s = 0, s = its length, tc = t_near, tc = t_far), the kernel's edge is out (the distance
-// is wr) and the least length a beam may have is in, each flipped by an ulp.
 TEST(PhotonBeams, GatherMatchesBruteForceOnTies) {
-    csk::Device d{csk::DeviceDesc()};
-    csk::BeamMap m(d);
-    float const least = 1e-9f; // sqrt(x * x) is x: the beam at y = 0.5 has this length
-    ASSERT_TRUE(
-        m.build(fill(d, {{{0.25f, 0.5f, 0.5f}, {0.75f, 0.5f, 0.5f}, 0.125f},
-                         {{0.f, 0.5f, 0.5f}, {least, 0.5f, 0.5f}, 0.125f},
-                         {{0.f, 1.5f, 0.5f}, {std::nextafter(least, 0.f), 1.5f, 0.5f}, 0.125f}}),
-                kInf));
-    // Up past the beam at (x, y): s = x - 0.25, tc = 0.5, distance |y - 0.5|, wr = 0.125.
-    auto const meets = [&](float x, float y, float t0, float t1) {
-        auto q = query({x, y, 0.f}, {0.f, 0.f, 1.f}, t1);
-        q.t_near = t0;
-        q.w_pixel = 0.0625f;
-        auto const v = gather(m, q);
-        expect_same(v, brute_force(m.view<RgbBeam>(), q));
-        return v.size();
-    };
-    EXPECT_EQ(meets(0.25f, 0.5f, 0.f, 1.f), 1u);
-    EXPECT_EQ(meets(std::nextafter(0.25f, 0.f), 0.5f, 0.f, 1.f), 0u);
-    EXPECT_EQ(meets(0.75f, 0.5f, 0.f, 1.f), 1u);
-    EXPECT_EQ(meets(std::nextafter(0.75f, 1.f), 0.5f, 0.f, 1.f), 0u);
-    EXPECT_EQ(meets(0.5f, 0.5f, 0.5f, 0.5f), 1u);
-    EXPECT_EQ(meets(0.5f, 0.5f, std::nextafter(0.5f, 1.f), 1.f), 0u);
-    EXPECT_EQ(meets(0.5f, 0.5f, 0.f, std::nextafter(0.5f, 0.f)), 0u);
-    EXPECT_EQ(meets(0.5f, 0.625f, 0.f, 1.f), 0u);
-    EXPECT_EQ(meets(0.5f, std::nextafter(0.625f, 0.f), 0.f, 1.f), 1u);
-    EXPECT_EQ(meets(0.f, 0.5f, 0.f, 1.f), 1u);
-    EXPECT_EQ(meets(0.f, 1.5f, 0.f, 1.f), 0u);
+    gather_matches_brute_force_on_ties(csk::Device{csk::DeviceDesc()});
 }
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -1076,3 +1112,5 @@ TEST(Beams, DescIsValidated) {
     EXPECT_EQ(cskNewBeamMap(d.get(), &bd), nullptr);
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
 }
+
+#endif // CSK_TEST_INTERNAL

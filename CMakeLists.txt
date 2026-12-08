@@ -13,6 +13,7 @@ option(CAUSTICSKIT_BUILD_FUZZERS    "Build the libFuzzer targets (clang, with th
 option(CAUSTICSKIT_INSTALL          "Generate the install rules"            ${_csk_top})
 option(CAUSTICSKIT_ENABLE_BEAMS     "Photon beams on the CPU (Embree 4)"    ON)
 option(CAUSTICSKIT_ENABLE_GPU       "The GPU runtime (CUDA 12+, OptiX 7.1+)" OFF)
+option(CAUSTICSKIT_ISA_DISPATCH     "An x86-64-v3 object of the SIMD kernels, picked by CPU" ON)
 option(CAUSTICSKIT_ENABLE_SANITIZERS "ASan and UBSan"                       OFF)
 option(CAUSTICSKIT_ENABLE_TSAN      "ThreadSanitizer"                       OFF)
 option(CAUSTICSKIT_WARNINGS_AS_ERRORS "Warnings are errors"                 OFF)
@@ -52,6 +53,7 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(GNUInstallDirs)
 include(CausticsKitOptions)
+include(CausticsKitIsa)
 
 # ---- dependencies: an embedding host's own targets where it has defined them by now
 # (mr-sanders' static Embree at instance level 4, say, not the system's), their versions

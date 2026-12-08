@@ -30,6 +30,7 @@ if(CAUSTICSKIT_ENABLE_BEAMS)
     target_sources(causticskit PRIVATE beam_gather.cpp beam_map.cpp)
     target_link_libraries(causticskit PRIVATE embree)
     target_compile_definitions(causticskit PRIVATE CSK_EMBREE_TBB=$<BOOL:${CSK_EMBREE_TBB}>)
+    csk_add_isa_variant(causticskit beam_gather.cpp) # causticskit_v3, where it can be made
     # Embree's SIMD library (common/simd), which no install ships: its headers, vendored as
     # Open PGL vendors them (third-party/embree/README.md).
     target_include_directories(causticskit SYSTEM PRIVATE

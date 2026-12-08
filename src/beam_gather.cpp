@@ -1,14 +1,17 @@
 // The beam gather's walk over a map's BVH (beam_bvh.h) on Embree's SIMD types: four lanes a
 // test at SSE2 or AArch64's NEON, eight from AVX. Every lane's floats are the scalar code's,
-// so the beams visited and their hits do not depend on the instruction set.
+// so the beams visited and their hits do not depend on the instruction set, nor on which of
+// this source's objects (isa.h) a device picks.
 #include <cmath>
 #include <common/simd/simd.h>
 #include <limits>
 
 #include "beam_bvh.h"
+#include "isa.h"
 
 CSK_NAMESPACE_BEGIN
 namespace detail {
+CSK_ISA_BEGIN
 
 namespace {
 
@@ -111,5 +114,6 @@ void gather_beams(uintptr_t root, beam::Query const& q, PhotonTime const* times,
     }
 }
 
+CSK_ISA_END
 } // namespace detail
 CSK_NAMESPACE_END
