@@ -1,7 +1,7 @@
 // mr-sanders photon_map.cpp (230e2ac) over the split layout (Q17): the same arithmetic
-// in the same order, so the nodes, radii, widths and reach are its bits. Its recursion
-// by tbb::parallel_invoke runs here level by level through parallel_for; disjoint
-// ranges are independent, so every schedule gives the same tree.
+// in the same order but for knn_radii's search, so the nodes, radii, widths and reach are
+// its bits. Its recursion by tbb::parallel_invoke runs here level by level through
+// parallel_for; disjoint ranges are independent, so every schedule gives the same tree.
 #include "photon_map.h"
 
 #include <causticskit/radius.h>
@@ -276,8 +276,27 @@ void set_source(PhotonNode& p, uint32_t s) {
     std::memcpy(&p.csk_reach, &s, sizeof(s));
 }
 
+// A max-heap's top replaced by a smaller x in one sift down, where a pop and a push sift
+// twice (Python's heapq.heapreplace; FAISS 1.8.0 heap_replace_top).
+void replace_top(float* heap, uint64_t n, float x) {
+    uint64_t i = 0;
+    for (uint64_t c; (c = 2 * i + 1) < n; i = c) {
+        c += (c + 1 < n && heap[c + 1] > heap[c]);
+        if (!(heap[c] > x))
+            break;
+        heap[i] = heap[c];
+    }
+    heap[i] = x;
+}
+
+// knn_radii's Scan (walk; 32: unsourced). With replace_top, mr-sanders' radius stage took
+// 0.74-0.82 of its time at kLeaf's scan with a pop and a push, on four scenes, one of them
+// also rendered on the GPU (PLAN.md 23).
+constexpr uint32_t kKnnScan = 32;
+
 // MRS build: the distance to the Np-th neighbour, capped [Jar08 5, BMP77], by Jensen's
-// heap search [Jen01c 2.3.4]; the knn + 1 nearest count the deposit itself.
+// heap search [Jen01c 2.3.4]; the knn + 1 nearest count the deposit itself. The radius is
+// the (knn + 1)-th smallest d2, whatever order the walk finds them in.
 void knn_radii(CSKDeviceImpl* d, PhotonNode* p, uint32_t n, uint32_t knn, float cap2) {
     uint64_t const N = uint64_t{knn} + 1;
     for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
@@ -287,15 +306,17 @@ void knn_radii(CSKDeviceImpl* d, PhotonNode* p, uint32_t n, uint32_t knn, float 
         for (uint32_t i = lo; i < hi; ++i) {
             uint64_t k = 0;
             float r2 = cap2;
-            csk::detail::walk(
+            csk::detail::walk<kKnnScan>(
                 p, n, p[i].pos, [&](uint32_t) { return r2; },
                 [&](uint32_t, float x) {
                     if (!(x < r2))
                         return;
-                    if (k == N)
-                        std::pop_heap(d2, d2 + k--);
-                    d2[k++] = x;
-                    std::push_heap(d2, d2 + k);
+                    if (k == N) {
+                        replace_top(d2, N, x);
+                    } else {
+                        d2[k++] = x;
+                        std::push_heap(d2, d2 + k);
+                    }
                     if (k == N)
                         r2 = d2[0];
                 });

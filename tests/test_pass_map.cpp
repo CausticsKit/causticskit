@@ -1537,7 +1537,7 @@ void walk_v0_1(csk::PhotonNode const* nodes, uint32_t n, csk::Vec3f x, Reach2&& 
 
 // A lookup's nodes over a walk(x, reach2, visit): raw, each one distance-tested;
 // accepted, those inside the kernel (k = 0: gather and pick, whose radii q.r clips) or
-// entering the k-nearest heap within r_max (gather_knn and knn_radii).
+// entering the k-nearest heap within r_max (gather_knn and the build's searches).
 struct Visits {
     std::vector<uint32_t> raw, accepted;
 };
@@ -1848,8 +1848,10 @@ TEST(PhotonMap, StaticTimedIsUntimed) {
 
 // What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
 // the same accepted nodes in the same order, of raw visits that are a subsequence of its,
-// for pick and gather_knn from the root box, and knn_radii from no box. gather's are its
-// own scan's: kLeaf's accepted nodes in another order (WalkFindsTheSameAtAnyScan).
+// for pick and gather_knn from the root box, and the build's time_widths from no box.
+// gather's are its own scan's: kLeaf's accepted nodes in another order
+// (WalkFindsTheSameAtAnyScan). knn_radii's scan fills its heap in another order and ends
+// with the same nearest: its radii are pinned (PhotonMapParity, KnnRadiusIsTheKnnthNeighbour).
 TEST(PhotonMap, WalkVisitsTheSameInOrder) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -1874,12 +1876,12 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
                 float const qr = radii[q % 4];
                 uint32_t const k = q % 3 == 0 ? 0u : q % 3 == 1 ? 1u : 8u;
                 float const r_max = q++ % 2 ? kMax : 0.05f;
-                for (bool knn_radii : {false, true}) {
-                    if (knn_radii && k == 0)
+                for (bool build : {false, true}) {
+                    if (build && k == 0)
                         continue;
-                    csk::Vec3f const at = knn_radii ? v.nodes[q % n].pos : x;
+                    csk::Vec3f const at = build ? v.nodes[q % n].pos : x;
                     csk::Vec3f const off0 =
-                        knn_radii ? csk::Vec3f(0.0f) : csk::detail::box_offset(at, v.lo, v.hi);
+                        build ? csk::Vec3f(0.0f) : csk::detail::box_offset(at, v.lo, v.hi);
                     auto const now = [&](auto&& reach2, auto&& visit) {
                         csk::detail::walk(v.nodes, n, at, reach2, visit, off0);
                     };
@@ -1904,7 +1906,7 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
                         ASSERT_EQ(c.raw, b.raw);
                         ASSERT_EQ(c.accepted, b.accepted);
                     }
-                    if (knn_radii)
+                    if (build)
                         continue;
                     // The lookups' accept tests see the walk's accepted nodes, in its order.
                     csk::Query query;
