@@ -11,9 +11,10 @@
 #   source compiled at other flags whose inline calls must all be inlined, and every build
 #   checks that they were (CausticsKitIsaCheck.cmake). A Debug build inlines nothing, so
 #   there the variant is the library's own code a second time.
-# - COFF: this build renames nothing either, and with MSVC's standard library no object
-#   passes that check: <iomanip>, which Embree's headers include, instantiates
-#   std::time_get's _Getvals in every object (PLAN.md 26). No variant there.
+# - COFF with MSVC: no object passes that check, as its standard library defines functions in
+#   every object (<iomanip>, which Embree's headers include, instantiates std::time_get's
+#   _Getvals), and MSVC has nothing that renames. LLVM's objcopy does, where it is found
+#   (CausticsKitIsaPrivatizeCoff.cmake; PLAN.md 27).
 include(CheckCXXSourceCompiles)
 
 # csk_add_isa_variant(<target> <source>...): the sources compiled again into <target> with
@@ -30,6 +31,7 @@ function(csk_add_isa_variant target)
     endif()
     set(why "")
     set(check OFF) # Mach-O: checked, not renamed
+    set(coff OFF) # MSVC: renamed with LLVM's tools
     if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
         set(why "not 64-bit")
     elseif(arch MATCHES ";")
@@ -58,8 +60,19 @@ int main() {}" CSK_HAVE_LIBSTDCXX_13)
         if(CAUSTICSKIT_ENABLE_SANITIZERS OR CAUSTICSKIT_ENABLE_TSAN OR CAUSTICSKIT_BUILD_FUZZERS)
             set(why "not with a sanitizer or a fuzzer")
         endif()
-    elseif(MSVC)
-        set(why "MSVC's standard library defines functions in every object")
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
+           AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64") # not -A ARM64 on an x64 host
+        # CausticsKitIsaPrivatizeCoff.cmake reads objects with LLVM's readobj and objcopy:
+        # Visual Studio's Clang tools have them, beside the compiler's own directory
+        # (VC/Tools/MSVC/<version>/bin/Host<arch>/<arch>), or the PATH.
+        cmake_path(GET CMAKE_CXX_COMPILER PARENT_PATH tools)
+        set(tools "${tools}/../../../../../Llvm/x64/bin")
+        find_program(CAUSTICSKIT_LLVM_READOBJ llvm-readobj HINTS "${tools}")
+        find_program(CAUSTICSKIT_LLVM_OBJCOPY llvm-objcopy HINTS "${tools}")
+        set(coff ON)
+        if(NOT CAUSTICSKIT_LLVM_READOBJ OR NOT CAUSTICSKIT_LLVM_OBJCOPY)
+            set(why "no llvm-readobj and llvm-objcopy (Visual Studio's Clang tools, or LLVM's)")
+        endif()
     else()
         set(why "untried with these tools")
     endif()
@@ -82,15 +95,20 @@ int main() {}" CSK_HAVE_LIBSTDCXX_13)
         CSK_ISA_NS=v3 $<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>)
     target_include_directories(${lib} SYSTEM PRIVATE
         $<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>)
-    # -march last on the command line, so over a host's own; native objects, which the
-    # tools read: no LTO.
+    # The variant's flags last on the command line, so over a host's own; native objects,
+    # which the tools read: no LTO. MSVC's as Embree's common/cmake/msvc.cmake has FLAGS_AVX2:
+    # cl defines no macro for the levels below AVX.
+    set(flags -march=x86-64-v3 -fno-lto)
+    if(coff)
+        set(flags /arch:AVX2 /GL- /D__SSE3__ /D__SSSE3__ /D__SSE4_1__ /D__SSE4_2__)
+    endif()
     set(on 1)
     if(check)
         # Not where nothing inlines: Debug, and no configuration.
         set(on "$<NOT:$<OR:$<CONFIG:Debug>,$<STREQUAL:$<CONFIG>,>>>")
     endif()
     target_compile_options(${lib} PRIVATE
-        $<TARGET_PROPERTY:${target},COMPILE_OPTIONS> "$<${on}:-march=x86-64-v3;-fno-lto>")
+        $<TARGET_PROPERTY:${target},COMPILE_OPTIONS> "$<${on}:${flags}>")
 
     if(check)
         target_sources(${target} PRIVATE $<TARGET_OBJECTS:${lib}>)
@@ -100,6 +118,28 @@ int main() {}" CSK_HAVE_LIBSTDCXX_13)
                     "-DNM=${CMAKE_NM}" "-DOBJDUMP=${CMAKE_OBJDUMP}"
                     -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CausticsKitIsaCheck.cmake
             VERBATIM)
+        return()
+    endif()
+    if(coff)
+        # An object each, renamed alike: a unity build would make one of them all.
+        set_target_properties(${lib} PROPERTIES UNITY_BUILD OFF)
+        set(objs "")
+        set(maps "")
+        foreach(source IN LISTS ARGN)
+            cmake_path(GET source STEM stem)
+            list(APPEND objs ${CMAKE_CURRENT_BINARY_DIR}/${lib}-$<CONFIG>-${stem}.obj)
+            list(APPEND maps ${CMAKE_CURRENT_BINARY_DIR}/${lib}-$<CONFIG>-${stem}.obj.syms)
+        endforeach()
+        set(script ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CausticsKitIsaPrivatizeCoff.cmake)
+        add_custom_command(OUTPUT ${objs}
+            COMMAND ${CMAKE_COMMAND} "-DIN=$<JOIN:$<TARGET_OBJECTS:${lib}>,$<COMMA>>"
+                    "-DOUT=$<JOIN:${objs},$<COMMA>>" -DSUFFIX=.csk_v3
+                    "-DREADOBJ=${CAUSTICSKIT_LLVM_READOBJ}"
+                    "-DOBJCOPY=${CAUSTICSKIT_LLVM_OBJCOPY}" -P ${script}
+            DEPENDS ${lib} $<TARGET_OBJECTS:${lib}> ${script}
+            BYPRODUCTS ${maps}
+            VERBATIM)
+        target_sources(${target} PRIVATE ${objs})
         return()
     endif()
     set(obj ${CMAKE_CURRENT_BINARY_DIR}/${lib}-$<CONFIG>.o) # each configuration's own
