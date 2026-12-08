@@ -149,11 +149,23 @@ jobs:
 
   macos:
     if: github.event_name == 'workflow_dispatch' && inputs.all_platforms
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, werror: "ON" }
+          # x86-64: the kernels' x86-64-v3 object as Mach-O has it. Homebrew's headers are
+          # under /usr/local/include there, which CMake never passes as a system directory,
+          # so they warn as the library's own.
+          - { os: macos-15-intel, werror: "OFF" }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: brew install ninja tbb embree googletest
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAUSTICSKIT_WARNINGS_AS_ERRORS=${{ matrix.werror }}
       - run: cmake --build build
+      # Without the variant its test skips, and the leg would still pass.
+      - if: matrix.os == 'macos-15-intel'
+        run: test -f build/src/CMakeFiles/causticskit_v3.dir/beam_gather.cpp.o
       - run: ctest --test-dir build --output-on-failure -LE consistency

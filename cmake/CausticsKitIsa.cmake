@@ -1,35 +1,67 @@
 # A kernel's second object for x86-64-v3 (AVX2: eight lanes of Embree's SIMD), which a device
 # picks on a CPU of that level (src/isa.h). mr-sanders cmake/IsaDispatch.cmake (5dd3702) for
 # one variant beside the library's own flags.
+#
+# The link keeps one copy of an inline function for all its callers, so the variant's would
+# run on CPUs it was not picked for (Tallam, "COMDAT Safe Module Level Multi versioning",
+# gcc-patches, May 2015; Dawson, "VC++ /arch:AVX option - unsafe at any speed", 2016).
+# - ELF: the variant links as one object whose code COMDATs are renamed <name>.csk_v3, the
+#   local copies Biener suggested there (CausticsKitIsaPrivatize.cmake).
+# - Mach-O: this build renames nothing. The variant is as Embree and Skia make theirs, a
+#   source compiled at other flags whose inline calls must all be inlined, and every build
+#   checks that they were (CausticsKitIsaCheck.cmake). A Debug build inlines nothing, so
+#   there the variant is the library's own code a second time.
+# - COFF: this build renames nothing either, and with MSVC's standard library no object
+#   passes that check: <iomanip>, which Embree's headers include, instantiates
+#   std::time_get's _Getvals in every object (PLAN.md 26). No variant there.
 include(CheckCXXSourceCompiles)
 
 # csk_add_isa_variant(<target> <source>...): the sources compiled again into <target> with
-# -march=x86-64-v3 and CSK_ISA_NS=v3, as the target <target>_v3, and CSK_ISA_V3 defined for
-# both. Where the variant cannot be made it says why and does nothing.
+# the variant's flags and CSK_ISA_NS=v3, as the target <target>_v3, and CSK_ISA_V3 defined
+# for both. Where the variant cannot be made it says why and does nothing.
 function(csk_add_isa_variant target)
-    if(NOT CAUSTICSKIT_ISA_DISPATCH OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    # What the objects are for: Apple's architectures say it where they are set.
+    set(arch "${CMAKE_SYSTEM_PROCESSOR}")
+    if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+        set(arch "${CMAKE_OSX_ARCHITECTURES}")
+    endif()
+    if(NOT CAUSTICSKIT_ISA_DISPATCH OR NOT arch MATCHES "x86_64|AMD64")
         return()
     endif()
-    # CausticsKitIsaPrivatize.cmake reads ELF objects with readelf and objcopy, binutils' or
-    # LLVM's.
     set(why "")
-    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" OR
-       NOT CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-        set(why "not GCC or Clang for 64-bit ELF")
-    elseif(NOT CMAKE_READELF OR NOT CMAKE_OBJCOPY)
-        set(why "no readelf or objcopy")
-    else()
-        # Before libstdc++ 13, <iostream> (Embree's SIMD headers include it) gives every
-        # object a constructor, which would run the variant's code on every CPU. Other
-        # standard libraries are untried.
-        check_cxx_source_compiles("#include <cstddef>
+    set(check OFF) # Mach-O: checked, not renamed
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(why "not 64-bit")
+    elseif(arch MATCHES ";")
+        set(why "one compile for several architectures")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
+        # CausticsKitIsaPrivatize.cmake reads objects with readelf and objcopy, binutils' or
+        # LLVM's.
+        if(NOT CMAKE_READELF OR NOT CMAKE_OBJCOPY)
+            set(why "no readelf or objcopy")
+        else()
+            # Before libstdc++ 13, <iostream> (Embree's SIMD headers include it) gives every
+            # object a constructor, which would run the variant's code on every CPU. Other
+            # standard libraries are untried.
+            check_cxx_source_compiles("#include <cstddef>
 #if !defined(_GLIBCXX_RELEASE) || _GLIBCXX_RELEASE < 13
 #error
 #endif
 int main() {}" CSK_HAVE_LIBSTDCXX_13)
-        if(NOT CSK_HAVE_LIBSTDCXX_13)
-            set(why "not libstdc++ 13 or later")
+            if(NOT CSK_HAVE_LIBSTDCXX_13)
+                set(why "not libstdc++ 13 or later")
+            endif()
         endif()
+    elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_NM AND CMAKE_OBJDUMP)
+        set(check ON)
+        # The address and thread sanitizers and the fuzzer give an object a constructor.
+        if(CAUSTICSKIT_ENABLE_SANITIZERS OR CAUSTICSKIT_ENABLE_TSAN OR CAUSTICSKIT_BUILD_FUZZERS)
+            set(why "not with a sanitizer or a fuzzer")
+        endif()
+    elseif(MSVC)
+        set(why "MSVC's standard library defines functions in every object")
+    else()
+        set(why "untried with these tools")
     endif()
     if(why)
         message(STATUS "CausticsKit: no x86-64-v3 object of ${target}'s kernels: ${why}")
@@ -50,16 +82,27 @@ int main() {}" CSK_HAVE_LIBSTDCXX_13)
         CSK_ISA_NS=v3 $<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>)
     target_include_directories(${lib} SYSTEM PRIVATE
         $<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>)
-    # -march last on the command line, so over a host's own. objcopy renames in native
-    # objects only: no LTO.
+    # -march last on the command line, so over a host's own; native objects, which the
+    # tools read: no LTO.
+    set(on 1)
+    if(check)
+        # Not where nothing inlines: Debug, and no configuration.
+        set(on "$<NOT:$<OR:$<CONFIG:Debug>,$<STREQUAL:$<CONFIG>,>>>")
+    endif()
     target_compile_options(${lib} PRIVATE
-        $<TARGET_PROPERTY:${target},COMPILE_OPTIONS> -march=x86-64-v3 -fno-lto)
+        $<TARGET_PROPERTY:${target},COMPILE_OPTIONS> "$<${on}:-march=x86-64-v3;-fno-lto>")
 
-    # The link keeps one copy of an inline function for all its callers, so the variant's
-    # would run on CPUs it was not picked for (Tallam, "COMDAT Safe Module Level Multi
-    # versioning", gcc-patches, May 2015). It links as one object whose code COMDATs are
-    # renamed <name>.csk_v3, the local copies Biener suggested there.
-    set(obj ${CMAKE_CURRENT_BINARY_DIR}/${lib}.o)
+    if(check)
+        target_sources(${target} PRIVATE $<TARGET_OBJECTS:${lib}>)
+        add_custom_command(TARGET ${target} PRE_LINK
+            COMMAND ${CMAKE_COMMAND}
+                    "-DOBJS=$<${on}:$<JOIN:$<TARGET_OBJECTS:${lib}>,$<COMMA>>>" -DNS=v3
+                    "-DNM=${CMAKE_NM}" "-DOBJDUMP=${CMAKE_OBJDUMP}"
+                    -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CausticsKitIsaCheck.cmake
+            VERBATIM)
+        return()
+    endif()
+    set(obj ${CMAKE_CURRENT_BINARY_DIR}/${lib}-$<CONFIG>.o) # each configuration's own
     set(script ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CausticsKitIsaPrivatize.cmake)
     add_custom_command(OUTPUT ${obj}
         COMMAND ${CMAKE_CXX_COMPILER} -r -nostdlib -o ${obj} $<TARGET_OBJECTS:${lib}>

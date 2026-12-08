@@ -1,9 +1,7 @@
 # cmake -DOBJ=<object> -DSUFFIX=<suffix> -DREADELF=<readelf> -DOBJCOPY=<objcopy>
 #       -P CausticsKitIsaPrivatize.cmake
 #
-# mr-sanders cmake/IsaPrivatize.cmake (5dd3702), with the library's minimum CMake version and
-# two fixes: a constructor of priority 0 (Clang's TSan) is the implementation's too, and
-# LLVM's readelf calls a group that is no COMDAT "(unknown)".
+# mr-sanders cmake/IsaPrivatize.cmake (9298d4a), with the library's minimum CMake version.
 # Renames an instruction-set variant's code COMDATs to <name><SUFFIX>, leaving its data
 # shared, and fails where its code could still run for other callers or CPUs: LTO bytecode,
 # which objcopy cannot rename; an IFUNC; COMDAT data pointing at renamed code, as the library
@@ -46,7 +44,8 @@ endforeach()
 
 # A COMDAT group holding code is renamed, unless keyed by data (Clang groups a
 # variable's initialiser with it); the rest are the shared data whose relocations
-# are checked. Plain groups (Clang's per-function metadata) are never merged.
+# are checked. Plain groups (Clang's per-function metadata; "(unknown)" to LLVM's
+# readelf) are never merged. A group whose flags binutils' readelf cannot name is refused.
 set(renamed "")
 set(shared "")
 macro(close_group)
@@ -70,6 +69,8 @@ foreach(line IN LISTS lines)
         close_group()
         set(group "${next}")
         set(members "")
+    elseif(line MATCHES "group section")
+        message(FATAL_ERROR "${OBJ} has a group of unknown flags: ${line}")
     elseif(line MATCHES "^ +\\[ *[0-9]+\\] +([^ ]+)$")
         list(APPEND members "${CMAKE_MATCH_1}")
     endif()
@@ -104,8 +105,11 @@ execute_process(COMMAND "${OBJCOPY}" "--redefine-syms=${OBJ}.syms" "${OBJ}"
 # Every weak function and code group must now carry the suffix.
 elf(--syms lines)
 foreach(line IN LISTS lines)
-    if(line MATCHES " FUNC +WEAK +[A-Z]+ +[0-9]+ +([^ ]+)$" AND NOT CMAKE_MATCH_1 MATCHES "\\${SUFFIX}$")
-        message(FATAL_ERROR "${OBJ} kept the weak function ${CMAKE_MATCH_1}")
+    if(line MATCHES " FUNC +WEAK +[A-Z]+ +[0-9]+ +([^ ]+)$")
+        set(name "${CMAKE_MATCH_1}")   # the next MATCHES clears it
+        if(NOT name MATCHES "\\${SUFFIX}$")
+            message(FATAL_ERROR "${OBJ} kept the weak function ${name}")
+        endif()
     endif()
 endforeach()
 elf(--section-groups lines)
