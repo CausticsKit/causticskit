@@ -1112,7 +1112,7 @@ TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
 namespace {
 
 // What plan-m5 GH3d's work gives where it is documented in order: each store
-// (causticskit_gpu.h:261-262), each download, as the CPU map it builds, and the credits' sums.
+// (causticskit_gpu.h:271-272), each download, as the CPU map it builds, and the credits' sums.
 struct Work {
     std::vector<unsigned char> stores, maps;
     std::vector<uint64_t> sums;

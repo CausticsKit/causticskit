@@ -710,7 +710,7 @@ TEST(GpuDeposits, RefusesWhatItCannotHold) {
 // Plan-m5 GH3a (causticskit_gpu.h:9-11): with a CUDA error of the host's pending, a Compact of
 // stored slots and the Download of a non-empty store do nothing and fail with CSK_ERROR_DEVICE,
 // leaving it pending; Compact(0) and an empty store's Download make no CUDA call
-// (causticskit_gpu.h:267, 276), so they succeed.
+// (causticskit_gpu.h:276, 284), so they succeed.
 TEST(GpuDeposits, LeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

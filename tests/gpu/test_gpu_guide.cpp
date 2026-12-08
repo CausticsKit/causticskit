@@ -495,7 +495,7 @@ TEST(GpuGuide, RefusesWhatItCannotCollect) {
 
 // Plan-m5 GH3a (causticskit_gpu.h:9-11): with a CUDA error of the host's pending, a collect with
 // tables and channels does nothing and fails with CSK_ERROR_DEVICE, leaving it pending, so the
-// credits stay for the next; with no channels it makes no CUDA call (causticskit_gpu.h:208-209; no
+// credits stay for the next; with no channels it makes no CUDA call (causticskit_gpu.h:216-217; no
 // tables: GpuGuide.UploadsWithNothingToCopyMakeNoCudaCall).
 TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
@@ -522,7 +522,7 @@ TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m5 GH3f (causticskit_gpu.h:204-210): collects from another thread while the stream runs
+// Plan-m5 GH3f (causticskit_gpu.h:212-217): collects from another thread while the stream runs
 // credits. The host orders each launch before or after each collect with a mutex, as the header
 // asks, and paces four launches a collect, so they interleave; the kernels stay asynchronous, so a
 // collect waits for those queued before it. With a final collect, the CPU guide has every credit,
