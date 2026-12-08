@@ -91,6 +91,7 @@ void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
         if (feedback)
             n_ = h.n_feedback;
     } catch (...) {
+        csk::detail::drain(device);
         if (emission) {
             emission_.reset();
             emission_data_ = {};

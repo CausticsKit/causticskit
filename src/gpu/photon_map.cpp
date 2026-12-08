@@ -108,6 +108,7 @@ void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
             if (n) // critic G9: only a call that copies waits
                 check_cuda(cudaStreamSynchronize(stream(device)), "cudaStreamSynchronize");
         } catch (...) {
+            csk::detail::drain(device);
             clear();
             throw;
         }
@@ -162,10 +163,7 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl
             check_cuda(csk::detail::deposit_radii(nodes.get(), n, r, flag, stream(device)),
                        (w + "radii").c_str());
             uint32_t bad = 0;
-            // Into pageable memory, so it has completed on return (as Accel::build's readback).
-            check_cuda(
-                cudaMemcpyAsync(&bad, flag, sizeof(bad), cudaMemcpyDeviceToHost, stream(device)),
-                "cudaMemcpyAsync");
+            csk::detail::read_back(device, &bad, flag, sizeof(bad));
             if (bad)
                 throw Failure(CSK_ERROR_INVALID_ARGUMENT,
                               w + "a Deposited radius is NaN or negative, or a position is not "
@@ -182,6 +180,7 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl
             check_cuda(cudaStreamSynchronize(stream(device)), "cudaStreamSynchronize");
         }
     } catch (...) {
+        csk::detail::drain(device);
         clear();
         throw;
     }
@@ -225,15 +224,9 @@ void gpu_knn_radii(CSKDeviceImpl* gpu, PhotonNode const* nodes, uint32_t n, uint
         check_cuda(
             knn_radii(on_device.get(), n, knn + 1, cap2, static_cast<float*>(out.get()), stream),
             "photon map: the Knn radii's launch");
-        check_cuda(
-            cudaMemcpyAsync(radii, out.get(), n * sizeof(float), cudaMemcpyDeviceToHost, stream),
-            "cudaMemcpyAsync");
-        check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
+        read_back(gpu, radii, out.get(), n * sizeof(float));
     } catch (...) {
-        // A queued copy may read `nodes` or write `radii`, the caller's, until the stream has
-        // run it (CUDA's API synchronization behavior).
-        (void)cudaStreamSynchronize(stream);
-        (void)cudaGetLastError();
+        drain(gpu);
         throw;
     }
 }

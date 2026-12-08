@@ -55,10 +55,7 @@ void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, bool compact) 
     if (!compact)
         return;
     std::size_t compacted = 0;
-    // Into pageable memory, so it has completed on return (CUDA's API synchronization behavior).
-    check_cuda(cudaMemcpyAsync(&compacted, compacted_size.get(), sizeof(compacted),
-                               cudaMemcpyDeviceToHost, stream),
-               "cudaMemcpyAsync");
+    read_back(d, &compacted, compacted_size.get(), sizeof(compacted));
     temp.reset();
     compacted_size.reset();
     if (compacted >= storage_.bytes())
@@ -104,9 +101,12 @@ void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMap
     rec.traversableHandle = gas_.handle();
     DeviceMemory d_rec;
     d_rec.allocate(d, sizeof(rec), OPTIX_INSTANCE_BYTE_ALIGNMENT, "an instance");
-    check_cuda(cudaMemcpyAsync(d_rec.get(), &rec, sizeof(rec), cudaMemcpyHostToDevice,
-                               static_cast<cudaStream_t>(d->gpu->desc.stream)),
+    auto const stream = static_cast<cudaStream_t>(d->gpu->desc.stream);
+    check_cuda(cudaMemcpyAsync(d_rec.get(), &rec, sizeof(rec), cudaMemcpyHostToDevice, stream),
                "cudaMemcpyAsync");
+    // A copy from pageable memory may read `rec` after it returns (CUDA's API synchronization
+    // behavior), and the structure's build may throw before any wait.
+    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
     OptixBuildInput ii{};
     ii.type = OPTIX_BUILD_INPUT_TYPE_INSTANCES;
     ii.instanceArray.instances = ptr(d_rec);
@@ -136,6 +136,7 @@ void GpuMap::upload(CSKDeviceImpl* d, CSKGpuMapDesc const& desc, char const* wha
         times.upload(d, times_from, times_from ? n * sizeof(PhotonTime) : 0, (w + "times").c_str());
         build(d, desc, what, n, boxes);
     } catch (...) {
+        drain(d);
         reset();
         throw;
     }

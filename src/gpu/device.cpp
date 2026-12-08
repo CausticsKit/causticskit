@@ -226,6 +226,17 @@ void DeviceMemory::upload(CSKDeviceImpl* d, void const* from, std::size_t bytes,
                    "cudaMemcpyAsync");
 }
 
+void read_back(CSKDeviceImpl* d, void* to, void const* from, std::size_t bytes) {
+    auto const stream = static_cast<cudaStream_t>(d->gpu->desc.stream);
+    check_cuda(cudaMemcpyAsync(to, from, bytes, cudaMemcpyDeviceToHost, stream), "cudaMemcpyAsync");
+    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
+}
+
+void drain(CSKDeviceImpl* d) noexcept {
+    (void)cudaStreamSynchronize(static_cast<cudaStream_t>(d->gpu->desc.stream));
+    (void)cudaGetLastError();
+}
+
 void DeviceMemory::reset() noexcept {
     if (!p_)
         return;

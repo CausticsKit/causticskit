@@ -92,10 +92,7 @@ void CSKGpuDepositsImpl::compact(uint32_t count) {
                "cub::DeviceSelect::If");
     check_cuda(cudaMemsetAsync(stored_.get(), 0, count, stream(g)), "cudaMemsetAsync");
     uint32_t kept = 0;
-    check_cuda(
-        cudaMemcpyAsync(&kept, index + desc.slots, sizeof(kept), cudaMemcpyDeviceToHost, stream(g)),
-        "cudaMemcpyAsync");
-    check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
+    csk::detail::read_back(device, &kept, index + desc.slots, sizeof(kept));
     if (kept > desc.capacity - count_) {
         failed_ = true;
         check_failed();

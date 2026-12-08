@@ -54,6 +54,13 @@ class Scope {
 // cudaErrorMemoryAllocation, else DEVICE. None was pending at entry, so the error is the
 // library's and is consumed (mr-sanders path.cu:367).
 void check_cuda(int error, char const* call);
+// Copies `bytes` of device memory to the host's after the work queued on d's stream, and
+// waits: an asynchronous copy into pageable memory need not have completed on return (CUDA's
+// API synchronization behavior).
+void read_back(CSKDeviceImpl* d, void* to, void const* from, std::size_t bytes);
+// After a failure, waits for d's stream and consumes its error, so that a failed call, as one
+// that succeeds, returns with no queued work reading or writing the caller's memory.
+void drain(CSKDeviceImpl* d) noexcept;
 
 // Device memory from the host's hook or cudaMalloc, charged to the device before it is
 // allocated (plan-m3 2.5 Memory), and freed, its bytes returned, by reset or destruction.
