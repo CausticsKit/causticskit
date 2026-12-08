@@ -49,25 +49,31 @@ std::vector<Header> beams(uint32_t n) {
     return b;
 }
 
-void fill(csk::BeamPass<RgbBeam> const& pass, std::vector<Header> const& hs) {
+// A timed pass's beams each meet something that moves, at a time of their own.
+void fill(csk::BeamPass<RgbBeam> const& pass, std::vector<Header> const& hs, bool timed = false) {
     auto const n = static_cast<uint32_t>(hs.size());
     for (uint32_t b = 0; b * kBlock < n; ++b) {
         auto block = pass.block(b);
         for (uint32_t i = b * kBlock; i < std::min(n, (b + 1) * kBlock); ++i)
-            block.push(hs[i], kRecord);
+            block.push(hs[i], kRecord,
+                       timed ? csk::PhotonTime{static_cast<float>(i % 4093u) / 4093.0f, 0.5f}
+                             : csk::PhotonTime{});
     }
 }
 
-// A build alone, its beams already pushed by the host's tasks.
-void build(benchmark::State& state, uint32_t n, uint32_t threads) {
+// A build alone, its beams already pushed by the host's tasks: a timed pass's finds every
+// beam's width in time too; quality is Embree's (CSKBeamMapDesc).
+void build(benchmark::State& state, uint32_t n, uint32_t threads, bool timed, uint32_t quality) {
     std::vector<Header> const hs = beams(n);
     csk::DeviceDesc dd;
     dd.threads = threads;
     csk::Device const dev(dd);
-    csk::BeamPass<RgbBeam> const pass(dev, n);
-    csk::BeamMap map(dev);
+    csk::BeamPass<RgbBeam> const pass(dev, n, timed);
+    csk::BeamMapDesc bd;
+    bd.rtc_build_quality = quality;
+    csk::BeamMap map(dev, bd);
     for (auto _ : state) {
-        fill(pass, hs);
+        fill(pass, hs, timed);
         auto const t0 = Clock::now();
         bool const ok = map.build(pass, 1.0f);
         state.SetIterationTime(std::chrono::duration<double>(Clock::now() - t0).count());
@@ -132,11 +138,20 @@ void gather(benchmark::State& state, uint32_t n) {
 [[maybe_unused]] bool const registered = [] {
     for (uint32_t n : {10000u, 100000u}) {
         std::string const at = "/n:" + std::to_string(n);
-        for (uint32_t t : {1u, 0u})
-            benchmark::RegisterBenchmark("beams/build" + at + (t ? "/threads:1" : "/threads:all"),
-                                         build, n, t)
-                ->UseManualTime()
-                ->Unit(benchmark::kMillisecond);
+        for (uint32_t t : {1u, 0u}) {
+            struct {
+                char const* name;
+                bool timed;
+                uint32_t quality;
+            } const builds[] = {
+                {"build", false, 2}, {"build_timed", true, 2}, {"build_low", false, 0}};
+            for (auto const& b : builds)
+                benchmark::RegisterBenchmark(std::string("beams/") + b.name + at +
+                                                 (t ? "/threads:1" : "/threads:all"),
+                                             build, n, t, b.timed, b.quality)
+                    ->UseManualTime()
+                    ->Unit(benchmark::kMillisecond);
+        }
         benchmark::RegisterBenchmark("beams/gather" + at, gather, n)->Unit(benchmark::kMicrosecond);
     }
     return true;

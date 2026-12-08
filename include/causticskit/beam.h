@@ -106,7 +106,7 @@ template <class R> struct BeamMapView {
 };
 
 // N channels summed in 32.32 fixed point, so a sum does not depend on the order the
-// traversal visits beams in (neither Embree's nor OptiX's is specified). As mr-sanders, a
+// traversal visits beams in (neither the CPU map's nor OptiX's is specified). As mr-sanders, a
 // term is clamped at 1e6, +Inf too, so a firefly cannot overflow; NaN and non-positive
 // terms add nothing. A term rounds to the nearest 2^-32, ties to even, as AMBER's SPFP
 // rounds forces (pmemd.cuda's fast_llrintf), so small terms sum without bias (mr-sanders

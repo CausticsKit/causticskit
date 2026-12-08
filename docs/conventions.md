@@ -143,8 +143,11 @@ does, and then:
   host's flags (`-ffast-math`, FMA contraction) and the calling thread's floating-point
   mode (FTZ/DAZ), `cskPhotonMapGather`'s too (`PhotonMap.GatherRunsInTheCallersFpMode`).
   The runtime's own tasks set FTZ/DAZ and restore the caller's mode
-  (`Device/Tasks.RunEveryIndexWithFtz`).
-- A beam gather visits beams in Embree's order, which is unspecified. A host that sums
+  (`Device/Tasks.RunEveryIndexWithFtz`). A beam gather tests in the calling thread's mode
+  too, against each beam's unit direction and length as its build made them (FTZ/DAZ):
+  they are `beam::hit`'s unless a component of the beam's ends, extent or direction is
+  subnormal.
+- A beam gather visits beams in its BVH's order, which is unspecified. A host that sums
   with `csk::FixedSum` (fixed point) gets a sum that does not depend on it
   (`FixedSum.ExactWhateverTheOrder`).
 - `csk::gather` visits a query's photons in an order fixed for a version of the library,

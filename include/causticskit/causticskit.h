@@ -486,11 +486,18 @@ typedef struct CSKBeamMapDesc {
        that caps threads with "threads=N" passes its device, or the cap lapses while the map
        lives. The BVH build runs on Embree's tasking, not on CSKDeviceDesc.dispatch: within
        the default TBB backend's arena it keeps CSKDeviceDesc.threads, and otherwise only a
-       host device's "threads=N" confines it. */
+       host device's "threads=N" confines it. A runtime that links no oneTBB (README.md,
+       CAUSTICSKIT_TASKING) cannot hand a TBB Embree's workers its FTZ and DAZ, which Embree
+       asks for on every thread (its README, MXCSR): without them its SAH build measured
+       several times slower on 20 threads (PLAN.md 24). */
     void* rtc_device;
-    uint32_t np;              /* the time kernel's neighbours, 1 to (INT_MAX - 3) / 6 (16) */
-    uint32_t rtc_scene_flags; /* RTCSceneFlags for the BVH, e.g. RTC_SCENE_FLAG_COMPACT; 0 */
-    /* RTC_BUILD_QUALITY_LOW, MEDIUM or HIGH (0 to 2); HIGH, mr-sanders' */
+    uint32_t np; /* the time kernel's neighbours, 1 to (INT_MAX - 3) / 6 (16) */
+    /* RTCSceneFlags for a timed build's scene, which finds the time neighbours and is
+       released with the build; 0 */
+    uint32_t rtc_scene_flags;
+    /* RTC_BUILD_QUALITY_LOW, MEDIUM or HIGH (0 to 2) for that scene and for the BVH, which
+       rtcBuildBVH builds at HIGH as at MEDIUM. LOW's BVH builds sooner and keeps about half
+       as many bytes again (PLAN.md 7); HIGH, mr-sanders' */
     uint32_t rtc_build_quality;
 } CSKBeamMapDesc;
 
@@ -514,8 +521,8 @@ typedef struct CSKBeamMapData {
     uint32_t generation;
 } CSKBeamMapData;
 
-/* csk::beam::Query: a finite origin and dir, and t_near and t_far >= 0 (t_far may be +inf),
-   as an Embree ray's. */
+/* csk::beam::Query: a ray Embree takes, its origin and dir within +-1.844e18 and t_near and
+   t_far >= 0 (t_far may be +inf); cskBeamMapGather refuses others. */
 typedef struct CSKBeamQuery {
     float origin[3];
     float dir[3];

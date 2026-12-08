@@ -8,7 +8,7 @@ set(CAUSTICSKIT_API_NAMESPACE "@CAUSTICSKIT_API_NAMESPACE@")
 # A static runtime's private dependencies are linked by the host. A shared runtime's are
 # looked for too, so the host's link can find them (-rpath-link), but are not required.
 include(CMakeFindDependencyMacro)
-if(CAUSTICSKIT_TASKING STREQUAL "TBB")
+if(CAUSTICSKIT_TASKING STREQUAL "TBB" OR @CSK_EMBREE_TBB@)
     if(NOT @BUILD_SHARED_LIBS_VALUE@)
         find_dependency(TBB COMPONENTS tbb)
     else()

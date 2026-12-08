@@ -408,8 +408,7 @@ class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
     // (CSKBeamMapDesc).
     explicit BeamMap(Device const& d, void* rtc_device = nullptr, uint32_t np = 16)
         : Handle(new_map(d, rtc_device, np)) {}
-    // With Embree's build quality and scene flags too: passes filled to their derived
-    // capacity that failed at HIGH built at LOW (PLAN.md 7).
+    // With Embree's build quality and scene flags too (CSKBeamMapDesc).
     explicit BeamMap(Device const& d, BeamMapDesc const& bd)
         : Handle(cskNewBeamMap(d.get(), &bd)) {}
     // A desc's address would pass for rtc_device: the desc goes by reference.

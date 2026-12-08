@@ -17,7 +17,8 @@ target_compile_options(csk_options INTERFACE
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:${_csk_gnu_warnings}>
     # mr-sanders' floating-point flags, so moved code gives its bits.
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-ffp-contract=off -fno-math-errno>
-    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/W4 /permissive- /fp:precise /utf-8>
+    # C4324 says that alignas padded a struct, which is what it is for (src/beam_bvh.h).
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/W4 /wd4324 /permissive- /fp:precise /utf-8>
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>,$<BOOL:${CAUSTICSKIT_WARNINGS_AS_ERRORS}>>:/WX>
     # nvcc's own warnings include a host function called from host-device code.
     $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>,$<BOOL:${CAUSTICSKIT_WARNINGS_AS_ERRORS}>>:-Werror=all-warnings>)

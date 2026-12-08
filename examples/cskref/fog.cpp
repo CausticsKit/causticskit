@@ -95,7 +95,7 @@ Image points(csk::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
 }
 
 // Ray q's beams [Jar11 7.3; CK20 6.2] with HgMedium's beam functor, summed in fixed point as
-// Embree's order is unspecified (conventions.md, Determinism); false if the gather failed.
+// the BVH's order is unspecified (conventions.md, Determinism); false if the gather failed.
 bool beams_on(csk::BeamMap const& map, csk::BeamMapView<csk::RgbBeam> const& view, S1 const& s,
               csk::beam::Query const& q, Windows& L) {
     csk::FixedSum<6> sum;

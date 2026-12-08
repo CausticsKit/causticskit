@@ -5,6 +5,9 @@
 #include <cstring>
 #include <embree4/rtcore.h>
 #include <vector>
+#if defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
 
 #include "fuzz.h"
 
@@ -114,17 +117,28 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                        d.count == 0 && !d.headers && !d.records && !d.times);
     CSK_FUZZ_CHECK(e != CSK_ERROR_INVALID_ARGUMENT || !(max_radius > 0.0f) || refused);
 
-    // A query with a finite origin and dir and t_near, t_far >= 0 gathers; each visit is a
-    // beam with a time weight > 0 (causticskit.h:517-543) and k = 1 / (2 wr), wr > 1e-7
-    // (beam.h hit).
-    for (uint32_t q = 0; q < n_queries; ++q) {
+    // A query with its origin and dir within +-1.844e18 and t_near, t_far >= 0 gathers, in
+    // a host's FTZ and DAZ (mr-sanders' mode) as without; each visit is a beam with a time
+    // weight > 0 (causticskit.h CSKBeamQuery, CSKBeamVisitFunction) and k = 1 / (2 wr),
+    // wr > 1e-7 (beam.h hit).
+    for (uint32_t q = 0; q < 2 * n_queries; ++q) {
         struct Visits {
             CSKBeamQuery const& q;
             uint32_t n;
-        } x{queries[q], d.count};
+        } x{queries[q / 2], d.count};
+#if defined(__x86_64__)
+        struct Csr {
+            unsigned const saved = _mm_getcsr();
+            ~Csr() { _mm_setcsr(saved); }
+        } const csr;
+        if (q & 1u)
+            _mm_setcsr(csr.saved | 0x8040u); // FTZ | DAZ
+#endif
+        // In the gather's mode: DAZ reads a negative subnormal end as -0, which is >= 0.
         bool valid = x.q.t_near >= 0.0f && x.q.t_far >= 0.0f;
         for (int c = 0; c < 3; ++c)
-            valid = valid && std::isfinite(x.q.origin[c]) && std::isfinite(x.q.dir[c]);
+            valid =
+                valid && std::abs(x.q.origin[c]) <= 1.844e18f && std::abs(x.q.dir[c]) <= 1.844e18f;
         bool const ok = cskBeamMapGather(
             map.get(), &x.q,
             [](void* u, uint32_t i, CSKBeamHit const* h, float kt) {

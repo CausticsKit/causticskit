@@ -39,6 +39,9 @@ jobs:
           # parallel tests then go through a std::thread dispatcher. Nor is libcuda, so TSan
           # builds keep the GPU runtime off (CAUSTICSKIT_ENABLE_GPU's default).
           - { name: tsan,  cc: clang, cxx: clang++, flags: "-DCAUSTICSKIT_ENABLE_TSAN=ON -DCAUSTICSKIT_TASKING=HOST -DCAUSTICSKIT_ENABLE_BEAMS=OFF", ctest: "-LE 'consumer|consistency'" }
+          # A dispatcher host with beams: the runtime links oneTBB only to hand a TBB Embree's
+          # builder its FP mode (src/beam_map.cpp).
+          - { name: host,  cc: gcc,   cxx: g++,     flags: "-DCAUSTICSKIT_TASKING=HOST", ctest: "-LE 'consumer|consistency'" }
     name: linux-${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30

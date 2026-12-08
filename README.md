@@ -113,7 +113,7 @@ cmake --install build --prefix <dir>
 | Option | Default | |
 |---|---|---|
 | `BUILD_SHARED_LIBS` | `OFF` | a shared runtime instead of a static one |
-| `CAUSTICSKIT_TASKING` | `TBB` | `HOST`: no oneTBB; the runtime's tasks run on the host's dispatcher (`CSKDeviceDesc.dispatch`), or serially without one, and Embree's BVH builds on Embree's own |
+| `CAUSTICSKIT_TASKING` | `TBB` | `HOST`: the runtime's tasks run on the host's dispatcher (`CSKDeviceDesc.dispatch`), or serially without one, and Embree's BVH builds on Embree's own. It needs no oneTBB; with photon beams and a TBB Embree (`EMBREE_TASKING_SYSTEM`, which Embree's package sets) it links oneTBB where CMake finds it, to hand Embree's builder the runtime's FTZ/DAZ (`CSKBeamMapDesc.rtc_device`), and the configure says whether it does |
 | `CAUSTICSKIT_ENABLE_BEAMS` | `ON` | photon beams on the CPU (Embree 4) |
 | `CAUSTICSKIT_ENABLE_GPU` | `OFF` | the GPU runtime (`causticskit_gpu.h`; CUDA 12 or later, its shared runtime, whose major version an installed package requires of its host) and the target `CausticsKit::gpu`: the runtime, CUDA's runtime and, in a build tree, the OptiX headers; without it, the GPU entry points fail with `CSK_ERROR_UNSUPPORTED` |
 | `CAUSTICSKIT_CUDA_ARCHITECTURES` | `75-virtual` | the GPU runtime's `CUDA_ARCHITECTURES` |

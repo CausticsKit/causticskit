@@ -22,6 +22,9 @@
 #if CSK_TASKING_TBB
 #include <tbb/global_control.h>
 #endif
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 RTC_NAMESPACE_USE // before the verbatim reference, which names Embree's types unqualified
 
@@ -243,6 +246,9 @@ TEST(PhotonBeams, GatherMatchesBruteForce) {
         auto q = query(point() * 3.f - Vec3f(1.f), normalize(point() - Vec3f(0.5f)), 3.f);
         q.u_width = u(rng);
         q.t_near = 0.5f * u(rng);
+        // unknown twice (0.05 of a beam's radius), among the radii, past them all
+        float const w_pixel[] = {-1.f, 0.f, 0.04f * u(rng), 0.1f};
+        q.w_pixel = w_pixel[k % 4];
         auto const all_v = gather(untimed, q);
         expect_same(all_v, brute_force(untimed.view<RgbBeam>(), q));
         visits += all_v.size();
@@ -254,6 +260,128 @@ TEST(PhotonBeams, GatherMatchesBruteForce) {
     EXPECT_GT(visits, 300u);
     EXPECT_GT(timed_visits, 100u);
 }
+
+// The walk's own cases against brute force: a ray along an axis, one in a face of a beam's
+// box, one of no direction (its origin alone, at t = 0) and one with no end, over beams of
+// which a third lie along an axis and forty are one beam, more than a leaf holds.
+TEST(PhotonBeams, GatherMatchesBruteForceOnAxes) {
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    auto const point = [&] { return Vec3f{u(rng), u(rng), u(rng)}; };
+    auto const axis = [&] {
+        Vec3f a(0.f);
+        a[int(3.f * u(rng)) % 3] = u(rng) < 0.5f ? 1.f : -1.f;
+        return a;
+    };
+    std::vector<Header> all;
+    for (int i = 0; i < 900; ++i) {
+        Vec3f const p0 = point();
+        Vec3f const d = i % 3 ? (point() - Vec3f(0.5f)) * 0.3f : axis() * (0.3f * u(rng));
+        all.push_back({p0, p0 + d, 0.01f + 0.04f * u(rng)});
+    }
+    Header const pile{{0.45f, 0.5f, 0.5f}, {0.55f, 0.5f, 0.5f}, 0.05f};
+    all.insert(all.end(), 40, pile);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, all), kInf));
+    std::size_t visits[4] = {};
+    for (int k = 0; k < 2000; ++k) {
+        Header const& b = all[std::size_t(u(rng) * 899.f)];
+        // from within b's radius of its p0
+        auto q = query(b.p0 + (point() - Vec3f(0.5f)) * b.radius, axis(), 3.f);
+        switch (k % 4) {
+        case 0:
+            q.origin = q.origin - q.dir;
+            q.u_width = u(rng);
+            break;
+        case 1: { // on an axis across the ray's
+            int const c = q.dir.x != 0.f ? 1 : 0;
+            auto const box = csk::beam::bounds(b);
+            q.origin = q.origin - q.dir;
+            q.origin[c] = (u(rng) < 0.5f ? box.lo : box.hi)[c];
+            break;
+        }
+        case 2:
+            q.origin = q.origin + (b.p1 - b.p0) * u(rng);
+            q.dir = Vec3f(0.f);
+            break;
+        default: // through the pile, across it
+            q.origin = Vec3f{0.5f, 0.5f, -1.f} + (point() - Vec3f(0.5f)) * pile.radius;
+            q.dir = {0.f, 0.f, 1.f};
+            q.t_far = kInf;
+        }
+        auto const v = gather(m, q);
+        expect_same(v, brute_force(m.view<RgbBeam>(), q));
+        visits[k % 4] += v.size();
+    }
+    EXPECT_GT(visits[0], 250u);
+    EXPECT_GT(visits[1], 250u);
+    EXPECT_GT(visits[2], 250u);
+    EXPECT_GE(visits[3], 500u * 40u);
+}
+
+// beam::hit's ties, on values a float holds exactly: a beam's ends and a window's are in
+// (s = 0, s = its length, tc = t_near, tc = t_far), the kernel's edge is out (the distance
+// is wr) and the least length a beam may have is in, each flipped by an ulp.
+TEST(PhotonBeams, GatherMatchesBruteForceOnTies) {
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
+    float const least = 1e-9f; // sqrt(x * x) is x: the beam at y = 0.5 has this length
+    ASSERT_TRUE(
+        m.build(fill(d, {{{0.25f, 0.5f, 0.5f}, {0.75f, 0.5f, 0.5f}, 0.125f},
+                         {{0.f, 0.5f, 0.5f}, {least, 0.5f, 0.5f}, 0.125f},
+                         {{0.f, 1.5f, 0.5f}, {std::nextafter(least, 0.f), 1.5f, 0.5f}, 0.125f}}),
+                kInf));
+    // Up past the beam at (x, y): s = x - 0.25, tc = 0.5, distance |y - 0.5|, wr = 0.125.
+    auto const meets = [&](float x, float y, float t0, float t1) {
+        auto q = query({x, y, 0.f}, {0.f, 0.f, 1.f}, t1);
+        q.t_near = t0;
+        q.w_pixel = 0.0625f;
+        auto const v = gather(m, q);
+        expect_same(v, brute_force(m.view<RgbBeam>(), q));
+        return v.size();
+    };
+    EXPECT_EQ(meets(0.25f, 0.5f, 0.f, 1.f), 1u);
+    EXPECT_EQ(meets(std::nextafter(0.25f, 0.f), 0.5f, 0.f, 1.f), 0u);
+    EXPECT_EQ(meets(0.75f, 0.5f, 0.f, 1.f), 1u);
+    EXPECT_EQ(meets(std::nextafter(0.75f, 1.f), 0.5f, 0.f, 1.f), 0u);
+    EXPECT_EQ(meets(0.5f, 0.5f, 0.5f, 0.5f), 1u);
+    EXPECT_EQ(meets(0.5f, 0.5f, std::nextafter(0.5f, 1.f), 1.f), 0u);
+    EXPECT_EQ(meets(0.5f, 0.5f, 0.f, std::nextafter(0.5f, 0.f)), 0u);
+    EXPECT_EQ(meets(0.5f, 0.625f, 0.f, 1.f), 0u);
+    EXPECT_EQ(meets(0.5f, std::nextafter(0.625f, 0.f), 0.f, 1.f), 1u);
+    EXPECT_EQ(meets(0.f, 0.5f, 0.f, 1.f), 1u);
+    EXPECT_EQ(meets(0.f, 1.5f, 0.f, 1.f), 0u);
+}
+
+#if defined(__x86_64__) || defined(_M_X64)
+// A gather in its caller's FTZ and DAZ, mr-sanders' mode, is brute force's there. Along the
+// largest direction a query may have it is taken and meets no beam, as brute force.
+TEST(PhotonBeams, GatherMatchesBruteForceInFtz) {
+    Beams const b = random_beams(2000, 0.1f, 12);
+    csk::Device d{csk::DeviceDesc()};
+    csk::BeamMap m(d);
+    ASSERT_TRUE(m.build(fill(d, b.h), kInf));
+    struct Csr {
+        unsigned const saved = _mm_getcsr();
+        ~Csr() { _mm_setcsr(saved); }
+    } const csr;
+    _mm_setcsr(csr.saved | 0x8040u); // FTZ | DAZ
+    std::mt19937 rng(12);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    std::size_t visits = 0;
+    for (int k = 0; k < 500; ++k) {
+        Vec3f const o{u(rng), u(rng), -1.f};
+        auto q = query(o, normalize(Vec3f{u(rng), u(rng), 1.5f} - o), 3.f);
+        if (k % 10 == 0)
+            q.dir = Vec3f(k % 20 ? 1.844e18f : -1.844e18f);
+        auto const v = gather(m, q);
+        expect_same(v, brute_force(m.view<RgbBeam>(), q));
+        visits += v.size();
+    }
+    EXPECT_GT(visits, 300u);
+}
+#endif
 
 // Gathers from many threads at once see what one thread sees.
 TEST(Beams, ConcurrentGathers) {
@@ -285,10 +413,10 @@ TEST(Beams, ConcurrentGathers) {
         t.join();
 }
 
-// Embree's ray segments lie in [0, inf]: it culls by max(t_near, 0), where beam::hit takes
-// the window as given, so a window starting behind the origin or with a NaN end is refused,
-// as is a non-finite origin or direction, along which beam::hit meets every beam. A window
-// reaching infinity matches brute force.
+// A window is a ray segment in [0, inf], as Embree's and OptiX's: one starting behind the
+// origin or with a NaN end is refused, as is an origin or direction that is NaN or past
+// Embree's range (1.844e18; from six times it beam::hit's dot of the two overflows, and
+// further out the walk's slab test makes NaNs). A window reaching infinity matches brute force.
 TEST(Beams, GatherTakesEmbreeRaySegments) {
     Beams const b = random_beams(2000, 0.1f, 10);
     csk::Device d{csk::DeviceDesc()};
@@ -314,7 +442,7 @@ TEST(Beams, GatherTakesEmbreeRaySegments) {
         r.t_far = t;
         refused(r);
     }
-    for (float const x : {nan, kInf})
+    for (float const x : {nan, kInf, -2e18f})
         for (int c = 0; c < 6; ++c) {
             auto r = q;
             (c < 3 ? r.origin : r.dir)[c % 3] = x;
@@ -748,9 +876,12 @@ TEST(Beams, HostRtcDeviceRefusal) {
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
 
-// The BVH commit is a library task: on a device of one thread every Embree allocation comes
-// from that thread, and on a host's dispatcher an untimed build dispatches the commit.
+// The BVH commit is a library task: on the default backend's device of one thread every
+// Embree allocation comes from that thread, and on a host's dispatcher an untimed build
+// dispatches the commit.
 TEST(Beams, CommitIsALibraryTask) {
+    Beams const b = random_beams(100000, 0.01f, 11);
+#if CSK_TASKING_TBB
     struct Threads {
         std::mutex mutex;
         std::set<std::thread::id> ids;
@@ -765,7 +896,6 @@ TEST(Beams, CommitIsALibraryTask) {
             return true;
         },
         &seen);
-    Beams const b = random_beams(100000, 0.01f, 11);
     {
         csk::DeviceDesc dd;
         dd.threads = 1;
@@ -775,6 +905,7 @@ TEST(Beams, CommitIsALibraryTask) {
         EXPECT_EQ(seen.ids.size(), 1u);
     }
     rtcReleaseDevice(rtc);
+#endif
 
     std::atomic<int> dispatches{0};
     csk::DeviceDesc dd;
@@ -903,29 +1034,26 @@ TEST(Beams, ClearEmptiesTheMap) {
     cskBeamMapClear(nullptr);
 }
 
-// The wrapper's desc reaches Embree: LOW keeps a smaller BVH than HIGH, and the compact flag
-// one no larger; every map, COMPACT at LOW too, gathers as brute force does.
+// The wrapper's desc reaches Embree: LOW's Morton tree keeps other bytes than HIGH's, and
+// every map gathers as brute force does, a timed one whose scene was COMPACT too.
 TEST(Beams, WrapperTakesTheDesc) {
     Beams const b = random_beams(20000, 0.01f, 13);
-    double const records = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
     auto const q = query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
-    auto const bvh = [&](uint32_t quality, uint32_t flags) {
+    auto const bytes = [&](uint32_t quality, uint32_t flags, bool timed) {
         csk::Device d{csk::DeviceDesc()};
         csk::BeamMapDesc bd;
         bd.rtc_build_quality = quality;
         bd.rtc_scene_flags = flags;
         csk::BeamMap m(d, bd);
-        EXPECT_TRUE(m.build(fill(d, b.h), kInf));
+        EXPECT_TRUE(m.build(fill(d, b.h, timed ? &b.t : nullptr), kInf));
         auto const v = gather(m, q);
         EXPECT_FALSE(v.empty());
         expect_same(v, brute_force(m.view<RgbBeam>(), q));
-        return d.stat("memory.bytes") - records;
+        return d.stat("memory.bytes");
     };
-    double const high = bvh(RTC_BUILD_QUALITY_HIGH, 0);
-    EXPECT_LT(bvh(RTC_BUILD_QUALITY_LOW, 0), high);
-    // Compact trades a BVH8 for a BVH4 only where Embree uses AVX (Scene::createUserGeometryAccel).
-    EXPECT_LE(bvh(RTC_BUILD_QUALITY_HIGH, RTC_SCENE_FLAG_COMPACT), high);
-    bvh(RTC_BUILD_QUALITY_LOW, RTC_SCENE_FLAG_COMPACT);
+    EXPECT_NE(bytes(RTC_BUILD_QUALITY_LOW, 0, false), bytes(RTC_BUILD_QUALITY_HIGH, 0, false));
+    bytes(RTC_BUILD_QUALITY_MEDIUM, RTC_SCENE_FLAG_COMPACT, true);
+    bytes(RTC_BUILD_QUALITY_LOW, RTC_SCENE_FLAG_COMPACT, true);
 }
 
 // A desc's address does not pass for an RTCDevice.

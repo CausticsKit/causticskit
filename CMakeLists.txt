@@ -62,6 +62,23 @@ endif()
 if(CAUSTICSKIT_ENABLE_BEAMS AND NOT TARGET embree)
     find_package(embree 4 REQUIRED)
 endif()
+# A TBB Embree's BVH builder takes the runtime's FP mode through oneTBB (src/beam_map.cpp), so
+# a HOST runtime links it too where it is found. EMBREE_TASKING_SYSTEM is Embree's package's
+# variable, or an in-tree Embree's cache entry: a host whose `embree` target comes from
+# elsewhere sets it for this scope.
+set(CSK_EMBREE_TBB OFF)
+if(CAUSTICSKIT_TASKING STREQUAL "HOST" AND CAUSTICSKIT_ENABLE_BEAMS)
+    if(EMBREE_TASKING_SYSTEM STREQUAL "TBB")
+        if(NOT TARGET TBB::tbb)
+            find_package(TBB QUIET COMPONENTS tbb)
+        endif()
+        if(TARGET TBB::tbb)
+            set(CSK_EMBREE_TBB ON)
+        endif()
+    endif()
+    message(STATUS "CausticsKit: EMBREE_TASKING_SYSTEM \"${EMBREE_TASKING_SYSTEM}\", "
+                   "oneTBB for its BVH builder's FP mode: ${CSK_EMBREE_TBB}")
+endif()
 set(CSK_OPTIX_INCLUDE "${CAUSTICSKIT_OPTIX_INCLUDE}")
 if(CAUSTICSKIT_ENABLE_GPU)
     enable_language(CUDA)

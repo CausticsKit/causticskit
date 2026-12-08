@@ -1,5 +1,5 @@
 # The library embedded, as FetchContent does, in a host that has its own TBB::tbb and
-# embree targets: the runtime links those and looks up neither package.
+# embree targets: the runtime links those, and no lookup of either package succeeds.
 cmake_minimum_required(VERSION 3.25)
 project(csk_sub LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17) # the public headers'

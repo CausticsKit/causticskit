@@ -1,6 +1,6 @@
-// Photon beams on the CPU (mr-sanders photon_beams.cpp): an Embree 4 user-geometry BVH over
-// the segments, a timed pass's widths by point queries, and a gather that hands every beam
-// a window meets to the host.
+// Photon beams on the CPU (mr-sanders photon_beams.cpp): a BVH over the segments by Embree
+// 4's builder (beam_bvh.h), a timed pass's widths by point queries on an Embree scene, and a
+// gather that hands every beam a window meets to the host.
 #include "beam_map.h"
 
 #include <causticskit/beam.h>
@@ -11,10 +11,17 @@
 #include <chrono>
 #include <cmath>
 #include <embree4/rtcore.h>
-#include <exception>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <utility>
+
+#include "beam_bvh.h"
+#include "fp_env.h"
+#if CSK_TASKING_TBB || CSK_EMBREE_TBB
+#include <tbb/parallel_for.h>
+#include <tbb/task_group.h>
+#endif
 
 RTC_NAMESPACE_USE // an Embree built with EMBREE_API_NAMESPACE
 
@@ -24,7 +31,11 @@ namespace {
 
 using csk::Vec3f;
 using csk::beam::Header;
+using csk::detail::BeamLeaf;
+using csk::detail::BeamNode;
 using csk::detail::Failure;
+using csk::detail::kBeamDepth;
+using csk::detail::kBeamWide;
 
 constexpr uint32_t kBlock = 1024; // beams a time-width task takes; scheduling only
 
@@ -46,16 +57,6 @@ CSKError code_of(RTCError e) {
     }
 }
 
-// What a gather's intersect callback reads, and what the host's visit threw.
-struct GatherContext {
-    RTCRayQueryContext base;
-    csk::beam::Query q;
-    csk::PhotonTime const* times = nullptr; // a timed pass's
-    CSKBeamVisitFunction visit = nullptr;
-    void* user = nullptr;
-    std::exception_ptr error;
-};
-
 // MRS beam_bounds_cb.
 void beam_bounds_cb(RTCBoundsFunctionArguments const* args) {
     auto const b = csk::beam::bounds(beams_at(args->geometryUserPtr)[args->primID]);
@@ -67,31 +68,10 @@ void beam_bounds_cb(RTCBoundsFunctionArguments const* args) {
     args->bounds_o->upper_z = b.hi.z;
 }
 
-// MRS beam_intersect_cb: the host gets every beam the ray passes, a timed pass's weighed
-// by its time kernel. None reports a hit, so traversal visits them all; rtcIntersect1
-// hands the callback one lane. Embree would swallow what visit throws, so it is kept for
-// gather() and the rest of the traversal visits nothing.
-void beam_intersect_cb(RTCIntersectFunctionNArguments const* args) {
-    auto* ctx = reinterpret_cast<GatherContext*>(args->context);
-    if (args->valid[0] == 0 || ctx->error)
-        return;
-    Header const& b = beams_at(args->geometryUserPtr)[args->primID];
-    float kt = 1.0f;
-    if (ctx->times) {
-        kt = csk::time_kernel(ctx->times + args->primID, ctx->q.time);
-        if (!(kt > 0.0f))
-            return;
-    }
-    csk::beam::Hit h{};
-    if (!csk::beam::hit(b, ctx->q, h))
-        return;
-    CSKBeamHit const out{{h.dir.x, h.dir.y, h.dir.z}, h.s, h.tc, h.d_cam, h.k, h.sin_theta};
-    try {
-        ctx->visit(ctx->user, args->primID, &out, kt);
-    } catch (...) {
-        ctx->error = std::current_exception();
-    }
-}
+struct ReleaseScene {
+    void operator()(RTCScene s) const { rtcReleaseScene(s); }
+};
+using Scene = std::unique_ptr<RTCSceneTy, ReleaseScene>;
 
 // MRS: the M timed beams of other photons nearest a point, by their distance from it.
 struct BeamNeighbours {
@@ -143,9 +123,10 @@ struct CSKBeamMapImpl::State {
     }
 
     void clear() noexcept {
-        if (scene)
-            rtcReleaseScene(scene);
-        scene = nullptr;
+        if (bvh)
+            rtcReleaseBVH(bvh);
+        bvh = nullptr;
+        root = 0;
         headers.reset();
         records.reset();
         times.reset();
@@ -194,34 +175,160 @@ struct CSKBeamMapImpl::State {
         return std::exchange(why, std::string());
     }
 
-    // MRS PhotonBeamBvh::build with bvh::new_scene's options, on a library task.
-    void commit() {
+    // Throws what Embree reported since begin(): this thread's error [Emb rtcGetDeviceError],
+    // or an allocation the budget refused on any thread.
+    void begin() {
         rtcGetDeviceError(rtc); // a stale error of this thread's, e.g. one a host never read
         take_note();
-        scene = rtcNewScene(rtc);
-        rtcSetSceneFlags(scene, static_cast<RTCSceneFlags>(desc.rtc_scene_flags));
-        rtcSetSceneBuildQuality(scene, static_cast<RTCBuildQuality>(desc.rtc_build_quality));
-        RTCGeometry geom = rtcNewGeometry(rtc, RTC_GEOMETRY_TYPE_USER);
-        rtcSetGeometryUserPrimitiveCount(geom, n);
-        rtcSetGeometryUserData(geom, headers.data());
-        rtcSetGeometryBoundsFunction(geom, beam_bounds_cb, nullptr);
-        rtcSetGeometryIntersectFunction(geom, beam_intersect_cb);
-        rtcCommitGeometry(geom);
-        rtcAttachGeometry(scene, geom);
-        rtcReleaseGeometry(geom);
-        rtcCommitScene(scene);
-        // Each thread keeps its first error per device [Emb rtcGetDeviceError].
-        RTCError const e = rtcGetDeviceError(rtc);
+        refused.store(false, std::memory_order_relaxed);
+    }
+    void end() {
+        RTCError e = rtcGetDeviceError(rtc);
         std::string const reason = take_note();
+        if (e == RTC_ERROR_NONE && refused.load(std::memory_order_relaxed))
+            e = RTC_ERROR_OUT_OF_MEMORY;
         if (e != RTC_ERROR_NONE)
             throw Failure(code_of(e),
                           reason.empty() ? "beam BVH: Embree error " + std::to_string(e) : reason);
     }
 
+    // rtcBuildBVH's callbacks [Emb], from its threads. An allocation the budget refuses
+    // comes back null, its error on that thread alone: nothing is written through it, and
+    // end() fails the build.
+    template <class T> T* alloc(RTCThreadLocalAllocator a) {
+        auto* const p = static_cast<T*>(rtcThreadLocalAlloc(a, sizeof(T), alignof(T)));
+        if (!p) {
+            rtcGetDeviceError(rtc); // or a host's device keeps it on this thread
+            refused.store(true, std::memory_order_relaxed);
+        }
+        return p;
+    }
+    static void* create_node(RTCThreadLocalAllocator a, unsigned, void* user) {
+        auto* const node = static_cast<State*>(user)->alloc<BeamNode>(a);
+        if (node)
+            for (int c = 0; c < kBeamWide; ++c) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    node->lo[axis][c] = std::numeric_limits<float>::infinity();
+                    node->hi[axis][c] = -std::numeric_limits<float>::infinity();
+                }
+                node->child[c] = 0;
+            }
+        return node;
+    }
+    static void set_children(void* node, void** children, unsigned count, void*) {
+        if (node)
+            for (unsigned c = 0; c < count; ++c)
+                static_cast<BeamNode*>(node)->child[c] = reinterpret_cast<uintptr_t>(children[c]);
+    }
+    static void set_bounds(void* node, RTCBounds const** b, unsigned count, void*) {
+        if (auto* const n = static_cast<BeamNode*>(node))
+            for (unsigned c = 0; c < count; ++c) {
+                float const lo[3] = {b[c]->lower_x, b[c]->lower_y, b[c]->lower_z};
+                float const hi[3] = {b[c]->upper_x, b[c]->upper_y, b[c]->upper_z};
+                for (int axis = 0; axis < 3; ++axis) {
+                    n->lo[axis][c] = lo[axis];
+                    n->hi[axis][c] = hi[axis];
+                }
+            }
+    }
+    static void* create_leaf(RTCThreadLocalAllocator a, RTCBuildPrimitive const* prims,
+                             size_t count, void* user) {
+        State& s = *static_cast<State*>(user);
+        auto* const leaf = s.alloc<BeamLeaf>(a);
+        if (!leaf)
+            return nullptr;
+        csk::detail::FtzScope const ftz; // a leaf's floats in every task's mode, on any thread
+        *leaf = {};
+        leaf->n = static_cast<uint32_t>(count);
+        for (size_t i = 0; i < count; ++i) {
+            Header const& b = beams_at(s.headers.data())[prims[i].primID];
+            // beam::hit's v and blen; a beam it refuses for its length keeps no 0 / 0.
+            Vec3f const d = b.p1 - b.p0;
+            float const len = length(d);
+            Vec3f const v = len < 1e-9f ? Vec3f(0.0f) : d / len;
+            for (int axis = 0; axis < 3; ++axis) {
+                leaf->p0[axis][i] = b.p0[axis];
+                leaf->dir[axis][i] = v[axis];
+            }
+            leaf->len[i] = len;
+            leaf->radius[i] = b.radius;
+            leaf->index[i] = prims[i].primID;
+        }
+        return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(leaf) | 1u);
+    }
+
+    // The gathers' BVH, on a library task: Embree's builder [Emb rtcBuildBVH] over the
+    // boxes mr-sanders gave Embree's scene (beam::bounds), at desc.rtc_build_quality. With
+    // no split function HIGH builds as MEDIUM does, which is what a scene's user geometry
+    // got.
+    void build_bvh() {
+        csk::detail::Buffer<RTCBuildPrimitive> prims(device);
+        prims.resize(n, "beam BVH");
+        for (uint32_t i = 0; i < n; ++i) {
+            auto const b = csk::beam::bounds(beams_at(headers.data())[i]);
+            prims[i] = {b.lo.x, b.lo.y, b.lo.z, 0u, b.hi.x, b.hi.y, b.hi.z, i};
+        }
+        begin();
+        bvh = rtcNewBVH(rtc);
+        RTCBuildArguments a = rtcDefaultBuildArguments();
+        a.buildQuality = static_cast<RTCBuildQuality>(desc.rtc_build_quality);
+        // Embree's own settings for leaves of M side by side (BVHNBuilderSAH<N, TriangleM>:
+        // the SAH's block and the least leaf are M), which fill a leaf.
+        a.maxBranchingFactor = a.sahBlockSize = a.minLeafSize = a.maxLeafSize = kBeamWide;
+        a.maxDepth = kBeamDepth;
+        a.bvh = bvh;
+        a.primitives = prims.data();
+        a.primitiveCount = a.primitiveArrayCapacity = n;
+        a.createNode = create_node;
+        a.setNodeChildren = set_children;
+        a.setNodeBounds = set_bounds;
+        a.createLeaf = create_leaf;
+        a.userPtr = this;
+        // rtcBuildBVH runs in its caller's FP mode, where rtcCommitScene sets FTZ and DAZ and
+        // hands them to its tasks in an isolated context [Emb Scene::commit]: this task's
+        // mode (FtzScope) goes to the builder's in a bound one, which the caller's
+        // cancellation still reaches. Without it the SAH build takes several times as long
+        // on many threads (PLAN.md 24).
+        void* built = nullptr;
+#if CSK_TASKING_TBB || CSK_EMBREE_TBB
+        tbb::task_group_context mode(tbb::task_group_context::bound,
+                                     tbb::task_group_context::default_traits |
+                                         tbb::task_group_context::fp_settings);
+        if (bvh)
+            tbb::parallel_for(0, 1, [&](int) { built = rtcBuildBVH(&a); }, mode);
+#else
+        if (bvh)
+            built = rtcBuildBVH(&a);
+#endif
+        end();
+        if (!built)
+            throw Failure(CSK_ERROR_UNKNOWN, "beam BVH: no tree built");
+        root = reinterpret_cast<uintptr_t>(built);
+    }
+
+    // A timed pass's scene for set_time_radii's point queries: MRS PhotonBeamBvh::build
+    // with bvh::new_scene's options, on a library task.
+    Scene build_scene() {
+        begin();
+        Scene scene(rtcNewScene(rtc));
+        rtcSetSceneFlags(scene.get(), static_cast<RTCSceneFlags>(desc.rtc_scene_flags));
+        rtcSetSceneBuildQuality(scene.get(), static_cast<RTCBuildQuality>(desc.rtc_build_quality));
+        RTCGeometry geom = rtcNewGeometry(rtc, RTC_GEOMETRY_TYPE_USER);
+        rtcSetGeometryUserPrimitiveCount(geom, n);
+        rtcSetGeometryUserData(geom, headers.data());
+        rtcSetGeometryBoundsFunction(geom, beam_bounds_cb, nullptr);
+        rtcCommitGeometry(geom);
+        rtcAttachGeometry(scene.get(), geom);
+        rtcReleaseGeometry(geom);
+        rtcCommitScene(scene.get());
+        end();
+        return scene;
+    }
+
     // MRS set_time_radii_: a timed beam's time kernel as a surface photon's (PhotonMap::build):
     // the Np nearest in time, its own photon's included, of its photon and the M timed beams
     // of other photons nearest its middle, each with its mirror images.
-    void set_time_radii(float max_radius) {
+    void set_time_radii(RTCScene scene, float max_radius) {
         Header const* const beams = beams_at(headers.data());
         csk::detail::Buffer<uint8_t> timed(device);
         timed.resize(n, "beam time flags");
@@ -275,11 +382,13 @@ struct CSKBeamMapImpl::State {
     CSKDeviceImpl* const device;
     CSKBeamMapDesc const desc;
     RTCDevice rtc = nullptr;
-    RTCScene scene = nullptr;
+    RTCBVH bvh = nullptr;
+    uintptr_t root = 0; // bvh's: a BeamNode or BeamLeaf (beam_bvh.h)
     csk::detail::Buffer<uint8_t> headers, records;
     csk::detail::Buffer<csk::PhotonTime> times;
     uint32_t n = 0, record_bytes = 0, generation = 0;
     std::atomic<int64_t> owed{0};
+    std::atomic<bool> refused{false};
     std::mutex mutex;
     std::string why;
 };
@@ -321,8 +430,9 @@ void CSKBeamMapImpl::build(CSKPassImpl& pass, float max_radius) {
         s.n = j.n;
         if (s.n == 0)
             return;
-        // Embree drops a box with a NaN, an Inf or a value past 1.844e18 [Emb rtcCommitScene],
-        // or an empty one (a negative radius), which no gather or time width would then see.
+        // Embree's scene drops a box with a NaN, an Inf or a value past 1.844e18 [Emb
+        // rtcCommitScene], or an empty one (a negative radius), which no time width would
+        // then see, and its builder takes the boxes as they are.
         // csk_reserved is the build's, as a photon node's reserved fields are, so a C host's
         // unset one never reaches the map.
         auto* const beams = static_cast<Header*>(static_cast<void*>(s.headers.data()));
@@ -335,9 +445,12 @@ void CSKBeamMapImpl::build(CSKPassImpl& pass, float max_radius) {
                                   "cskBeamMapBuild: beam " + std::to_string(i) +
                                       ": radius < 0 or NaN, or ends +- radius past 1.844e18");
         }
-        device->parallel_for(1, [&](uint32_t) { s.commit(); });
-        if (pass.desc.timed)
-            s.set_time_radii(max_radius);
+        if (pass.desc.timed) {
+            Scene scene;
+            device->parallel_for(1, [&](uint32_t) { scene = s.build_scene(); });
+            s.set_time_radii(scene.get(), max_radius);
+        }
+        device->parallel_for(1, [&](uint32_t) { s.build_bvh(); });
         std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
         device->add_stat("beam_map.build_seconds", seconds.count());
         device->add_stat("beam_map.beams", s.n);
@@ -361,48 +474,27 @@ CSKBeamMapData CSKBeamMapImpl::data() const {
 
 // MRS PhotonBeamBvh::gather_: one ray over the window.
 void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const {
-    // Embree's rays: a segment in [0, inf] [Emb rtcIntersect1], from a finite origin along a
-    // finite direction. On others its culling (by max(t_near, 0), say) and beam::hit disagree.
+    // A ray Embree calls valid [Emb RayK::valid]: a segment in [0, inf], its origin and dir
+    // within +-1.844e18. From six times that, beam::hit's dot of the two overflows and the
+    // NaN that follows passes its tests; past 1/FLT_MIN a dir's reciprocal is 0 under FTZ, the
+    // walk's slab test of an empty slot then a NaN too.
     bool ray = q.t_near >= 0.0f && q.t_far >= 0.0f;
     for (int c = 0; c < 3; ++c)
-        ray = ray && std::isfinite(q.origin[c]) && std::isfinite(q.dir[c]);
+        ray = ray && std::abs(q.origin[c]) <= 1.844e18f && std::abs(q.dir[c]) <= 1.844e18f;
     if (!ray)
         throw Failure(CSK_ERROR_INVALID_ARGUMENT, "cskBeamMapGather: t_near or t_far < 0 or NaN, "
-                                                  "or a non-finite origin or dir");
-    if (!s_->scene)
+                                                  "or an origin or dir past 1.844e18 or NaN");
+    if (!s_->root)
         return;
-
-    GatherContext ctx;
-    rtcInitRayQueryContext(&ctx.base);
-    ctx.q = {{q.origin[0], q.origin[1], q.origin[2]},
-             {q.dir[0], q.dir[1], q.dir[2]},
-             q.t_near,
-             q.t_far,
-             q.u_width,
-             q.w_pixel,
-             q.time};
-    ctx.times = s_->times.empty() ? nullptr : s_->times.data();
-    ctx.visit = visit;
-    ctx.user = user;
-
-    RTCRayHit rh{};
-    rh.ray.org_x = q.origin[0];
-    rh.ray.org_y = q.origin[1];
-    rh.ray.org_z = q.origin[2];
-    rh.ray.dir_x = q.dir[0];
-    rh.ray.dir_y = q.dir[1];
-    rh.ray.dir_z = q.dir[2];
-    rh.ray.tnear = q.t_near;
-    rh.ray.tfar = q.t_far;
-    rh.ray.mask = 0xFFFFFFFFu;
-    rh.hit.geomID = RTC_INVALID_GEOMETRY_ID;
-
-    RTCIntersectArguments ia;
-    rtcInitIntersectArguments(&ia);
-    ia.context = &ctx.base;
-    rtcIntersect1(s_->scene, &rh, &ia);
-    if (ctx.error)
-        std::rethrow_exception(ctx.error);
+    csk::detail::gather_beams(s_->root,
+                              {{q.origin[0], q.origin[1], q.origin[2]},
+                               {q.dir[0], q.dir[1], q.dir[2]},
+                               q.t_near,
+                               q.t_far,
+                               q.u_width,
+                               q.w_pixel,
+                               q.time},
+                              s_->times.empty() ? nullptr : s_->times.data(), visit, user);
 }
 
 CSK_API_NAMESPACE_END

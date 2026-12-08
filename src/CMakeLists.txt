@@ -23,12 +23,27 @@ target_compile_definitions(causticskit PRIVATE CSK_BUILDING_LIBRARY)
 target_link_libraries(causticskit
     PUBLIC  causticskit_core
     PRIVATE $<BUILD_INTERFACE:csk_options>)
-if(CAUSTICSKIT_TASKING STREQUAL "TBB")
+if(CAUSTICSKIT_TASKING STREQUAL "TBB" OR CSK_EMBREE_TBB)
     target_link_libraries(causticskit PRIVATE TBB::tbb)
 endif()
 if(CAUSTICSKIT_ENABLE_BEAMS)
-    target_sources(causticskit PRIVATE beam_map.cpp)
+    target_sources(causticskit PRIVATE beam_gather.cpp beam_map.cpp)
     target_link_libraries(causticskit PRIVATE embree)
+    target_compile_definitions(causticskit PRIVATE CSK_EMBREE_TBB=$<BOOL:${CSK_EMBREE_TBB}>)
+    # Embree's SIMD library (common/simd), which no install ships: its headers, vendored as
+    # Open PGL vendors them (third-party/embree/README.md).
+    target_include_directories(causticskit SYSTEM PRIVATE
+        "${PROJECT_SOURCE_DIR}/third-party/embree")
+    # Embree's own flags for those headers (its common/cmake/msvc.cmake and gnu.cmake).
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set_source_files_properties(beam_gather.cpp PROPERTIES
+                COMPILE_OPTIONS "-flax-vector-conversions")
+        endif()
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        set_source_files_properties(beam_gather.cpp PROPERTIES
+            COMPILE_DEFINITIONS "__SSE__;__SSE2__")
+    endif()
 endif()
 if(CAUSTICSKIT_ENABLE_GPU)
     target_sources(causticskit PRIVATE gpu/accel.cpp gpu/beam_map.cpp gpu/deposits.cpp
