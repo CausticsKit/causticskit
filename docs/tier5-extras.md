@@ -100,7 +100,9 @@ csk::gpu::DeviceDesc desc;
 desc.optix_context = optix_context;                   // the host's, on the same CUDA context
 csk::gpu::Device gpu(cpu_dev, desc);
 csk::gpu::PhotonMap gmap(gpu);                        // csk::gpu::MapDesc: GAS or IAS, SBT offset, mask
-// each CPU build, a Knn map's radii found on the device (the same map; sooner at the sizes
+// each pass, the deposits device code stored (csk::gpu::Deposits), built where they are:
+gmap.build(deposits, csk::Radius::knn(16, scene_radius));
+// or a CPU pass's, its Knn radii found on the device (the same map; sooner at the sizes
 // measured, 10^5 deposits and more):
 map.build(pass, csk::Radius::knn(16, scene_radius), gpu);
 gmap.upload(map);
@@ -133,6 +135,7 @@ extern "C" __global__ void __anyhit__gather() { csk::optix::gather_anyhit<Sum>()
 - Beam programs keep their own traversal. The intersection program sums through
   `csk::optix::fixed_sum_payload` and `set_fixed_sum_payload`; the raygen packs the six
   payload words itself (`tests/gpu/beam.cu`).
-- Without a ray-tracing pipeline, a map uploaded with `MapDesc::accel = CSK_GPU_ACCEL_NONE`
-  gives a `PhotonMapView` over device memory through `view<R>()`, and `csk::pick` and
-  `csk::gather` run in a plain CUDA kernel (`tests/gpu/kd_walk_kernel.cu`).
+- Without a ray-tracing pipeline, a map uploaded or built with
+  `MapDesc::accel = CSK_GPU_ACCEL_NONE` gives a `PhotonMapView` over device memory through
+  `view<R>()`, and `csk::pick` and `csk::gather` run in a plain CUDA kernel
+  (`tests/gpu/kd_walk_kernel.cu`).

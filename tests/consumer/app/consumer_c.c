@@ -131,8 +131,9 @@ int main(void) {
         (g && (!cskGpuPhotonMapUpload(gmap, map) || !cskGpuPhotonMapGetData(gmap, &gdata) ||
                gdata.count != 3 || gdata.generation != data.generation)))
         return 1;
-    /* GL9's device builds: over the uploaded nodes, as device code could leave them, then over
-       an empty store. Without a GPU device each object is refused and each build false. */
+    /* The device builds: over the uploaded nodes, as device code could leave them, into kd
+       order, then over an empty store. Without a GPU device each object is refused and each
+       build false. */
     gbuilt = cskNewGpuPhotonMap(g ? g : d, &map_desc);
     cskGpuDepositsDescInit(&store_desc);
     store_desc.slots = 1;
@@ -145,7 +146,7 @@ int main(void) {
     }
     if (!gbuilt != !g || !store != !g || cskGpuPhotonMapBuild(gbuilt, &arrays, &radius) != !!g ||
         (g && (!cskGpuPhotonMapGetData(gbuilt, &gbuilt_data) || gbuilt_data.count != 3 ||
-               gbuilt_data.kd != 0 || gbuilt_data.generation <= gdata.generation)) ||
+               gbuilt_data.kd != 1 || gbuilt_data.generation <= gdata.generation)) ||
         cskGpuPhotonMapBuildDeposits(gbuilt, store, &radius) != !!g ||
         (g && (!cskGpuPhotonMapGetData(gbuilt, &gbuilt_data) || gbuilt_data.count != 0)))
         return 1;

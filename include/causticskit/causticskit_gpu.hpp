@@ -59,7 +59,7 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
     // Waits for the copy and the build; at the GPU map's generation, makes no CUDA call.
     bool upload(csk::PhotonMap const& m) { return cskGpuPhotonMapUpload(get(), m.get()); }
     // Built on the device over a store's deposits, taking them, or a copy of the host's own
-    // arrays, with Global or Deposited radii; it waits. No kd order, so view() is empty.
+    // arrays; it waits. In kd order under NONE or with Knn radii (cskGpuPhotonMapBuild).
     template <class R> bool build(Deposits<R>& d, Radius const& r) {
         return cskGpuPhotonMapBuildDeposits(get(), d.get(), &r.desc);
     }
@@ -79,13 +79,12 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
         return {static_cast<optix::Photon<R> const*>(d.photons),
                 reinterpret_cast<PhotonTime const*>(d.times), d.handle, d.count};
     }
-    // The core's kd walk over device memory (csk::pick, csk::gather in a kernel): an uploaded
-    // NONE map's arrays; empty if R is not the map's record, or the map has an accel or no kd
-    // order.
+    // The core's kd walk over device memory (csk::pick, csk::gather in a kernel): a NONE
+    // map's arrays; empty if R is not the map's record, or the map has an accel.
     template <class R> PhotonMapView<R> view() const {
         static_assert(detail::is_record<R>());
         CSKGpuPhotonMapData const d = data();
-        if (!d.kd || (d.count && (!d.nodes || d.record_bytes != sizeof(R))))
+        if (d.count && (!d.nodes || d.record_bytes != sizeof(R)))
             return {};
         return {reinterpret_cast<PhotonNode const*>(d.nodes),
                 static_cast<R const*>(d.records),

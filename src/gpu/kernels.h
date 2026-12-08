@@ -13,6 +13,12 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
+// A launch's 256-thread blocks over n threads.
+inline constexpr uint32_t kBlock = 256;
+constexpr uint32_t blocks(uint64_t n) noexcept {
+    return static_cast<uint32_t>((n + kBlock - 1) / kBlock);
+}
+
 // cudaGetDeviceCount's result (a cudaError_t). A failed initialization (no device or driver,
 // or ASan's protected shadow gap) cannot be consumed: every later CUDA call returns it.
 int cuda_device_count(int& n) noexcept;
@@ -36,11 +42,34 @@ int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept
 // launch's cudaError_t.
 int deposit_radii(void* nodes, uint32_t n, float radius, uint32_t* refused, void* stream) noexcept;
 
-// Queues the Knn radius stage (knn.h) over n > 0 nodes in kd order on `stream`: radii[i] is
-// node i's, of its N <= kKnnHeap nearest, itself counted. The launch's cudaError_t.
+// Queues the Knn radius stage (knn.h) over n > 0 nodes in kd order on `stream`: node i's radius,
+// of its N <= kKnnHeap nearest, itself counted, goes to the float `stride` bytes after the one
+// before, from `radii`; they may be the nodes' own, which the search does not read. The
+// launch's cudaError_t.
 int knn_radii(void const* nodes, uint32_t n, uint32_t N, float cap2, float* radii,
-              void* stream) noexcept;
+              std::size_t stride, void* stream) noexcept;
 
+// A kd order of deposits (kd.cu), in kd_order's scratch: the deposit of each node, each node's
+// split axis, and the bits of the deposits' box (kd_box).
+struct KdOrder {
+    uint32_t const* index = nullptr;
+    uint8_t const* axis = nullptr;
+    uint32_t const* box = nullptr;
+};
+// kd_order's scratch for n > 0 deposits, from CUB too (a cudaError_t).
+int kd_order_bytes(uint32_t n, std::size_t& bytes) noexcept;
+// Queues on `stream` the kd order of n > 0 deposits' PhotonNodes, their positions finite:
+// photon_map.cpp's tree, where equal coordinates may sit either side of a median. A cudaError_t.
+int kd_order(void const* nodes, uint32_t n, void* scratch, KdOrder& order, void* stream) noexcept;
+// The box whose six words a finished kd_order left at KdOrder::box, copied to the host.
+void kd_box(uint32_t const bits[6], float lo[3], float hi[3]) noexcept;
+// Queues the n nodes in that order into `to`, each with its axis.
+int kd_nodes(void const* from, KdOrder const& order, uint32_t n, void* to, void* stream) noexcept;
+// Queues n packed rows of `bytes` > 0 in that order into rows `pitch` apart.
+int kd_rows(void const* from, uint32_t bytes, KdOrder const& order, uint32_t n, void* to,
+            std::size_t pitch, void* stream) noexcept;
+// Queues reach (photon_map.cpp reach_range) over n > 0 nodes in kd order, their radii set.
+int kd_reach(void* nodes, uint32_t n, void* stream) noexcept;
 // A GPU deposits' slots or store (deposits.cu): nodes, records of record_bytes, times if timed,
 // and the slots' flags.
 struct DepositArrays {

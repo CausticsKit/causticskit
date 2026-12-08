@@ -62,19 +62,6 @@ template <class F> void for_chunks(CSKDeviceImpl* d, uint32_t n, uint32_t grain,
     });
 }
 
-// The j-th range at depth `level` of the implicit tree over n nodes.
-std::pair<uint32_t, uint32_t> level_range(uint32_t n, uint32_t level, uint32_t j) {
-    uint32_t lo = 0, hi = n;
-    for (uint32_t b = level; b-- > 0;) {
-        uint32_t const mid = lo + (hi - lo) / 2;
-        if (j >> b & 1u)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    return {lo, hi};
-}
-
 // fn(lo, hi) for each range at depth `level` of the implicit tree over n nodes, one task
 // each, the root's on the calling thread. A depth's ranges differ in size by at most 1, so
 // every range above the serial depth is internal.
@@ -84,7 +71,8 @@ template <class F> void for_level(CSKDeviceImpl* d, uint32_t n, uint32_t level, 
         return;
     }
     d->parallel_for(1u << level, [&](uint32_t j) {
-        auto const [lo, hi] = level_range(n, level, j);
+        uint32_t lo, hi;
+        csk::detail::level_range(n, level, j, lo, hi);
         fn(lo, hi);
     });
 }
@@ -93,7 +81,8 @@ template <class F> void for_level(CSKDeviceImpl* d, uint32_t n, uint32_t level, 
 template <class F> void for_top(uint32_t n, uint32_t levels, F const& fn) {
     for (uint32_t l = levels; l-- > 0;)
         for (uint32_t j = 0; j < 1u << l; ++j) {
-            auto const [lo, hi] = level_range(n, l, j);
+            uint32_t lo, hi;
+            csk::detail::level_range(n, l, j, lo, hi);
             fn(lo, hi);
         }
 }
@@ -478,7 +467,8 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
             csk::detail::Bounds3f const* const b = l ? nullptr : &box;
             if (!knn && l < kWideLevels && n >> l >= kWide)
                 for (uint32_t r = 0; r < 1u << l; ++r) {
-                    auto const [lo, hi] = level_range(n, l, r);
+                    uint32_t lo, hi;
+                    csk::detail::level_range(n, l, r, lo, hi);
                     split_wide(device, p, taken, lo, hi, b);
                 }
             else

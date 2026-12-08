@@ -52,22 +52,19 @@ int cuda_device_count(int& n) noexcept {
 }
 
 int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexcept {
-    uint32_t const block = 256;
-    photon_boxes_kernel<<<(n + block - 1) / block, block, 0, static_cast<cudaStream_t>(stream)>>>(
+    photon_boxes_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
         static_cast<PhotonNode const*>(nodes), n, boxes);
     return cudaPeekAtLastError();
 }
 
 int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept {
-    uint32_t const block = 256;
-    beam_boxes_kernel<<<(n + block - 1) / block, block, 0, static_cast<cudaStream_t>(stream)>>>(
+    beam_boxes_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
         static_cast<beam::Header const*>(beams), n, boxes);
     return cudaPeekAtLastError();
 }
 
 int deposit_radii(void* nodes, uint32_t n, float radius, uint32_t* refused, void* stream) noexcept {
-    uint32_t const block = 256;
-    deposit_radii_kernel<<<(n + block - 1) / block, block, 0, static_cast<cudaStream_t>(stream)>>>(
+    deposit_radii_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
         static_cast<PhotonNode*>(nodes), n, radius, refused);
     return cudaPeekAtLastError();
 }

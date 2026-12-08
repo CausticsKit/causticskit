@@ -158,6 +158,12 @@ does, and then:
   such versions; a `FixedSum` does not.
 - A `KList` is a function of its seed and the visit order: fixed on the CPU for a
   version, as that order is, and on the GPU only as far as OptiX's any-hit order repeats.
+- A map built on the device in kd order (`cskGpuPhotonMapBuild`: under NONE, or for Knn
+  radii) is `cskPhotonMapBuild`'s over the same deposits, but for the order within a leaf,
+  the side of deposits equal along a split's axis, and where coordinates or extents are
+  subnormal (the CPU build runs with FTZ and DAZ, `src/fp_env.h`): a walk finds the same
+  photons in another order, each with the CPU build's radius, Knn's under "Bits" below
+  (`GpuKdOrder.IsTheCpuBuildsOnTheDevice`).
 - On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread
   stored first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`); lookups are
   under GPU's "Bits" below. One GPU repeats its bits run to run in a test
@@ -223,7 +229,7 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | View | From | For |
 |---|---|---|
 | `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `csk::optix::pick`, `gather`; empty for a NONE map |
-| `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for an uploaded NONE map (the others have an accel or no kd order) |
+| `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded or built on the device |
 | `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()` |
 | `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
@@ -238,8 +244,8 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   32 B sectors at any alignment, as in mr-sanders' `SurfacePhoton`, and `report`
   (`optix_programs.h`) loads them before its radius test. `m[i]` (the record), `node(i)`
   and `host_bits(i)` read photon i. A record for a GPU map is aligned to at most 8 B
-  (`gpu.h` asserts it). A NONE map, the kd walk's, keeps the CPU map's arrays, whose nodes
-  the walk reads 24 B apart.
+  (`gpu.h` asserts it). A NONE map, the kd walk's, holds two arrays as a CPU map's, uploaded or
+  built on the device, whose nodes the walk reads 24 B apart.
 - Each view is standard layout and trivially copyable (`gpu.h`:75-91 asserts it for all
   but `PhotonMapView`, whose members are plain: `photon.h`:89-99), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values

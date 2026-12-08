@@ -115,6 +115,24 @@ namespace detail {
 // Nodes in implicit kd order [Jen01c 2.2]: [lo, hi)'s node is its middle, and ranges of
 // kLeaf or fewer are leaves (8: unsourced, mr-sanders).
 inline constexpr uint32_t kLeaf = 8;
+
+// [lo, hi), the range numbered `code` at `depth` of that tree over n nodes, its first split in
+// the code's top bit; false where a leaf ends the path sooner.
+CSK_HD inline bool level_range(uint32_t n, uint32_t depth, uint32_t code, uint32_t& lo,
+                               uint32_t& hi) {
+    lo = 0;
+    hi = n;
+    for (uint32_t d = depth; d-- > 0;) {
+        if (hi - lo <= kLeaf)
+            return false;
+        uint32_t const mid = lo + (hi - lo) / 2;
+        if (code >> d & 1u)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return true;
+}
 // gather's Scan (walk; 16: unsourced). Against kLeaf's, pbrt-v4's SPPM renders took 0.988-1.004
 // of the time in twelve configurations from 128^2 to 512^2, none measurably more (0.988-1.000
 // at 512^2), and the kd walk's queries on an RTX 3090 took 0.83-0.84 (PLAN.md 23).

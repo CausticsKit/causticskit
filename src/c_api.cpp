@@ -10,6 +10,7 @@
 #include "cull_mask.h"
 #include "device.h"
 #include "guiding.h"
+#include "knn.h"
 #include "object.h"
 #include "pass.h"
 #include "photon_map.h"
@@ -124,12 +125,21 @@ bool cull_radius(float radius) {
 void check_build(char const* what, CSKGpuPhotonMap m, uint32_t n, bool timed,
                  CSKRadiusDesc const* r) {
     check_radius(r);
-    if (r->policy != CSK_RADIUS_GLOBAL && r->policy != CSK_RADIUS_DEPOSITED)
-        throw csk::detail::Failure(CSK_ERROR_UNSUPPORTED,
-                                   std::string(what) + ": Knn and PerQuery radii need the CPU map");
-    if (timed) // PLAN.md 3.3, as cskPhotonMapBuild
-        throw csk::detail::Failure(CSK_ERROR_UNSUPPORTED,
-                                   std::string(what) + ": timed deposits take the Knn policy only");
+    bool const accel = m->desc().accel != CSK_GPU_ACCEL_NONE;
+    bool const knn = r->policy == CSK_RADIUS_KNN;
+    auto const refuse = [&](bool refused, CSKError e, char const* why) {
+        if (refused)
+            throw csk::detail::Failure(e, std::string(what) + why);
+    };
+    // PLAN.md 3.3: timed deposits take Knn only, whose time widths no kernel finds.
+    refuse(timed, CSK_ERROR_UNSUPPORTED, ": timed deposits need the CPU map");
+    static_assert(csk::detail::kKnnHeap == 65, "the message names 64");
+    refuse(knn && r->knn >= csk::detail::kKnnHeap, CSK_ERROR_UNSUPPORTED,
+           ": Knn radii of more than 64 neighbours need the CPU map");
+    refuse(accel && n && r->policy == CSK_RADIUS_PER_QUERY, CSK_ERROR_UNSUPPORTED,
+           ": a PerQuery map takes CSK_GPU_ACCEL_NONE"); // as cskGpuPhotonMapUpload
+    refuse((!accel || knn) && n > static_cast<uint32_t>(INT_MAX), CSK_ERROR_CAPACITY,
+           ": more deposits than the kd order's sort counts (INT_MAX)");
     csk::detail::GpuMap::check_capacity(*m->device->gpu, m->desc(), what, "deposits", n);
 }
 #endif

@@ -246,11 +246,11 @@ TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
 // Plan-m3 GL9 and critic G17: a map built on the device over deposits that device code stored
 // (DepositSlots::store, deposit.cu) and Compact kept, taking the store or copying its arrays,
 // as an IAS and a bare GAS, against the same deposits downloaded into a CPU pass and built
-// there with the same policy: Global, and Deposited with 8 radii of +inf (a clamped box, found
-// within a clipped query's radius). Link's IEEE modules trace it: each query finds the CPU
-// gather's deposits, named by their records (the maps' orders differ), their kernel values'
-// FixedSum bitwise, and picks one of them; at 16 points, 2^12 picks each follow the gather's
-// weights x the pick weight (chi-squared).
+// there with the same policy: Global, Deposited with 8 radii of +inf (a clamped box, found
+// within a clipped query's radius), and Knn, whose radii the device finds in kd order. Link's IEEE
+// modules trace it: each query finds the CPU gather's deposits, named by their records (the maps'
+// orders differ), their kernel values' FixedSum bitwise, and picks one of them; at 16 points, 2^12
+// picks each follow the gather's weights x the pick weight (chi-squared).
 TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
     std::mt19937 rng(17);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
@@ -278,8 +278,8 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
         queue_stores(dep.slots(), stored.get(), slots, nullptr);
         return dep.compact(slots);
     };
-    for (csk::Radius const& r :
-         {csk::Radius::global(0.05f, 2.0f / 3.0f, 3), csk::Radius::deposited()}) {
+    for (csk::Radius const& r : {csk::Radius::global(0.05f, 2.0f / 3.0f, 3),
+                                 csk::Radius::deposited(), csk::Radius::knn(16, 0.1f)}) {
         bool const deposited = r.desc.policy == CSK_RADIUS_DEPOSITED;
         SCOPED_TRACE(testing::Message() << "deposited " << deposited);
         csk::PhotonPass<RgbPhoton> pass(cpu);
@@ -330,7 +330,7 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
             optix::Photons<RgbPhoton> const ph = gmap.photons<RgbPhoton>();
             ASSERT_EQ(ph.n, v.n);
             EXPECT_EQ(dep.arrays().count, take ? 0u : v.n);
-            EXPECT_EQ(gmap.view<RgbPhoton>().n, 0u); // no kd order
+            EXPECT_EQ(gmap.view<RgbPhoton>().n, 0u); // NONE's alone
             std::vector<optix::Photon<RgbPhoton>> records(ph.n);
             ASSERT_EQ(cudaMemcpy(records.data(), ph.photons, ph.n * sizeof(records[0]),
                                  cudaMemcpyDeviceToHost),
@@ -903,10 +903,10 @@ TEST_F(OptixTest, MiscompileCanary) {
 
 // Plan-m5 GH5b (PLAN.md 7: one GPU's bits run to run are "a *tested* property, not a
 // guarantee"). Twice in one process, every object and buffer made afresh: device code stores a
-// wave that Compact keeps, the device builds Global and Deposited maps over the store's arrays
-// and taking the store, and a CPU Knn map of the wave is uploaded; link's IEEE modules and its
-// fast-math ones (csk_optix_ir's default flags) trace each map's IAS, and the kd walk runs over a
-// NONE upload in a plain kernel and in a raygen. The second run's stores, maps' photons, and each
+// wave that Compact keeps, the device builds Global, Deposited and Knn maps over the store's
+// arrays and taking the store, and a CPU Knn map of the wave is uploaded; link's IEEE modules and
+// its fast-math ones (csk_optix_ir's default flags) trace each map's IAS, and the kd walk runs over
+// a NONE upload in a plain kernel and in a raygen. The second run's stores, maps' photons, and each
 // lookup's pick, candidates and sum are the first's, bitwise. The structures' bytes are not
 // compared: OptiX documents no build determinism.
 TEST_F(OptixTest, OneGpuRepeatsItsBits) {
@@ -975,9 +975,11 @@ TEST_F(OptixTest, OneGpuRepeatsItsBits) {
         };
         DeviceArray<Stored> const stored(wave);
         csk::gpu::Deposits<RgbPhoton> dep(gdev, slots);
-        for (csk::Radius const& r :
-             {csk::Radius::global(0.05f, 2.0f / 3.0f, 3), csk::Radius::deposited()}) {
-            std::string const key = r.desc.policy == CSK_RADIUS_DEPOSITED ? "deposited" : "global";
+        for (csk::Radius const& r : {csk::Radius::global(0.05f, 2.0f / 3.0f, 3),
+                                     csk::Radius::deposited(), csk::Radius::knn(16, 0.1f)}) {
+            std::string const key = r.desc.policy == CSK_RADIUS_DEPOSITED ? "deposited"
+                                    : r.desc.policy == CSK_RADIUS_KNN     ? "knn"
+                                                                          : "global";
             queue_stores(dep.slots(), stored.get(), slots, nullptr);
             ASSERT_TRUE(dep.compact(slots)); // refills the store the take below emptied
             csk::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();

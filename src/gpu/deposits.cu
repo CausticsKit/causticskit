@@ -65,15 +65,14 @@ int select_deposits(DepositArrays const& slots, uint32_t n, void* scratch, std::
 int gather_deposits(DepositArrays const& slots, uint32_t const* index, uint32_t n,
                     DepositArrays const& store, uint32_t at, uint32_t record_bytes,
                     void* stream) noexcept {
-    uint32_t const block = 256, grid = (n + block - 1) / block;
     auto const s = static_cast<cudaStream_t>(stream);
     // Records by words where every record starts on one (the arrays are 16 B aligned).
     if (record_bytes % 4 == 0)
         gather_kernel<uint32_t>
-            <<<grid, block, 0, s>>>(slots, index, n, store, at, record_bytes / 4);
+            <<<blocks(n), kBlock, 0, s>>>(slots, index, n, store, at, record_bytes / 4);
     else
         gather_kernel<unsigned char>
-            <<<grid, block, 0, s>>>(slots, index, n, store, at, record_bytes);
+            <<<blocks(n), kBlock, 0, s>>>(slots, index, n, store, at, record_bytes);
     return cudaPeekAtLastError();
 }
 

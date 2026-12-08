@@ -1,6 +1,6 @@
-// The GPU photon map: a CPU map's deposits on the device, each record and node interleaved
-// (optix::Photon), and the acceleration structure over their balls (plan-m3 2.3-2.5); under
-// NONE, the kd walk's, the CPU map's arrays (PLAN.md Q17).
+// The GPU photon map: a CPU map's deposits uploaded, or a pass's built on the device, each
+// record and node interleaved (optix::Photon), and the acceleration structure over their balls
+// (plan-m3 2.3-2.5); under NONE, the kd walk's, two arrays as a CPU map's (PLAN.md Q17).
 #pragma once
 
 #include <causticskit/causticskit_gpu.h>
