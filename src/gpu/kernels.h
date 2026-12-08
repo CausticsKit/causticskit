@@ -36,6 +36,11 @@ int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept
 // launch's cudaError_t.
 int deposit_radii(void* nodes, uint32_t n, float radius, uint32_t* refused, void* stream) noexcept;
 
+// Queues the Knn radius stage (knn.h) over n > 0 nodes in kd order on `stream`: radii[i] is
+// node i's, of its N <= kKnnHeap nearest, itself counted. The launch's cudaError_t.
+int knn_radii(void const* nodes, uint32_t n, uint32_t N, float cap2, float* radii,
+              void* stream) noexcept;
+
 // A GPU deposits' slots or store (deposits.cu): nodes, records of record_bytes, times if timed,
 // and the slots' flags.
 struct DepositArrays {

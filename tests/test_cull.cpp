@@ -291,7 +291,7 @@ TEST(CullMask, CApiAndBudget) {
     EXPECT_EQ(small.error(), CSK_ERROR_OUT_OF_MEMORY);
 }
 
-// The bits are against the budget (causticskit.h:344), and the host's memory callback refusing
+// The bits are against the budget (causticskit.h:356), and the host's memory callback refusing
 // them fails the mask's creation too.
 TEST(CullMask, RefusedReservation) {
     for (bool const persistent : {false, true}) {

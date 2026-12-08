@@ -238,9 +238,11 @@ class PhotonMap : public Handle<CSKPhotonMap, cskRetainPhotonMap, cskReleasePhot
 
     // Takes the pass's deposits, leaving it empty, but not those its blocks still buffer
     // (Pass); on failure the map is empty and the device's error set, and refused
-    // arguments leave the pass as it was (cskPhotonMapBuild).
-    template <class R> bool build(PhotonPass<R> const& pass, Radius const& r) {
-        return cskPhotonMapBuild(get(), pass.get(), &r.desc);
+    // arguments leave the pass as it was (cskPhotonMapBuild). With `gpu`, the same map, its
+    // Knn radii found on that GPU device where it takes them (cskPhotonMapBuildWith).
+    template <class R>
+    bool build(PhotonPass<R> const& pass, Radius const& r, Device const& gpu = {}) {
+        return cskPhotonMapBuildWith(get(), pass.get(), &r.desc, gpu.get());
     }
     // Photons [0, count) in as many builds as the device's memory allows, each over a range
     // of them in order: trace(first, last) deposits the range's photons in the pass's

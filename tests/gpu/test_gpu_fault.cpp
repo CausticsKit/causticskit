@@ -23,11 +23,12 @@ void queue_fault(cudaStream_t stream);
 // CPU photon and beam maps of a new generation, a Compact, a non-empty store's Download, a build on
 // the device, a collect and a cull mask's clear, with CSK_ERROR_DEVICE, or CSK_ERROR_OUT_OF_MEMORY
 // where the host's allocator returns null as its cudaMalloc meets the fault
-// (causticskit_gpu.h:11-12, 31-32). Then every GPU object, holding device memory and, for the
-// guide's tables and a download's copy, the parent's, then the GPU devices, are released: each
-// allocation is freed through the host's allocator or cudaFree, every byte returns to its device,
-// and no call throws (a throw out of the noexcept C ABI would end the process). On the legacy
-// stream, as the test could not destroy a stream of its own.
+// (causticskit_gpu.h:11-12, 31-32); a CPU map's Knn build with the device succeeds
+// (cskPhotonMapBuildWith). Then every GPU object, holding device memory and, for the guide's
+// tables and a download's copy, the parent's, then the GPU devices, are released: each allocation
+// is freed through the host's allocator or cudaFree, every byte returns to its device, and no call
+// throws (a throw out of the noexcept C ABI would end the process). On the legacy stream, as the
+// test could not destroy a stream of its own.
 TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
     if (!std::getenv("CSK_TEST_STICKY_FAULT"))
         GTEST_SKIP() << "faults the GPU on purpose: set CSK_TEST_STICKY_FAULT";
@@ -116,6 +117,12 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
             fails(o[i].pm.build(o[i].dep.arrays(), csk::Radius::deposited()), true);
             fails(o[i].guide.collect(g));
             fails(o[i].cull.clear());
+            csk::PhotonPass<RgbPhoton> one(cpu);
+            one.block(0).push({{0.0f, 0.0f, 0.0f}, 0.1f}, {});
+            csk::PhotonMap knn(cpu);
+            EXPECT_TRUE(knn.build(one, csk::Radius::knn(), gdev[i]));
+            EXPECT_EQ(knn.size(), 1u);
+            EXPECT_EQ(cpu.error(), CSK_ERROR_NONE);
         }
         for (Objects& x : o)
             x = {};

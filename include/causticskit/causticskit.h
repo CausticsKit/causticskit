@@ -285,6 +285,18 @@ CSK_API void cskReleasePhotonMap(CSKPhotonMap map) CSK_NOEXCEPT;
 CSK_API bool cskPhotonMapBuild(CSKPhotonMap map, CSKPass pass,
                                const CSKRadiusDesc* radius) CSK_NOEXCEPT;
 
+/* cskPhotonMapBuild with the Knn policy's radii found on a GPU device (cskNewGpuDevice), which
+   holds 28 B a deposit meanwhile, as the map's device holds 4 B, and waits for its stream as
+   an upload does. From the first one, the CUDA context also keeps the kernel's stack, outside
+   the budget: 1584 B a thread the GPU can run, 68 MiB more than before on an RTX 3090. The
+   map is cskPhotonMapBuild's bit for bit, but where a squared coordinate difference is
+   subnormal: the CPU's build flushes it to zero (above) and the GPU keeps it. Where the GPU
+   does not take the radii (more than 64 neighbours) or fails at them (its memory refused, a
+   CUDA error pending or its own: a warning on the map's device), under every other policy
+   and with a null `gpu`, the CPU finds them. A `gpu` that is not a GPU device is refused. */
+CSK_API bool cskPhotonMapBuildWith(CSKPhotonMap map, CSKPass pass, const CSKRadiusDesc* radius,
+                                   CSKDevice gpu) CSK_NOEXCEPT;
+
 /* The host's work on photons [first, last) of a run. */
 typedef void (*CSKPhotonRangeFunction)(void* user, uint64_t first, uint64_t last);
 

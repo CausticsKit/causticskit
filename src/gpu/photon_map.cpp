@@ -206,3 +206,37 @@ void CSKGpuPhotonMapImpl::clear() noexcept {
 }
 
 CSK_API_NAMESPACE_END
+
+CSK_NAMESPACE_BEGIN
+namespace detail {
+
+void gpu_knn_radii(CSKDeviceImpl* gpu, PhotonNode const* nodes, uint32_t n, uint32_t knn,
+                   float cap2, float* radii) {
+    Scope const scope(*gpu->gpu);
+    auto* const stream = static_cast<cudaStream_t>(gpu->gpu->desc.stream);
+    std::size_t const bytes = std::size_t{n} * sizeof(PhotonNode);
+    // Both allocated before either is written: a refusal frees nothing a queued copy writes.
+    DeviceMemory on_device, out;
+    on_device.allocate(gpu, bytes, 16, "photon map: the Knn radii's nodes");
+    out.allocate(gpu, n * sizeof(float), alignof(float), "photon map: the Knn radii");
+    try {
+        check_cuda(cudaMemcpyAsync(on_device.get(), nodes, bytes, cudaMemcpyHostToDevice, stream),
+                   "cudaMemcpyAsync");
+        check_cuda(
+            knn_radii(on_device.get(), n, knn + 1, cap2, static_cast<float*>(out.get()), stream),
+            "photon map: the Knn radii's launch");
+        check_cuda(
+            cudaMemcpyAsync(radii, out.get(), n * sizeof(float), cudaMemcpyDeviceToHost, stream),
+            "cudaMemcpyAsync");
+        check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
+    } catch (...) {
+        // A queued copy may read `nodes` or write `radii`, the caller's, until the stream has
+        // run it (CUDA's API synchronization behavior).
+        (void)cudaStreamSynchronize(stream);
+        (void)cudaGetLastError();
+        throw;
+    }
+}
+
+} // namespace detail
+CSK_NAMESPACE_END

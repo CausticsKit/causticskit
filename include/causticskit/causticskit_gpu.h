@@ -3,9 +3,9 @@
    CAUSTICSKIT_ENABLE_GPU has every entry point, and each fails with CSK_ERROR_UNSUPPORTED
    (cskDeviceSupports "gpu").
 
-   The calls that do CUDA work (cskNewGpuDevice, cskDeviceSetMemoryBudget with
-   CSK_MEMORY_BUDGET_AUTO, and those on a GPU device's objects) make the device's CUDA context
-   current and restore the calling thread's on return, and queue their work on the device's
+   The calls that do CUDA work (cskNewGpuDevice, cskPhotonMapBuildWith, cskDeviceSetMemoryBudget
+   with CSK_MEMORY_BUDGET_AUTO, and those on a GPU device's objects) make the device's CUDA
+   context current and restore the calling thread's on return, and queue their work on the device's
    stream. One that finds a CUDA error pending that is not the library's does nothing and
    fails with CSK_ERROR_DEVICE, leaving the error to its owner; releases free what they hold
    all the same, and leave such an error pending. Memory the budget, the host's allocator or
@@ -14,7 +14,7 @@
    error (cudaGetLastError), which a sticky fault returns again at every later call.
    Uploads, builds, collects, compacts and downloads that make a CUDA call wait for the
    stream (cudaStreamSynchronize) before they return; discards, clears and the Get calls do
-   not.
+   not. cskPhotonMapBuildWith's GPU device only helps: what fails on it is a warning.
    Calls on one object must not overlap; separate objects may be used from separate
    threads. */
 #pragma once
@@ -71,11 +71,11 @@ static inline void cskGpuDeviceDescInit(CSKGpuDeviceDesc* d) {
 
 /* A device for GPU objects on one CUDA device. It is a CSKDevice: cskRetainDevice,
    cskReleaseDevice, cskGetDeviceError, cskDeviceSupports, cskDeviceSetMemoryBudget and
-   cskDeviceGetStat take it, and the CPU's entry points refuse it (CSK_ERROR_INVALID_ARGUMENT).
-   The parent, a CPU device or null, is kept alive by it. The desc's cuda_context, stream,
-   optix_context, optix_function_table and alloc_user stay the host's, and must outlive the
-   device and every object made on it. Null on failure, with the error passed to the callback
-   (the desc's, else the parent's) and kept for cskGetDeviceError(NULL). */
+   cskDeviceGetStat take it, and the CPU's entry points refuse it (CSK_ERROR_INVALID_ARGUMENT)
+   but cskPhotonMapBuildWith. The parent, a CPU device or null, is kept alive by it. The desc's
+   cuda_context, stream, optix_context, optix_function_table and alloc_user stay the host's, and
+   must outlive the device and every object made on it. Null on failure, with the error passed
+   to the callback (the desc's, else the parent's) and kept for cskGetDeviceError(NULL). */
 CSK_API CSKDevice cskNewGpuDevice(CSKDevice parent, const CSKGpuDeviceDesc* desc) CSK_NOEXCEPT;
 
 /* ---------------------------------------------------------------- GPU maps */

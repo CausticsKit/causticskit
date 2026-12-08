@@ -1,0 +1,30 @@
+#include <cuda_runtime_api.h>
+
+#include "../knn.h"
+#include "kernels.h"
+
+CSK_NAMESPACE_BEGIN
+namespace detail {
+namespace {
+
+__global__ void knn_radii_kernel(PhotonNode const* nodes, uint32_t n, uint32_t N, float cap2,
+                                 float* radii) {
+    uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    float d2[kKnnHeap];
+    radii[i] = sqrtf(knn_radius2(nodes, n, i, N, cap2, d2));
+}
+
+} // namespace
+
+int knn_radii(void const* nodes, uint32_t n, uint32_t N, float cap2, float* radii,
+              void* stream) noexcept {
+    uint32_t const block = 256;
+    knn_radii_kernel<<<n / block + (n % block != 0), block, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<PhotonNode const*>(nodes), n, N, cap2, radii);
+    return cudaPeekAtLastError();
+}
+
+} // namespace detail
+CSK_NAMESPACE_END

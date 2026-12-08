@@ -99,7 +99,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                                   cskPassFailed(pass) && cskPassCount(pass) == 0);
 
     // A refused beam or a failed pass fails the build, which leaves the map empty
-    // (causticskit.h:147-149, 556-561).
+    // (causticskit.h:147-149, 568-573).
     bool const built = cskBeamMapBuild(map.get(), pass, max_radius);
     e = s.error();
     CSKBeamMapData d{};

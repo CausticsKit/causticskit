@@ -49,7 +49,10 @@ endif()
 if(CAUSTICSKIT_ENABLE_GPU)
     target_sources(causticskit PRIVATE gpu/accel.cpp gpu/beam_map.cpp gpu/cull_mask.cpp
                                        gpu/deposits.cpp gpu/deposits.cu gpu/device.cpp
-                                       gpu/device.cu gpu/guide.cpp gpu/photon_map.cpp)
+                                       gpu/device.cu gpu/guide.cpp gpu/knn.cu gpu/photon_map.cpp)
+    # No fused multiply-add: its radii are the CPU stage's bit for bit (CausticsKitOptions.cmake).
+    set_source_files_properties(gpu/knn.cu PROPERTIES COMPILE_OPTIONS
+        "$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-fmad=false,-ffp-contract=off>")
     # OptiX's types and OPTIX_ABI_VERSION, for calls through the host's function table.
     target_include_directories(causticskit SYSTEM PRIVATE "${CSK_OPTIX_INCLUDE}")
     set_target_properties(causticskit PROPERTIES

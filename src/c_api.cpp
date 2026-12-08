@@ -725,11 +725,17 @@ CSK_API void cskReleasePhotonMap(CSKPhotonMap m) CSK_NOEXCEPT {
 }
 
 CSK_API bool cskPhotonMapBuild(CSKPhotonMap m, CSKPass p, CSKRadiusDesc const* r) CSK_NOEXCEPT {
+    return cskPhotonMapBuildWith(m, p, r, nullptr);
+}
+
+CSK_API bool cskPhotonMapBuildWith(CSKPhotonMap m, CSKPass p, CSKRadiusDesc const* r,
+                                   CSKDevice gpu) CSK_NOEXCEPT {
     if (!m)
         return false;
     return guarded(m->device, false, [&] {
         check_build(m, p, r);
-        m->build(*p, *r);
+        check(!gpu || gpu->gpu, "cskPhotonMapBuildWith: not a GPU device");
+        m->build(*p, *r, gpu);
         return true;
     });
 }

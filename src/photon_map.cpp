@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "fp_env.h"
+#include "knn.h"
 
 CSK_API_NAMESPACE_BEGIN
 
@@ -276,54 +277,43 @@ void set_source(PhotonNode& p, uint32_t s) {
     std::memcpy(&p.csk_reach, &s, sizeof(s));
 }
 
-// A max-heap's top replaced by a smaller x in one sift down, where a pop and a push sift
-// twice (Python's heapq.heapreplace; FAISS 1.8.0 heap_replace_top).
-void replace_top(float* heap, uint64_t n, float x) {
-    uint64_t i = 0;
-    for (uint64_t c; (c = 2 * i + 1) < n; i = c) {
-        c += (c + 1 < n && heap[c + 1] > heap[c]);
-        if (!(heap[c] > x))
-            break;
-        heap[i] = heap[c];
-    }
-    heap[i] = x;
-}
-
-// knn_radii's Scan (walk; 32: unsourced). With replace_top, mr-sanders' radius stage took
-// 0.74-0.82 of its time at kLeaf's scan with a pop and a push, on four scenes, one of them
-// also rendered on the GPU (PLAN.md 23).
-constexpr uint32_t kKnnScan = 32;
-
-// MRS build: the distance to the Np-th neighbour, capped [Jar08 5, BMP77], by Jensen's
-// heap search [Jen01c 2.3.4]; the knn + 1 nearest count the deposit itself. The radius is
-// the (knn + 1)-th smallest d2, whatever order the walk finds them in.
+// The Knn policy's radii (knn_radius2), a heap a task.
 void knn_radii(CSKDeviceImpl* d, PhotonNode* p, uint32_t n, uint32_t knn, float cap2) {
     uint64_t const N = uint64_t{knn} + 1;
     for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
         Buffer<float> heap(d);
         heap.resize(std::min<uint64_t>(N, n), "photon map: neighbour heap"); // n at most found
-        float* const d2 = heap.data();
-        for (uint32_t i = lo; i < hi; ++i) {
-            uint64_t k = 0;
-            float r2 = cap2;
-            csk::detail::walk<kKnnScan>(
-                p, n, p[i].pos, [&](uint32_t) { return r2; },
-                [&](uint32_t, float x) {
-                    if (!(x < r2))
-                        return;
-                    if (k == N) {
-                        replace_top(d2, N, x);
-                    } else {
-                        d2[k++] = x;
-                        std::push_heap(d2, d2 + k);
-                    }
-                    if (k == N)
-                        r2 = d2[0];
-                });
-            p[i].radius = std::sqrt(r2);
-        }
+        for (uint32_t i = lo; i < hi; ++i)
+            p[i].radius = std::sqrt(csk::detail::knn_radius2(p, n, i, N, cap2, heap.data()));
     });
 }
+
+#if CSK_ENABLE_GPU
+// knn_radii on a GPU device, through 4 B a deposit here. False, p as it was, where the stage
+// is not the device's (no nodes, or more neighbours than its kernel's heap holds) or fails
+// there or here, of which d is warned: the CPU stage finds the same radii.
+bool knn_radii(CSKDeviceImpl* d, CSKDeviceImpl* gpu, PhotonNode* p, uint32_t n, uint32_t knn,
+               float cap2) {
+    if (n == 0 || knn >= csk::detail::kKnnHeap)
+        return false;
+    try {
+        csk::detail::OverwriteBuffer<float> radii(d);
+        radii.resize_for_overwrite(n, "photon map: radii");
+        csk::detail::gpu_knn_radii(gpu, p, n, knn, cap2, radii.data());
+        float const* const r = radii.data();
+        for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
+            for (uint32_t i = lo; i < hi; ++i)
+                p[i].radius = r[i];
+        });
+        return true;
+    } catch (csk::detail::Failure const& f) {
+        d->warn(f.code, f.what());
+    } catch (std::bad_alloc const&) {
+        d->warn(CSK_ERROR_OUT_OF_MEMORY, "photon map: radii");
+    }
+    return false;
+}
+#endif
 
 // MRS build: a timed deposit's Np + 1 nearest in time among its M + 1 nearest timed ones
 // (itself included) set both its radius and its half width [CJ02 7.1, where M = 2 Np], a
@@ -427,7 +417,8 @@ constexpr char const* kPhases[] = {"photon_map.take_seconds",    "photon_map.cop
 
 } // namespace
 
-void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius) {
+void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
+                             [[maybe_unused]] CSKDeviceImpl* gpu) {
     policy_ = radius.policy;
     try {
         refuse_timed(pass, radius);
@@ -530,7 +521,10 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius) {
 
         if (knn) {
             float const cap2 = radius.max_radius * radius.max_radius;
-            knn_radii(device, p, n, radius.knn, cap2);
+#if CSK_ENABLE_GPU
+            if (!gpu || !knn_radii(device, gpu, p, n, radius.knn, cap2))
+#endif
+                knn_radii(device, p, n, radius.knn, cap2);
             if (!times_.empty())
                 time_widths(device, p, times_.data(), n, radius.knn, cap2);
         }

@@ -393,7 +393,7 @@ TEST(Guide, CreditOrderDoesNotMatter) {
     expect_same_state(get(a), get(b));
 }
 
-// A device's credits may be added from any thread (causticskit.h:459-464): eight threads adding to
+// A device's credits may be added from any thread (causticskit.h:471-476): eight threads adding to
 // one guide at once leave the serial adds' table, bit for bit.
 TEST(Guide, FeedbackFromAnyThread) {
     Rng rng(13);
@@ -665,7 +665,7 @@ TEST(Guide, StoreAndLoad) {
 
 // A refusal at any of the build's reservations, and at every later one when persistent, or by
 // the budget, leaves the guide empty and its bytes returned, Pairs' and Power's; the host then
-// falls back to Power (causticskit.h:450-453).
+// falls back to Power (causticskit.h:462-465).
 TEST(Guide, RefusedMemoryLeavesItEmpty) {
     Rng rng(8);
     Scene const sc = scene(rng, 3, 3);

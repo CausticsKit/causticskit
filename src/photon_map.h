@@ -9,6 +9,18 @@
 #include "object.h"
 #include "pass.h"
 
+CSK_NAMESPACE_BEGIN
+namespace detail {
+
+// The build's Knn radius stage on a GPU device (gpu/photon_map.cpp), for n > 0 nodes and
+// knn < kKnnHeap neighbours (knn.h): it holds 28 B a deposit meanwhile and waits for its
+// stream, and radii[i] is node i's, the CPU stage's (knn_radius2). Throws a Failure.
+void gpu_knn_radii(CSKDeviceImpl* gpu, PhotonNode const* nodes, uint32_t n, uint32_t knn,
+                   float cap2, float* radii);
+
+} // namespace detail
+CSK_NAMESPACE_END
+
 CSK_API_NAMESPACE_BEGIN
 
 struct CSKPhotonMapImpl : csk::detail::Object {
@@ -19,8 +31,9 @@ struct CSKPhotonMapImpl : csk::detail::Object {
     void clear() noexcept;
     // Takes the pass's deposits into the cleared map; on any failure the map is left empty
     // and the failure thrown. A build adds to the device's stats "photon_map.deposits",
-    // "photon_map.build_seconds" and its phases' seconds (cskDeviceGetStat).
-    void build(CSKPassImpl& pass, CSKRadiusDesc const& radius);
+    // "photon_map.build_seconds" and its phases' seconds (cskDeviceGetStat). With `gpu`, a GPU
+    // device, cskPhotonMapBuildWith.
+    void build(CSKPassImpl& pass, CSKRadiusDesc const& radius, CSKDeviceImpl* gpu = nullptr);
     // cskPhotonMapRunPasses after its argument checks.
     void run(CSKPassImpl& pass, CSKRadiusDesc const& radius, uint64_t count,
              CSKPhotonRangeFunction trace, CSKPhotonRangeFunction use, void* user);

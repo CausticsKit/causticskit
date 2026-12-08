@@ -42,13 +42,20 @@ struct Optix {
     OptixDeviceContext context = nullptr;
 };
 
-// The host's allocator, and the warnings its device reports.
+// The host's allocator, and the warnings its device reports: their count and the last.
 struct Hook : Refuser {
     int warnings = 0;
+    CSKError warned = CSK_ERROR_NONE;
+    std::string warning;
 };
 
-void hook_error(void* u, CSKError, CSKSeverity s, char const*) {
-    static_cast<Hook*>(u)->warnings += s == CSK_SEVERITY_WARNING;
+void hook_error(void* u, CSKError code, CSKSeverity s, char const* message) {
+    if (s != CSK_SEVERITY_WARNING)
+        return;
+    auto& h = *static_cast<Hook*>(u);
+    ++h.warnings;
+    h.warned = code;
+    h.warning = message;
 }
 
 // A GPU device with OptiX (a context on the CUDA device), through the hook if one is given.
@@ -67,8 +74,9 @@ csk::gpu::Device gpu_device(OptixDeviceContext optix, Hook* h = nullptr, int dev
     return csk::gpu::Device(gd);
 }
 
-// n deposits in the unit cube; a timed map's are Knn's, as v1 takes.
-csk::PhotonMap cpu_map(csk::Device const& d, uint32_t n, csk::Radius const& r, bool timed = false) {
+// n deposits in the unit cube, or all at one point of it; a timed pass's are Knn's, as v1 takes.
+csk::PhotonPass<RgbPhoton> deposits(csk::Device const& d, uint32_t n, bool timed = false,
+                                    bool apart = true) {
     std::mt19937 rng(n);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     auto const u = [&] { return u01(rng); };
@@ -77,18 +85,36 @@ csk::PhotonMap cpu_map(csk::Device const& d, uint32_t n, csk::Radius const& r, b
         auto b = pass.block(0);
         for (uint32_t i = 0; i < n; ++i) {
             Deposit dep{{u(), u(), u()}, 0.02f + 0.05f * u()};
+            if (!apart)
+                dep.pos = {0.25f, 0.5f, 0.75f};
             dep.host_bits = static_cast<uint16_t>(i);
             b.push(dep, {{0.0f, 0.0f, 1.0f}, {u(), u(), u()}}, {u(), 0.1f});
         }
     }
+    return pass;
+}
+
+// The map of n such deposits; with `gpu`, built with it (cskPhotonMapBuildWith).
+csk::PhotonMap cpu_map(csk::Device const& d, uint32_t n, csk::Radius const& r, bool timed = false,
+                       csk::Device const& gpu = {}, bool apart = true) {
     csk::PhotonMap m(d);
-    EXPECT_TRUE(m.build(pass, r));
+    EXPECT_TRUE(m.build(deposits(d, n, timed, apart), r, gpu));
     return m;
 }
 
 template <class T> std::vector<unsigned char> host_bytes(T const* p, std::size_t n) {
     auto const* b = reinterpret_cast<unsigned char const*>(p);
     return {b, b + n * sizeof(T)};
+}
+
+// A CPU map's bytes: its nodes, records and times.
+std::vector<unsigned char> map_bytes(csk::PhotonMap const& m) {
+    PhotonMapView<RgbPhoton> const v = m.view<RgbPhoton>();
+    std::vector<unsigned char> b = host_bytes(v.nodes, v.n);
+    for (std::vector<unsigned char> const& more :
+         {host_bytes(v.records, v.n), host_bytes(v.times, v.times ? v.n : 0)})
+        b.insert(b.end(), more.begin(), more.end());
+    return b;
 }
 
 template <class T> std::vector<unsigned char> device_bytes(T const* p, std::size_t n) {
@@ -395,6 +421,107 @@ TEST(GpuPhotonMap, ARefusalLeavesItEmpty) {
         g.clear();
         EXPECT_EQ(h.held, 0);
         EXPECT_EQ(h.allocs, h.frees);
+    }
+}
+
+// cskPhotonMapBuildWith: a GPU device finds the Knn policy's radii, and the map is the CPU
+// build's byte for byte, timed or not, capped or not, with fewer deposits than neighbours or
+// all at one point, on every CUDA device and a stream of its own. The device takes the stage in
+// two allocations, which it frees, up to 64 neighbours; more, no deposits and another policy
+// are the CPU's, with no warning. Where the device fails at the stage (either allocation
+// refused, a budget too small, a CUDA error of the host's pending, which stays) or the map's
+// device refuses the radii's room, the map's device is warned once and the CPU finds them.
+TEST(GpuPhotonMap, FindsTheCpuBuildsKnnRadii) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Hook host;
+    csk::DeviceDesc dd;
+    dd.memory = Refuser::memory;
+    dd.memory_user = &host;
+    dd.error = hook_error;
+    dd.error_user = &host;
+    csk::Device const dev(dd);
+    for (int device = 0; device < cuda_devices(); ++device) {
+        Stream const stream(device);
+        Refuser h;
+        csk::gpu::Device gd = on(device, stream.s, nullptr, &h);
+        ASSERT_TRUE(gd);
+        // The same map as the CPU's, in `taken` allocations of the device's, after one warning
+        // of `warned` if any, with CUDA's error as it was.
+        auto const expect_same = [&](uint32_t n, csk::Radius const& r, bool timed, int taken,
+                                     CSKError warned = CSK_ERROR_NONE,
+                                     cudaError_t pending = cudaSuccess, bool apart = true) {
+            int const allocs = h.allocs, warnings = host.warnings;
+            csk::PhotonMap const with = cpu_map(dev, n, r, timed, gd, apart);
+            EXPECT_EQ(h.allocs - allocs, taken);
+            EXPECT_EQ(h.held, 0);
+            EXPECT_EQ(host.warnings - warnings, warned != CSK_ERROR_NONE) << host.warning;
+            if (warned != CSK_ERROR_NONE) {
+                EXPECT_EQ(host.warned, warned) << host.warning;
+            }
+            EXPECT_EQ(with.size(), n);
+            EXPECT_TRUE(map_bytes(with) == map_bytes(cpu_map(dev, n, r, timed, {}, apart)));
+            EXPECT_EQ(dev.error(), CSK_ERROR_NONE);
+            EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+            EXPECT_EQ(cudaGetLastError(), pending);
+        };
+        for (uint32_t n : {0u, 1u, 9u, 3000u, 200000u})
+            for (uint32_t knn : {1u, 8u, 16u, 64u, 65u})
+                for (float cap : {3.40282347e38f, 0.02f})
+                    for (bool timed : {false, true}) {
+                        SCOPED_TRACE(testing::Message()
+                                     << "device " << device << " n " << n << " knn " << knn
+                                     << " cap " << cap << " timed " << timed);
+                        expect_same(n, csk::Radius::knn(knn, cap), timed, n && knn <= 64 ? 2 : 0);
+                    }
+        for (uint32_t n : {9u, 3000u}) {
+            SCOPED_TRACE(testing::Message() << n << " at one point");
+            expect_same(n, csk::Radius::knn(), false, 2, CSK_ERROR_NONE, cudaSuccess, false);
+        }
+        for (csk::Radius const& r : {csk::Radius::global(0.05f, 2.0f / 3.0f, 0),
+                                     csk::Radius::deposited(), csk::Radius::per_query()})
+            expect_same(3000, r, false, 0);
+        for (int k = 1; k <= 2; ++k)
+            for (bool persistent : {false, true}) {
+                SCOPED_TRACE(testing::Message() << "allocation " << k << " refused");
+                h.refuse = k;
+                h.persistent = persistent;
+                expect_same(3000, csk::Radius::knn(), false, k - 1, CSK_ERROR_OUT_OF_MEMORY);
+                EXPECT_NE(host.warning.find("refused"), std::string::npos) << host.warning;
+                h.refuse = 0;
+            }
+        ASSERT_TRUE(gd.set_memory_budget(3000 * sizeof(PhotonNode)));
+        expect_same(3000, csk::Radius::knn(), false, 1, CSK_ERROR_OUT_OF_MEMORY);
+        ASSERT_TRUE(gd.set_memory_budget(0));
+        expect_same(3000, csk::Radius::knn(), false, 2);
+
+        ASSERT_TRUE(host_error());
+        expect_same(3000, csk::Radius::knn(), false, 0, CSK_ERROR_DEVICE,
+                    cudaErrorMemoryAllocation);
+        EXPECT_NE(host.warning.find("pending"), std::string::npos) << host.warning;
+
+        // The map's device refuses the build's k-th reservation: a build without it fails, and
+        // one without the radii's room is the CPU's.
+        std::vector<unsigned char> const want = map_bytes(cpu_map(dev, 3000, csk::Radius::knn()));
+        bool built = false;
+        for (int k = 1; !built; ++k) {
+            csk::PhotonPass<RgbPhoton> const pass = deposits(dev, 3000);
+            csk::PhotonMap m(dev);
+            int const allocs = h.allocs, warnings = host.warnings;
+            host.refuse = k;
+            built = m.build(pass, csk::Radius::knn(), gd);
+            ASSERT_EQ(std::exchange(host.refuse, 0), 0) << "no reservation is the radii's";
+            EXPECT_EQ(host.warnings - warnings, built) << "reservation " << k;
+            EXPECT_EQ(dev.error(), built ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY);
+            EXPECT_EQ(h.allocs, allocs) << "reservation " << k;
+            if (built) {
+                EXPECT_EQ(host.warned, CSK_ERROR_OUT_OF_MEMORY);
+                EXPECT_NE(host.warning.find("photon map: radii"), std::string::npos)
+                    << host.warning;
+                EXPECT_TRUE(map_bytes(m) == want);
+            }
+        }
+        EXPECT_EQ(cudaGetLastError(), cudaSuccess);
     }
 }
 

@@ -194,25 +194,27 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   (`cskGpuGuideCollect`'s, `cskGpuDepositsDownload`'s). The GPU device's own budget counts
   device memory; `CSK_MEMORY_BUDGET_AUTO` is the free memory less 256 MiB, plus what the
   device holds, so that its room is the free memory less 256 MiB. The CPU's entry points
-  refuse a GPU device; CPU maps, guides and passes of any CPU device go to and from its
-  objects.
+  refuse a GPU device, except `cskPhotonMapBuildWith`, which finds a `Knn` map's radii on
+  one; CPU maps, guides and passes of any CPU device go to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
   return: `cskNewGpuDeposits`, `cskNewGpuCullMask`, the uploads, both builds,
-  `cskGpuGuideCollect`, `cskGpuDepositsCompact` and `cskGpuDepositsDownload`.
-  `cskGpuGuideDiscard`, `cskGpuDepositsClear` and `cskGpuCullMaskClear` queue their work
-  and return. A map's clear queues none, though `cudaFree`, the default free, may
-  synchronize. The Get calls make no CUDA call, nor does a call with nothing to do: an
-  upload at the map's generation, a guide upload with nothing to copy, a Compact of 0, an
-  empty store's Download, a Collect or Discard without feedback tables.
+  `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuDepositsCompact` and
+  `cskGpuDepositsDownload`. `cskGpuGuideDiscard`, `cskGpuDepositsClear` and
+  `cskGpuCullMaskClear` queue their work and return. A map's clear queues none, though
+  `cudaFree`, the default free, may synchronize. The Get calls make no CUDA call, nor does
+  a call with nothing to do: an upload at the map's generation, a guide upload with
+  nothing to copy, a Compact of 0, an empty store's Download, a Collect or Discard without
+  feedback tables.
 - Compact, Collect and the builds read what device code wrote once the work queued on
   the device's stream before them is done; the host orders other streams' work first.
-- A call that finds a CUDA error pending that is not the library's does nothing and
-  fails with `CSK_ERROR_DEVICE`, leaving the error to its owner; releases and map clears
-  still free. The library consumes its own errors, and a sticky fault fails every later
-  call that makes a CUDA call (`GpuDevice.LeavesAnErrorNotItsOwn`,
-  `GpuFault.ReleasesEveryObjectAfterAStickyFault`). The library links CUDA's shared
-  runtime, so the rule sees the host's errors where the host's CUDA code links it too
-  (CMake's default is the static one).
+- A call that finds a CUDA error pending that is not the library's does nothing and fails
+  with `CSK_ERROR_DEVICE`, leaving the error to its owner; releases and map clears still
+  free, and `cskPhotonMapBuildWith`, whose GPU device only helps, warns its map's device
+  of this or any failure there and finds the radii on the CPU. The library consumes its
+  own errors, and a sticky fault fails every later call that makes a CUDA call
+  (`GpuDevice.LeavesAnErrorNotItsOwn`, `GpuFault.ReleasesEveryObjectAfterAStickyFault`).
+  The library links CUDA's shared runtime, so the rule sees the host's errors where the
+  host's CUDA code links it too (CMake's default is the static one).
 - Calls on one object must not overlap; separate objects may be used from separate
   threads (`causticskit_gpu.h`:18-19).
 
@@ -305,6 +307,15 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   `csk::gather` does, their weights' `FixedSum` the CPU's bitwise, at OptiX's level 0 and
   its default (`OptixLink.IeeeModules`, `OptixTest.DeviceBuildsFindAsTheCpuBuild`), for
   queries whose squared distance to each photon is not within 1e-3 r² of its kernel's r².
+- `cskPhotonMapBuildWith`'s map is `cskPhotonMapBuild`'s bit for bit: the CPU stage and the
+  kernel compile one search (`src/knn.h`), neither with a fused multiply-add (the kernel
+  under `-fmad=false`, the CPU's under `-ffp-contract=off` or, with MSVC, `/fp:precise` at an
+  instruction set without one), and both square roots are IEEE's
+  (`GpuPhotonMap.FindsTheCpuBuildsKnnRadii`); a fast-math flag a host gives the library's
+  whole build voids that. One exception: a squared coordinate difference that is subnormal
+  (two coordinates within 1.1e-19 of each other) is zero in the CPU's build, which flushes
+  to zero, and itself on the device, so radii below about 4.4e-16 may differ, and one the
+  CPU gives as 0 may be up to 1.9e-19 there.
 - Under `--use_fast_math` (mr-sanders' module flags), measured on driver 615.78.08 with
   OptiX 9.1 (commits c42f0c8, 9c02ed6):
   - fast math implies `-fmad=true`, and OptiX contracts differently at level 0 and at

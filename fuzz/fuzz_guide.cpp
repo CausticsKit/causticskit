@@ -56,12 +56,12 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
               : csk::GuideDesc::power(emitters.data(), static_cast<uint32_t>(emitters.size()),
                                       weights.data());
 
-    // A refused build leaves the guide empty, holding nothing (causticskit.h:450-453).
+    // A refused build leaves the guide empty, holding nothing (causticskit.h:462-465).
     csk::Guide g(s.device);
     bool const built = g.build(desc);
     CSKError const e = s.error();
     CSKGuideData const d = data(g);
-    // Weights finite and >= 0 (causticskit.h:389-391), compared under DAZ as the build does.
+    // Weights finite and >= 0 (causticskit.h:401-403), compared under DAZ as the build does.
     CSK_FUZZ_CHECK(!built || std::all_of(weights.begin(), weights.end(),
                                          [](float w) { return std::isfinite(w) && w > -FLT_MIN; }));
     CSK_FUZZ_CHECK(built
@@ -70,8 +70,8 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                              d.n_pairs == 0 && d.n_lights == 0 && d.n_feedback == 0 &&
                              s.device.stat("memory.bytes") == 0.0);
 
-    // Credits and added feedback sum exactly, stopping at 2^64 - 1 (causticskit.h:431-433,
-    // 459-464; guide.h quantize). Only a Pairs guide takes feedback, here twice, so that cells
+    // Credits and added feedback sum exactly, stopping at 2^64 - 1 (causticskit.h:443-445,
+    // 471-476; guide.h quantize). Only a Pairs guide takes feedback, here twice, so that cells
     // from 2^63 stop.
     uint32_t const n = d.n_feedback;
     std::vector<uint64_t> want[2] = {std::vector<uint64_t>(n), std::vector<uint64_t>(n)};
@@ -107,7 +107,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                                   (m != n && fe == CSK_ERROR_INVALID_ARGUMENT)));
     }
 
-    // Before photon pass k >= 1 (causticskit.h:454-456).
+    // Before photon pass k >= 1 (causticskit.h:466-468).
     uint32_t const pass = p.ConsumeIntegral<uint32_t>();
     bool const updated = g.update(pass);
     CSK_FUZZ_CHECK(updated == (pass >= 1) &&
@@ -115,7 +115,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     CSK_FUZZ_CHECK(!updated || d.kind != CSK_GUIDE_PAIRS || sampled_with_mass(g));
 
     // What a guide stores, it loads, and stores again as it was; a load refused changes
-    // nothing (causticskit.h:468-474).
+    // nothing (causticskit.h:480-486).
     std::vector<uint8_t> const blob = g.store();
     CSK_FUZZ_CHECK(blob.empty() != built &&
                    s.error() == (built ? CSK_ERROR_NONE : CSK_ERROR_INVALID_OPERATION));

@@ -575,6 +575,28 @@ TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
             }
 }
 
+// cskPhotonMapBuildWith without a GPU device is cskPhotonMapBuild, timed or not; a CPU device
+// in the GPU's place is refused, and the pass left as it was.
+TEST(PhotonMap, BuildWithTakesAGpuDeviceOrNone) {
+    Device d = new_device();
+    Map a = new_map(d.get()), b = new_map(d.get());
+    CSKRadiusDesc const r = knn();
+    for (bool timed : {false, true}) {
+        Input const in = random_input(3000, 16, timed);
+        Pass p = fill(d.get(), in), q = fill(d.get(), in);
+        ASSERT_TRUE(cskPhotonMapBuild(a.get(), p.get(), &r));
+        ASSERT_TRUE(cskPhotonMapBuildWith(b.get(), q.get(), &r, nullptr));
+        EXPECT_TRUE(Built(a.get()) == Built(b.get()));
+    }
+    Pass p = fill(d.get(), random_input(3000, 16, false));
+    EXPECT_FALSE(cskPhotonMapBuildWith(a.get(), p.get(), &r, d.get()));
+    char const* m = nullptr;
+    EXPECT_EQ(cskGetDeviceError(d.get(), &m), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_NE(std::string(m).find("not a GPU device"), std::string::npos) << m;
+    EXPECT_EQ(data(a.get()).count, 0u);
+    EXPECT_EQ(cskPassCount(p.get()), 3000);
+}
+
 // mr-sanders' WalkSeesExactlyThePhotonsInReach, through the gather: every policy finds
 // what brute force finds, with its weight.
 TEST(PhotonMap, GatherIsBruteForce) {
@@ -2557,7 +2579,7 @@ TEST(PhotonMapRun, Failures) {
 }
 
 // A trace or a use that throws ends the run as a failure: false with the error set and the
-// map empty (causticskit.h:301-306), and the device holds nothing once the objects are released.
+// map empty (causticskit.h:313-318), and the device holds nothing once the objects are released.
 // The trace throws in the second range, after the first range's map was built and used.
 TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
     auto const photons = run_photons(300, 34);
@@ -2591,7 +2613,7 @@ TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
     }
 }
 
-// A run with a reservation refused, and every later one when persistent (causticskit.h:291-309). A
+// A run with a reservation refused, and every later one when persistent (causticskit.h:303-321). A
 // split run retries the range over its first half: it succeeds with the pairs a run with room
 // finds, the retry a warning, once, and no thread's error. A Knn run is one build and fails as
 // a whole, as every run does with every later reservation refused: the map is left empty.

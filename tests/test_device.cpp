@@ -47,7 +47,7 @@ TEST(Device, CreateAndSupports) {
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
 
-// "Unsupported without beams" (causticskit.h:552).
+// "Unsupported without beams" (causticskit.h:564).
 TEST(Device, BeamMapsNeedBeams) {
     csk::Device d(csk::DeviceDesc::defaults());
     if (d.supports("beams"))
