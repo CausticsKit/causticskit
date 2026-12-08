@@ -9,7 +9,18 @@ under Apache-2.0 OR MIT.
 
 Third-party code
 ----------------
-Only tests/test_core.cpp and examples/cskref/ carry any. Neither is installed.
+tests/test_core.cpp and examples/cskref/ carry some, and neither is installed.
+third-party/embree/ is compiled into the runtime's beam gather.
+
+Embree (github.com/RenderKit/embree at f590db8, v4.4.1): the headers of
+common/simd and those of common/math and common/sys they include, unmodified
+in third-party/embree/, under the Apache License, Version 2.0 (LICENSE-APACHE):
+
+  Copyright 2009-2021 Intel Corporation
+
+Its common/simd/arm/sse2neon.h (github.com/DLTcollab/sse2neon), used on Arm,
+is under the MIT license (the terms of LICENSE-MIT). It carries no copyright
+line: its contributors are named in the file and at that repository.
 
 pbrt-v3 (github.com/mmp/pbrt-v3 at 13d871f): parts of integrators/sppm.cpp,
 integrators/bdpt.cpp, core/spectrum.h and core/geometry.h, under the

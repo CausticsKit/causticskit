@@ -128,3 +128,5 @@ cmake --install build --prefix <dir>
 ## License
 
 Apache-2.0 OR MIT, at your option (`LICENSE-APACHE`, `LICENSE-MIT`).
+With beams enabled the runtime also compiles in Embree's SIMD headers, which are Apache-2.0
+(`third-party/embree`, `NOTICE`).
