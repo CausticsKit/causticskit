@@ -21,13 +21,13 @@ void queue_fault(cudaStream_t stream);
 // After the fault, from a thread with no context current, each object's call that would do work
 // fails (plan-m5 GH3b; causticskit_gpu.h:13-14: the fault returns at every later call): uploads of
 // CPU photon and beam maps of a new generation, a Compact, a non-empty store's Download, a build on
-// the device and a collect, with CSK_ERROR_DEVICE, or CSK_ERROR_OUT_OF_MEMORY where the host's
-// allocator returns null as its cudaMalloc meets the fault (causticskit_gpu.h:11-12, 31-32). Then
-// every GPU object, holding device memory and, for the guide's tables and a download's copy, the
-// parent's, then the GPU devices, are released: each allocation is freed through the host's
-// allocator or cudaFree, every byte returns to its device, and no call throws (a throw out of the
-// noexcept C ABI would end the process). On the legacy stream, as the test could not destroy a
-// stream of its own.
+// the device, a collect and a cull mask's clear, with CSK_ERROR_DEVICE, or CSK_ERROR_OUT_OF_MEMORY
+// where the host's allocator returns null as its cudaMalloc meets the fault
+// (causticskit_gpu.h:11-12, 31-32). Then every GPU object, holding device memory and, for the
+// guide's tables and a download's copy, the parent's, then the GPU devices, are released: each
+// allocation is freed through the host's allocator or cudaFree, every byte returns to its device,
+// and no call throws (a throw out of the noexcept C ABI would end the process). On the legacy
+// stream, as the test could not destroy a stream of its own.
 TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
     if (!std::getenv("CSK_TEST_STICKY_FAULT"))
         GTEST_SKIP() << "faults the GPU on purpose: set CSK_TEST_STICKY_FAULT";
@@ -66,6 +66,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
         csk::gpu::BeamMap bm;
         csk::gpu::Guide guide;
         csk::gpu::Deposits<RgbPhoton> dep;
+        csk::gpu::CullMask cull;
     } o[2];
     csk::gpu::MapDesc md;
     md.accel = CSK_GPU_ACCEL_NONE;
@@ -88,6 +89,8 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
         EXPECT_EQ(pass.count(), 8);
         ASSERT_EQ(cudaMemset(s.stored, 1, 8), cudaSuccess);
         ASSERT_TRUE(o[i].dep.compact(8)); // a store for the Download after the fault
+        o[i].cull = csk::gpu::CullMask(gdev[i], 1.0f);
+        ASSERT_TRUE(o[i].cull);
     }
     EXPECT_GT(parent.stat("memory.bytes"), 0.0);
 
@@ -112,6 +115,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
             fails(o[i].dep.download(pass, 0));
             fails(o[i].pm.build(o[i].dep.arrays(), csk::Radius::deposited()), true);
             fails(o[i].guide.collect(g));
+            fails(o[i].cull.clear());
         }
         for (Objects& x : o)
             x = {};

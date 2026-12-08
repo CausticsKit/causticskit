@@ -72,6 +72,7 @@ struct Refuser {
     int allocs = 0, frees = 0;  // the GPU device's
     int64_t held = 0, peak = 0; // its bytes
     bool faulted = false;       // set after a sticky fault, whose error cudaFree returns
+    bool dirty = false;         // allocations come with every bit set
 
     bool take() {
         if (refuse == 0 || (refuse > 0 && --refuse > 0))
@@ -87,6 +88,9 @@ struct Refuser {
         if (cudaMalloc(&p, bytes) != cudaSuccess) {
             (void)cudaGetLastError();
             return nullptr;
+        }
+        if (r.dirty) {
+            EXPECT_EQ(cudaMemset(p, 0xFF, bytes), cudaSuccess);
         }
         ++r.allocs;
         r.held += static_cast<int64_t>(bytes);

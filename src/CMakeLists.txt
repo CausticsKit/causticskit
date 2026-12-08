@@ -47,9 +47,9 @@ if(CAUSTICSKIT_ENABLE_BEAMS)
     endif()
 endif()
 if(CAUSTICSKIT_ENABLE_GPU)
-    target_sources(causticskit PRIVATE gpu/accel.cpp gpu/beam_map.cpp gpu/deposits.cpp
-                                       gpu/deposits.cu gpu/device.cpp gpu/device.cu gpu/guide.cpp
-                                       gpu/photon_map.cpp)
+    target_sources(causticskit PRIVATE gpu/accel.cpp gpu/beam_map.cpp gpu/cull_mask.cpp
+                                       gpu/deposits.cpp gpu/deposits.cu gpu/device.cpp
+                                       gpu/device.cu gpu/guide.cpp gpu/photon_map.cpp)
     # OptiX's types and OPTIX_ABI_VERSION, for calls through the host's function table.
     target_include_directories(causticskit SYSTEM PRIVATE "${CSK_OPTIX_INCLUDE}")
     set_target_properties(causticskit PROPERTIES

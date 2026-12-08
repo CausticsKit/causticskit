@@ -2,6 +2,7 @@
 // include, so the host code that fills the params takes them too.
 #pragma once
 
+#include <causticskit/cull.h>
 #include <causticskit/guide.h>
 #include <causticskit/records.h>
 
@@ -85,6 +86,8 @@ static_assert(std::is_standard_layout_v<guide::GuideView> &&
               "a launch param");
 static_assert(std::is_standard_layout_v<guide::FeedbackView> &&
                   std::is_trivially_copyable_v<guide::FeedbackView>,
+              "a launch param");
+static_assert(std::is_standard_layout_v<CullMaskView> && std::is_trivially_copyable_v<CullMaskView>,
               "a launch param");
 
 CSK_NAMESPACE_END

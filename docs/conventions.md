@@ -174,8 +174,8 @@ does, and then:
 
 ## GPU
 
-The GPU runtime (`causticskit_gpu.h`, `.hpp`) keeps maps, guides and deposits in device
-memory. The host's device code reaches them through views in its launch params,
+The GPU runtime (`causticskit_gpu.h`, `.hpp`) keeps maps, guides, deposits and cull masks in
+device memory. The host's device code reaches them through views in its launch params,
 and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 
 ### Devices and calls
@@ -197,13 +197,13 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   refuse a GPU device; CPU maps, guides and passes of any CPU device go to and from its
   objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
-  return: `cskNewGpuDeposits`, the uploads, both builds, `cskGpuGuideCollect`,
-  `cskGpuDepositsCompact` and `cskGpuDepositsDownload`. `cskGpuGuideDiscard` and
-  `cskGpuDepositsClear` queue their work and return. A map's clear queues none, though
-  `cudaFree`, the default free, may synchronize. The Get calls make no CUDA call, nor
-  does a call with nothing to do: an upload at the map's generation, a guide upload with
-  nothing to copy, a Compact of 0, an empty store's Download, a Collect or Discard
-  without feedback tables.
+  return: `cskNewGpuDeposits`, `cskNewGpuCullMask`, the uploads, both builds,
+  `cskGpuGuideCollect`, `cskGpuDepositsCompact` and `cskGpuDepositsDownload`.
+  `cskGpuGuideDiscard`, `cskGpuDepositsClear` and `cskGpuCullMaskClear` queue their work
+  and return. A map's clear queues none, though `cudaFree`, the default free, may
+  synchronize. The Get calls make no CUDA call, nor does a call with nothing to do: an
+  upload at the map's generation, a guide upload with nothing to copy, a Compact of 0, an
+  empty store's Download, a Collect or Discard without feedback tables.
 - Compact, Collect and the builds read what device code wrote once the work queued on
   the device's stream before them is done; the host orders other streams' work first.
 - A call that finds a CUDA error pending that is not the library's does nothing and
@@ -225,11 +225,12 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()` |
 | `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
+| `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
 - A map's and a guide's pointers stay valid until their next upload, build or clear, the
-  slots until the release. The call that replaces or clears them frees or overwrites them
-  at once (the host's allocator gets the device's stream), so launches that read them are
-  queued on that stream before it or have finished.
+  slots and a cull mask's bits until the release. The call that replaces or clears them
+  frees or overwrites them at once (the host's allocator gets the device's stream), so
+  launches that read them are queued on that stream before it or have finished.
 - `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
   Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two
   32 B sectors at any alignment, as in mr-sanders' `SurfacePhoton`, and `report`
@@ -237,7 +238,7 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   and `host_bits(i)` read photon i. A record for a GPU map is aligned to at most 8 B
   (`gpu.h` asserts it). A NONE map, the kd walk's, keeps the CPU map's arrays, whose nodes
   the walk reads 24 B apart.
-- Each view is standard layout and trivially copyable (`gpu.h`:74-88 asserts it for all
+- Each view is standard layout and trivially copyable (`gpu.h`:75-91 asserts it for all
   but `PhotonMapView`, whose members are plain: `photon.h`:89-99), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values
   (`OptixModuleCompileOptions::boundValues`). mr-sanders binds its map's count to 0

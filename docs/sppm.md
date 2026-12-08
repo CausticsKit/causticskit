@@ -56,6 +56,12 @@ for (i : pixels)                              // any threads
 The mask is Kern23 §3.7's: photons no visible point can reach are never stored. Size it
 for r0, since radii only shrink.
 
+On a GPU, `csk::gpu::CullMask mask(gpu, r0)` holds the same bits on the device, and
+`mask.view()` is the same view for the host's device code: the launch that finds the
+visible points marks, and the launch that fills the deposit slots stores only where the
+mask keeps. `mask.clear()` is queued on the device's stream and does not wait, so it goes
+before the iteration's marks there (a host that marks on another stream orders it itself).
+
 **Iterations larger than memory.** `run_passes` replaces the build when one iteration's
 photons may not fit. It traces, builds and gathers over consecutive ranges of the
 iteration's photons, and a build that runs out of room is retried over half its range. The

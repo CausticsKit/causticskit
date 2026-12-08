@@ -104,6 +104,11 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     EXPECT_EQ(cskNewGpuDeposits(d.get(), &deposits), nullptr);
     EXPECT_EQ(seen.code, want);
     EXPECT_EQ(d.error(), want);
+    // A GPU cull mask likewise.
+    seen = {};
+    EXPECT_EQ(cskNewGpuCullMask(d.get(), 1.0f), nullptr);
+    EXPECT_EQ(seen.code, want);
+    EXPECT_EQ(d.error(), want);
 }
 
 TEST(Device, RefusesAnotherViewVersion) {
