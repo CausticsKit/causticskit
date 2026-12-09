@@ -3,9 +3,10 @@
 // of kLeaf or fewer unsplit) by Wald's one sort a level, of the points by tag then coordinate
 // ("GPU-friendly, Parallel, and (Almost-)In-Place Construction of Left-Balanced k-d Trees",
 // arXiv:2211.00120, 2022, sec. 3.1), the two in one 64-bit key as its sec. 7.1 suggests. That
-// layout is not left-balanced: a range follows from an index alone, so the tag is the range's
-// first index, and a node already placed sorts by its own. The axis is the CPU build's, of the
-// range's tight bounds, which atomics find a level at a time.
+// layout is not left-balanced: a range follows from an index alone, so the tag is the index's
+// slot among the level's ranges and the medians placed above them (slot). The axis is the CPU
+// build's, of the range's tight bounds, which atomics find a level at a time.
+#include <algorithm>
 #include <cstring>
 #include <cub/device/device_radix_sort.cuh>
 #include <cuda_runtime_api.h>
@@ -40,14 +41,15 @@ CSK_HD inline uint32_t split_levels(uint32_t n) {
 }
 
 struct Range {
-    uint32_t lo, hi, code; // code numbers the level's ranges, the first split in its top bit
+    uint32_t lo, hi, code; // code numbers the ranges at `depth`, the first split in its top bit
+    uint32_t depth;        // the splits that made the range
     bool placed;           // the index is a range's median already, or in a leaf
 };
 
 // Index i's range after `level` splits.
 __device__ inline Range range_at(uint32_t i, uint32_t n, uint32_t level) {
-    Range r{0u, n, 0u, false};
-    for (uint32_t d = 0; d < level && r.hi - r.lo > kLeaf; ++d) {
+    Range r{0u, n, 0u, 0u, false};
+    for (; r.depth < level && r.hi - r.lo > kLeaf; ++r.depth) {
         uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
         if (i == mid) {
             r.placed = true;
@@ -61,6 +63,20 @@ __device__ inline Range range_at(uint32_t i, uint32_t n, uint32_t level) {
     }
     r.placed = r.hi - r.lo <= kLeaf;
     return r;
+}
+
+// The range's slot in the in-order numbering of a complete tree `level` deep, 2^(level + 1) - 1
+// slots: a range of depth d spans 2^(level - d + 1) - 1, a median placed there takes the middle
+// one and a leaf the first. Slots never fall as indices rise, and take level + 1 bits.
+__device__ inline uint32_t slot(Range const& r, uint32_t level) {
+    uint32_t const below = level - r.depth;
+    return r.hi - r.lo > kLeaf && r.placed ? ((2 * r.code + 1) << below) - 1
+                                           : r.code << (below + 1);
+}
+
+// A level's key bits: its slot's above the coordinate's 32.
+inline int end_bit(uint32_t level) {
+    return 33 + static_cast<int>(level);
 }
 
 // Where a range's bounds are among all levels': six words, the lower corner's ordered bits and
@@ -96,8 +112,9 @@ __global__ void bounds_kernel(PhotonNode const* nodes, uint32_t const* index, ui
     }
 }
 
-// The key: the range in the upper half, the coordinate along its widest axis (photon_map.cpp's
-// split) in the lower. The node the sort leaves at a range's middle splits it.
+// The key: the slot in the upper half; in the lower, an index already placed keeps its place,
+// and others sort by the coordinate along their range's widest axis (photon_map.cpp's split).
+// The node the sort leaves at a range's middle splits it.
 __global__ void keys_kernel(PhotonNode const* nodes, uint32_t const* index, uint32_t n,
                             uint32_t level, uint32_t const* bounds, uint64_t* keys, uint8_t* axis) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -105,7 +122,7 @@ __global__ void keys_kernel(PhotonNode const* nodes, uint32_t const* index, uint
         return;
     Range const r = range_at(i, n, level);
     if (r.placed) {
-        keys[i] = uint64_t{i} << 32;
+        keys[i] = uint64_t{slot(r, level)} << 32 | i;
         return;
     }
     uint32_t const* const b = bounds + bounds_at(level, r.code);
@@ -115,7 +132,7 @@ __global__ void keys_kernel(PhotonNode const* nodes, uint32_t const* index, uint
         box.hi[a] = unordered(~b[3 + a]);
     }
     int const a = box.max_extent();
-    keys[i] = uint64_t{r.lo} << 32 | ordered(nodes[index[i]].pos[a]);
+    keys[i] = uint64_t{slot(r, level)} << 32 | ordered(nodes[index[i]].pos[a]);
     if (i == r.lo + (r.hi - r.lo) / 2)
         axis[i] = static_cast<uint8_t>(a);
 }
@@ -166,18 +183,21 @@ __global__ void reach_kernel(PhotonNode* nodes, uint32_t n, uint32_t depth) {
 struct Scratch {
     std::size_t keys[2], index[2], bounds, axis, sort;
     std::size_t bounds_bytes, sort_bytes, bytes;
-    int end_bit; // of the key: 32 and an index's bits
 };
 
 cudaError_t scratch_of(uint32_t n, Scratch& s) {
-    s.end_bit = 33;
-    while (s.end_bit < 64 && (n - 1) >> (s.end_bit - 32))
-        ++s.end_bit;
     s.sort_bytes = 0;
     cub::DoubleBuffer<uint64_t> keys;
     cub::DoubleBuffer<uint32_t> index;
-    cudaError_t const e = cub::DeviceRadixSort::SortPairs(nullptr, s.sort_bytes, keys, index,
-                                                          static_cast<int>(n), 0, s.end_bit);
+    cudaError_t e = cudaSuccess;
+    // CUB's scratch for every level's key bits.
+    for (uint32_t level = 0, levels = split_levels(n); level < levels && e == cudaSuccess;
+         ++level) {
+        std::size_t bytes = 0;
+        e = cub::DeviceRadixSort::SortPairs(nullptr, bytes, keys, index, static_cast<int>(n), 0,
+                                            end_bit(level));
+        s.sort_bytes = std::max(s.sort_bytes, bytes);
+    }
     s.bytes = 0;
     auto const take = [&](std::size_t bytes) {
         return std::exchange(s.bytes, s.bytes + (bytes + 15) / 16 * 16);
@@ -229,7 +249,7 @@ int kd_order(void const* nodes, uint32_t n, void* scratch, KdOrder& order, void*
         keys_kernel<<<blocks(n), kBlock, 0, st>>>(p, index.Current(), n, level, bounds,
                                                   keys.Current(), axis);
         e = cub::DeviceRadixSort::SortPairs(base + s.sort, s.sort_bytes, keys, index,
-                                            static_cast<int>(n), 0, s.end_bit, st);
+                                            static_cast<int>(n), 0, end_bit(level), st);
         if (e != cudaSuccess)
             return e;
     }
