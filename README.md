@@ -19,7 +19,7 @@ Status: pre-release (0.x). The design is in `PLAN.md`.
 Link the runtime:
 
 ```cmake
-find_package(CausticsKit 0.4 REQUIRED CONFIG)
+find_package(CausticsKit 0.5 REQUIRED CONFIG)
 target_link_libraries(my_renderer PRIVATE CausticsKit::runtime)
 ```
 

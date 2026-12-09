@@ -1,6 +1,6 @@
 # Conventions
 
-What the library's numbers mean and what a host must supply, for CausticsKit 0.4.
+What the library's numbers mean and what a host must supply, for CausticsKit 0.5.
 These are the places an integration goes wrong without a crash. Sources are cited as in
 PLAN.md 1; Jen01c is Jensen, Christensen and Suykens, *A Practical Guide to Global
 Illumination using Photon Mapping*, SIGGRAPH 2001 Course 38.
@@ -209,7 +209,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
   builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, both stores' Compact and Download.
   `cskGpuGuideDiscard`, both stores' Clear and `cskGpuCullMaskClear` queue their work and
-  return. A map's clear queues none, though `cudaFree`, the default free, may synchronize.
+  return. A map's clear queues none, though `cudaFree`, the default free, waits for the
+  device (CUDA Programming Guide, Stream-Ordered Memory Allocator).
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload at the
   map's generation, a guide upload with nothing to copy, a deposits' Compact of 0, an empty
   store's Download, a Collect or Discard without feedback tables. A beams' Compact always
@@ -242,8 +243,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - A map's and a guide's pointers stay valid until their next upload, build or clear, a
   beam store's slots until a Compact grows them, a photon store's slots and a cull mask's
   bits until the release. The call that replaces or clears them frees or overwrites them
-  at once (the host's allocator gets the device's stream), so launches that read them are
-  queued on that stream before it or have finished.
+  at once (`cudaFree` waits for the device; a host's free gets its stream), so launches
+  that read them are queued on that stream before it or have finished.
 - `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
   Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two
   32 B sectors at any alignment, as in mr-sanders' `SurfacePhoton`, and `report`
