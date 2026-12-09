@@ -51,8 +51,9 @@ int deposit_radii(void* nodes, uint32_t n, float radius, void const* times, uint
 int knn_radii(void const* nodes, uint32_t n, uint32_t N, float cap2, float* radii,
               std::size_t stride, void* stream) noexcept;
 
-// time_widths' threads for n > 0 nodes on the current device, as many as it runs at once and
-// at most blocks(n) blocks of them, and the bytes of their heaps of N and kept (a cudaError_t).
+// time_widths' threads for n > 0 nodes on the current device, a quarter of as many as it runs
+// at once rounded up to whole blocks of 128 an SM, at most n rounded up to 128; and the bytes of
+// their heaps of N and kept (a cudaError_t).
 int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
                      std::size_t& bytes) noexcept;
 // Queues photon_map.cpp's time_widths over n > 0 nodes in kd order, their Knn radii set, on

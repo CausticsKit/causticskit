@@ -106,6 +106,14 @@ __global__ void time_widths_kernel(PhotonNode* nodes, uint32_t n, PhotonTime con
     }
 }
 
+// Its threads: a quarter of those an SM holds, rounded up to whole blocks of 128 (down could be
+// none). Cache- and memory-bound kernels can run faster on fewer threads than the GPU holds
+// [Rogers et al. 2012, Cache-Conscious Wavefront Scheduling; Kayiran et al. 2013, Neither More
+// Nor Less]; a timed build of 270,000 to 4,000,000 deposits takes 0.61-0.67 of its time on all of
+// them on an RTX 3090 and 0.46-0.82 on an RTX 4070 Laptop, within 0.04 of the best count measured
+// on each (PLAN.md 33).
+constexpr uint32_t kWidthBlock = 128, kWidthDivisor = 4;
+
 } // namespace
 
 int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
@@ -115,8 +123,11 @@ int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
     if (e == cudaSuccess)
         e = cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device);
     if (e == cudaSuccess)
-        e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, time_widths_kernel, kBlock, 0);
-    threads = (min)(blocks(n), static_cast<uint32_t>(sms * per_sm)) * kBlock;
+        e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, time_widths_kernel, kWidthBlock,
+                                                          0);
+    uint32_t const per = (static_cast<uint32_t>(per_sm) + kWidthDivisor - 1) / kWidthDivisor;
+    threads =
+        (min)((n + kWidthBlock - 1) / kWidthBlock, static_cast<uint32_t>(sms) * per) * kWidthBlock;
     bytes = std::size_t{threads} * (N * sizeof(TimeNeighbour) + kept * sizeof(TimeImage));
     return e;
 }
@@ -124,7 +135,8 @@ int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
 int time_widths(void* nodes, uint32_t n, void const* in, void* out, uint32_t N, uint32_t kept,
                 float cap2, void* heaps, uint32_t threads, void* stream) noexcept {
     auto* const nb = static_cast<TimeNeighbour*>(heaps);
-    time_widths_kernel<<<threads / kBlock, kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
+    time_widths_kernel<<<threads / kWidthBlock, kWidthBlock, 0,
+                         static_cast<cudaStream_t>(stream)>>>(
         static_cast<PhotonNode*>(nodes), n, static_cast<PhotonTime const*>(in),
         static_cast<PhotonTime*>(out), N, kept, cap2, nb,
         static_cast<TimeImage*>(static_cast<void*>(nb + std::size_t{threads} * N)));
