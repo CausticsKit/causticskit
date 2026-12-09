@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <optional>
 
 #include "../pass.h"
 #include "device.h"
@@ -18,7 +19,8 @@ struct CSKGpuDepositsImpl : csk::detail::Object {
     // desc as cskNewGpuDeposits checked it, its capacity resolved; throws a Failure.
     CSKGpuDepositsImpl(CSKDeviceImpl* d, CSKGpuDepositsDesc const& desc);
 
-    // Each throws a Failure; cskGpuDepositsCompact, Download and Clear say what they do.
+    // Each throws a Failure, but for compact's false while a run retries its range or the
+    // store has failed; cskGpuDepositsCompact, Download and Clear say what they do.
     bool compact(uint32_t count);
     bool download(CSKPassImpl& pass, uint32_t block);
     void clear();
@@ -36,13 +38,14 @@ struct CSKGpuDepositsImpl : csk::detail::Object {
   private:
     csk::detail::DepositArrays view(csk::detail::StoreArrays const& a) const;
     void check_failed() const;
+    bool fail(csk::detail::Failure const& f);
 
     csk::detail::StoreArrays slots_, store_;
     csk::detail::DeviceMemory stored_;
     csk::detail::DeviceMemory index_; // the select's kept slots, then their count
     csk::detail::DeviceMemory scratch_;
     uint32_t count_ = 0; // the store's
-    bool failed_ = false;
+    std::optional<csk::detail::Failure> failure_;
     csk::detail::OverwriteBuffer<unsigned char> staging_; // the parent's (critic G15)
 };
 

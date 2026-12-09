@@ -295,10 +295,11 @@ CSK_API bool cskGpuDepositsGetSlots(CSKGpuDeposits deposits,
    position (timed: and t and h) is finite, as cskPassAppend keeps them, then zeroes their
    flags; after the work queued on the stream before it, and syncs. A wave abandoned before
    its Compact leaves its flags set: cskGpuDepositsClear before the next wave. Past the
-   capacity the store fails as a whole (CSK_ERROR_CAPACITY), that wave's flags zeroed, and
-   Compact, Download and GetArrays fail likewise until Clear; while cskGpuPhotonMapRunPasses
-   traces a range it would retry, Compact then returns false without an error, and the host may
-   stop tracing the range. count 0 makes no CUDA call. */
+   capacity (CSK_ERROR_CAPACITY, that wave's flags zeroed), or where the compaction fails, the
+   store fails as a whole with that error, and Download and GetArrays fail likewise until
+   Clear; Compact returns false, with the error the first time only, as cskPassAppend, and
+   without it while cskGpuPhotonMapRunPasses traces a range it would retry, whose tracing the
+   host may then stop. count 0 makes no CUDA call. */
 CSK_API bool cskGpuDepositsCompact(CSKGpuDeposits deposits, uint32_t count) CSK_NOEXCEPT;
 /* Appends the store to block `block` of a photon pass of any CPU device with the store's
    record_bytes and timing (cskPassAppend), through a host copy that the GPU device's parent,
@@ -347,19 +348,23 @@ CSK_API bool cskGpuPhotonMapBuild(CSKGpuPhotonMap map, const CSKGpuDepositArrays
 /* The same over the store of deposits on the map's device, which a build then empties, as
    cskPhotonMapBuild takes its pass, keeping its memory for the next cskGpuDepositsCompact. A
    refused or failed build leaves the store as it was. Refused besides those above: deposits of
-   another device and a store that has failed (CSK_ERROR_CAPACITY). */
+   another device and a store that has failed (its failure's error). */
 CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap map, CSKGpuDeposits deposits,
                                           const CSKRadiusDesc* radius) CSK_NOEXCEPT;
 /* cskPhotonMapRunPasses on the device: photons [0, count) in as many builds as the store's
    capacity and the device's memory allow, each over a range [first, last) of them, in order.
    trace(user, first, last) queues the range's waves, each into the store's slots and then
    compacted (cskGpuDepositsCompact), the map is built over the store
-   (cskGpuPhotonMapBuildDeposits), and use(user, first, last) reads it; the next range empties
-   both first, and the last range's map stays. A store that outgrows its capacity, or a build
-   that fails with CSK_ERROR_CAPACITY or CSK_ERROR_OUT_OF_MEMORY, is retried over the first half
-   of its range, traced again, while the range holds more than one photon; the store keeps the
-   smaller range for later runs. Knn radii, splits, refusals, failures and the functions as
-   cskPhotonMapRunPasses'. */
+   (cskGpuPhotonMapBuildDeposits), and use(user, first, last) reads it, its device work queued
+   on the device's stream. Each range first empties the map and clears the store
+   (cskGpuDepositsClear), the first range too, and the last range's map stays. The map's CUDA
+   context is current in trace and use, which may call the store's and the map's functions. A
+   store or a build that fails with CSK_ERROR_CAPACITY or CSK_ERROR_OUT_OF_MEMORY is retried
+   over the first half of its range, traced again, while the range holds more than one photon;
+   the store keeps the smaller range for later runs. Refused before either function runs: a
+   null function, and what cskGpuPhotonMapBuildDeposits refuses of count photons. A failed run
+   leaves the map empty and the store as the failure left it. Knn radii, splits and failures
+   as cskPhotonMapRunPasses'. */
 CSK_API bool cskGpuPhotonMapRunPasses(CSKGpuPhotonMap map, CSKGpuDeposits deposits,
                                       const CSKRadiusDesc* radius, uint64_t count,
                                       CSKPhotonRangeFunction trace, CSKPhotonRangeFunction use,

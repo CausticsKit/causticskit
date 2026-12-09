@@ -81,10 +81,9 @@ are called on the calling thread, may run parallel loops inside, and must not th
 `run_passes`: S0's iterations are small.
 
 A GPU host runs the same loop on the device: `gmap.run_passes(deposits, n, radius, trace,
-gather)` with a `csk::gpu::Deposits`, whose `trace` launches the range's waves into the
-store's slots and compacts each. A store that outgrows its capacity is retried as a build out
-of room is; while it may be, `compact(count)` returns false without an error, and `trace` may
-stop.
+gather)` with a `csk::gpu::Deposits`; `trace` launches the range's waves into the store's
+slots and compacts each. A store that outgrows its capacity is retried as a build out of room
+is; while it may be, `compact(count)` returns false without an error, and `trace` may stop.
 
 ## Classic
 

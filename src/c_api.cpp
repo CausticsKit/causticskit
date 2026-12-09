@@ -636,7 +636,7 @@ CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap m, CSKGpuDeposits g,
         m->empty();
         check(g != nullptr, "cskGpuPhotonMapBuildDeposits: null deposits");
         check_device(m, g);
-        CSKGpuDepositArrays const a = g->arrays(); // a failed store's CSK_ERROR_CAPACITY
+        CSKGpuDepositArrays const a = g->arrays(); // a failed store's failure
         check_build("cskGpuPhotonMapBuildDeposits", m, a.count, g->desc.timed, r);
         m->build(a, *r, "cskGpuPhotonMapBuildDeposits");
         g->empty();
@@ -657,20 +657,24 @@ CSK_API bool cskGpuPhotonMapRunPasses(CSKGpuPhotonMap m, CSKGpuDeposits g, CSKRa
         check_device(m, g);
         check(trace && use, "cskGpuPhotonMapRunPasses: null function");
         check_build(what, m, count != 0, g->desc.timed, r); // as a build of any photons
+        // After the host's functions, a Scope again: the context they may have changed, and a
+        // CUDA error of theirs left to them.
         csk::detail::run_passes(
             *m->device, g->run_photons, g->retrying, r->policy != CSK_RADIUS_KNN, count,
             [&] {
+                csk::detail::Scope const back(*m->device->gpu);
                 m->empty();
                 g->clear();
             },
             [&](uint64_t a, uint64_t b) { trace(user, a, b); },
             [&] {
-                CSKGpuDepositArrays const a = g->arrays(); // a failed store's CSK_ERROR_CAPACITY
+                csk::detail::Scope const back(*m->device->gpu);
+                CSKGpuDepositArrays const a = g->arrays(); // a failed store's failure
                 check_build(what, m, a.count, g->desc.timed, r);
                 m->build(a, *r, what);
                 g->empty();
             },
-            [&](uint64_t a, uint64_t b) { use(user, a, b); });
+            [&](uint64_t a, uint64_t b) { use(user, a, b); }, [&] { m->empty(); });
         return true;
     });
 }

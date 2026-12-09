@@ -503,7 +503,8 @@ void CSKPhotonMapImpl::run(CSKPassImpl& pass, CSKRadiusDesc const& radius, uint6
     csk::detail::run_passes(
         *device, pass.run_photons, pass.retrying, radius.policy != CSK_RADIUS_KNN, count,
         [&] { clear(); }, [&](uint64_t a, uint64_t b) { trace(user, a, b); },
-        [&] { build(pass, radius); }, [&](uint64_t a, uint64_t b) { use(user, a, b); });
+        [&] { build(pass, radius); }, [&](uint64_t a, uint64_t b) { use(user, a, b); },
+        [&] { clear(); });
 }
 
 CSKPhotonMapData CSKPhotonMapImpl::data() const {

@@ -44,48 +44,57 @@ csk::detail::DepositArrays CSKGpuDepositsImpl::view(csk::detail::StoreArrays con
 }
 
 void CSKGpuDepositsImpl::check_failed() const {
-    if (failed_)
-        throw Failure(CSK_ERROR_CAPACITY, "GPU deposits: the store outgrew its capacity of " +
-                                              std::to_string(desc.capacity) +
-                                              " deposits; cskGpuDepositsClear empties it");
+    if (failure_)
+        throw *failure_;
+}
+
+// As CSKPassImpl::fail: the store keeps its first failure, which a build over it throws, and
+// reports it once, unless a run would retry the range, whose failure is the run's to report.
+bool CSKGpuDepositsImpl::fail(Failure const& f) {
+    if (failure_)
+        return false;
+    failure_ = f;
+    if (retrying.load(std::memory_order_relaxed))
+        return false;
+    throw f;
 }
 
 bool CSKGpuDepositsImpl::compact(uint32_t count) {
-    // A store that fails while a run would retry its range is the run's to report.
-    auto const fail = [&] {
-        failed_ = true;
-        if (!retrying.load(std::memory_order_relaxed))
-            check_failed();
+    if (failure_)
         return false;
-    };
-    if (failed_)
-        return fail();
     if (count == 0)
         return true;
     csk::detail::Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g);
-    // CUB's scratch, asked of the current device at every call (CUB device_wide.rst).
-    std::size_t bytes = 0;
-    check_cuda(csk::detail::select_deposits_bytes(count, bytes), "cub::DeviceSelect::If");
-    if (bytes > scratch_.bytes())
-        scratch_.allocate(device, bytes, kStoreAlign, "GPU deposit slots' select");
-    auto* const index = static_cast<uint32_t*>(index_.get());
-    check_cuda(csk::detail::select_deposits(view(slots_), count, scratch_.get(), scratch_.bytes(),
-                                            index, index + desc.slots, stream(g)),
-               "cub::DeviceSelect::If");
-    check_cuda(cudaMemsetAsync(stored_.get(), 0, count, stream(g)), "cudaMemsetAsync");
-    uint32_t kept = 0;
-    csk::detail::read_back(device, &kept, index + desc.slots, sizeof(kept));
-    if (kept > desc.capacity - count_)
-        return fail();
-    if (kept) {
-        check_cuda(csk::detail::gather_deposits(view(slots_), false, index, kept, view(store_),
-                                                count_, desc.record_bytes, stream(g)),
-                   "a GPU deposits' gather");
-        check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
+    csk::detail::Scope const s(g); // a CUDA error pending refuses the call, the store as it was
+    try {
+        // CUB's scratch, asked of the current device at every call (CUB device_wide.rst).
+        std::size_t bytes = 0;
+        check_cuda(csk::detail::select_deposits_bytes(count, bytes), "cub::DeviceSelect::If");
+        if (bytes > scratch_.bytes())
+            scratch_.allocate(device, bytes, kStoreAlign, "GPU deposit slots' select");
+        auto* const index = static_cast<uint32_t*>(index_.get());
+        check_cuda(csk::detail::select_deposits(view(slots_), count, scratch_.get(),
+                                                scratch_.bytes(), index, index + desc.slots,
+                                                stream(g)),
+                   "cub::DeviceSelect::If");
+        check_cuda(cudaMemsetAsync(stored_.get(), 0, count, stream(g)), "cudaMemsetAsync");
+        uint32_t kept = 0;
+        csk::detail::read_back(device, &kept, index + desc.slots, sizeof(kept));
+        if (kept > desc.capacity - count_)
+            throw Failure(CSK_ERROR_CAPACITY, "GPU deposits: the store outgrew its capacity of " +
+                                                  std::to_string(desc.capacity) + " deposits");
+        if (kept) {
+            check_cuda(csk::detail::gather_deposits(view(slots_), false, index, kept, view(store_),
+                                                    count_, desc.record_bytes, stream(g)),
+                       "a GPU deposits' gather");
+            check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
+        }
+        count_ += kept;
+        return true;
+    } catch (Failure const& f) {
+        csk::detail::drain(device);
+        return fail(f);
     }
-    count_ += kept;
-    return true;
 }
 
 bool CSKGpuDepositsImpl::download(CSKPassImpl& pass, uint32_t block) {
@@ -99,7 +108,7 @@ void CSKGpuDepositsImpl::clear() {
     csk::detail::Scope const s(g);
     check_cuda(cudaMemsetAsync(stored_.get(), 0, desc.slots, stream(g)), "cudaMemsetAsync");
     count_ = 0;
-    failed_ = false;
+    failure_.reset();
 }
 
 CSKGpuDepositSlots CSKGpuDepositsImpl::slots() const {

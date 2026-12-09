@@ -1260,8 +1260,8 @@ TEST(GpuPhotonMap, BuildEmptiesTheStore) {
     EXPECT_EQ(gd.error(), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(timed.arrays().count, n);
     EXPECT_EQ(others.arrays().count, n);
-    EXPECT_FALSE(small.compact(0)); // failed still
-    EXPECT_EQ(gd.error(), CSK_ERROR_CAPACITY);
+    EXPECT_FALSE(small.compact(0)); // failed still, its error already reported
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
     csk::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
     ASSERT_EQ(a.count, n);
 
