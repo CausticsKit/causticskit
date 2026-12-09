@@ -1,5 +1,5 @@
 // mr-sanders photon_map.cpp (230e2ac) over the split layout (Q17): the same arithmetic
-// in the same order but for knn_radii's and time_widths' searches, so the nodes, radii, widths
+// in the same order but for knn_radius2's and time_width's searches, so the nodes, radii, widths
 // and reach are its bits but where neighbours tie in distance at the time widths' M + 1-th or
 // images in time at their Np + 1-th (knn.h time_width). Its recursion by tbb::parallel_invoke runs
 // here level by level through parallel_for; disjoint ranges are independent, so every schedule
@@ -280,9 +280,9 @@ void knn_radii(CSKDeviceImpl* d, PhotonNode* p, uint32_t n, uint32_t knn, float 
 }
 
 #if CSK_ENABLE_GPU
-// knn_radii on a GPU device, through 4 B a deposit here. False, p as it was, where the stage
-// is not the device's (no nodes, or more neighbours than its kernel's heap holds) or fails
-// there or here, of which d is warned: the CPU stage finds the same radii.
+// The Knn radii (knn_radius2) on a GPU device, through 4 B a deposit here. False, p as it was,
+// where the stage is not the device's (no nodes, or more neighbours than its kernel's heap
+// holds) or fails there or here, of which d is warned: `radii` finds the same.
 bool knn_radii(CSKDeviceImpl* d, CSKDeviceImpl* gpu, PhotonNode* p, uint32_t n, uint32_t knn,
                float cap2) {
     if (n == 0 || knn >= csk::detail::kKnnHeap)
@@ -306,19 +306,32 @@ bool knn_radii(CSKDeviceImpl* d, CSKDeviceImpl* gpu, PhotonNode* p, uint32_t n, 
 }
 #endif
 
-// knn.h's time_width over the timed deposits, flagged before the loop writes their h.
-void time_widths(CSKDeviceImpl* d, PhotonNode* p, csk::PhotonTime* times, uint32_t n, uint32_t knn,
-                 float cap2) {
+// The Knn policy's radius stage, heaps a task: a timed deposit's radius and h from knn.h's
+// time_width where it finds a width; any other deposit's radius is its Knn radius (knn_radius2;
+// knn_radii's loop where none is timed), unless already found `on_gpu`. Times, where given, are
+// flagged before the loop writes their h.
+void radii(CSKDeviceImpl* d, PhotonNode* p, csk::PhotonTime* times, uint32_t n, uint32_t knn,
+           float cap2, bool on_gpu) {
     Buffer<uint8_t> timed(d);
-    timed.resize(n, "photon map: timed flags");
     uint32_t n_timed = 0;
-    for (uint32_t i = 0; i < n; ++i)
-        n_timed += timed[i] = times[i].h < 1.0f;
+    if (times) {
+        timed.resize(n, "photon map: timed flags");
+        for (uint32_t i = 0; i < n; ++i)
+            n_timed += timed[i] = times[i].h < 1.0f;
+    }
+    if (n_timed == 0) {
+        if (!on_gpu)
+            knn_radii(d, p, n, knn, cap2);
+        return;
+    }
     uint64_t const N = csk::detail::time_neighbours(knn, n_timed), kept = uint64_t{knn} + 1;
     uint64_t const room = std::min<uint64_t>(N, n_timed); // n_timed at most found
     for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
+        Buffer<float> heap(d);
         Buffer<csk::detail::TimeNeighbour> nb(d);
         Buffer<csk::detail::TimeImage> images(d);
+        if (!on_gpu)
+            heap.resize(std::min<uint64_t>(kept, n), "photon map: neighbour heap");
         nb.resize(room, "photon map: time neighbours");
         images.resize(std::min(kept, room), "photon map: time neighbours");
         for (uint32_t i = lo; i < hi; ++i) {
@@ -327,6 +340,8 @@ void time_widths(CSKDeviceImpl* d, PhotonNode* p, csk::PhotonTime* times, uint32
                                 p, n, i, times, [&](uint32_t j) { return timed[j] != 0; }, N, kept,
                                 cap2, nb.data(), images.data(), r2, times[i].h))
                 p[i].radius = std::sqrt(r2);
+            else if (!on_gpu)
+                p[i].radius = std::sqrt(csk::detail::knn_radius2(p, n, i, kept, cap2, heap.data()));
         }
     });
 }
@@ -468,12 +483,11 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
 
         if (knn) {
             float const cap2 = radius.max_radius * radius.max_radius;
+            bool on_gpu = false;
 #if CSK_ENABLE_GPU
-            if (!gpu || !knn_radii(device, gpu, p, n, radius.knn, cap2))
+            on_gpu = gpu && knn_radii(device, gpu, p, n, radius.knn, cap2);
 #endif
-                knn_radii(device, p, n, radius.knn, cap2);
-            if (!times_.empty())
-                time_widths(device, p, times_.data(), n, radius.knn, cap2);
+            radii(device, p, times_.empty() ? nullptr : times_.data(), n, radius.knn, cap2, on_gpu);
         }
         lap();
 

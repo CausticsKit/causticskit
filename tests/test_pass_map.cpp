@@ -1207,7 +1207,8 @@ TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
 }
 
 // Knn's scratch fits in what the build leaves up to knn 500, however many tasks run at once:
-// at 1025 timed deposits, two tasks hold 2 knn + 1 neighbours and knn + 1 images of 8 B each.
+// at 1025 timed deposits, two tasks hold 2 knn + 1 neighbours and knn + 1 images of 8 B each
+// and knn + 1 floats.
 TEST(PhotonMapBudget, KnnScratchFitsUpToKnn500) {
     uint32_t const n = 1025;
     CSKDeviceDesc dd = device_desc();
@@ -1838,9 +1839,9 @@ TEST(PhotonMap, StaticTimedIsUntimed) {
 // the same accepted nodes in the same order, of raw visits that are a subsequence of its,
 // for pick and gather_knn from the root box, and from a node with no box, as mr-sanders'
 // build walked. gather's are its own scan's: kLeaf's accepted nodes in another order
-// (WalkFindsTheSameAtAnyScan). The build's searches (knn_radii, time_widths) scan ranges of
-// kKnnScan, fill their heaps in another order and keep the same nearest but at a tie at the
-// N-th: pinned by PhotonMapParity, KnnRadiusIsTheKnnthNeighbour and
+// (WalkFindsTheSameAtAnyScan). The build's searches (knn.h's knn_radius2 and time_width) scan
+// ranges of kKnnScan, fill their heaps in another order and keep the same nearest but at a tie
+// at the N-th: pinned by PhotonMapParity, KnnRadiusIsTheKnnthNeighbour and
 // GpuPhotonMap.BuildsTimeWidthsOnTheDevice.
 TEST(PhotonMap, WalkVisitsTheSameInOrder) {
     Device d = new_device();

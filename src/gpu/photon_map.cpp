@@ -127,7 +127,7 @@ void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
 
 // Kern et al. 2023 sec. 3.5's per-iteration build, from deposits of a known count (plan-m3 2.3
 // Build), all on the device: the radius of the policy; without an accel, or for the Knn radii,
-// the kd order (kd.cu), those radii and the time widths; without an accel the reach, with one
+// the kd order (kd.cu), the time widths and those radii; without an accel the reach, with one
 // the interleave, the boxes and the GAS. Each readback waits for what reads the arrays freed
 // after it, so that no free waits.
 void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc const& radius,
@@ -144,7 +144,7 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc cons
             void* const s = device->gpu->desc.stream;
             std::size_t const node_bytes = n * sizeof(csk::PhotonNode);
             std::size_t const time_bytes = a.times ? n * sizeof(csk::PhotonTime) : 0;
-            DeviceMemory nodes, found, scratch, ordered, sorted, times, heaps;
+            DeviceMemory nodes, found, scratch, ordered, sorted, times, heaps, flags;
             found.allocate(device, 2 * sizeof(uint32_t), alignof(uint32_t), (w + "a flag").c_str());
             if (kd) {
                 std::size_t bytes = 0;
@@ -209,19 +209,24 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc cons
                     check_cuda(csk::detail::time_width_heaps(n, N, kept, threads, bytes),
                                (w + "the time widths").c_str());
                     heaps.allocate(device, bytes, 16, (w + "the time widths' heaps").c_str());
+                    flags.allocate(device, n, 1, (w + "the time widths' flags").c_str());
                     map_.times.allocate(device, time_bytes, 16, (w + "times").c_str());
                 } else {
                     map_.times = std::move(times);
                 }
+                // photon_map.cpp's radius stage, in place: the time widths, then the Knn radii
+                // where no width set one
                 auto* const p = static_cast<csk::PhotonNode*>(nodes.get());
+                auto* const set = static_cast<unsigned char*>(flags.get());
                 float const cap2 = radius.max_radius * radius.max_radius;
-                if (knn) // photon_map.cpp's radius stage, in place
-                    check_cuda(csk::detail::knn_radii(p, n, kept, cap2, &p->radius, sizeof(*p), s),
-                               (w + "the Knn radii").c_str());
                 if (seen[1])
-                    check_cuda(csk::detail::time_widths(p, n, times.get(), map_.times.get(), N,
+                    check_cuda(csk::detail::time_widths(p, n, times.get(), map_.times.get(), set, N,
                                                         kept, cap2, heaps.get(), threads, s),
                                (w + "the time widths").c_str());
+                if (knn)
+                    check_cuda(
+                        csk::detail::knn_radii(p, n, kept, cap2, &p->radius, sizeof(*p), set, s),
+                        (w + "the Knn radii").c_str());
                 if (split) // the kd walk's alone
                     check_cuda(csk::detail::kd_reach(p, n, s), (w + "reach").c_str());
             }
@@ -277,7 +282,7 @@ void gpu_knn_radii(CSKDeviceImpl* gpu, PhotonNode const* nodes, uint32_t n, uint
         check_cuda(cudaMemcpyAsync(on_device.get(), nodes, bytes, cudaMemcpyHostToDevice, stream),
                    "cudaMemcpyAsync");
         check_cuda(knn_radii(on_device.get(), n, knn + 1, cap2, static_cast<float*>(out.get()),
-                             sizeof(float), stream),
+                             sizeof(float), nullptr, stream),
                    "photon map: the Knn radii's launch");
         read_back(gpu, radii, out.get(), n * sizeof(float));
     } catch (...) {

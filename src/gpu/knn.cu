@@ -9,9 +9,10 @@ namespace detail {
 namespace {
 
 __global__ void knn_radii_kernel(PhotonNode const* nodes, uint32_t n, uint32_t N, float cap2,
-                                 unsigned char* radii, std::size_t stride) {
+                                 unsigned char* radii, std::size_t stride,
+                                 unsigned char const* skip) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n)
+    if (i >= n || (skip && skip[i]))
         return;
     float d2[kKnnHeap];
     *reinterpret_cast<float*>(radii + i * stride) = sqrtf(knn_radius2(nodes, n, i, N, cap2, d2));
@@ -29,19 +30,21 @@ template <class T> __device__ Interleaved<T> heap_of(T* heaps, uint32_t thread, 
 }
 
 // time_width's stage, a grid-stride loop: `in`, the nodes' times, is read alone, `out` takes
-// them with their widths, and each thread's heaps are N entries of nb and kept of images.
+// them with their widths, `set` whether a width set the radius, and each thread's heaps are N
+// entries of nb and kept of images.
 __global__ void time_widths_kernel(PhotonNode* nodes, uint32_t n, PhotonTime const* in,
-                                   PhotonTime* out, uint32_t N, uint32_t kept, float cap2,
-                                   TimeNeighbour* nb, TimeImage* images) {
+                                   PhotonTime* out, unsigned char* set, uint32_t N, uint32_t kept,
+                                   float cap2, TimeNeighbour* nb, TimeImage* images) {
     uint32_t const first = blockIdx.x * blockDim.x + threadIdx.x, threads = gridDim.x * blockDim.x;
     auto const heap = heap_of(nb, first, N);
     auto const kept_heap = heap_of(images, first, kept);
     for (uint32_t i = first; i < n; i += threads) {
         PhotonTime x = in[i];
         float r2;
-        if (x.h < 1.0f && time_width(
-                              nodes, n, i, in, [in](uint32_t j) { return in[j].h < 1.0f; }, N, kept,
-                              cap2, heap, kept_heap, r2, x.h))
+        set[i] = x.h < 1.0f && time_width(
+                                   nodes, n, i, in, [in](uint32_t j) { return in[j].h < 1.0f; }, N,
+                                   kept, cap2, heap, kept_heap, r2, x.h);
+        if (set[i])
             nodes[i].radius = sqrtf(r2);
         out[i] = x;
     }
@@ -104,13 +107,13 @@ int beam_width_heaps(uint32_t n, uint32_t M, uint32_t kept, uint32_t& threads,
     return width_heaps(beam_widths_kernel, n, M, kept, threads, bytes);
 }
 
-int time_widths(void* nodes, uint32_t n, void const* in, void* out, uint32_t N, uint32_t kept,
-                float cap2, void* heaps, uint32_t threads, void* stream) noexcept {
+int time_widths(void* nodes, uint32_t n, void const* in, void* out, unsigned char* set, uint32_t N,
+                uint32_t kept, float cap2, void* heaps, uint32_t threads, void* stream) noexcept {
     auto* const nb = static_cast<TimeNeighbour*>(heaps);
     time_widths_kernel<<<threads / kWidthBlock, kWidthBlock, 0,
                          static_cast<cudaStream_t>(stream)>>>(
         static_cast<PhotonNode*>(nodes), n, static_cast<PhotonTime const*>(in),
-        static_cast<PhotonTime*>(out), N, kept, cap2, nb,
+        static_cast<PhotonTime*>(out), set, N, kept, cap2, nb,
         static_cast<TimeImage*>(static_cast<void*>(nb + std::size_t{threads} * N)));
     return cudaPeekAtLastError();
 }
@@ -128,10 +131,10 @@ int beam_widths(void const* beams, uint32_t const* index, Bounds3f const* boxes,
 }
 
 int knn_radii(void const* nodes, uint32_t n, uint32_t N, float cap2, float* radii,
-              std::size_t stride, void* stream) noexcept {
+              std::size_t stride, unsigned char const* skip, void* stream) noexcept {
     knn_radii_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
         static_cast<PhotonNode const*>(nodes), n, N, cap2, reinterpret_cast<unsigned char*>(radii),
-        stride);
+        stride, skip);
     return cudaPeekAtLastError();
 }
 

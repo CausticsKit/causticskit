@@ -1168,7 +1168,7 @@ TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
                             EXPECT_EQ(h.held - before, map);
                             EXPECT_LE(h.peak - before,
                                       map + std::max(n * int64_t{24 + 31} + kCub,
-                                                     n_timed ? n * int64_t{8} + heaps : 0));
+                                                     n_timed ? n * int64_t{8 + 1} + heaps : 0));
                         } else {
                             for (uint32_t j = 0;
                                  auto const& ph : download(g.photons<RgbPhoton>().photons, n)) {
@@ -1472,7 +1472,8 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
         ASSERT_TRUE(compact());
         EXPECT_EQ(dep.arrays().count, n);
     }
-    // A timed store's Knn build adds its times' copy, then the widths' heaps and the map's times.
+    // A timed store's Knn build adds its times' copy, then the widths' heaps and flags and the
+    // map's times.
     std::vector<Stored> tw = deposits(n);
     for (uint32_t i = 0; i < n; ++i)
         tw[i].t = {static_cast<float>(i) / n, 0.0f};
@@ -1491,7 +1492,7 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
                           EXPECT_EQ(g.size(), 0u);
                           EXPECT_EQ(timed.arrays().count, n);
                       }),
-                  (none ? 2 : 3) + (none ? 3 : 2) + 3 + sites);
+                  (none ? 2 : 3) + (none ? 3 : 2) + 4 + sites);
         EXPECT_EQ(timed.arrays().count, 0u);
     }
     dep = {};

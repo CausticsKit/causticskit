@@ -309,14 +309,14 @@ CSK_API bool cskGpuDepositsClear(CSKGpuDeposits deposits) CSK_NOEXCEPT;
    the larger of 2 Np and the timed count's cube root). Until the build returns it holds,
    besides the map, a copy of the deposits' nodes (24 B a deposit) and times (8 B), under an IAS
    or GAS their kd order too (24 B), and the order's scratch (about 31 B a deposit, and CUB's
-   own); then, where some are timed, the copy of the times and the widths' (M + Np + 2) x 8 B
-   for each of up to about a quarter of the threads the GPU runs at once. Otherwise the map
-   keeps the arrays' order, unsorted, for csk::optix's programs. It has a new generation of its
-   own. Unless a CUDA error not the library's is pending (when it does nothing), it first
-   empties the map, so the arrays must not be the map's own (cskGpuPhotonMapGetData's), and a
-   refused or failed build leaves it empty and without a generation. Refused are Knn radii of
-   more neighbours (CSK_ERROR_UNSUPPORTED: they need the CPU map), timed deposits under another
-   policy, as cskPhotonMapBuild refuses them, and PerQuery radii under an IAS or GAS, as
+   own); then, where some are timed, the copy of the times, a flag byte a deposit and the widths'
+   (M + Np + 2) x 8 B for each of up to about a quarter of the threads the GPU runs at once.
+   Otherwise the map keeps the arrays' order, unsorted, for csk::optix's programs. It has a new
+   generation of its own. Unless a CUDA error not the library's is pending (when it does nothing),
+   it first empties the map, so the arrays must not be the map's own (cskGpuPhotonMapGetData's), and
+   a refused or failed build leaves it empty and without a generation. Refused are Knn radii of more
+   neighbours (CSK_ERROR_UNSUPPORTED: they need the CPU map), timed deposits under another policy,
+   as cskPhotonMapBuild refuses them, and PerQuery radii under an IAS or GAS, as
    cskGpuPhotonMapUpload does (CSK_ERROR_UNSUPPORTED), and more deposits than OptiX's GAS holds
    with an acceleration structure, or than INT_MAX for a kd order (CSK_ERROR_CAPACITY). */
 CSK_API bool cskGpuPhotonMapBuild(CSKGpuPhotonMap map, const CSKGpuDepositArrays* arrays,

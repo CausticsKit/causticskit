@@ -53,22 +53,22 @@ int deposit_radii(void* nodes, uint32_t n, float radius, void const* times, uint
 
 // Queues the Knn radius stage (knn.h) over n > 0 nodes in kd order on `stream`: node i's radius,
 // of its N <= kKnnHeap nearest, itself counted, goes to the float `stride` bytes after the one
-// before, from `radii`; they may be the nodes' own, which the search does not read. The
-// launch's cudaError_t.
+// before, from `radii`; they may be the nodes' own, which the search does not read. Where
+// `skip` and skip[i], radius i is not written. The launch's cudaError_t.
 int knn_radii(void const* nodes, uint32_t n, uint32_t N, float cap2, float* radii,
-              std::size_t stride, void* stream) noexcept;
+              std::size_t stride, unsigned char const* skip, void* stream) noexcept;
 
 // time_widths' threads for n > 0 nodes on the current device, a quarter of as many as it runs
 // at once rounded up to whole blocks of 128 an SM, at most n rounded up to 128; and the bytes of
 // their heaps of N and kept (a cudaError_t).
 int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
                      std::size_t& bytes) noexcept;
-// Queues knn.h's time_width over n > 0 nodes in kd order, their Knn radii set, on
-// `stream`, in that many threads: `in`, their times, is not written, and `out` takes them with
-// their widths, from N = M + 1 neighbours (time_neighbours) and kept = Np + 1. The launch's
-// cudaError_t.
-int time_widths(void* nodes, uint32_t n, void const* in, void* out, uint32_t N, uint32_t kept,
-                float cap2, void* heaps, uint32_t threads, void* stream) noexcept;
+// Queues knn.h's time_width over n > 0 nodes in kd order on `stream`, in that many threads:
+// `in`, their times, is not written, `out` takes them with their widths, from N = M + 1
+// neighbours (time_neighbours) and kept = Np + 1, and set[i] whether node i's width set its
+// radius (knn_radii's skip). The launch's cudaError_t.
+int time_widths(void* nodes, uint32_t n, void const* in, void* out, unsigned char* set, uint32_t N,
+                uint32_t kept, float cap2, void* heaps, uint32_t threads, void* stream) noexcept;
 
 // beam_widths' threads for n > 0 beams, as time_width_heaps', and the bytes of their heaps of M
 // and kept (a cudaError_t).
