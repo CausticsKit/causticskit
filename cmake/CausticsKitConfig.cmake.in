@@ -31,4 +31,7 @@ if(CAUSTICSKIT_ENABLE_GPU)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/CausticsKitTargets.cmake")
+# COMPONENTS gpu and beams ask for a build with them.
+set(CausticsKit_gpu_FOUND ${CAUSTICSKIT_ENABLE_GPU})
+set(CausticsKit_beams_FOUND ${CAUSTICSKIT_ENABLE_BEAMS})
 check_required_components(CausticsKit)

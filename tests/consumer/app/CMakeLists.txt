@@ -1,14 +1,14 @@
 cmake_minimum_required(VERSION 3.25)
 project(csk_consumer LANGUAGES C CXX)
 
-find_package(CausticsKit 0.5 REQUIRED CONFIG)
+find_package(CausticsKit 0.5 REQUIRED CONFIG OPTIONAL_COMPONENTS gpu)
 # The public headers' standards: C++17 here, C99 below.
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_executable(consumer consumer.cpp)
 target_link_libraries(consumer PRIVATE CausticsKit::runtime)
-if(TARGET CausticsKit::gpu) # a GPU build's
+if(CausticsKit_gpu_FOUND) # a GPU build's
     target_link_libraries(consumer PRIVATE CausticsKit::gpu)
 endif()
 
