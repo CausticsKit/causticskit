@@ -75,9 +75,11 @@ csk::Vec3f pos(CSKPhotonHeader const& h) {
     return {h.pos[0], h.pos[1], h.pos[2]};
 }
 
-// Uniform, planar (a caustic's receiver), clustered, duplicated and gridded positions;
-// timed, a third of the paths meet nothing that moves.
-Input random_input(uint32_t n, uint32_t seed, bool timed) {
+// Uniform, planar (a caustic's receiver), clustered, duplicated and gridded positions, but
+// without `ties` none duplicated or gridded: timed neighbours tied in distance there keep
+// knn.h's time_width rules, not mr-sanders' std heaps. Timed, a third of the paths meet
+// nothing that moves.
+Input random_input(uint32_t n, uint32_t seed, bool timed, bool ties = true) {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(0.f, 1.f);
     std::normal_distribution<float> g(0.f, 0.02f);
@@ -93,6 +95,8 @@ Input random_input(uint32_t n, uint32_t seed, bool timed) {
         } else if (i % 5 == 2) {
             csk::Vec3f const c = centres[rng() % 3];
             x = {c.x + g(rng), c.y + g(rng), c.z + g(rng)};
+        } else if (!ties) {
+            x = {u(rng), u(rng), 0.25f};
         } else if (i % 5 == 3 && i > 5) {
             x = pos(in.headers[rng() % i]);
         } else {
@@ -313,7 +317,7 @@ TEST(PhotonMapParity, MatchesMrSanders) {
             for (float cap : {kMax, 0.02f}) {
                 SCOPED_TRACE(testing::Message()
                              << "timed " << timed << " n " << n << " cap " << cap);
-                Input const in = random_input(n, n + timed, timed);
+                Input const in = random_input(n, n + timed, timed, !timed);
                 Pass p = fill(d.get(), in);
                 CSKRadiusDesc const r = knn(16, cap);
                 ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
@@ -327,7 +331,7 @@ TEST(PhotonMapParity, MatchesMrSanders) {
 TEST(PhotonMapParity, DroppedDeposits) {
     Device d = new_device();
     Map map = new_map(d.get());
-    Input in = random_input(3000, 4, true), kept;
+    Input in = random_input(3000, 4, true, false), kept;
     for (uint32_t i = 0; i < in.size(); ++i) {
         if (i % 13 == 4)
             in.headers[i].pos[i % 3] = i % 2 ? kNan : -kInf;
@@ -1072,7 +1076,7 @@ std::pair<int, Built> each_build_refusal(Input const& in, CSKRadiusDesc const& r
 } // namespace
 
 TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
-    Input const in = random_input(5000, 9, true);
+    Input const in = random_input(5000, 9, true, false);
     for (bool const persistent : {false, true}) {
         SCOPED_TRACE(persistent ? "persistent" : "transient");
         csktest::Reservations res(persistent);
@@ -1123,44 +1127,6 @@ TEST(PhotonMapFailure, BudgetRefusesTheNodes) {
     EXPECT_TRUE(newer(data(map.get()).generation, generation));
     expect_empty(map.get());
     EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
-}
-
-// A budget for a build must count its searches' scratch: on one thread, with room for every
-// timed deposit, the time widths' 32 B a neighbour outweigh the gather's peak: the pass, its
-// run table and the map beside them.
-TEST(PhotonMapFailure, TimeWidthScratchCanSetTheBuildPeak) {
-    struct Track {
-        int64_t bytes = 0, peak = 0;
-    } track;
-    CSKDeviceDesc dd = device_desc();
-    dd.threads = 1;
-    dd.memory_user = &track;
-    dd.memory = [](void* u, int64_t bytes, bool) {
-        auto& t = *static_cast<Track*>(u);
-        t.peak = std::max(t.peak, t.bytes += bytes);
-        return true;
-    };
-    Device d = new_device(dd);
-    Map map = new_map(d.get());
-    uint32_t const n = 2048;
-    Input in = random_input(n, 13, true);
-    for (CSKPhotonTime& time : in.times)
-        time.h = 0.5f;
-    CSKPassDesc pd; // no record, so the pass and the map (twice the deposits) do not set the peak
-    cskPassDescInit(&pd);
-    pd.timed = true;
-    Pass p(cskNewPass(d.get(), &pd), cskReleasePass);
-    for (uint32_t i = 0; i < n; i += 1000) // 3 appends
-        ASSERT_TRUE(cskPassAppend(p.get(), i, &in.headers[i], nullptr, &in.times[i],
-                                  std::min(1000u, n - i)));
-    track.peak = track.bytes;
-    CSKRadiusDesc const r = knn(n / 2); // room: min(2 knn + 1, n) = n neighbours
-    ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
-    int64_t const node = sizeof(CSKPhotonHeader), t = sizeof(CSKPhotonTime);
-    // The map, the timed flags and one task's neighbours.
-    EXPECT_EQ(track.peak, (node + t + 1 + 32) * n);
-    // The pass's 3 appends, their run table (pass.h Taken::index) and the map.
-    EXPECT_GT(track.peak, 2 * (node + t) * n + 3 * (16 + 12) + 4 * ((n >> 8) + 3));
 }
 
 // The device's bytes and their peak, as its memory callback sees them: a task's release may
@@ -1241,7 +1207,7 @@ TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
 }
 
 // Knn's scratch fits in what the build leaves up to knn 500, however many tasks run at once:
-// at 1025 timed deposits, two tasks hold 2 knn + 1 neighbours of 32 B each.
+// at 1025 timed deposits, two tasks hold 2 knn + 1 neighbours and knn + 1 images of 8 B each.
 TEST(PhotonMapBudget, KnnScratchFitsUpToKnn500) {
     uint32_t const n = 1025;
     CSKDeviceDesc dd = device_desc();

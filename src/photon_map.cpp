@@ -1,7 +1,9 @@
 // mr-sanders photon_map.cpp (230e2ac) over the split layout (Q17): the same arithmetic
-// in the same order but for knn_radii's search, so the nodes, radii, widths and reach are
-// its bits. Its recursion by tbb::parallel_invoke runs here level by level through
-// parallel_for; disjoint ranges are independent, so every schedule gives the same tree.
+// in the same order but for knn_radii's and time_widths' searches, so the nodes, radii, widths
+// and reach are its bits but where neighbours tie in distance at the time widths' M + 1-th or
+// images in time at their Np + 1-th (knn.h time_width). Its recursion by tbb::parallel_invoke runs
+// here level by level through parallel_for; disjoint ranges are independent, so every schedule
+// gives the same tree.
 #include "photon_map.h"
 
 #include <causticskit/radius.h>
@@ -304,11 +306,7 @@ bool knn_radii(CSKDeviceImpl* d, CSKDeviceImpl* gpu, PhotonNode* p, uint32_t n, 
 }
 #endif
 
-// MRS build: a timed deposit's Np + 1 nearest in time among its M + 1 nearest timed ones
-// (itself included) set both its radius and its half width [CJ02 7.1, where M = 2 Np], a
-// neighbour counted with its mirror images at the shutter's ends [Sil86 2.10]. M also
-// grows as the cube root of the timed count (unsourced, mr-sanders, PLAN.md 2); with too
-// few neighbours a deposit keeps its radius and gets the whole shutter.
+// knn.h's time_width over the timed deposits, flagged before the loop writes their h.
 void time_widths(CSKDeviceImpl* d, PhotonNode* p, csk::PhotonTime* times, uint32_t n, uint32_t knn,
                  float cap2) {
     Buffer<uint8_t> timed(d);
@@ -317,57 +315,18 @@ void time_widths(CSKDeviceImpl* d, PhotonNode* p, csk::PhotonTime* times, uint32
     for (uint32_t i = 0; i < n; ++i)
         n_timed += timed[i] = times[i].h < 1.0f;
     uint64_t const N = csk::detail::time_neighbours(knn, n_timed), kept = uint64_t{knn} + 1;
-    struct Neighbour {
-        float d2, t;
-    };
-    struct Near {
-        float d2, dt;
-    };
-    auto const farther = [](Neighbour a, Neighbour b) { return a.d2 < b.d2; };
     uint64_t const room = std::min<uint64_t>(N, n_timed); // n_timed at most found
     for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
-        Buffer<Neighbour> nb(d);
-        Buffer<Near> near(d);
+        Buffer<csk::detail::TimeNeighbour> nb(d);
+        Buffer<csk::detail::TimeImage> images(d);
         nb.resize(room, "photon map: time neighbours");
-        near.resize(3 * room, "photon map: time neighbours");
+        images.resize(std::min(kept, room), "photon map: time neighbours");
         for (uint32_t i = lo; i < hi; ++i) {
-            if (!timed[i])
-                continue;
-            uint64_t k = 0;
-            float r2 = cap2;
-            float const t = times[i].t;
-            csk::detail::walk(
-                p, n, p[i].pos, [&](uint32_t) { return r2; },
-                [&](uint32_t j, float x) {
-                    if (!(x < r2) || !timed[j])
-                        return;
-                    if (k == N)
-                        std::pop_heap(nb.begin(), nb.begin() + k--, farther);
-                    nb[k++] = {x, times[j].t};
-                    std::push_heap(nb.begin(), nb.begin() + k, farther);
-                    if (k == N)
-                        r2 = nb[0].d2;
-                });
-            if (k < kept) {
-                times[i].h = 1.0f;
-                continue;
-            }
-            for (uint64_t j = 0; j < k; ++j) {
-                Neighbour const e = nb[j];
-                near[3 * j] = {e.d2, std::abs(e.t - t)};
-                near[3 * j + 1] = {e.d2, e.t + t};
-                near[3 * j + 2] = {e.d2, 2.0f - e.t - t};
-            }
-            std::nth_element(near.begin(), near.begin() + kept - 1, near.begin() + 3 * k,
-                             [](Near a, Near b) { return a.dt < b.dt; });
-            r2 = 0.0f;
-            float h = 0.0f;
-            for (uint64_t j = 0; j < kept; ++j) {
-                r2 = std::max(r2, near[j].d2);
-                h = std::max(h, near[j].dt);
-            }
-            times[i].h = std::min(h, 1.0f);
-            p[i].radius = std::sqrt(r2);
+            float r2;
+            if (timed[i] && csk::detail::time_width(
+                                p, n, i, times, [&](uint32_t j) { return timed[j] != 0; }, N, kept,
+                                cap2, nb.data(), images.data(), r2, times[i].h))
+                p[i].radius = std::sqrt(r2);
         }
     });
 }

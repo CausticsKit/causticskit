@@ -324,10 +324,11 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   to zero, and itself on the device, so radii below about 4.4e-16 may differ, and one the
   CPU gives as 0 may be up to 1.9e-19 there.
 - A device build's time widths are the CPU build's bit for bit under the same terms, but
-  for subnormal times, which the CPU reads as 0, and for ties
-  (`GpuPhotonMap.BuildsTimeWidthsOnTheDevice`): their kernel searches with its own heaps,
-  so where timed deposits lie equally far at the last of the M + 1 a width searches, or
-  equally near in time at the last of the Np + 1 it keeps, the two builds may keep
+  for subnormal times or time differences, which the CPU reads as 0, and for ties in
+  distance (`GpuPhotonMap.BuildsTimeWidthsOnTheDevice`): both run `src/knn.h`'s search,
+  which settles a tie in time the same whatever the order, but where timed deposits lie
+  equally far at the last of the M + 1 a width searches, the two walks may meet them in
+  another order (within a leaf, or at coordinates equal along a split's axis) and keep
   different ones.
 - Under `--use_fast_math` (mr-sanders' module flags), measured on driver 615.78.08 with
   OptiX 9.1 (commits c42f0c8, 9c02ed6):

@@ -16,20 +16,6 @@ __global__ void knn_radii_kernel(PhotonNode const* nodes, uint32_t n, uint32_t N
     *reinterpret_cast<float*>(radii + i * stride) = sqrtf(knn_radius2(nodes, n, i, N, cap2, d2));
 }
 
-// A time neighbour, by distance, and a neighbour's image, by time difference, then by distance.
-struct alignas(8) TimeNeighbour {
-    float d2, t;
-};
-__device__ bool operator<(TimeNeighbour a, TimeNeighbour b) {
-    return a.d2 < b.d2;
-}
-struct alignas(8) TimeImage {
-    float dt, d2;
-};
-__device__ bool operator<(TimeImage a, TimeImage b) {
-    return a.dt < b.dt || (a.dt == b.dt && a.d2 < b.d2);
-}
-
 // A thread's heap among its warp's, interleaved as CUDA lays out local memory: the warp's
 // threads reach one entry at adjacent addresses.
 constexpr uint32_t kWarp = 32;
@@ -39,54 +25,6 @@ template <class T> struct Interleaved {
 };
 template <class T> __device__ Interleaved<T> heap_of(T* heaps, uint32_t thread, uint32_t size) {
     return {heaps + std::size_t{thread / kWarp} * size * kWarp + thread % kWarp};
-}
-
-// photon_map.cpp's time_widths for node i: its N nearest timed neighbours in nb, as
-// knn_radius2's, and their kept nearest images in a heap of kept in place of nth_element, so
-// that a tie in time keeps the nearer. Where neighbours tie in distance at the N-th, the CPU's
-// heap may keep others. False with fewer than kept found: h = 1 and r2 unset.
-__device__ bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, PhotonTime const* times,
-                           uint32_t N, uint32_t kept, float cap2, Interleaved<TimeNeighbour> nb,
-                           Interleaved<TimeImage> images, float& r2, float& h) {
-    uint32_t k = 0;
-    r2 = cap2;
-    walk(
-        p, n, p[i].pos, [&](uint32_t) { return r2; },
-        [&](uint32_t j, float x) {
-            if (!(x < r2) || !(times[j].h < 1.0f))
-                return;
-            TimeNeighbour const e{x, times[j].t};
-            if (k == N) {
-                replace_top(nb, N, e);
-            } else {
-                nb[k++] = e;
-                sift_up(nb, k);
-            }
-            if (k == N)
-                r2 = nb[0].d2;
-        });
-    h = 1.0f;
-    if (k < kept)
-        return false;
-    float const t = times[i].t;
-    uint32_t m = 0;
-    for (uint32_t j = 0; j < k; ++j) {
-        float const dt[3] = {fabsf(nb[j].t - t), nb[j].t + t, 2.0f - nb[j].t - t};
-        for (float const x : dt) {
-            TimeImage const c{x, nb[j].d2};
-            if (m < kept) {
-                images[m++] = c;
-                sift_up(images, m);
-            } else if (c < images[0]) {
-                replace_top(images, kept, c);
-            }
-        }
-    }
-    r2 = 0.0f;
-    for (uint32_t j = 0; j < kept; ++j)
-        r2 = fmaxf(r2, images[j].d2);
-    h = fminf(images[0].dt, 1.0f);
-    return true;
 }
 
 // time_width's stage, a grid-stride loop: `in`, the nodes' times, is read alone, `out` takes
@@ -100,7 +38,9 @@ __global__ void time_widths_kernel(PhotonNode* nodes, uint32_t n, PhotonTime con
     for (uint32_t i = first; i < n; i += threads) {
         PhotonTime x = in[i];
         float r2;
-        if (x.h < 1.0f && time_width(nodes, n, i, in, N, kept, cap2, heap, kept_heap, r2, x.h))
+        if (x.h < 1.0f && time_width(
+                              nodes, n, i, in, [in](uint32_t j) { return in[j].h < 1.0f; }, N, kept,
+                              cap2, heap, kept_heap, r2, x.h))
             nodes[i].radius = sqrtf(r2);
         out[i] = x;
     }

@@ -1,5 +1,5 @@
-// The Knn radius stage's search, shared by the CPU build (photon_map.cpp) and a GPU's kernels
-// (gpu/knn.cu): the library's public headers only, as a .cu takes.
+// The Knn radius and time width stages' searches, shared by the CPU build (photon_map.cpp) and a
+// GPU's kernels (gpu/knn.cu): the library's public headers only, as a .cu takes.
 #pragma once
 
 #include <causticskit/photon.h>
@@ -68,8 +68,75 @@ CSK_HD inline float knn_radius2(PhotonNode const* p, uint32_t n, uint32_t i, Ind
     return r2;
 }
 
-// The time widths' M + 1 neighbours, M = max(2 Np, cube root of the timed count) for Np = knn
-// (photon_map.cpp time_widths).
+// A time neighbour, by distance, and a neighbour's image, by time difference, then by distance.
+struct alignas(8) TimeNeighbour {
+    float d2, t;
+};
+CSK_HD inline bool operator<(TimeNeighbour a, TimeNeighbour b) {
+    return a.d2 < b.d2;
+}
+struct alignas(8) TimeImage {
+    float dt, d2;
+};
+CSK_HD inline bool operator<(TimeImage a, TimeImage b) {
+    return a.dt < b.dt || (a.dt == b.dt && a.d2 < b.d2);
+}
+
+// MRS build: a timed deposit's Np + 1 nearest in time among its M + 1 nearest timed ones
+// (itself included) set both its radius and its half width [CJ02 7.1, where M = 2 Np], a
+// neighbour counted with its mirror images at the shutter's ends [Sil86 2.10]. For node i, its
+// N = M + 1 nearest timed (timed(j)) in nb, as knn_radius2's, and their kept = Np + 1 nearest
+// images in time in a heap, so that a tie in time keeps the nearer. False with fewer than kept
+// found: h = 1 and r2 unset. Callers that walk the same node order get the same widths bit for
+// bit, under knn_radius2's conditions and with no subnormal time or time difference; neighbours
+// tied in distance at the N-th are kept by the order they are met in.
+template <class Index, class Timed, class Neighbours, class Images>
+CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, PhotonTime const* times,
+                              Timed&& timed, Index N, Index kept, float cap2, Neighbours nb,
+                              Images images, float& r2, float& h) {
+    Index k = 0;
+    r2 = cap2;
+    walk(
+        p, n, p[i].pos, [&](uint32_t) { return r2; },
+        [&](uint32_t j, float x) {
+            if (!(x < r2) || !timed(j))
+                return;
+            TimeNeighbour const e{x, times[j].t};
+            if (k == N) {
+                replace_top(nb, N, e);
+            } else {
+                nb[k++] = e;
+                sift_up(nb, k);
+            }
+            if (k == N)
+                r2 = nb[0].d2;
+        });
+    h = 1.0f;
+    if (k < kept)
+        return false;
+    float const t = times[i].t;
+    Index m = 0;
+    for (Index j = 0; j < k; ++j) {
+        float const dt[3] = {std::abs(nb[j].t - t), nb[j].t + t, 2.0f - nb[j].t - t};
+        for (float const x : dt) {
+            TimeImage const c{x, nb[j].d2};
+            if (m < kept) {
+                images[m++] = c;
+                sift_up(images, m);
+            } else if (c < images[0]) {
+                replace_top(images, kept, c);
+            }
+        }
+    }
+    r2 = 0.0f;
+    for (Index j = 0; j < kept; ++j)
+        r2 = (max)(r2, images[j].d2);
+    h = (min)(images[0].dt, 1.0f);
+    return true;
+}
+
+// time_width's N = M + 1 neighbours, M = max(2 Np, cube root of the timed count) for Np = knn
+// (the cube root unsourced, mr-sanders, PLAN.md 2).
 inline uint64_t time_neighbours(uint32_t knn, uint32_t n_timed) {
     return (max)(2 * uint64_t{knn},
                  static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed)))) +

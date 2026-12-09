@@ -56,7 +56,7 @@ int knn_radii(void const* nodes, uint32_t n, uint32_t N, float cap2, float* radi
 // their heaps of N and kept (a cudaError_t).
 int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
                      std::size_t& bytes) noexcept;
-// Queues photon_map.cpp's time_widths over n > 0 nodes in kd order, their Knn radii set, on
+// Queues knn.h's time_width over n > 0 nodes in kd order, their Knn radii set, on
 // `stream`, in that many threads: `in`, their times, is not written, and `out` takes them with
 // their widths, from N = M + 1 neighbours (time_neighbours) and kept = Np + 1. The launch's
 // cudaError_t.
