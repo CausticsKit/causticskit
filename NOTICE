@@ -11,7 +11,7 @@ Third-party code
 ----------------
 tests/test_core.cpp and examples/cskref/ carry some, and neither is installed.
 third-party/embree/ is compiled into the runtime's beam gather. The walk taken
-from cuBQL is compiled into its GPU beam build.
+from cuBQL is compiled into the runtime's GPU beam build.
 
 Embree (github.com/RenderKit/embree at f590db8, v4.4.1): the headers of
 common/simd and those of common/math and common/sys they include, unmodified

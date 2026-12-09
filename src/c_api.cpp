@@ -88,7 +88,7 @@ void check_map(CSKDevice d, CSKGpuMapDesc const* desc, char const* message) {
                (g.visibility_mask_bits >= 32 ||
                 desc->visibility_mask >> g.visibility_mask_bits == 0)),
           "CSKGpuMapDesc: sbt_offset or visibility_mask past OptiX's limits");
-    check(desc->build_quality <= 2, // RTC_BUILD_QUALITY_HIGH
+    check(static_cast<uint32_t>(desc->build_quality) <= CSK_BUILD_QUALITY_HIGH,
           "CSKGpuMapDesc: build_quality not LOW, MEDIUM or HIGH");
 }
 #endif

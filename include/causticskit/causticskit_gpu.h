@@ -99,6 +99,14 @@ typedef enum CSKGpuAccel {
    (mr-sanders', whose intersection programs gather). */
 #define CSK_GPU_GEOMETRY_FLAGS_DEFAULT 0xFFFFFFFFu
 
+/* CSKGpuMapDesc.build_quality, Embree's RTCBuildQuality values: the structures' OptiX
+   PREFER_FAST_BUILD, no preference or PREFER_FAST_TRACE. */
+typedef enum CSKBuildQuality {
+    CSK_BUILD_QUALITY_LOW = 0,
+    CSK_BUILD_QUALITY_MEDIUM,
+    CSK_BUILD_QUALITY_HIGH
+} CSKBuildQuality;
+
 typedef struct CSKGpuMapDesc {
     uint32_t size;
     CSKGpuAccel accel;
@@ -108,10 +116,7 @@ typedef struct CSKGpuMapDesc {
     bool compact;             /* compacted after the build, where that is smaller */
     uint32_t np; /* a beam map's built time widths: CSKBeamMapDesc's np (16); a photon map's
                     radius desc has its own */
-    /* RTC_BUILD_QUALITY_LOW, MEDIUM or HIGH (0 to 2), as CSKBeamMapDesc's: the structures'
-       OptiX PREFER_FAST_BUILD, no preference or PREFER_FAST_TRACE; LOW, for maps built every
-       pass */
-    uint32_t build_quality;
+    CSKBuildQuality build_quality; /* LOW, for maps built every pass */
 } CSKGpuMapDesc;
 
 static inline void cskGpuMapDescInit(CSKGpuMapDesc* d) {

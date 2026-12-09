@@ -242,10 +242,10 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - A map's and a guide's pointers stay valid until their next upload, build or clear, a
   beam store's slots until a Compact grows them, a photon store's slots and a cull mask's
   bits until the release. The call that replaces or clears them frees or overwrites them
-  at once, so launches that read them are queued on that stream before it or have
-  finished: `cudaFree`, the default free, synchronizes the device (CUDA Programming Guide
-  §4.3; its API reference says only that it may), and a host's free is stream-ordered
-  (`CSKGpuFreeFunction`).
+  at once, so launches that read them are queued on the device's stream before it or
+  have finished: `cudaFree`, the default free, synchronizes the device (CUDA Programming
+  Guide §4.3; its API reference says only that it may), and a host's free is
+  stream-ordered (`CSKGpuFreeFunction`).
 - `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
   Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two
   32 B sectors at any alignment, as in mr-sanders' `SurfacePhoton`, and `report`
@@ -287,6 +287,12 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   and 0xFF, within OptiX's limits on the device); under `CSK_GPU_ACCEL_GAS` they are the
   host's instance's. A lookup reaches the map only where its mask and the instance's
   share a bit (`OptixLink.ThroughAnInstancesOffsetAndMask`).
+- The structures' build preference (`CSKGpuMapDesc::build_quality`, Embree's qualities
+  as `CSKBeamMapDesc`'s): by default LOW, OptiX's `PREFER_FAST_BUILD`, for maps built
+  every pass; MEDIUM is no preference and HIGH `PREFER_FAST_TRACE`. HIGH rendered
+  mr-sanders' gwc5m in 0.974-0.976 of LOW's time and its other GPU scenes in
+  1.000-1.012 (PLAN.md 32); the order OptiX visits primitives in changes, so images do
+  too.
 
 ### Pipeline requirements
 
@@ -303,11 +309,6 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   `REQUIRE_SINGLE_ANYHIT_CALL`, without which OptiX may call a photon's any-hit more
   than once, and a beam map's `DISABLE_ANYHIT`, for intersection programs that sum
   (mr-sanders').
-- The structures' build preference (`CSKGpuMapDesc::build_quality`, Embree's qualities
-  as `CSKBeamMapDesc`'s): by default LOW, OptiX's `PREFER_FAST_BUILD`, for maps built
-  every pass; MEDIUM is no preference and HIGH `PREFER_FAST_TRACE`. HIGH rendered
-  mr-sanders' gwc5m in 0.974-0.976 of the time and its other GPU scenes in 1.000-1.012
-  (PLAN.md 32); the order OptiX visits primitives in changes, so images do too.
 - `numPayloadValues` at least the lookup's words, or, with payload types
   (`OptixModuleCompileOptions::payloadTypes`, `numPayloadValues` 0), a type whose
   semantics let the lookup's programs read and write those words; `numAttributeValues`

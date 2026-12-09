@@ -688,7 +688,8 @@ TEST(GpuPhotonMap, BuildsWithTheDescsFlags) {
             uint32_t const q = k++ % 3;
             csk::gpu::MapDesc md = with(CSK_GPU_ACCEL_IAS, compact);
             md.geometry_flags = flags;
-            md.build_quality = q;
+            if (q) // LOW the default's
+                md.build_quality = static_cast<CSKBuildQuality>(q);
             csk::gpu::PhotonMap gm(g, md);
             builds.clear();
             ASSERT_TRUE(gm.upload(m));
@@ -747,14 +748,12 @@ TEST(GpuPhotonMap, ChecksItsDeviceAndDesc) {
     md.size = 0;
     EXPECT_FALSE(csk::gpu::PhotonMap(with_optix, md));
     EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
-    // Embree's REFIT, and past it, refused under any accel.
-    for (uint32_t q : {3u, UINT32_MAX}) {
-        md = with(CSK_GPU_ACCEL_NONE);
-        md.build_quality = q;
-        EXPECT_FALSE(csk::gpu::PhotonMap(with_optix, md));
-        EXPECT_EQ(with_optix.error(&message), CSK_ERROR_INVALID_ARGUMENT);
-        EXPECT_NE(message.find("build_quality"), std::string::npos) << message;
-    }
+    // Embree's REFIT refused under any accel.
+    md = with(CSK_GPU_ACCEL_NONE);
+    md.build_quality = static_cast<CSKBuildQuality>(3);
+    EXPECT_FALSE(csk::gpu::PhotonMap(with_optix, md));
+    EXPECT_EQ(with_optix.error(&message), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_NE(message.find("build_quality"), std::string::npos) << message;
     EXPECT_EQ(cskNewGpuPhotonMap(with_optix.get(), nullptr), nullptr);
     EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
     csk::gpu::PhotonMap g(with_optix);
