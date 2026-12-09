@@ -33,6 +33,13 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     bd.rtc_build_quality = p.ConsumeIntegral<uint32_t>();
     bd.rtc_scene_flags = p.ConsumeIntegral<uint8_t>() &
                          (RTC_SCENE_FLAG_DYNAMIC | RTC_SCENE_FLAG_COMPACT | RTC_SCENE_FLAG_ROBUST);
+    for (float* f : {&bd.pixel_footprint.eye[0], &bd.pixel_footprint.eye[1],
+                     &bd.pixel_footprint.eye[2], &bd.pixel_footprint.angle})
+        *f = cskfuzz::any_float(p);
+    csk::beam::PixelFootprint const foot = csk::detail::footprint(bd.pixel_footprint);
+    bool const foot_ok = std::isfinite(foot.eye.x) && std::isfinite(foot.eye.y) &&
+                         std::isfinite(foot.eye.z) && std::isfinite(foot.angle) &&
+                         foot.angle >= 0.0f;
     CSKPassDesc pd;
     cskPassDescInit(&pd);
     pd.kind = CSK_PASS_BEAMS;
@@ -57,7 +64,8 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     std::vector<CSKPhotonTime> times(pd.timed ? n : 0);
     std::vector<uint8_t> records(size_t{n} * pd.record_bytes, 7);
     int64_t kept = 0;
-    bool refused = false; // a kept beam the build refuses (causticskit.h:147-149), without DAZ
+    bool refused =
+        false; // a kept beam the build refuses (causticskit.h CSKBeamHeader), without DAZ
     for (uint32_t i = 0; i < n; ++i) {
         std::memcpy(&headers[i], &raw[i * stride], sizeof(CSKBeamHeader));
         if (pd.timed)
@@ -66,18 +74,20 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
         for (int c = 0; c < 3; ++c)
             finite = finite && std::isfinite(headers[i].p0[c]) && std::isfinite(headers[i].p1[c]);
         kept += finite;
-        CSKBeamHeader const& b = headers[i];
-        bool in = b.radius >= 0.0f;
+        csk::beam::Header b;
+        std::memcpy(&b, &headers[i], sizeof(b)); // the C ABI's beam is the core's
+        bool in = b.radius >= 0.0f && b.cone_slope >= 0.0f;
+        auto const box = csk::beam::bounds(b, foot);
         for (int c = 0; c < 3; ++c)
-            for (float x : {b.p0[c], b.p1[c]})
-                in = in && x - b.radius > -1.844e18f && x + b.radius < 1.844e18f;
+            in = in && box.lo[c] > -1.844e18f && box.hi[c] < 1.844e18f;
         refused |= finite && !in;
     }
 
     csk::BeamMap map(s.device, bd);
     if (!map) {
-        CSK_FUZZ_CHECK(s.error() == CSK_ERROR_INVALID_ARGUMENT &&
-                       (bd.np < 1 || bd.np > (INT_MAX - 3) / 6 || bd.rtc_build_quality > 2));
+        CSK_FUZZ_CHECK(
+            s.error() == CSK_ERROR_INVALID_ARGUMENT &&
+            (bd.np < 1 || bd.np > (INT_MAX - 3) / 6 || bd.rtc_build_quality > 2 || !foot_ok));
         s.finish();
         return 0;
     }
@@ -99,7 +109,7 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
                                   cskPassFailed(pass) && cskPassCount(pass) == 0);
 
     // A refused beam or a failed pass fails the build, which leaves the map empty
-    // (causticskit.h:147-149, 568-573).
+    // (causticskit.h CSKBeamHeader, cskBeamMapBuild).
     bool const built = cskBeamMapBuild(map.get(), pass, max_radius);
     e = s.error();
     CSKBeamMapData d{};

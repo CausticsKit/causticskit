@@ -456,8 +456,8 @@ TEST_F(OptixLink, KListReplaysTheGatherUpTo3AndIsUnbiased) {
 // the fluxes differ per channel, so that channels mixed up in the payload show. Half the beams
 // widen along them and the map has a pixel footprint, so the device's pieces (8 widths) are not
 // the CPU's (16). Traced on CUDA devices 0 to devices - 1, each with its own copy of the one CPU
-// map (GL12).
-static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
+// map (GL12), or a map built there over its beams under the same footprint.
+static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1, bool built = false) {
     csk::Device dev(csk::DeviceDesc::defaults());
     if (!dev.supports("beams"))
         GTEST_SKIP() << "no beams";
@@ -503,8 +503,15 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
         csk::gpu::Device const gdev(gd);
         csk::gpu::MapDesc md;
         md.accel = accel;
+        md.pixel_footprint = bd.pixel_footprint;
         csk::gpu::BeamMap gmap(gdev, md);
-        ASSERT_TRUE(gmap.upload(map));
+        DeviceArray<beam::Header> const headers(
+            std::vector<beam::Header>(v.headers, v.headers + v.n));
+        DeviceArray<RgbBeam> const records(std::vector<RgbBeam>(v.records, v.records + v.n));
+        ASSERT_TRUE(built ? gmap.build(csk::gpu::BeamArrays<RgbBeam>{headers.get(), records.get(),
+                                                                     nullptr, v.n},
+                                       0.1f)
+                          : gmap.upload(map));
         uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
         DeviceArray<beam::Query> const q(queries);
         DeviceArray<uint32_t> sets(std::size_t{n} * words);
@@ -516,6 +523,9 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
         csktest::Pipeline const pipe(context, p);
         ASSERT_TRUE(pipe);
         BeamMapView<RgbBeam> const g = gmap.view<RgbBeam>();
+        EXPECT_NE(g.pieces, nullptr);
+        EXPECT_EQ(g.footprint.eye.z, -1.0f);
+        EXPECT_EQ(g.footprint.angle, 0.02f);
         BeamParams const bp{g, q.get(), sets.get(), sums.get(), gmap.handle(), words};
         pipe.launch(bp, n);
         std::vector<uint32_t> const gpu_sets = sets.download();
@@ -546,6 +556,10 @@ TEST_F(OptixTest, BeamsThroughAnUploadedIas) {
 
 TEST_F(OptixTest, BeamsThroughAnUploadedGas) {
     beams(*this, CSK_GPU_ACCEL_GAS);
+}
+
+TEST_F(OptixTest, BeamsThroughADeviceBuiltGas) {
+    beams(*this, CSK_GPU_ACCEL_GAS, 1, true);
 }
 
 // Plan-m3 GL12: one CPU photon map and one beam map, each uploaded to both GPUs, find alike on

@@ -361,7 +361,7 @@ Deposits make_block(Spec const& s, uint32_t key, uint32_t n, Deposits& kept) {
             }
             std::memcpy(h, &p, sizeof(p));
         } else {
-            CSKBeamHeader b{{f, 1.0f, 2.0f}, {3.0f, f, 4.0f}, 0.1f * f, 0.01f * f, 0, uint16_t(i)};
+            CSKBeamHeader b{{f, 1.0f, 2.0f}, {3.0f, f, 4.0f}, 0.1f * f, 0, uint16_t(i), 0.01f * f};
             if (i % 7 == 3) {
                 (i % 2 ? b.p0 : b.p1)[i % 3] = i % 4 == 1 ? kNan : kInf;
                 drop = true;

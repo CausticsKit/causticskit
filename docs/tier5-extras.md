@@ -44,8 +44,10 @@ segment crosses.
 
 ```cpp
 csk::BeamPass<csk::RgbBeam> beams(dev);
-beam_block.push({p0, p1, radius}, {flux_at_p0, sigma_t});          // beams.block(b), as photons'
-csk::BeamMap map(dev);
+beam_block.push({p0, p1, radius, 0, 0, cone_slope}, {flux_at_p0, sigma_t}); // beams.block(b)
+csk::BeamMapDesc desc;
+desc.pixel_footprint = {eye, pixel_angle};                           // optional
+csk::BeamMap map(dev, desc);
 map.build(beams, max_radius);
 auto const view = map.view<csk::RgbBeam>();
 csk::beam::Query const q{o, d, t_near, t_far, u_width, pixel_width};
@@ -56,8 +58,11 @@ map.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
 });
 ```
 
+- A beam is whole: its width is `radius` at p0, growing by `cone_slope` along it [CK20 eq. 5],
+  and never narrower than the pixel's footprint where the camera sees it [CK20 §6.2.1]. The
+  map cuts it into pieces for its structure; a hit counts in one of them.
 - `u_width` is one uniform number for every beam of the query [CK20 §6.2.1]; 1 keeps each
-  beam's own radius.
+  beam's own width.
 - A beam's progressive radius is the host's: `csk::radius::global(r0, alpha, pass, 1)`
   [PPB11 eqs. 16-17].
 - `FixedSum` rounds each term to the nearest 2⁻³², ties to even, so small terms sum without
@@ -134,9 +139,10 @@ extern "C" __global__ void __anyhit__gather() { csk::optix::gather_anyhit<Sum>()
 - A gather's visitor is a named type, since `gather_anyhit<V>` instantiates it in another
   program. It sums in fixed point (`tests/gpu/kd_walk.h`'s `LinkVisit`, a `FixedSum<1>`),
   or is `csk::KList<K>`, unbiased in any order (`klist.cu`).
-- Beam programs keep their own traversal. The intersection program sums through
-  `csk::optix::fixed_sum_payload` and `set_fixed_sum_payload`; the raygen packs the six
-  payload words itself (`tests/gpu/beam.cu`).
+- Beam programs keep their own traversal. A beam map's primitive is a piece: the
+  intersection program tests `view.hit(p, q, h)`, credits beam `view.beam(p)` and sums
+  through `csk::optix::fixed_sum_payload` and `set_fixed_sum_payload`; the raygen packs the
+  six payload words itself (`tests/gpu/beam.cu`).
 - Without a ray-tracing pipeline, a map uploaded or built with
   `MapDesc::accel = CSK_GPU_ACCEL_NONE` gives a `PhotonMapView` over device memory through
   `view<R>()`, and `csk::pick` and `csk::gather` run in a plain CUDA kernel

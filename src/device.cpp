@@ -72,7 +72,7 @@ CSKDeviceImpl::CSKDeviceImpl(CSKDeviceDesc const& d)
          {"device.dispatches", "pass.failed", "photon_map.deposits", "photon_map.build_seconds",
           "photon_map.take_seconds", "photon_map.copy_seconds", "photon_map.top_seconds",
           "photon_map.bottom_seconds", "photon_map.payload_seconds", "photon_map.radius_seconds",
-          "photon_map.reach_seconds", "beam_map.beams", "beam_map.build_seconds",
+          "photon_map.reach_seconds", "beam_map.beams", "beam_map.pieces", "beam_map.build_seconds",
           "guide.build_seconds"})
         stats_.emplace(name, 0.0);
 #if CSK_TASKING_TBB

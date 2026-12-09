@@ -76,10 +76,12 @@ void check_cpu(CSKDevice d, char const* message) {
 
 #if CSK_ENABLE_BEAMS
 // A beam map's: a finite eye and angle >= 0.
-void check_footprint(CSKPixelFootprint const& f, char const* message) {
-    check(std::isfinite(f.eye[0]) && std::isfinite(f.eye[1]) && std::isfinite(f.eye[2]) &&
-              std::isfinite(f.angle) && f.angle >= 0.0f,
-          message);
+void check_footprint(CSKPixelFootprint const& f, char const* desc) {
+    if (!(std::isfinite(f.eye[0]) && std::isfinite(f.eye[1]) && std::isfinite(f.eye[2]) &&
+          std::isfinite(f.angle) && f.angle >= 0.0f))
+        throw csk::detail::Failure(CSK_ERROR_INVALID_ARGUMENT,
+                                   std::string(desc) + ": pixel_footprint's eye not finite, or "
+                                                       "its angle < 0 or not finite");
 }
 #endif
 
@@ -367,9 +369,7 @@ CSK_API CSKGpuBeamMap cskNewGpuBeamMap(CSKDevice d, CSKGpuMapDesc const* desc) C
         check_map(d, desc, "cskNewGpuBeamMap: a CPU device");
         check(desc->np >= 1 && desc->np <= (INT_MAX - 3) / 6,
               "CSKGpuMapDesc: np < 1 or > (INT_MAX - 3) / 6");
-        check_footprint(desc->pixel_footprint,
-                        "CSKGpuMapDesc: pixel_footprint's eye not finite, or its angle < 0 or not "
-                        "finite");
+        check_footprint(desc->pixel_footprint, "CSKGpuMapDesc");
         return new CSKGpuBeamMapImpl(d, *desc);
     });
 }
@@ -1111,9 +1111,7 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice d, CSKBeamMapDesc const* desc) CSK_NO
               "CSKBeamMapDesc: np < 1 or > (INT_MAX - 3) / 6");
         check(desc->rtc_build_quality <= 2, // RTC_BUILD_QUALITY_HIGH
               "CSKBeamMapDesc: rtc_build_quality not LOW, MEDIUM or HIGH");
-        check_footprint(desc->pixel_footprint,
-                        "CSKBeamMapDesc: pixel_footprint's eye not finite, or its angle < 0 or not "
-                        "finite");
+        check_footprint(desc->pixel_footprint, "CSKBeamMapDesc");
         return new CSKBeamMapImpl(d, *desc);
     });
 }

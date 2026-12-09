@@ -382,7 +382,8 @@ TEST(GpuPieces, AreTheHostsCut) {
         std::vector<Box> want_boxes;
         for (uint32_t i = 0; i < n; ++i)
             csk::detail::cut(beams[i], f, k, i, [&](beam::Piece const& p) {
-                auto const b = csk::detail::bounds(beams[i], f, p);
+                auto const b =
+                    csk::detail::bounds(beams[i], f, p, csk::detail::cut_pad(beams[i], f));
                 want.push_back(p);
                 want_boxes.push_back({{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}});
             });

@@ -40,7 +40,7 @@ using csk::detail::Failure;
 using csk::detail::kBeamDepth;
 using csk::detail::kBeamWide;
 
-constexpr uint32_t kBlock = 1024; // beams a time-width task takes; scheduling only
+constexpr uint32_t kBlock = 1024; // beams a time-width or cut task takes; scheduling only
 
 Header const* beams_at(void const* p) {
     return static_cast<Header const*>(p);
@@ -60,7 +60,7 @@ CSKError code_of(RTCError e) {
     }
 }
 
-// MRS beam_bounds_cb.
+// The time widths' boxes: MRS beam_bounds_cb's, widened by the cone, which only enlarges them.
 void beam_bounds_cb(RTCBoundsFunctionArguments const* args) {
     auto const b = csk::beam::bounds(beams_at(args->geometryUserPtr)[args->primID]);
     args->bounds_o->lower_x = b.lo.x;
@@ -265,8 +265,8 @@ struct CSKBeamMapImpl::State {
     }
 
     // The beams' pieces (beam_cut.h), counted and then cut in parallel, and the builder's
-    // primitives, their boxes.
-    void cut_pieces() {
+    // primitives, their boxes; returns how many.
+    uint32_t cut_pieces() {
         Header const* const beams = beams_at(headers.data());
         csk::beam::PixelFootprint const& f = footprint;
         float const k = csk::detail::kCpuPieceWidths;
@@ -274,7 +274,6 @@ struct CSKBeamMapImpl::State {
         csk::detail::Buffer<uint64_t> first(device);
         first.resize(size_t(n) + 1, "beam pieces");
         device->parallel_for(blocks, [&](uint32_t block) {
-            csk::detail::FtzScope const ftz;
             uint32_t const i0 = block * kBlock, i1 = i0 + std::min(kBlock, n - i0);
             for (uint32_t i = i0; i != i1; ++i)
                 first[i + 1] = csk::detail::cut(beams[i], f, k, i, [](csk::beam::Piece const&) {});
@@ -284,20 +283,21 @@ struct CSKBeamMapImpl::State {
         if (first[n] > UINT32_MAX) // RTCBuildPrimitive's primID
             throw Failure(CSK_ERROR_CAPACITY, "cskBeamMapBuild: more than 2^32 - 1 pieces");
         pieces.resize_for_overwrite(first[n], "beam pieces");
-        prims.resize(first[n], "beam BVH");
+        prims.resize_for_overwrite(first[n], "beam BVH");
         device->parallel_for(blocks, [&](uint32_t block) {
-            csk::detail::FtzScope const ftz;
             uint32_t const i0 = block * kBlock, i1 = i0 + std::min(kBlock, n - i0);
             for (uint32_t i = i0; i != i1; ++i) {
                 uint32_t j = static_cast<uint32_t>(first[i]);
+                float const pad = csk::detail::cut_pad(beams[i], f);
                 csk::detail::cut(beams[i], f, k, i, [&](csk::beam::Piece const& p) {
-                    auto const b = csk::detail::bounds(beams[i], f, p);
+                    auto const b = csk::detail::bounds(beams[i], f, p, pad);
                     pieces[j] = p;
                     prims[j] = {b.lo.x, b.lo.y, b.lo.z, 0u, b.hi.x, b.hi.y, b.hi.z, j};
                     ++j;
                 });
             }
         });
+        return static_cast<uint32_t>(first[n]);
     }
 
     // The gathers' BVH, on a library task: Embree's builder [Emb rtcBuildBVH] over the pieces'
@@ -434,8 +434,8 @@ struct CSKBeamMapImpl::State {
     csk::detail::Buffer<uint8_t> headers, records;
     csk::detail::Buffer<csk::PhotonTime> times;
     // A build's, until its BVH is built.
-    csk::detail::Buffer<csk::beam::Piece, csk::detail::NoFill<csk::beam::Piece>> pieces;
-    csk::detail::Buffer<RTCBuildPrimitive> prims;
+    csk::detail::OverwriteBuffer<csk::beam::Piece> pieces;
+    csk::detail::OverwriteBuffer<RTCBuildPrimitive> prims;
     uint32_t n = 0, record_bytes = 0, generation = 0;
     std::atomic<int64_t> owed{0};
     std::atomic<bool> refused{false};
@@ -498,8 +498,7 @@ void CSKBeamMapImpl::build(CSKPassImpl& pass, float max_radius) {
             device->parallel_for(1, [&](uint32_t) { scene = s.build_scene(); });
             s.set_time_radii(scene.get(), max_radius);
         }
-        s.cut_pieces();
-        double const pieces = double(s.prims.size());
+        uint32_t const pieces = s.cut_pieces();
         device->parallel_for(1, [&](uint32_t) { s.build_bvh(); });
         std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
         device->add_stat("beam_map.build_seconds", seconds.count());

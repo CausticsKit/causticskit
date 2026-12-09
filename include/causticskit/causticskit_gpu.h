@@ -389,9 +389,9 @@ typedef struct CSKGpuBeamArrays {
 typedef struct CSKGpuBeamsImpl* CSKGpuBeams;
 
 /* A wave's beam slots, none appended, and the store Compact appends them to, each grown as it
-   needs. The device accounts for both and for CUB's scratch: per slot 60 B (header, key, the
+   needs. The device accounts for both and for CUB's scratch: per slot 64 B (header, key, the
    sort's key and two 4 B indices, and the select's index), the record and 8 B if timed, and the
-   sort's scratch, about 12 B; per beam of the store's capacity 32 B, the record and 8 B if
+   sort's scratch, about 12 B; per beam of the store's capacity 36 B, the record and 8 B if
    timed; and 12 B. Syncs. */
 CSK_API CSKGpuBeams cskNewGpuBeams(CSKDevice gpu, const CSKGpuBeamsDesc* desc) CSK_NOEXCEPT;
 CSK_API void cskRetainGpuBeams(CSKGpuBeams beams) CSK_NOEXCEPT;

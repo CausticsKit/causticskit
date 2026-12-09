@@ -139,15 +139,17 @@ void gather_matches_brute_force(csk::Device const& d) {
     std::vector<csk::PhotonTime> times;
     for (int i = 0; i < 3000; ++i) {
         Vec3f const p0 = point();
-        all.push_back({p0, p0 + (point() - Vec3f(0.5f)) * 0.3f, 0.005f + 0.03f * u(rng) * u(rng),
-                       i % 2 ? 0.f : 0.1f * u(rng)});
+        all.push_back({p0, p0 + (point() - Vec3f(0.5f)) * 0.3f, 0.005f + 0.03f * u(rng) * u(rng), 0,
+                       0, i % 2 ? 0.f : 0.1f * u(rng)});
         times.push_back({u(rng), 0.5f});
     }
     csk::BeamMapDesc fd;
     fd.pixel_footprint = {{0.5f, 0.5f, -2.f}, 0.004f}; // 0.008-0.016 over the cube
     csk::BeamMap untimed(d, fd), timed(d);
+    double const pieces = d.stat("beam_map.pieces"), beams = d.stat("beam_map.beams");
     ASSERT_TRUE(untimed.build(fill(d, all), kInf));
     ASSERT_TRUE(timed.build(fill(d, all, &times), kInf));
+    EXPECT_GT(d.stat("beam_map.pieces") - pieces, d.stat("beam_map.beams") - beams); // cut
     std::size_t visits = 0, timed_visits = 0;
     for (int k = 0; k < 1000; ++k) {
         auto q = query(point() * 3.f - Vec3f(1.f), normalize(point() - Vec3f(0.5f)), 3.f);
@@ -323,8 +325,12 @@ TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
     int cut_beams = 0;
     for (int i = 0; i < 300; ++i) {
         Vec3f const p0{u(rng), u(rng), u(rng)};
-        Header const b{p0, p0 + Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f),
-                       0.001f + 0.004f * u(rng), i % 2 ? 0.f : 0.02f * u(rng)};
+        Header const b{p0,
+                       p0 + Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f),
+                       0.001f + 0.004f * u(rng),
+                       0,
+                       0,
+                       i % 2 ? 0.f : 0.02f * u(rng)};
         std::vector<csk::beam::Piece> pieces;
         csk::detail::cut(b, f, 16.f, 0, [&](csk::beam::Piece const& p) { pieces.push_back(p); });
         if (pieces.size() < 2)
@@ -333,7 +339,7 @@ TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
         float const len = length(b.p1 - b.p0);
         Vec3f const v = (b.p1 - b.p0) / len;
         for (csk::beam::Piece const& p : pieces) {
-            auto const box = csk::detail::bounds(b, f, p);
+            auto const box = csk::detail::bounds(b, f, p, csk::detail::cut_pad(b, f));
             float const a = std::max(p.s0, 0.f), e = std::min(p.s1, len);
             for (int j = 0; j <= 64; ++j) {
                 float const s = a + (e - a) * float(j) / 64.f;
@@ -665,8 +671,7 @@ TEST(Beams, HitIsTheClosestApproach) {
     EXPECT_GT(hits, 100);
 }
 
-// beam::bounds is mr-sanders' beam_bounds bit for bit, a zero radius too: GPU hosts build
-// their AABBs from it.
+// beam::bounds is mr-sanders' beam_bounds bit for bit, a zero radius too.
 TEST(Beams, BoundsAreMrSanders) {
     Beams b = random_beams(2000, 0.1f, 15);
     b.h.push_back({{0.25f, -1.f, 3.f}, {-0.5f, 2.f, 3.f}, 0.f});
@@ -856,9 +861,9 @@ TEST(Beams, BeamsOutsideEmbreesRangeAreRefused) {
         {good.p0, good.p1, -0.1f},
         {good.p0, good.p1, 1e19f},
         {{1.8e18f, 0.f, 1.f}, good.p1, 1e17f},
-        {good.p0, good.p1, 0.1f, -0.1f},
-        {good.p0, good.p1, 0.1f, std::numeric_limits<float>::quiet_NaN()},
-        {good.p0, {1e18f, 0.f, 1.f}, 0.1f, 1.f}};
+        {good.p0, good.p1, 0.1f, 0, 0, -0.1f},
+        {good.p0, good.p1, 0.1f, 0, 0, std::numeric_limits<float>::quiet_NaN()},
+        {good.p0, {1e18f, 0.f, 1.f}, 0.1f, 0, 0, 1.f}};
     uint32_t generation = 0;
     for (Header const& h : bad) {
         EXPECT_FALSE(m.build(fill(d, {good, h}), kInf));

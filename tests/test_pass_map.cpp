@@ -1008,7 +1008,7 @@ TEST(PhotonMap, Stats) {
     Device d = new_device();
     for (char const* name : {"memory.bytes", "device.dispatches", "pass.failed",
                              "photon_map.deposits", "photon_map.build_seconds", "beam_map.beams",
-                             "beam_map.build_seconds", "guide.build_seconds"})
+                             "beam_map.pieces", "beam_map.build_seconds", "guide.build_seconds"})
         EXPECT_EQ(stat(d.get(), name), 0.0) << name;
     for (char const* name : kPhases)
         EXPECT_EQ(stat(d.get(), name), 0.0) << name;

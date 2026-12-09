@@ -31,7 +31,8 @@ CSK_HD inline bool valid_beam(beam::Header const& b, beam::PixelFootprint const&
 }
 
 // push(Piece) for beam i's pieces k widths long, in order. The rest of the beam within 1e-5
-// joins the last piece, as it joined mr-sanders' last chunk.
+// joins the last piece, as it joined mr-sanders' last chunk. A beam of width 0 at p0 (radius 0,
+// no footprint) is one piece.
 template <class Push>
 CSK_HD inline uint32_t cut(beam::Header const& b, beam::PixelFootprint const& f, float k,
                            uint32_t i, Push&& push) {
@@ -50,26 +51,28 @@ CSK_HD inline uint32_t cut(beam::Header const& b, beam::PixelFootprint const& f,
     }
 }
 
-// The box the kernel reaches over a piece of beam b: its ends' widest (beam::bounds), padded
-// at a cut end for the rounding of the points beam::hit tests there, well within 64 ulps of the
-// beam's largest coordinate (BM4's parts).
+// What a cut beam's pieces are padded by for the rounding of the points beam::hit tests at their
+// ends: well within 64 ulps of the beam's largest coordinate (BM4's parts).
+CSK_HD inline float cut_pad(beam::Header const& b, beam::PixelFootprint const& f) {
+    Bounds3f const x = beam::bounds(b, f);
+    float most = 0.0f;
+    for (int k = 0; k < 3; ++k)
+        most = (max)(most, (max)(std::abs(x.lo[k]), std::abs(x.hi[k])));
+    return 64.0f * FLT_EPSILON * most;
+}
+
+// The box the kernel reaches over piece p of beam b: its ends' widest (beam::bounds), padded by
+// cut_pad's pad unless p is the whole beam.
 CSK_HD inline Bounds3f bounds(beam::Header const& b, beam::PixelFootprint const& f,
-                              beam::Piece const& p) {
+                              beam::Piece const& p, float pad) {
     Vec3f const d = b.p1 - b.p0;
     float const len = length(d);
     Vec3f const v = len < 1e-9f ? Vec3f(0.0f) : d / len;
     bool const first = !(p.s0 > 0.0f), last = !(p.s1 < len);
     float const sa = first ? 0.0f : p.s0, sb = last ? len : p.s1;
     Vec3f const a = first ? b.p0 : b.p0 + v * sa, c = last ? b.p1 : b.p0 + v * sb;
-    float w = (max)(beam::width(b, f, a, sa), beam::width(b, f, c, sb));
-    if (!first || !last) {
-        Bounds3f const whole = beam::bounds(b, f);
-        float most = 0.0f;
-        for (int k = 0; k < 3; ++k)
-            most = (max)(most, (max)(whole.lo[k] < 0.0f ? -whole.lo[k] : whole.lo[k],
-                                     whole.hi[k] < 0.0f ? -whole.hi[k] : whole.hi[k]));
-        w += 64.0f * FLT_EPSILON * most;
-    }
+    float const w =
+        (max)(beam::width(b, f, a, sa), beam::width(b, f, c, sb)) + (first && last ? 0.0f : pad);
     Vec3f const r{w, w, w};
     return {(csk::min)(a, c) - r, (csk::max)(a, c) + r};
 }

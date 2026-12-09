@@ -36,8 +36,9 @@ __global__ void cut_write_kernel(beam::Header const* beams, uint32_t n, beam::Pi
         return;
     beam::Header const b = beams[i];
     uint64_t j = first[i];
+    float const pad = cut_pad(b, f);
     cut(b, f, k, i, [&](beam::Piece const& p) {
-        Bounds3f const x = bounds(b, f, p);
+        Bounds3f const x = bounds(b, f, p, pad);
         pieces[j] = p;
         boxes[j++] = {{x.lo.x, x.lo.y, x.lo.z}, {x.hi.x, x.hi.y, x.hi.z}};
     });

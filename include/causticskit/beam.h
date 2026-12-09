@@ -16,9 +16,9 @@ namespace beam {
 struct Header {
     Vec3f p0, p1;
     float radius = 0.0f;
-    float cone_slope = 0.0f;
     uint16_t csk_reserved = 0; // the library's
     uint16_t host_bits = 0;    // free for the host, as PhotonNode's (mr-sanders: refracted)
+    float cone_slope = 0.0f;   // last, so a 32 B header's initializers keep their meaning
 };
 static_assert(sizeof(Header) == 36, "a beam, shared with the device");
 

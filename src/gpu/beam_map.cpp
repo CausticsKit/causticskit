@@ -27,6 +27,8 @@ void CSKGpuBeamMapImpl::upload(CSKBeamMapData const& m) {
     csk::detail::Scope const scope(*device->gpu);
     clear(); // a failure leaves no generation, so the next upload copies (:923)
     char const* const what = "cskGpuBeamMapUpload";
+    csk::detail::GpuMap::check_capacity(*device->gpu, desc_, what, "beams",
+                                        m.count); // pieces >= beams
     CSKGpuMapDesc copy = desc_;
     copy.accel = CSK_GPU_ACCEL_NONE; // the arrays alone, then the pieces' structure
     map_.upload(device, copy, what, "beams", m.headers, sizeof(csk::beam::Header), m.records,
@@ -49,49 +51,46 @@ void CSKGpuBeamMapImpl::upload(CSKBeamMapData const& m) {
              m.pixel_footprint};
 }
 
-// The structure over the n beams' pieces, cut on the device (beam_cut.h) 8 widths long, and
-// waits for it; none under NONE. Until it is built it holds the pieces' boxes (24 B a piece),
-// two counts a beam (16 B) and CUB's scratch.
+// The structure over the n beams' pieces, cut on the device (beam_cut.h) 8 widths long, none
+// under NONE; then waits for the stream, so for the build's copies too. Until it is built it
+// holds the pieces' boxes (24 B a piece), two counts a beam (16 B) and CUB's scratch.
 void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const& f,
                                      char const* what) {
     using namespace csk::detail;
-    if (desc_.accel == CSK_GPU_ACCEL_NONE || !n)
-        return;
-    std::string const w = std::string(what) + ": ";
     auto* const s = device->gpu->desc.stream;
-    std::size_t scratch_bytes = 0;
-    check_cuda(piece_offsets(nullptr, scratch_bytes, nullptr, nullptr, n + 1, nullptr),
-               (w + "the pieces").c_str());
-    DeviceMemory counts, first, scratch;
-    counts.allocate(device, (std::size_t{n} + 1) * sizeof(uint64_t), 16,
-                    (w + "the pieces").c_str());
-    first.allocate(device, (std::size_t{n} + 1) * sizeof(uint64_t), 16, (w + "the pieces").c_str());
-    scratch.allocate(device, scratch_bytes, 16, (w + "the pieces").c_str());
-    auto* const c = static_cast<uint64_t*>(counts.get());
-    auto* const f0 = static_cast<uint64_t*>(first.get());
-    check_cuda(cudaMemsetAsync(c + n, 0, sizeof(uint64_t), static_cast<cudaStream_t>(s)),
-               "cudaMemsetAsync");
-    check_cuda(cut_count(map_.items.get(), n, f, kOptixPieceWidths, c, s),
-               (w + "the pieces").c_str());
-    check_cuda(piece_offsets(scratch.get(), scratch_bytes, c, f0, n + 1, s),
-               (w + "the pieces").c_str());
-    uint64_t total = 0;
-    read_back(device, &total, f0 + n, sizeof(total));
-    if (total > UINT32_MAX)
-        throw Failure(CSK_ERROR_CAPACITY, w + "more than 2^32 - 1 pieces");
-    GpuMap::check_capacity(*device->gpu, desc_, what, "pieces", static_cast<uint32_t>(total));
-    counts.reset();
-    scratch.reset();
-    pieces_.allocate(device, total * sizeof(csk::beam::Piece), 16, (w + "the pieces").c_str());
-    DeviceMemory boxes;
-    boxes.allocate(device, total * sizeof(OptixAabb), OPTIX_AABB_BUFFER_BYTE_ALIGNMENT,
-                   (w + "boxes").c_str());
-    check_cuda(cut_write(map_.items.get(), n, f, kOptixPieceWidths, f0,
-                         static_cast<csk::beam::Piece*>(pieces_.get()),
-                         static_cast<Box*>(boxes.get()), s),
-               (w + "the pieces").c_str());
-    first.reset();
-    map_.accel.build(device, std::move(boxes), static_cast<uint32_t>(total), desc_);
+    if (desc_.accel != CSK_GPU_ACCEL_NONE && n) {
+        std::string const w = std::string(what) + ": ", at = w + "the pieces";
+        std::size_t scratch_bytes = 0;
+        check_cuda(piece_offsets(nullptr, scratch_bytes, nullptr, nullptr, n + 1, nullptr),
+                   at.c_str());
+        DeviceMemory counts, first, scratch;
+        counts.allocate(device, (std::size_t{n} + 1) * sizeof(uint64_t), 16, at.c_str());
+        first.allocate(device, (std::size_t{n} + 1) * sizeof(uint64_t), 16, at.c_str());
+        scratch.allocate(device, scratch_bytes, 16, at.c_str());
+        auto* const c = static_cast<uint64_t*>(counts.get());
+        auto* const f0 = static_cast<uint64_t*>(first.get());
+        check_cuda(cudaMemsetAsync(c + n, 0, sizeof(uint64_t), static_cast<cudaStream_t>(s)),
+                   "cudaMemsetAsync");
+        check_cuda(cut_count(map_.items.get(), n, f, kOptixPieceWidths, c, s), at.c_str());
+        check_cuda(piece_offsets(scratch.get(), scratch_bytes, c, f0, n + 1, s), at.c_str());
+        uint64_t total = 0;
+        read_back(device, &total, f0 + n, sizeof(total));
+        if (total > UINT32_MAX)
+            throw Failure(CSK_ERROR_CAPACITY, w + "more than 2^32 - 1 pieces");
+        GpuMap::check_capacity(*device->gpu, desc_, what, "pieces", static_cast<uint32_t>(total));
+        counts.reset();
+        scratch.reset();
+        pieces_.allocate(device, total * sizeof(csk::beam::Piece), 16, at.c_str());
+        DeviceMemory boxes;
+        boxes.allocate(device, total * sizeof(OptixAabb), OPTIX_AABB_BUFFER_BYTE_ALIGNMENT,
+                       (w + "boxes").c_str());
+        check_cuda(cut_write(map_.items.get(), n, f, kOptixPieceWidths, f0,
+                             static_cast<csk::beam::Piece*>(pieces_.get()),
+                             static_cast<Box*>(boxes.get()), s),
+                   at.c_str());
+        first.reset();
+        map_.accel.build(device, std::move(boxes), static_cast<uint32_t>(total), desc_);
+    }
     check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(s)), "cudaStreamSynchronize");
 }
 

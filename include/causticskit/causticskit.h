@@ -126,9 +126,9 @@ CSK_API bool cskDeviceSetMemoryBudget(CSKDevice device, int64_t bytes) CSK_NOEXC
    against the budget now, and "memory.budget", the budget in bytes (0: unlimited); summed
    over the device's life, "device.dispatches" (parallel loops run on the dispatcher or the
    default backend), "pass.failed" (passes that failed), and of the builds that succeeded,
-   "photon_map.deposits", "beam_map.beams", "beam_map.build_seconds",
-   "guide.build_seconds" and "photon_map.build_seconds", the sum of its phases'
-   "photon_map.<phase>_seconds": take (the pass's segments indexed, or copied where its run
+   "photon_map.deposits", "beam_map.beams", "beam_map.pieces" (cskBeamMapBuild's),
+   "beam_map.build_seconds", "guide.build_seconds" and "photon_map.build_seconds", the sum of its
+   phases' "photon_map.<phase>_seconds": take (the pass's segments indexed, or copied where its run
    table would not fit), copy (deposits into nodes, with a Global or PerQuery radius), top
    (the parallel split levels), bottom (the subtrees below them, with their records and
    times in node order and, but for Knn, their reach), payload (the top levels' records and
@@ -147,16 +147,18 @@ typedef struct CSKPhotonHeader {
     uint16_t host_bits;
 } CSKPhotonHeader;
 
-/* A beam segment and its kernel radius (csk::beam::Header): the host sets p0, p1, radius
-   and host_bits; the build sets csk_reserved. The radius is >= 0 and each end +- radius
-   within +-1.844e18, Embree's range; a beam map refuses others. */
+/* A beam segment and its kernel's width (csk::beam::Header): the host sets p0, p1, radius,
+   host_bits and cone_slope; the build sets csk_reserved. Radius and cone_slope are >= 0, and
+   the box of the kernel's widest width under the map's pixel footprint (csk::beam::bounds, the
+   larger of csk::beam::width at p0 and at p1) within +-1.844e18, Embree's range; a beam map
+   refuses others. */
 typedef struct CSKBeamHeader {
     float p0[3];
     float p1[3];
-    float radius;     /* the kernel's width at p0 */
-    float cone_slope; /* its growth a unit of length along the beam (csk::beam::Header) */
+    float radius; /* the kernel's width at p0 */
     uint16_t csk_reserved;
     uint16_t host_bits;
+    float cone_slope; /* its growth a unit of length along the beam (csk::beam::Header) */
 } CSKBeamHeader;
 
 /* csk::beam::PixelFootprint: where a camera sees them, no beam is narrower than angle times
