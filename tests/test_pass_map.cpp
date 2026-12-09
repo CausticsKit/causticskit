@@ -1836,10 +1836,12 @@ TEST(PhotonMap, StaticTimedIsUntimed) {
 
 // What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
 // the same accepted nodes in the same order, of raw visits that are a subsequence of its,
-// for pick and gather_knn from the root box, and the build's time_widths from no box.
-// gather's are its own scan's: kLeaf's accepted nodes in another order
-// (WalkFindsTheSameAtAnyScan). knn_radii's scan fills its heap in another order and ends
-// with the same nearest: its radii are pinned (PhotonMapParity, KnnRadiusIsTheKnnthNeighbour).
+// for pick and gather_knn from the root box, and from a node with no box, as mr-sanders'
+// build walked. gather's are its own scan's: kLeaf's accepted nodes in another order
+// (WalkFindsTheSameAtAnyScan). The build's searches (knn_radii, time_widths) scan ranges of
+// kKnnScan, fill their heaps in another order and keep the same nearest but at a tie at the
+// N-th: pinned by PhotonMapParity, KnnRadiusIsTheKnnthNeighbour and
+// GpuPhotonMap.BuildsTimeWidthsOnTheDevice.
 TEST(PhotonMap, WalkVisitsTheSameInOrder) {
     Device d = new_device();
     Map map = new_map(d.get());

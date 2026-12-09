@@ -9,9 +9,10 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// knn_radius2's Scan (walk; 32: unsourced). With replace_top, mr-sanders' radius stage took
-// 0.74-0.82 of its time at kLeaf's scan with a pop and a push, on four scenes, one of them
-// also rendered on the GPU (PLAN.md 23).
+// knn_radius2's and time_width's Scan (walk; 32: unsourced). With replace_top, mr-sanders'
+// radius stage took 0.74-0.82 of its time at kLeaf's scan with a pop and a push, on four
+// scenes, one of them also rendered on the GPU (PLAN.md 23); a timed build, 0.91-0.96 of its
+// time at kLeaf's on the CPU and 0.82-0.87 on an RTX 3090 (PLAN.md 37).
 inline constexpr uint32_t kKnnScan = 32;
 // gpu/knn.cu's heap: a deposit and its neighbours (64: unsourced; mr-sanders takes 16).
 inline constexpr uint32_t kKnnHeap = 65;
@@ -116,7 +117,7 @@ CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, Photo
                               Images images, float& r2, float& h) {
     Index k = 0;
     r2 = cap2;
-    walk(
+    walk<kKnnScan>(
         p, n, p[i].pos, [&](uint32_t) { return r2; },
         [&](uint32_t j, float x) {
             if (!(x < r2) || !timed(j))
