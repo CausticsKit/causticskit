@@ -1170,8 +1170,8 @@ TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
                                       map + std::max(n * int64_t{24 + 31} + kCub,
                                                      n_timed ? n * int64_t{8 + 1} + heaps : 0));
                         } else {
-                            for (uint32_t j = 0;
-                                 auto const& ph : download(g.photons<RgbPhoton>().photons, n)) {
+                            uint32_t j = 0;
+                            for (auto const& ph : download(g.photons<RgbPhoton>().photons, n)) {
                                 got[j] = ph.node;
                                 recs[j++] = ph.record;
                             }
