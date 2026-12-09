@@ -303,6 +303,11 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   `REQUIRE_SINGLE_ANYHIT_CALL`, without which OptiX may call a photon's any-hit more
   than once, and a beam map's `DISABLE_ANYHIT`, for intersection programs that sum
   (mr-sanders').
+- The structures' build preference (`CSKGpuMapDesc::build_quality`, Embree's qualities
+  as `CSKBeamMapDesc`'s): by default LOW, OptiX's `PREFER_FAST_BUILD`, for maps built
+  every pass; MEDIUM is no preference and HIGH `PREFER_FAST_TRACE`. HIGH rendered
+  mr-sanders' gwc5m in 0.974-0.976 of the time and its other GPU scenes in 1.000-1.012
+  (PLAN.md 32); the order OptiX visits primitives in changes, so images do too.
 - `numPayloadValues` at least the lookup's words, or, with payload types
   (`OptixModuleCompileOptions::payloadTypes`, `numPayloadValues` 0), a type whose
   semantics let the lookup's programs read and write those words; `numAttributeValues`

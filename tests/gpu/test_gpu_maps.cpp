@@ -664,8 +664,9 @@ TEST(GpuPhotonMap, TakesPerQueryWithoutAccel) {
 
 // Plan-m3 2.3 and critic G15: what the builds pass OptiX, seen through the host's table, which
 // the runtime calls OptiX through. The GAS's input has the desc's geometry flags, a photon map's
-// REQUIRE_SINGLE_ANYHIT_CALL by default (optix_programs.h), and both builds allow compaction
-// and emit its size only when the desc compacts.
+// REQUIRE_SINGLE_ANYHIT_CALL by default (optix_programs.h); both builds take the preference of
+// the desc's quality, PREFER_FAST_BUILD by default, and allow compaction and emit its size only
+// when the desc compacts.
 TEST(GpuPhotonMap, BuildsWithTheDescsFlags) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -679,10 +680,15 @@ TEST(GpuPhotonMap, BuildsWithTheDescsFlags) {
     ASSERT_TRUE(g);
     csk::Device const dev(csk::DeviceDesc::defaults());
     csk::PhotonMap const m = cpu_map(dev, 100, csk::Radius::deposited());
+    unsigned const prefer[] = {OPTIX_BUILD_FLAG_PREFER_FAST_BUILD, OPTIX_BUILD_FLAG_NONE,
+                               OPTIX_BUILD_FLAG_PREFER_FAST_TRACE}; // LOW to HIGH
+    uint32_t k = 0;
     for (unsigned flags : {CSK_GPU_GEOMETRY_FLAGS_DEFAULT, unsigned{OPTIX_GEOMETRY_FLAG_NONE}})
         for (bool compact : {true, false}) {
+            uint32_t const q = k++ % 3;
             csk::gpu::MapDesc md = with(CSK_GPU_ACCEL_IAS, compact);
             md.geometry_flags = flags;
+            md.build_quality = q;
             csk::gpu::PhotonMap gm(g, md);
             builds.clear();
             ASSERT_TRUE(gm.upload(m));
@@ -692,6 +698,7 @@ TEST(GpuPhotonMap, BuildsWithTheDescsFlags) {
                           ? unsigned{OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL}
                           : flags);
             for (Build const& b : builds) {
+                EXPECT_EQ(b.build_flags & ~unsigned{OPTIX_BUILD_FLAG_ALLOW_COMPACTION}, prefer[q]);
                 EXPECT_EQ((b.build_flags & OPTIX_BUILD_FLAG_ALLOW_COMPACTION) != 0, compact);
                 EXPECT_EQ(b.emitted, compact ? 1u : 0u);
             }
@@ -740,6 +747,14 @@ TEST(GpuPhotonMap, ChecksItsDeviceAndDesc) {
     md.size = 0;
     EXPECT_FALSE(csk::gpu::PhotonMap(with_optix, md));
     EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
+    // Embree's REFIT, and past it, refused under any accel.
+    for (uint32_t q : {3u, UINT32_MAX}) {
+        md = with(CSK_GPU_ACCEL_NONE);
+        md.build_quality = q;
+        EXPECT_FALSE(csk::gpu::PhotonMap(with_optix, md));
+        EXPECT_EQ(with_optix.error(&message), CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_NE(message.find("build_quality"), std::string::npos) << message;
+    }
     EXPECT_EQ(cskNewGpuPhotonMap(with_optix.get(), nullptr), nullptr);
     EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
     csk::gpu::PhotonMap g(with_optix);

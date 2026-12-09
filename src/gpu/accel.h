@@ -18,8 +18,9 @@ void check_optix(OptixFunctionTable const& t, OptixResult r, char const* call);
 // smaller (mr-sanders gpu/accel.h:51-66).
 class Accel {
   public:
-    // Frees the old structure first. Waits for the build; throws a Failure.
-    void build(CSKDeviceImpl* d, OptixBuildInput const& input, bool compact);
+    // Frees the old structure first; compacts where `flags` allow it. Waits for the build;
+    // throws a Failure.
+    void build(CSKDeviceImpl* d, OptixBuildInput const& input, unsigned flags);
     OptixTraversableHandle handle() const { return handle_; }
     void reset() noexcept {
         storage_.reset();

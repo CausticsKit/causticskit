@@ -13,19 +13,20 @@ CUdeviceptr ptr(DeviceMemory const& m) {
 
 } // namespace
 
-// mr-sanders Accel::build (gpu/accel.cpp:8-50), but for two things. Compaction is the desc's
-// (always on in mr-sanders), and the temp buffer is freed before the compacted one is allocated
-// (Cycles; plan-m3 graft 9), so the peak is max(temp + output, output + compacted).
-void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, bool compact) {
+// mr-sanders Accel::build (gpu/accel.cpp:8-50), but for three things. The build preference and
+// compaction are the desc's (PREFER_FAST_BUILD and always compacted in mr-sanders), and the temp
+// buffer is freed before the compacted one is allocated (Cycles; plan-m3 graft 9), so the peak is
+// max(temp + output, output + compacted).
+void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, unsigned flags) {
     reset();
     Gpu const& g = *d->gpu;
     auto const& t = *static_cast<OptixFunctionTable const*>(g.desc.optix_function_table);
     auto const optix = static_cast<OptixDeviceContext>(g.desc.optix_context);
     auto const stream = static_cast<CUstream>(g.desc.stream);
 
+    bool const compact = flags & OPTIX_BUILD_FLAG_ALLOW_COMPACTION;
     OptixAccelBuildOptions opts{};
-    opts.buildFlags = OPTIX_BUILD_FLAG_PREFER_FAST_BUILD |
-                      (compact ? unsigned{OPTIX_BUILD_FLAG_ALLOW_COMPACTION} : 0u);
+    opts.buildFlags = flags;
     opts.operation = OPTIX_BUILD_OPERATION_BUILD;
 
     OptixAccelBufferSizes sizes{};
@@ -81,6 +82,11 @@ void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, bool compact) 
 // no reference to its inputs (OptiX Programming Guide, "Acceleration structures").
 void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMapDesc const& desc) {
     reset();
+    // The desc's quality, LOW to HIGH.
+    constexpr unsigned prefer[] = {OPTIX_BUILD_FLAG_PREFER_FAST_BUILD, OPTIX_BUILD_FLAG_NONE,
+                                   OPTIX_BUILD_FLAG_PREFER_FAST_TRACE};
+    unsigned const flags = prefer[desc.build_quality] |
+                           (desc.compact ? unsigned{OPTIX_BUILD_FLAG_ALLOW_COMPACTION} : 0u);
     CUdeviceptr const aptr = ptr(boxes);
     unsigned const geometry_flags = desc.geometry_flags;
     OptixBuildInput gi{};
@@ -89,7 +95,7 @@ void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMap
     gi.customPrimitiveArray.numPrimitives = n;
     gi.customPrimitiveArray.flags = &geometry_flags;
     gi.customPrimitiveArray.numSbtRecords = 1;
-    gas_.build(d, gi, desc.compact);
+    gas_.build(d, gi, flags);
     boxes.reset();
     if (desc.accel != CSK_GPU_ACCEL_IAS)
         return;
@@ -111,7 +117,7 @@ void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMap
     ii.type = OPTIX_BUILD_INPUT_TYPE_INSTANCES;
     ii.instanceArray.instances = ptr(d_rec);
     ii.instanceArray.numInstances = 1;
-    ias_.build(d, ii, desc.compact);
+    ias_.build(d, ii, flags);
 }
 
 void GpuMap::check_capacity(Gpu const& g, CSKGpuMapDesc const& desc, char const* what,
