@@ -7,8 +7,9 @@ if(CAUSTICSKIT_ENABLE_SANITIZERS)
     set(_csk_env ENVIRONMENT_MODIFICATION "ASAN_OPTIONS=string_append::protect_shadow_gap=0")
 endif()
 set(_csk_tests csk_gpu_tests csk_gpu_fault_tests)
-add_executable(csk_gpu_tests test_gpu_cull.cpp test_gpu_device.cpp test_gpu_deposits.cpp
-                             test_gpu_guide.cpp test_gpu_maps.cpp credit.cu cull.cu deposit.cu)
+add_executable(csk_gpu_tests test_gpu_beams.cpp test_gpu_cull.cpp test_gpu_device.cpp
+                             test_gpu_deposits.cpp test_gpu_guide.cpp test_gpu_maps.cpp credit.cu
+                             cull.cu deposit.cu)
 # A sticky fault ends CUDA in its process (test_gpu_fault.cpp).
 add_executable(csk_gpu_fault_tests test_gpu_fault.cpp fault.cu)
 set_target_properties(csk_gpu_tests csk_gpu_fault_tests PROPERTIES

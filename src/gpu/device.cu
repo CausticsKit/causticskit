@@ -28,6 +28,18 @@ __global__ void beam_boxes_kernel(beam::Header const* beams, uint32_t n, Box* bo
     boxes[i] = {{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}};
 }
 
+__global__ void beam_check_kernel(beam::Header* beams, uint32_t n, uint32_t* refused) {
+    uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    beams[i].csk_reserved = 0;
+    // cskBeamMapBuild's test (beam_map.cpp)
+    Bounds3f const b = beam::bounds(beams[i]);
+    for (int c = 0; c < 3; ++c)
+        if (!(beams[i].radius >= 0.0f && b.lo[c] > -1.844e18f && b.hi[c] < 1.844e18f))
+            *refused = 1;
+}
+
 __global__ void deposit_radii_kernel(PhotonNode* nodes, uint32_t n, float radius,
                                      PhotonTime const* times, uint32_t* found) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -64,6 +76,12 @@ int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexce
 int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept {
     beam_boxes_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
         static_cast<beam::Header const*>(beams), n, boxes);
+    return cudaPeekAtLastError();
+}
+
+int beam_check(void* beams, uint32_t n, uint32_t* refused, void* stream) noexcept {
+    beam_check_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<beam::Header*>(beams), n, refused);
     return cudaPeekAtLastError();
 }
 

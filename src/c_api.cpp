@@ -19,6 +19,7 @@
 #endif
 #include <causticskit/causticskit_gpu.h>
 #if CSK_ENABLE_GPU
+#include "gpu/beams.h"
 #include "gpu/cull_mask.h"
 #include "gpu/deposits.h"
 #include "gpu/guide.h"
@@ -39,7 +40,7 @@ template <class R, class F> R guarded(CSKDeviceImpl* d, R fallback, F&& f) noexc
         return f();
     } catch (csk::detail::Failure const& e) {
         if (d)
-            d->record(e.code, e.what());
+            d->record(e.code, e.what(), e.severity);
     } catch (std::bad_alloc const&) {
         if (d)
             d->record(CSK_ERROR_OUT_OF_MEMORY, "out of memory");
@@ -384,6 +385,48 @@ CSK_API bool cskGpuBeamMapGetData(CSKGpuBeamMap m, CSKGpuBeamMapData* data) CSK_
     *data = m->data();
     return true;
 }
+
+namespace {
+// A device beam build's arguments, after emptying the map: cskBeamMapBuild's, untimed (GM1).
+void check_beam_build(std::string const& what, bool timed, float max_radius) {
+    check(max_radius > 0.0f, (what + ": max_radius <= 0").c_str());
+    if (timed)
+        throw csk::detail::Failure(CSK_ERROR_UNSUPPORTED,
+                                   what + ": timed beams' widths need the CPU map");
+}
+} // namespace
+
+CSK_API bool cskGpuBeamMapBuild(CSKGpuBeamMap m, CSKGpuBeamArrays const* a,
+                                float max_radius) CSK_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        csk::detail::Scope const s(*m->device->gpu);
+        m->clear();
+        check_desc(a, "CSKGpuBeamArrays: size < sizeof(CSKGpuBeamArrays)");
+        check(!a->count || (a->headers && (a->records || !a->record_bytes)),
+              "cskGpuBeamMapBuild: null arrays");
+        check_beam_build("cskGpuBeamMapBuild", a->times != nullptr, max_radius);
+        m->build(*a, "cskGpuBeamMapBuild");
+        return true;
+    });
+}
+
+CSK_API bool cskGpuBeamMapBuildBeams(CSKGpuBeamMap m, CSKGpuBeams b,
+                                     float max_radius) CSK_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        csk::detail::Scope const s(*m->device->gpu);
+        m->clear();
+        check(b != nullptr, "cskGpuBeamMapBuildBeams: null beams");
+        check_device(m, b);
+        check_beam_build("cskGpuBeamMapBuildBeams", b->desc.timed, max_radius);
+        m->build(b->arrays(), "cskGpuBeamMapBuildBeams");
+        b->empty();
+        return true;
+    });
+}
 #else
 CSK_API CSKGpuBeamMap cskNewGpuBeamMap(CSKDevice d, CSKGpuMapDesc const*) CSK_NOEXCEPT {
     if (d)
@@ -398,6 +441,12 @@ CSK_API bool cskGpuBeamMapUpload(CSKGpuBeamMap, CSKBeamMap) CSK_NOEXCEPT {
 }
 CSK_API void cskGpuBeamMapClear(CSKGpuBeamMap) CSK_NOEXCEPT {}
 CSK_API bool cskGpuBeamMapGetData(CSKGpuBeamMap, CSKGpuBeamMapData*) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuBeamMapBuild(CSKGpuBeamMap, CSKGpuBeamArrays const*, float) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuBeamMapBuildBeams(CSKGpuBeamMap, CSKGpuBeams, float) CSK_NOEXCEPT {
     return false;
 }
 #endif
@@ -616,6 +665,100 @@ CSK_API bool cskGpuPhotonMapBuild(CSKGpuPhotonMap, CSKGpuDepositArrays const*,
 }
 CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap, CSKGpuDeposits,
                                           CSKRadiusDesc const*) CSK_NOEXCEPT {
+    return false;
+}
+#endif
+
+/* --------------------------------------------------------------- gpu beams */
+
+#if CSK_ENABLE_GPU
+CSK_API CSKGpuBeams cskNewGpuBeams(CSKDevice d, CSKGpuBeamsDesc const* desc) CSK_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, CSKGpuBeams{}, [&] {
+        check(d->gpu != nullptr, "cskNewGpuBeams: not a GPU device");
+        check_desc(desc, "CSKGpuBeamsDesc: not initialized by cskGpuBeamsDescInit");
+        check(desc->slots >= 1 && desc->slots <= INT_MAX &&
+                  desc->capacity <= std::numeric_limits<uint32_t>::max(),
+              "CSKGpuBeamsDesc: slots not in [1, INT_MAX], or capacity past 2^32 - 1");
+        CSKGpuBeamsDesc bd = *desc;
+        if (bd.capacity == 0)
+            bd.capacity = bd.slots;
+        return new CSKGpuBeamsImpl(d, bd);
+    });
+}
+
+CSK_API void cskRetainGpuBeams(CSKGpuBeams b) CSK_NOEXCEPT {
+    retain(b);
+}
+CSK_API void cskReleaseGpuBeams(CSKGpuBeams b) CSK_NOEXCEPT {
+    csk::detail::release_object(b);
+}
+
+CSK_API bool cskGpuBeamsGetSlots(CSKGpuBeams b, CSKGpuBeamSlots* slots) CSK_NOEXCEPT {
+    if (!b || !slots)
+        return false;
+    *slots = b->slots();
+    return true;
+}
+
+CSK_API bool cskGpuBeamsCompact(CSKGpuBeams b) CSK_NOEXCEPT {
+    if (!b)
+        return false;
+    return guarded(b->device, false, [&] {
+        b->compact();
+        return true;
+    });
+}
+
+CSK_API bool cskGpuBeamsDownload(CSKGpuBeams b, CSKPass p, uint32_t block) CSK_NOEXCEPT {
+    if (!b)
+        return false;
+    return guarded(b->device, false, [&] {
+        check(p != nullptr, "cskGpuBeamsDownload: null pass");
+        check(p->desc.kind == CSK_PASS_BEAMS && p->desc.record_bytes == b->desc.record_bytes &&
+                  p->desc.timed == b->desc.timed,
+              "cskGpuBeamsDownload: not a beam pass of the beams' record_bytes and timing");
+        return b->download(*p, block);
+    });
+}
+
+CSK_API bool cskGpuBeamsGetArrays(CSKGpuBeams b, CSKGpuBeamArrays* arrays) CSK_NOEXCEPT {
+    if (!b || !arrays)
+        return false;
+    *arrays = b->arrays();
+    return true;
+}
+
+CSK_API bool cskGpuBeamsClear(CSKGpuBeams b) CSK_NOEXCEPT {
+    if (!b)
+        return false;
+    return guarded(b->device, false, [&] {
+        b->clear();
+        return true;
+    });
+}
+#else
+CSK_API CSKGpuBeams cskNewGpuBeams(CSKDevice d, CSKGpuBeamsDesc const*) CSK_NOEXCEPT {
+    if (d)
+        d->record(CSK_ERROR_UNSUPPORTED, "this build has no GPU runtime (CAUSTICSKIT_ENABLE_GPU)");
+    return nullptr;
+}
+CSK_API void cskRetainGpuBeams(CSKGpuBeams) CSK_NOEXCEPT {}
+CSK_API void cskReleaseGpuBeams(CSKGpuBeams) CSK_NOEXCEPT {}
+CSK_API bool cskGpuBeamsGetSlots(CSKGpuBeams, CSKGpuBeamSlots*) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuBeamsCompact(CSKGpuBeams) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuBeamsDownload(CSKGpuBeams, CSKPass, uint32_t) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuBeamsGetArrays(CSKGpuBeams, CSKGpuBeamArrays*) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuBeamsClear(CSKGpuBeams) CSK_NOEXCEPT {
     return false;
 }
 #endif

@@ -165,13 +165,14 @@ does, and then:
   photons in another order, each with the CPU build's radius and time width, Knn's and the
   widths' under "Bits" below (`GpuKdOrder.IsTheCpuBuildsOnTheDevice`,
   `GpuPhotonMap.BuildsTimeWidthsOnTheDevice`).
-- On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread
-  stored first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`); lookups are
-  under GPU's "Bits" below. One GPU repeats its bits run to run in a test
-  (`OptixTest.OneGpuRepeatsItsBits`: Compact's store, device builds, the kd walk, and
-  OptiX lookups in IEEE and fast-math modules), not as a guarantee, since OptiX documents
-  neither build determinism nor any-hit order; xpu and multi-GPU results are statistical
-  only (PLAN.md 7).
+- On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread stored
+  first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`), and `gpu::Beams` a
+  wave's beams in key order, those of equal keys in any order
+  (`GpuBeams.KeepsKeyOrderAcrossWaves`); lookups are under GPU's "Bits" below. One GPU
+  repeats its bits run to run in a test (`OptixTest.OneGpuRepeatsItsBits`: Compact's
+  store, device builds, the kd walk, and OptiX lookups in IEEE and fast-math modules), not
+  as a guarantee, since OptiX documents neither build determinism nor any-hit order; xpu
+  and multi-GPU results are statistical only (PLAN.md 7).
 - The kd walk's miscompile check, `OptixTest.KdWalkOnTheDeviceMatchesTheCpuAndTheGas`,
   runs at OptiX's level 0 and its default: `-fmad=false` modules find the CPU's photons
   bitwise. A fast-math raygen finds them at both levels but pairs whose d² is within
@@ -181,9 +182,9 @@ does, and then:
 
 ## GPU
 
-The GPU runtime (`causticskit_gpu.h`, `.hpp`) keeps maps, guides, deposits and cull masks in
-device memory. The host's device code reaches them through views in its launch params,
-and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
+The GPU runtime (`causticskit_gpu.h`, `.hpp`) keeps maps, guides, photon and beam stores and
+cull masks in device memory. The host's device code reaches them through views in its launch
+params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 
 ### Devices and calls
 
@@ -196,22 +197,23 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   `nvidia-smi`'s PCI order (on the test machine, with an RTX 4070 Laptop and an
   RTX 3090, CUDA's 0 is the 3090 and `nvidia-smi`'s the 4070). Find a GPU by its UUID
   (`cudaDeviceProp::uuid`, `nvidia-smi -L`, `CUDA_VISIBLE_DEVICES=GPU-<uuid>`).
-- The optional parent is a CPU device. It is retained, its error callback serves when
-  the desc gives none, and its budget accounts for the host copies GPU objects keep
-  (`cskGpuGuideCollect`'s, `cskGpuDepositsDownload`'s). The GPU device's own budget counts
-  device memory; `CSK_MEMORY_BUDGET_AUTO` is the free memory less 256 MiB, plus what the
-  device holds, so that its room is the free memory less 256 MiB. The CPU's entry points
-  refuse a GPU device, except `cskPhotonMapBuildWith`, which finds a `Knn` map's radii on
-  one; CPU maps, guides and passes of any CPU device go to and from its objects.
+- The optional parent is a CPU device. It is retained, its error callback serves when the
+  desc gives none, and its budget accounts for the host copies GPU objects keep
+  (`cskGpuGuideCollect`'s, `cskGpuDepositsDownload`'s, `cskGpuBeamsDownload`'s). The GPU
+  device's own budget counts device memory; `CSK_MEMORY_BUDGET_AUTO` is the free memory
+  less 256 MiB, plus what the device holds, so that its room is the free memory less
+  256 MiB. The CPU's entry points refuse a GPU device, except `cskPhotonMapBuildWith`,
+  which finds a `Knn` map's radii on one; CPU maps, guides and passes of any CPU device go
+  to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
-  return: `cskNewGpuDeposits`, `cskNewGpuCullMask`, the uploads, both builds,
-  `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuDepositsCompact` and
-  `cskGpuDepositsDownload`. `cskGpuGuideDiscard`, `cskGpuDepositsClear` and
-  `cskGpuCullMaskClear` queue their work and return. A map's clear queues none, though
-  `cudaFree`, the default free, may synchronize. The Get calls make no CUDA call, nor does
-  a call with nothing to do: an upload at the map's generation, a guide upload with
-  nothing to copy, a Compact of 0, an empty store's Download, a Collect or Discard without
-  feedback tables.
+  return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
+  builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, both stores' Compact and Download.
+  `cskGpuGuideDiscard`, both stores' Clear and `cskGpuCullMaskClear` queue their work and
+  return. A map's clear queues none, though `cudaFree`, the default free, may synchronize.
+  The Get calls make no CUDA call, nor does a call with nothing to do: an upload at the
+  map's generation, a guide upload with nothing to copy, a deposits' Compact of 0, an empty
+  store's Download, a Collect or Discard without feedback tables. A beams' Compact always
+  makes one: it reads the wave's count.
 - Compact, Collect and the builds read what device code wrote once the work queued on
   the device's stream before them is done; the host orders other streams' work first.
 - A call that finds a CUDA error pending that is not the library's does nothing and fails
@@ -234,12 +236,14 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()` |
 | `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
+| `gpu::BeamSlots<R>` | `gpu::Beams<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
 | `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
-- A map's and a guide's pointers stay valid until their next upload, build or clear, the
-  slots and a cull mask's bits until the release. The call that replaces or clears them
-  frees or overwrites them at once (the host's allocator gets the device's stream), so
-  launches that read them are queued on that stream before it or have finished.
+- A map's and a guide's pointers stay valid until their next upload, build or clear, a
+  beam store's slots until a Compact grows them, a photon store's slots and a cull mask's
+  bits until the release. The call that replaces or clears them frees or overwrites them
+  at once (the host's allocator gets the device's stream), so launches that read them are
+  queued on that stream before it or have finished.
 - `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
   Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two
   32 B sectors at any alignment, as in mr-sanders' `SurfacePhoton`, and `report`
@@ -247,7 +251,7 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   and `host_bits(i)` read photon i. A record for a GPU map is aligned to at most 8 B
   (`gpu.h` asserts it). A NONE map, the kd walk's, holds two arrays as a CPU map's, uploaded or
   built on the device, whose nodes the walk reads 24 B apart.
-- Each view is standard layout and trivially copyable (`gpu.h`:75-91 asserts it for all
+- Each view is standard layout and trivially copyable (`gpu.h`:105-124 asserts it for all
   but `PhotonMapView`, whose members are plain: `photon.h`:89-99), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values
   (`OptixModuleCompileOptions::boundValues`). mr-sanders binds its map's count to 0

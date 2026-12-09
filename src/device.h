@@ -25,10 +25,13 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// A failure inside the runtime, reported by the C entry point on its calling thread.
+// A failure inside the runtime, reported by the C entry point on its calling thread; a
+// warning where the call's contract expects it, for the host to act on.
 struct Failure : std::runtime_error {
-    Failure(CSKError c, std::string const& message) : std::runtime_error(message), code(c) {}
+    Failure(CSKError c, std::string const& message, CSKSeverity s = CSK_SEVERITY_ERROR)
+        : std::runtime_error(message), code(c), severity(s) {}
     CSKError code;
+    CSKSeverity severity;
 };
 
 struct Gpu; // gpu/device.h
@@ -43,7 +46,8 @@ struct CSKDeviceImpl {
 
     // Keeps the first error on the calling thread since its last take_error, and passes
     // every error to the host's callback.
-    void record(CSKError code, char const* message) noexcept;
+    void record(CSKError code, char const* message,
+                CSKSeverity severity = CSK_SEVERITY_ERROR) noexcept;
     CSKError take_error(char const** message) noexcept;
     // A failure the library recovers from: to the host's callback as a warning, kept nowhere.
     void warn(CSKError code, char const* message) const noexcept {

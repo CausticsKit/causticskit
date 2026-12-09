@@ -84,8 +84,10 @@ csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Cone, weight);
 ## The GPU
 
 The GPU runtime copies a CPU-built map to a device, or builds one there over the deposits
-the host's device code stores in a `csk::gpu::Deposits` (`gmap.build(deposits, radius)`),
-and builds an OptiX acceleration structure over it; the host's own OptiX programs call
+the host's device code stores in a `csk::gpu::Deposits` (`gmap.build(deposits, radius)`) or
+the beams it appends to a `csk::gpu::Beams`, each with a key that orders them as the CPU
+tracer would (`gbeams.build(beams, max_radius)`; a wave that outgrows its slots is appended
+anew), and builds an OptiX acceleration structure over it; the host's own OptiX programs call
 `csk::optix`'s bodies, one line each. `cskref` is CPU only, so the examples are the library's
 GPU tests in `tests/gpu/` (PLAN.md 18). `docs/conventions.md`'s GPU section gives the
 runtime's rules: devices and calls, views, the rays' payload words and hit groups, what the

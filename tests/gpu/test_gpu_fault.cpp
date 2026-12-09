@@ -20,9 +20,9 @@ void queue_fault(cudaStream_t stream);
 
 // After the fault, from a thread with no context current, each object's call that would do work
 // fails (plan-m5 GH3b; causticskit_gpu.h:13-14: the fault returns at every later call): uploads of
-// CPU photon and beam maps of a new generation, a Compact, a non-empty store's Download, a build on
-// the device, a collect and a cull mask's clear, with CSK_ERROR_DEVICE, or CSK_ERROR_OUT_OF_MEMORY
-// where the host's allocator returns null as its cudaMalloc meets the fault
+// CPU photon and beam maps of a new generation, a photon or beam store's Compact and non-empty
+// Download, builds on the device, a collect and the clears, with CSK_ERROR_DEVICE, or
+// CSK_ERROR_OUT_OF_MEMORY where the host's allocator returns null as its cudaMalloc meets the fault
 // (causticskit_gpu.h:11-12, 31-32); a CPU map's Knn build with the device succeeds
 // (cskPhotonMapBuildWith). Then every GPU object, holding device memory and, for the guide's
 // tables and a download's copy, the parent's, then the GPU devices, are released: each allocation
@@ -68,6 +68,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
         csk::gpu::Guide guide;
         csk::gpu::Deposits<RgbPhoton> dep;
         csk::gpu::CullMask cull;
+        csk::gpu::Beams<csk::RgbBeam> beams;
     } o[2];
     csk::gpu::MapDesc md;
     md.accel = CSK_GPU_ACCEL_NONE;
@@ -92,6 +93,25 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
         ASSERT_TRUE(o[i].dep.compact(8)); // a store for the Download after the fault
         o[i].cull = csk::gpu::CullMask(gdev[i], 1.0f);
         ASSERT_TRUE(o[i].cull);
+        if (beams) {
+            o[i].beams = csk::gpu::Beams<csk::RgbBeam>(gdev[i], 8);
+            csk::gpu::BeamSlots<csk::RgbBeam> const bs = o[i].beams.slots();
+            uint64_t const count = 8;
+            auto const append = [&] { // 8 finite beams
+                ASSERT_EQ(cudaMemset(bs.headers, 0, 8 * sizeof(csk::beam::Header)), cudaSuccess);
+                ASSERT_EQ(cudaMemset(bs.records, 0, 8 * sizeof(csk::RgbBeam)), cudaSuccess);
+                ASSERT_EQ(cudaMemset(bs.keys, 0, 8 * sizeof(uint64_t)), cudaSuccess);
+                ASSERT_EQ(cudaMemcpy(bs.count, &count, sizeof(count), cudaMemcpyHostToDevice),
+                          cudaSuccess);
+            };
+            append();
+            ASSERT_TRUE(o[i].beams.compact());
+            csk::BeamPass<csk::RgbBeam> beam_pass(cpu);
+            ASSERT_TRUE(o[i].beams.download(beam_pass, 0));
+            EXPECT_EQ(beam_pass.count(), 8);
+            append();
+            ASSERT_TRUE(o[i].beams.compact()); // a store for the calls after the fault
+        }
     }
     EXPECT_GT(parent.stat("memory.bytes"), 0.0);
 
@@ -117,6 +137,14 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
             fails(o[i].pm.build(o[i].dep.arrays(), csk::Radius::deposited()), true);
             fails(o[i].guide.collect(g));
             fails(o[i].cull.clear());
+            if (beams) {
+                csk::BeamPass<csk::RgbBeam> beam_pass(cpu);
+                fails(o[i].beams.compact());
+                fails(o[i].beams.download(beam_pass, 0));
+                fails(o[i].bm.build(o[i].beams, 0.1f), true);
+                fails(o[i].bm.build(o[i].beams.arrays(), 0.1f), true);
+                fails(o[i].beams.clear());
+            }
             csk::PhotonPass<RgbPhoton> one(cpu);
             one.block(0).push({{0.0f, 0.0f, 0.0f}, 0.1f}, {});
             csk::PhotonMap knn(cpu);

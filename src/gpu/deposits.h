@@ -9,6 +9,7 @@
 
 #include "../pass.h"
 #include "device.h"
+#include "store.h"
 
 CSK_API_NAMESPACE_BEGIN
 
@@ -28,14 +29,10 @@ struct CSKGpuDepositsImpl : csk::detail::Object {
     CSKGpuDepositsDesc const desc;
 
   private:
-    struct Arrays {
-        csk::detail::DeviceMemory nodes, records, times;
-    };
-    void allocate(Arrays& a, uint64_t n, char const* what);
-    csk::detail::DepositArrays view(Arrays const& a) const;
+    csk::detail::DepositArrays view(csk::detail::StoreArrays const& a) const;
     void check_failed() const;
 
-    Arrays slots_, store_;
+    csk::detail::StoreArrays slots_, store_;
     csk::detail::DeviceMemory stored_;
     csk::detail::DeviceMemory index_; // the select's kept slots, then their count
     csk::detail::DeviceMemory scratch_;

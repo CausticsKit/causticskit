@@ -67,6 +67,36 @@ template <class R> struct DepositSlots {
     }
 };
 
+// Where a wave's device programs append their beams, in any order, each with a key that places
+// it in the store (gpu::Beams): the host's photon index and the photon's beam count give the CPU
+// tracer's order.
+template <class R> struct BeamSlots {
+    beam::Header* headers = nullptr;
+    R* records = nullptr;
+    PhotonTime* times = nullptr; // a timed store's
+    uint64_t* keys = nullptr;
+    uint64_t* count = nullptr; // the wave's appends, past n too
+    uint32_t n = 0;
+
+#if defined(__CUDACC__)
+    // As a BeamPass block's push, the header as it is (csk_reserved is the build's) and a timed
+    // store's time t, or the whole shutter. False past the slots: the wave's compact grows them
+    // and fails, and the host appends the wave anew.
+    __device__ bool append(uint64_t key, beam::Header const& b, R const& r,
+                           PhotonTime const* t = nullptr) const {
+        auto const i = atomicAdd(reinterpret_cast<unsigned long long*>(count), 1ull);
+        if (i >= n)
+            return false;
+        headers[i] = b;
+        records[i] = r;
+        keys[i] = key;
+        if (times)
+            times[i] = t ? *t : PhotonTime{};
+        return true;
+    }
+#endif
+};
+
 } // namespace gpu
 
 // Launch params are copied as bytes, and a host binds a field as an OptiX bound value by its
@@ -80,6 +110,9 @@ static_assert(std::is_standard_layout_v<BeamMapView<RgbBeam>> &&
               "a launch param");
 static_assert(std::is_standard_layout_v<gpu::DepositSlots<RgbPhoton>> &&
                   std::is_trivially_copyable_v<gpu::DepositSlots<RgbPhoton>>,
+              "a launch param");
+static_assert(std::is_standard_layout_v<gpu::BeamSlots<RgbBeam>> &&
+                  std::is_trivially_copyable_v<gpu::BeamSlots<RgbBeam>>,
               "a launch param");
 static_assert(std::is_standard_layout_v<guide::GuideView> &&
                   std::is_trivially_copyable_v<guide::GuideView>,

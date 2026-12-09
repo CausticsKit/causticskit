@@ -38,6 +38,8 @@ int main(void) {
     Found f;
     CSKGpuBeamMap gbeams;
     CSKGpuBeamMapData gbdata;
+    CSKGpuBeamsDesc gbeam_store_desc;
+    CSKGpuBeams gbeam_store;
     CSKBeamMapDesc beam_desc;
     CSKBeamMap beams;
     CSKPassDesc pass_desc;
@@ -175,6 +177,15 @@ int main(void) {
                     !cskGpuBeamMapUpload(gbeams, beams) || !cskGpuBeamMapGetData(gbeams, &gbdata) ||
                     gbdata.count != 0 || gbdata.generation == 0)))
         return 1;
+    /* A device beam store, empty, and the map built over it. */
+    cskGpuBeamsDescInit(&gbeam_store_desc);
+    gbeam_store_desc.slots = 1;
+    gbeam_store = cskNewGpuBeams(g ? g : d, &gbeam_store_desc);
+    if (!gbeam_store != !g || cskGpuBeamsCompact(gbeam_store) != !!g ||
+        (gbeams && (!cskGpuBeamMapBuildBeams(gbeams, gbeam_store, 1.0f) ||
+                    !cskGpuBeamMapGetData(gbeams, &gbdata) || gbdata.count != 0)))
+        return 1;
+    cskReleaseGpuBeams(gbeam_store);
     cskRetainGpuBeamMap(gbeams);
     cskReleaseGpuBeamMap(gbeams);
     cskGpuBeamMapClear(gbeams);

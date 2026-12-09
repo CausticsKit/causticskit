@@ -1,7 +1,8 @@
 // The GPU photon and beam maps (plan-m3 2.3-2.5, GL5): uploads byte-equal to the CPU map, the
 // generation skip, refusals, the memory an upload takes, what its builds pass OptiX, one CPU
-// map on two GPUs (GL12), builds on the device over deposits there (GL9), and separate objects
-// on separate threads (plan-m5 GH3d). The OptiX table is test_gpu_device.cpp's.
+// map on two GPUs (GL12), builds on the device over deposits there (GL9) and beams (plan-gm
+// GM1), and separate objects on separate threads (plan-m5 GH3d). The OptiX table is
+// test_gpu_device.cpp's.
 #include <optix_stubs.h>
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.
 #include <causticskit/causticskit_gpu.hpp>
@@ -274,6 +275,39 @@ csk::BeamMap cpu_beams(csk::Device const& d, uint32_t n, bool timed = false) {
             h.host_bits = static_cast<uint16_t>(i);
             b.push(h, {{u(), u(), u()}, {0.5f, 0.5f, 0.5f}}, {u(), 0.1f});
         }
+    }
+    csk::BeamMap m(d);
+    EXPECT_TRUE(m.build(pass, 0.1f));
+    return m;
+}
+
+// n untimed beams in the unit cube for device appends, keyed in order, csk_reserved set (each
+// build zeroes it).
+std::vector<Appended> appended_beams(uint32_t n) {
+    std::mt19937 rng(n);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    auto const u = [&] { return u01(rng); };
+    std::vector<Appended> w(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        w[i].b.p0 = {u(), u(), u()};
+        w[i].b.p1 = {u(), u(), u()};
+        w[i].b.radius = 0.01f + 0.02f * u();
+        w[i].b.csk_reserved = static_cast<uint16_t>(i + 1);
+        w[i].b.host_bits = static_cast<uint16_t>(i);
+        w[i].record = {{u(), u(), u()}, {0.5f, 0.5f, 0.5f}};
+        w[i].key = i;
+        w[i].append = 1;
+    }
+    return w;
+}
+
+// The CPU's map of those beams.
+csk::BeamMap cpu_beams(csk::Device const& d, std::vector<Appended> const& w) {
+    csk::BeamPass<RgbBeam> pass(d);
+    {
+        auto b = pass.block(0);
+        for (Appended const& a : w)
+            b.push(a.b, a.record);
     }
     csk::BeamMap m(d);
     EXPECT_TRUE(m.build(pass, 0.1f));
@@ -1618,6 +1652,177 @@ TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
         EXPECT_EQ(h.held, 0);
         EXPECT_EQ(h.allocs, h.frees);
     }
+}
+
+// GM1: a map built on the device over the host's arrays or a store's beams holds the CPU build's
+// arrays of the same beams, in their order and csk_reserved zeroed, under every accel, compacted
+// or not, with a generation of its own and the beam map's DISABLE_ANYHIT; over a store it
+// empties it, which keeps its memory. Refused, leaving the map empty and the store as it was:
+// timed beams, max_radius <= 0, another device's store, none, and a beam cskBeamMapBuild
+// refuses; with the host's CUDA error pending a build does nothing.
+TEST(GpuBeamMap, BuildsOnTheDevice) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    if (!dev.supports("beams"))
+        GTEST_SKIP() << "no beams";
+    OptixFunctionTable table = OPTIX_FUNCTION_TABLE_SYMBOL;
+    table.optixAccelBuild = record_build;
+    csk::gpu::DeviceDesc gdd;
+    gdd.optix_context = optix.context;
+    gdd.optix_function_table = &table;
+    csk::gpu::Device const gd(gdd), other = gpu_device(optix.context);
+    uint32_t const n = 1000;
+    std::vector<Appended> w = appended_beams(n);
+    DeviceArray<Appended> const stored(w);
+    auto const compact = [&](csk::gpu::Beams<RgbBeam>& dep, Appended const* from) {
+        queue_appends(dep.slots(), from, n, nullptr);
+        return dep.compact();
+    };
+    csk::BeamMap const cpu = cpu_beams(dev, w);
+    BeamMapView<RgbBeam> const v = cpu.view<RgbBeam>();
+    ASSERT_EQ(v.n, n);
+    csk::gpu::Beams<RgbBeam> dep(gd, n);
+    ASSERT_TRUE(compact(dep, stored.get()));
+    csk::gpu::BeamArrays<RgbBeam> const a = dep.arrays();
+    uint32_t last = 0;
+    for (int i = 0; i < 6; ++i) {
+        CSKGpuAccel const accel = kAccels[i % 3];
+        csk::gpu::BeamMap g(gd, with(accel, i < 3));
+        for (bool const over_store : {false, true}) {
+            SCOPED_TRACE(testing::Message()
+                         << "accel " << accel << " over the store " << over_store);
+            builds.clear();
+            ASSERT_TRUE(over_store ? g.build(dep, 0.1f) : g.build(a, 0.1f));
+            EXPECT_NE(g.generation(), 0u);
+            EXPECT_NE(g.generation(), last);
+            last = g.generation();
+            EXPECT_EQ(g.handle() != 0, accel != CSK_GPU_ACCEL_NONE);
+            ASSERT_EQ(builds.size(), accel == CSK_GPU_ACCEL_IAS   ? 2u
+                                     : accel == CSK_GPU_ACCEL_GAS ? 1u
+                                                                  : 0u);
+            if (!builds.empty()) {
+                EXPECT_EQ(builds[0].geometry_flags, unsigned{OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT});
+            }
+            BeamMapView<RgbBeam> const gv = g.view<RgbBeam>();
+            ASSERT_EQ(gv.n, n);
+            EXPECT_EQ(device_bytes(gv.headers, n), host_bytes(v.headers, n));
+            EXPECT_EQ(device_bytes(gv.records, n), host_bytes(v.records, n));
+            EXPECT_EQ(gv.times, nullptr);
+            EXPECT_EQ(dep.arrays().count, over_store ? 0u : n);
+        }
+        ASSERT_TRUE(compact(dep, stored.get()));
+        EXPECT_EQ(dep.arrays().headers, a.headers);
+    }
+
+    csk::gpu::BeamMap g(gd);
+    ASSERT_TRUE(g.build(a, 0.1f));
+    auto const refused = [&](bool ok, CSKError e) {
+        EXPECT_FALSE(ok);
+        EXPECT_EQ(gd.error(), e);
+        EXPECT_EQ(g.size(), 0u);
+        EXPECT_EQ(g.generation(), 0u);
+    };
+    csk::gpu::Beams<RgbBeam> timed(gd, n, true), others(other, n);
+    ASSERT_TRUE(compact(timed, stored.get()));
+    ASSERT_TRUE(compact(others, stored.get()));
+    refused(g.build(timed, 0.1f), CSK_ERROR_UNSUPPORTED);
+    refused(g.build(timed.arrays(), 0.1f), CSK_ERROR_UNSUPPORTED);
+    refused(g.build(dep, 0.0f), CSK_ERROR_INVALID_ARGUMENT);
+    refused(g.build(others, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
+    refused(cskGpuBeamMapBuildBeams(g.get(), nullptr, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
+    refused(cskGpuBeamMapBuild(g.get(), nullptr, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
+    CSKGpuBeamArrays c{};
+    ASSERT_TRUE(cskGpuBeamsGetArrays(dep.get(), &c));
+    CSKGpuBeamArrays no_headers = c, small = c;
+    no_headers.headers = nullptr;
+    small.size = sizeof(small) - 1;
+    refused(cskGpuBeamMapBuild(g.get(), &no_headers, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
+    refused(cskGpuBeamMapBuild(g.get(), &small, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(dep.arrays().count, n);
+    EXPECT_EQ(timed.arrays().count, n);
+    EXPECT_EQ(others.arrays().count, n);
+    // cskBeamMapBuild's refusals: a radius < 0 or NaN, an end +- radius past 1.844e18.
+    for (int k = 0; k < 3; ++k) {
+        std::vector<Appended> b = w;
+        if (k == 0)
+            b[n / 2].b.radius = -1.0f;
+        else if (k == 1)
+            b[n / 3].b.radius = std::numeric_limits<float>::quiet_NaN();
+        else
+            b[n - 1].b.p1.y = 2e18f;
+        DeviceArray<Appended> const bad(b);
+        ASSERT_TRUE(dep.clear());
+        ASSERT_TRUE(compact(dep, bad.get()));
+        refused(g.build(dep, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(dep.arrays().count, n);
+    }
+    ASSERT_TRUE(dep.clear());
+    ASSERT_TRUE(compact(dep, stored.get()));
+    ASSERT_TRUE(g.build(a, 0.1f));
+    uint32_t const built = g.generation();
+    for (bool const over_store : {false, true}) {
+        ASSERT_TRUE(host_error());
+        EXPECT_FALSE(over_store ? g.build(dep, 0.1f) : g.build(a, 0.1f));
+        EXPECT_EQ(gd.error(), CSK_ERROR_DEVICE);
+        EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+        EXPECT_EQ(g.size(), n);
+        EXPECT_EQ(g.generation(), built);
+        EXPECT_EQ(dep.arrays().count, n);
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// GM1, as GpuPhotonMap.EachBuildRefusalCanBeRetried: each of a device beam build's allocations
+// refused in turn leaves the map empty, the store as it was and every other byte returned, and a
+// retry builds: the flag, the beams and records, then with an accel the boxes and the
+// structures; over arrays and over a store alike, with every later allocation refused too.
+TEST(GpuBeamMap, EachBuildRefusalCanBeRetried) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    if (!dev.supports("beams"))
+        GTEST_SKIP() << "no beams";
+    Hook h;
+    csk::gpu::Device const gd = gpu_device(optix.context, &h);
+    uint32_t const n = 1000;
+    DeviceArray<Appended> const stored(appended_beams(n));
+    csk::gpu::Beams<RgbBeam> dep(gd, n);
+    auto const compact = [&] {
+        queue_appends(dep.slots(), stored.get(), n, nullptr);
+        return dep.compact();
+    };
+    ASSERT_TRUE(compact());
+    double const held = gd.stat("memory.bytes");
+    for (int i = 0; i < 6; ++i) {
+        CSKGpuAccel const accel = kAccels[i % 3];
+        h.persistent = i >= 3;
+        SCOPED_TRACE(testing::Message() << "accel " << accel << " persistent " << h.persistent);
+        csk::gpu::BeamMap g(gd, with(accel, false));
+        // the boxes; each structure's temp and output; an IAS's instance and its own
+        int const sites = accel == CSK_GPU_ACCEL_NONE ? 0 : accel == CSK_GPU_ACCEL_GAS ? 3 : 6;
+        csk::gpu::BeamArrays<RgbBeam> const a = dep.arrays();
+        for (bool const over_store : {false, true}) {
+            EXPECT_EQ(each_refusal(
+                          h, gd, [&] { return over_store ? g.build(dep, 0.1f) : g.build(a, 0.1f); },
+                          [&] {
+                              EXPECT_EQ(g.size(), 0u);
+                              EXPECT_EQ(g.generation(), 0u);
+                              EXPECT_EQ(g.handle(), 0u);
+                              EXPECT_EQ(dep.arrays().count, n);
+                              EXPECT_EQ(gd.stat("memory.bytes"), held);
+                          }),
+                      3 + sites);
+            g.clear();
+        }
+        EXPECT_EQ(dep.arrays().count, 0u);
+        ASSERT_TRUE(compact());
+    }
+    dep = {};
+    EXPECT_EQ(h.held, 0);
+    EXPECT_EQ(h.allocs, h.frees);
 }
 
 // Plan-m3 2.3 and critic G15: as a photon map's, a GPU device's, with an acceleration structure

@@ -28,8 +28,11 @@ typedef enum CSKError {
     CSK_ERROR_INVALID_ARGUMENT,
     CSK_ERROR_INVALID_OPERATION,
     CSK_ERROR_OUT_OF_MEMORY,    /* the budget, the memory callback or the allocator refused */
-    CSK_ERROR_CAPACITY,         /* a pass outgrew its capacity and failed as a whole, or a GPU
-                                  map was given more deposits or beams than OptiX's GAS holds */
+    CSK_ERROR_CAPACITY,         /* a pass or a GPU photon store outgrew its capacity and failed
+                                  as a whole, a GPU map was given more deposits or beams than
+                                  OptiX's GAS holds or, in kd order, than INT_MAX, or a GPU beam
+                                  store's wave outgrew its slots, which grew: append it anew
+                                  (cskGpuBeamsCompact) */
     CSK_ERROR_UNSUPPORTED,      /* not in this build, or a combination v1 refuses */
     CSK_ERROR_VERSION_MISMATCH, /* the host was compiled against another view layout or OptiX ABI */
     CSK_ERROR_DEVICE /* a CUDA or OptiX call failed, or a CUDA error not the library's was pending

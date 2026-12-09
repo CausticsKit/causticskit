@@ -83,7 +83,7 @@ CSKDeviceImpl::CSKDeviceImpl(CSKDeviceDesc const& d)
 #endif
 }
 
-void CSKDeviceImpl::record(CSKError code, char const* message) noexcept {
+void CSKDeviceImpl::record(CSKError code, char const* message, CSKSeverity severity) noexcept {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         uint64_t const key = thread_key();
@@ -102,7 +102,7 @@ void CSKDeviceImpl::record(CSKError code, char const* message) noexcept {
         }
     }
     if (desc.error)
-        desc.error(desc.error_user, code, CSK_SEVERITY_ERROR, message);
+        desc.error(desc.error_user, code, severity, message);
 }
 
 CSKError CSKDeviceImpl::take_error(char const** message) noexcept {

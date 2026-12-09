@@ -36,6 +36,9 @@ int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexce
 // The same for n > 0 beams (beam::Headers): beam::bounds, the box mr-sanders gives OptiX
 // (path_pool.cpp:914), unclamped: cskBeamMapBuild refuses a box past 1.844e18.
 int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept;
+// Queues a device beam build's check of n > 0 beam::Headers on `stream`: their csk_reserved
+// zeroed, and *refused = 1 where cskBeamMapBuild refuses one. The launch's cudaError_t.
+int beam_check(void* beams, uint32_t n, uint32_t* refused, void* stream) noexcept;
 // Queues a device build's radii for n > 0 deposits' PhotonNodes on `stream`: `radius` for each
 // (Global's) or, if it is negative, each one's own (Deposited's), and their reserved fields
 // zeroed; found[0] = 1 where a radius is NaN or negative or a position or, of the PhotonTimes
@@ -84,10 +87,10 @@ int kd_rows(void const* from, uint32_t bytes, KdOrder const& order, uint32_t n, 
             std::size_t pitch, void* stream) noexcept;
 // Queues reach (photon_map.cpp reach_range) over n > 0 nodes in kd order, their radii set.
 int kd_reach(void* nodes, uint32_t n, void* stream) noexcept;
-// A GPU deposits' slots or store (deposits.cu): nodes, records of record_bytes, times if timed,
-// and the slots' flags.
+// A GPU deposits' or beams' slots or store (deposits.cu): headers (PhotonNodes or
+// beam::Headers), records of record_bytes, times if timed, and a photon store's slots' flags.
 struct DepositArrays {
-    PhotonNode* nodes = nullptr;
+    unsigned char* headers = nullptr;
     unsigned char* records = nullptr;
     PhotonTime* times = nullptr;
     uint8_t* stored = nullptr;
@@ -95,12 +98,23 @@ struct DepositArrays {
 
 // select_deposits' scratch for n slots, from CUB (a cudaError_t).
 int select_deposits_bytes(uint32_t n, std::size_t& bytes) noexcept;
-// Queues on `stream` the indices of the slots of [0, n > 0) that are stored and finite into
-// index, in slot order, and their number into *kept (a cudaError_t).
+// Queues on `stream` the indices of a photon store's slots of [0, n > 0) that are stored and
+// finite into index, in slot order, and their number into *kept (a cudaError_t).
 int select_deposits(DepositArrays const& slots, uint32_t n, void* scratch, std::size_t bytes,
                     uint32_t* index, uint32_t* kept, void* stream) noexcept;
-// Queues the copy of the slots index[0, n > 0) to the store's [at, at + n).
-int gather_deposits(DepositArrays const& slots, uint32_t const* index, uint32_t n,
+// order_beams' scratch for n slots, CUB's sort's or select's (a cudaError_t).
+int order_beams_bytes(uint32_t n, std::size_t& bytes) noexcept;
+// Queues on `stream` the sort of a beam store's slots [0, n > 0) by their keys (into keys_out,
+// their slots into `order`, from iota's 0 to n - 1), then the slots in that order whose beams
+// are finite into index, and their number into *kept (a cudaError_t).
+int order_beams(DepositArrays const& slots, uint64_t const* keys, uint64_t* keys_out,
+                uint32_t const* iota, uint32_t* order, uint32_t n, void* scratch, std::size_t bytes,
+                uint32_t* index, uint32_t* kept, void* stream) noexcept;
+// Queues to[i] = i for i < n (n > 0).
+int fill_iota(uint32_t* to, uint32_t n, void* stream) noexcept;
+// Queues the copy of the slots index[0, n > 0) to the store's [at, at + n), their headers
+// beam::Header with `beams`, else PhotonNode.
+int gather_deposits(DepositArrays const& slots, bool beams, uint32_t const* index, uint32_t n,
                     DepositArrays const& store, uint32_t at, uint32_t record_bytes,
                     void* stream) noexcept;
 

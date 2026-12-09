@@ -1,5 +1,5 @@
-// The GPU beam map: a CPU beam map's arrays on the device and the acceleration structure over
-// its beams' boxes (plan-m3 2.3-2.5).
+// The GPU beam map: a CPU beam map's arrays, or a device store's beams (plan-gm GM1), on the
+// device and the acceleration structure over their boxes (plan-m3 2.3-2.5).
 #pragma once
 
 #include <causticskit/causticskit_gpu.h>
@@ -14,6 +14,8 @@ struct CSKGpuBeamMapImpl : csk::detail::Object {
 
     // cskGpuBeamMapUpload of the CPU map's data; a failure leaves the map empty.
     void upload(CSKBeamMapData const& cpu);
+    // cskGpuBeamMapBuild over untimed beams, the map empty; a failure leaves it so.
+    void build(CSKGpuBeamArrays const& a, char const* what);
     void clear() noexcept;
     CSKGpuBeamMapData data() const { return data_; }
 

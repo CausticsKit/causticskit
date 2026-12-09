@@ -167,7 +167,7 @@ typedef struct CSKGpuBeamMapData {
     const CSKPhotonTime* times;
     uint32_t count;
     uint32_t record_bytes;
-    uint32_t generation; /* the CPU map's last uploaded, or 0 */
+    uint32_t generation; /* the CPU map's last uploaded, a device build's own, or 0 */
     uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
 } CSKGpuBeamMapData;
 
@@ -182,7 +182,7 @@ CSK_API void cskReleaseGpuBeamMap(CSKGpuBeamMap map) CSK_NOEXCEPT;
 CSK_API bool cskGpuBeamMapUpload(CSKGpuBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
 /* As cskGpuPhotonMapClear. */
 CSK_API void cskGpuBeamMapClear(CSKGpuBeamMap map) CSK_NOEXCEPT;
-/* No CUDA call; valid until the next upload or clear. */
+/* No CUDA call; valid until the next upload, build or clear. */
 CSK_API bool cskGpuBeamMapGetData(CSKGpuBeamMap map, CSKGpuBeamMapData* data) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------ guides */
@@ -324,6 +324,88 @@ CSK_API bool cskGpuPhotonMapBuild(CSKGpuPhotonMap map, const CSKGpuDepositArrays
    another device and a store that has failed (CSK_ERROR_CAPACITY). */
 CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap map, CSKGpuDeposits deposits,
                                           const CSKRadiusDesc* radius) CSK_NOEXCEPT;
+
+/* ------------------------------------------------------------------- beams */
+
+typedef struct CSKGpuBeamsDesc {
+    uint32_t size;
+    uint32_t slots;        /* a wave's beams, at first: 1 to INT_MAX (CUB's); grown as needed */
+    uint32_t record_bytes; /* the host's payload per beam, as CSKPassDesc's */
+    bool timed;            /* every beam has a CSKPhotonTime */
+    uint64_t capacity;     /* the store's beams at first, at most 2^32 - 1; 0: slots */
+} CSKGpuBeamsDesc;
+
+static inline void cskGpuBeamsDescInit(CSKGpuBeamsDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+}
+
+/* Where the host's device code appends a wave's beams (csk::gpu::BeamSlots): a beam takes slot
+   i = (*count)++, an atomic add, if i < n, with keys[i] its place in the store. Device
+   pointers. */
+typedef struct CSKGpuBeamSlots {
+    CSKBeamHeader* headers;
+    void* records;        /* NULL without records */
+    CSKPhotonTime* times; /* a timed store's, else NULL */
+    uint64_t* keys;
+    uint64_t* count; /* the wave's appends, past n too */
+    uint32_t n;
+} CSKGpuBeamSlots;
+
+/* The store: count beams in key order. Device pointers. */
+typedef struct CSKGpuBeamArrays {
+    uint32_t size;
+    const CSKBeamHeader* headers;
+    const void* records;        /* NULL without records */
+    const CSKPhotonTime* times; /* a timed store's, else NULL */
+    uint32_t count;
+    uint32_t record_bytes;
+} CSKGpuBeamArrays;
+
+typedef struct CSKGpuBeamsImpl* CSKGpuBeams;
+
+/* A wave's beam slots, none appended, and the store Compact appends them to, each grown as it
+   needs. The device accounts for both and for CUB's scratch: per slot 60 B (header, key, the
+   sort's key and two 4 B indices, and the select's index), the record and 8 B if timed, and the
+   sort's scratch, about 12 B; per beam of the store's capacity 32 B, the record and 8 B if
+   timed; and 12 B. Syncs. */
+CSK_API CSKGpuBeams cskNewGpuBeams(CSKDevice gpu, const CSKGpuBeamsDesc* desc) CSK_NOEXCEPT;
+CSK_API void cskRetainGpuBeams(CSKGpuBeams beams) CSK_NOEXCEPT;
+CSK_API void cskReleaseGpuBeams(CSKGpuBeams beams) CSK_NOEXCEPT;
+/* The slots, which stay until a Compact grows them or the object's release. No CUDA call. */
+CSK_API bool cskGpuBeamsGetSlots(CSKGpuBeams beams, CSKGpuBeamSlots* slots) CSK_NOEXCEPT;
+/* Appends the wave's beams to the store in key order (keys equal: any order), those whose ends
+   (timed: and t and h) are finite, as cskPassAppend keeps them, growing the store by doubling
+   where they do not fit; then no beam is appended; after the work queued on the stream before
+   it, and syncs. A wave that appended more beams than its slots keeps none: the slots grow to
+   hold it (at least doubling, at most INT_MAX), and the call fails with CSK_ERROR_CAPACITY (to
+   CSKDeviceDesc.error as CSK_SEVERITY_WARNING), for the host to take the slots again and append
+   the wave anew. A growth holds the old arrays and the new until it returns. A refused
+   allocation, a store past 2^32 - 1 beams or a wave of more than INT_MAX fails the call with
+   CSK_ERROR_OUT_OF_MEMORY and changes nothing: the host may Compact again after a refusal or,
+   when the store is full, after a Download or build; or Clear. */
+CSK_API bool cskGpuBeamsCompact(CSKGpuBeams beams) CSK_NOEXCEPT;
+/* Appends the store to block `block` of a beam pass of any CPU device with the store's
+   record_bytes and timing, as cskGpuDepositsDownload does a photon store, then empties it. */
+CSK_API bool cskGpuBeamsDownload(CSKGpuBeams beams, CSKPass pass, uint32_t block) CSK_NOEXCEPT;
+/* The store, valid until the next Compact, Download, Clear or cskGpuBeamMapBuildBeams. No CUDA
+   call. */
+CSK_API bool cskGpuBeamsGetArrays(CSKGpuBeams beams, CSKGpuBeamArrays* arrays) CSK_NOEXCEPT;
+/* Empties the store and drops the wave's appends, on the stream; no sync. */
+CSK_API bool cskGpuBeamsClear(CSKGpuBeams beams) CSK_NOEXCEPT;
+
+/* Builds the map on the device over arrays.count beams in device memory of the map's device,
+   as cskGpuPhotonMapBuild takes deposits: copied in their order, then the acceleration
+   structure over their boxes (csk::beam::bounds), waiting for the work, with a generation of
+   its own. Refusals and failures as cskBeamMapBuild's for its beams and max_radius, and as
+   cskGpuPhotonMapBuild's for the map; timed beams are refused (CSK_ERROR_UNSUPPORTED: their
+   widths need the CPU map). */
+CSK_API bool cskGpuBeamMapBuild(CSKGpuBeamMap map, const CSKGpuBeamArrays* arrays,
+                                float max_radius) CSK_NOEXCEPT;
+/* The same over the beam store on the map's device, which a build empties, as
+   cskGpuPhotonMapBuildDeposits a photon store. */
+CSK_API bool cskGpuBeamMapBuildBeams(CSKGpuBeamMap map, CSKGpuBeams beams,
+                                     float max_radius) CSK_NOEXCEPT;
 
 /* -------------------------------------------------------------- cull masks */
 

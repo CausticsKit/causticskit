@@ -47,6 +47,8 @@ struct MapDesc : CSKGpuMapDesc {
 
 template <class R> struct DepositArrays;
 template <class R> class Deposits;
+template <class R> struct BeamArrays;
+template <class R> class Beams;
 
 // A CPU map's copy on the device (cskGpuPhotonMapUpload), or a map built there over deposits on
 // it (cskGpuPhotonMapBuild), its records typed R where it is read.
@@ -105,7 +107,8 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
     }
 };
 
-// A CPU beam map's copy on the device (cskGpuBeamMapUpload), its records typed R where it is read.
+// A CPU beam map's copy on the device (cskGpuBeamMapUpload), or a map built there over beams on
+// it (cskGpuBeamMapBuild), its records typed R where it is read.
 class BeamMap : public Handle<CSKGpuBeamMap, cskRetainGpuBeamMap, cskReleaseGpuBeamMap> {
   public:
     BeamMap() = default;
@@ -114,6 +117,17 @@ class BeamMap : public Handle<CSKGpuBeamMap, cskRetainGpuBeamMap, cskReleaseGpuB
 
     // Waits for the copy and the build; at the GPU map's generation, makes no CUDA call.
     bool upload(csk::BeamMap const& m) { return cskGpuBeamMapUpload(get(), m.get()); }
+    // Built on the device over a copy of a store's beams, which it empties, or of the host's own
+    // arrays; it waits.
+    template <class R> bool build(Beams<R>& b, float max_radius) {
+        return cskGpuBeamMapBuildBeams(get(), b.get(), max_radius);
+    }
+    template <class R> bool build(BeamArrays<R> const& a, float max_radius) {
+        CSKGpuBeamArrays const c{sizeof(c), reinterpret_cast<CSKBeamHeader const*>(a.headers),
+                                 a.records, reinterpret_cast<CSKPhotonTime const*>(a.times),
+                                 a.count,   sizeof(R)};
+        return cskGpuBeamMapBuild(get(), &c, max_radius);
+    }
     void clear() { cskGpuBeamMapClear(get()); }
     // Over device memory; empty if R is not the map's record.
     template <class R> BeamMapView<R> view() const {
@@ -219,6 +233,64 @@ class Deposits : public Handle<CSKGpuDeposits, cskRetainGpuDeposits, cskReleaseG
         dd.timed = timed;
         dd.capacity = capacity;
         return cskNewGpuDeposits(d.get(), &dd);
+    }
+};
+
+// A gpu::Beams<R>'s store: count beams in key order. Device pointers.
+template <class R> struct BeamArrays {
+    beam::Header const* headers = nullptr;
+    R const* records = nullptr;
+    PhotonTime const* times = nullptr; // a timed store's
+    uint32_t count = 0;
+};
+
+// A wave's beam slots of the host's record R, which its device code appends to through slots(),
+// and the store compact() keeps them in, in key order (cskNewGpuBeams).
+template <class R> class Beams : public Handle<CSKGpuBeams, cskRetainGpuBeams, cskReleaseGpuBeams> {
+    static_assert(detail::is_record<R>());
+
+  public:
+    Beams() = default;
+    // capacity: the store's beams at first; 0: slots.
+    Beams(Device const& d, uint32_t slots, bool timed = false, uint64_t capacity = 0)
+        : Handle(make(d, slots, timed, capacity)) {}
+
+    // Device pointers, for the host's launch params; taken again after a compact that grew them.
+    BeamSlots<R> slots() const {
+        CSKGpuBeamSlots s{};
+        if (!cskGpuBeamsGetSlots(get(), &s))
+            return {};
+        return {reinterpret_cast<beam::Header*>(s.headers),
+                static_cast<R*>(s.records),
+                reinterpret_cast<PhotonTime*>(s.times),
+                s.keys,
+                s.count,
+                s.n};
+    }
+    // False with CSK_ERROR_CAPACITY where the wave outgrew its slots, which it grew: the host
+    // takes slots() again and appends the wave anew; otherwise nothing changed.
+    bool compact() { return cskGpuBeamsCompact(get()); }
+    // Where the copy fails, the store is kept for a retry; where the pass refuses it, dropped.
+    bool download(BeamPass<R> const& pass, uint32_t block) {
+        return cskGpuBeamsDownload(get(), pass.get(), block);
+    }
+    BeamArrays<R> arrays() const {
+        CSKGpuBeamArrays a{};
+        cskGpuBeamsGetArrays(get(), &a);
+        return {reinterpret_cast<beam::Header const*>(a.headers), static_cast<R const*>(a.records),
+                reinterpret_cast<PhotonTime const*>(a.times), a.count};
+    }
+    bool clear() { return cskGpuBeamsClear(get()); }
+
+  private:
+    static CSKGpuBeams make(Device const& d, uint32_t slots, bool timed, uint64_t capacity) {
+        CSKGpuBeamsDesc bd;
+        cskGpuBeamsDescInit(&bd);
+        bd.slots = slots;
+        bd.record_bytes = sizeof(R);
+        bd.timed = timed;
+        bd.capacity = capacity;
+        return cskNewGpuBeams(d.get(), &bd);
     }
 };
 
