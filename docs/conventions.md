@@ -334,6 +334,15 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   equally far at the last of the M + 1 a width searches, the two walks may meet them in
   another order (within a leaf, or at coordinates equal along a split's axis) and keep
   different ones.
+- A device beam build's time widths (`cskGpuBeamMapBuild`) are `cskBeamMapBuild`'s bit for bit
+  under the same terms (`GpuBeamMap.BuildsTimeWidthsOnTheDevice`): both take the segment
+  distance from `src/beam_widths.h` and settle a tie in time the same, but the CPU's Embree
+  query and the device's walk (`beam_walk`) meet beams in different orders, and the search's
+  radius is the square root of the M-th distance, squared again for its test, so where a
+  further timed beam lies as near as an ulp or two of the M-th, either may keep it. The
+  computed closest point of a beam may lie outside its segment's box by its coordinates'
+  rounding, which the box's growth by the beam's radius covers unless the radius is smaller,
+  so such a beam that near the search's radius may be culled by either.
 - Under `--use_fast_math` (mr-sanders' module flags), measured on driver 615.78.08 with
   OptiX 9.1 (commits c42f0c8, 9c02ed6):
   - fast math implies `-fmad=true`, and OptiX contracts differently at level 0 and at

@@ -4,6 +4,8 @@
 
 #include <causticskit/causticskit_gpu.h>
 
+#include <string>
+
 #include "../object.h"
 #include "accel.h"
 
@@ -14,12 +16,15 @@ struct CSKGpuBeamMapImpl : csk::detail::Object {
 
     // cskGpuBeamMapUpload of the CPU map's data; a failure leaves the map empty.
     void upload(CSKBeamMapData const& cpu);
-    // cskGpuBeamMapBuild over untimed beams, the map empty; a failure leaves it so.
-    void build(CSKGpuBeamArrays const& a, char const* what);
+    // cskGpuBeamMapBuild, the map empty; a failure leaves it so.
+    void build(CSKGpuBeamArrays const& a, float max_radius, char const* what);
     void clear() noexcept;
     CSKGpuBeamMapData data() const { return data_; }
 
   private:
+    void widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_timed, float max_radius,
+                std::string const& w);
+
     CSKGpuMapDesc desc_;
     csk::detail::GpuMap map_;
     CSKGpuBeamMapData data_{};

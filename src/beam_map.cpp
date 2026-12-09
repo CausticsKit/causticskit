@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "beam_bvh.h"
+#include "beam_widths.h"
 #include "fp_env.h"
 #if CSK_TASKING_TBB || CSK_EMBREE_TBB
 #include <tbb/parallel_for.h>
@@ -95,9 +96,7 @@ bool beam_neighbour_cb(RTCPointQueryFunctionArguments* args) {
     float const t = n.times[args->primID].t;
     if (t == n.time || !n.timed[args->primID])
         return false;
-    Vec3f const d = b.p1 - b.p0;
-    float const s = std::clamp(dot(n.at - b.p0, d) / std::max(dot(d, d), 1e-20f), 0.0f, 1.0f);
-    float const d2 = length_squared(b.p0 + d * s - n.at);
+    float const d2 = csk::detail::segment_distance2(b, n.at);
     if (!(d2 < args->query->radius * args->query->radius))
         return false;
     auto const farther = [](BeamNeighbours::Near a, BeamNeighbours::Near c) { return a.d2 < c.d2; };

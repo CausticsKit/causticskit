@@ -353,6 +353,8 @@ CSK_API CSKGpuBeamMap cskNewGpuBeamMap(CSKDevice d, CSKGpuMapDesc const* desc) C
         return nullptr;
     return guarded(d, CSKGpuBeamMap{}, [&] {
         check_map(d, desc, "cskNewGpuBeamMap: a CPU device");
+        check(desc->np >= 1 && desc->np <= (INT_MAX - 3) / 6,
+              "CSKGpuMapDesc: np < 1 or > (INT_MAX - 3) / 6");
         return new CSKGpuBeamMapImpl(d, *desc);
     });
 }
@@ -386,16 +388,6 @@ CSK_API bool cskGpuBeamMapGetData(CSKGpuBeamMap m, CSKGpuBeamMapData* data) CSK_
     return true;
 }
 
-namespace {
-// A device beam build's arguments, after emptying the map: cskBeamMapBuild's, untimed (GM1).
-void check_beam_build(std::string const& what, bool timed, float max_radius) {
-    check(max_radius > 0.0f, (what + ": max_radius <= 0").c_str());
-    if (timed)
-        throw csk::detail::Failure(CSK_ERROR_UNSUPPORTED,
-                                   what + ": timed beams' widths need the CPU map");
-}
-} // namespace
-
 CSK_API bool cskGpuBeamMapBuild(CSKGpuBeamMap m, CSKGpuBeamArrays const* a,
                                 float max_radius) CSK_NOEXCEPT {
     if (!m)
@@ -406,8 +398,8 @@ CSK_API bool cskGpuBeamMapBuild(CSKGpuBeamMap m, CSKGpuBeamArrays const* a,
         check_desc(a, "CSKGpuBeamArrays: size < sizeof(CSKGpuBeamArrays)");
         check(!a->count || (a->headers && (a->records || !a->record_bytes)),
               "cskGpuBeamMapBuild: null arrays");
-        check_beam_build("cskGpuBeamMapBuild", a->times != nullptr, max_radius);
-        m->build(*a, "cskGpuBeamMapBuild");
+        check(max_radius > 0.0f, "cskGpuBeamMapBuild: max_radius <= 0");
+        m->build(*a, max_radius, "cskGpuBeamMapBuild");
         return true;
     });
 }
@@ -421,8 +413,8 @@ CSK_API bool cskGpuBeamMapBuildBeams(CSKGpuBeamMap m, CSKGpuBeams b,
         m->clear();
         check(b != nullptr, "cskGpuBeamMapBuildBeams: null beams");
         check_device(m, b);
-        check_beam_build("cskGpuBeamMapBuildBeams", b->desc.timed, max_radius);
-        m->build(b->arrays(), "cskGpuBeamMapBuildBeams");
+        check(max_radius > 0.0f, "cskGpuBeamMapBuildBeams: max_radius <= 0");
+        m->build(b->arrays(), max_radius, "cskGpuBeamMapBuildBeams");
         b->empty();
         return true;
     });

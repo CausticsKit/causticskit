@@ -178,6 +178,30 @@ __global__ void reach_kernel(PhotonNode* nodes, uint32_t n, uint32_t depth) {
     nodes[mid].csk_reach = r;
 }
 
+// The boxes of `depth`'s ranges in the beams' tree (beam_widths.h beam_walk), those below it
+// done, each at its range's middle as reach_kernel keeps reach: a leaf's its beams' bounds, a
+// split range's its median's and its two sides'.
+__global__ void beam_tree_kernel(beam::Header const* beams, uint32_t const* index, uint32_t n,
+                                 uint32_t depth, Bounds3f* boxes) {
+    uint32_t const code = blockIdx.x * blockDim.x + threadIdx.x;
+    uint32_t lo, hi;
+    if (code >> depth || !level_range(n, depth, code, lo, hi))
+        return;
+    uint32_t const mid = lo + (hi - lo) / 2;
+    Bounds3f b = beam::bounds(beams[index[mid]]);
+    auto const add = [&b](Bounds3f const& c) {
+        b = {(csk::min)(b.lo, c.lo), (csk::max)(b.hi, c.hi)};
+    };
+    if (hi - lo <= kLeaf) {
+        for (uint32_t i = lo; i < hi; ++i)
+            add(beam::bounds(beams[index[i]]));
+    } else {
+        add(boxes[lo + (mid - lo) / 2]);
+        add(boxes[mid + 1 + (hi - mid - 1) / 2]);
+    }
+    boxes[mid] = b;
+}
+
 // kd_order's scratch for n deposits, as offsets: two buffers of keys and two of indices for the
 // sort's passes, every level's bounds, a node's axis each, and CUB's own.
 struct Scratch {
@@ -290,6 +314,15 @@ int kd_reach(void* nodes, uint32_t n, void* stream) noexcept {
         reach_kernel<<<blocks(uint64_t{1} << depth), kBlock, 0,
                        static_cast<cudaStream_t>(stream)>>>(static_cast<PhotonNode*>(nodes), n,
                                                             depth);
+    return cudaPeekAtLastError();
+}
+
+int kd_beam_boxes(void const* beams, KdOrder const& order, uint32_t n, Bounds3f* boxes,
+                  void* stream) noexcept {
+    for (uint32_t depth = split_levels(n) + 1; depth-- > 0;)
+        beam_tree_kernel<<<blocks(uint64_t{1} << depth), kBlock, 0,
+                           static_cast<cudaStream_t>(stream)>>>(
+            static_cast<beam::Header const*>(beams), order.index, n, depth, boxes);
     return cudaPeekAtLastError();
 }
 

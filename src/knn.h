@@ -82,6 +82,26 @@ CSK_HD inline bool operator<(TimeImage a, TimeImage b) {
     return a.dt < b.dt || (a.dt == b.dt && a.d2 < b.d2);
 }
 
+// Image c into the max-heap of the kept nearest in time, images[0, m), m growing to kept.
+template <class Images, class Index>
+CSK_HD inline void add_image(Images images, Index kept, Index& m, TimeImage c) {
+    if (m < kept) {
+        images[m++] = c;
+        sift_up(images, m);
+    } else if (c < images[0]) {
+        replace_top(images, kept, c);
+    }
+}
+
+// A neighbour's images in time about t: itself and its mirrors at the shutter's ends [Sil86
+// 2.10].
+template <class Images, class Index>
+CSK_HD inline void add_images(Images images, Index kept, Index& m, float t, TimeNeighbour e) {
+    float const dt[3] = {std::abs(e.t - t), e.t + t, 2.0f - e.t - t};
+    for (float const x : dt)
+        add_image(images, kept, m, TimeImage{x, e.d2});
+}
+
 // MRS build: a timed deposit's Np + 1 nearest in time among its M + 1 nearest timed ones
 // (itself included) set both its radius and its half width [CJ02 7.1, where M = 2 Np], a
 // neighbour counted with its mirror images at the shutter's ends [Sil86 2.10]. For node i, its
@@ -114,20 +134,9 @@ CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, Photo
     h = 1.0f;
     if (k < kept)
         return false;
-    float const t = times[i].t;
     Index m = 0;
-    for (Index j = 0; j < k; ++j) {
-        float const dt[3] = {std::abs(nb[j].t - t), nb[j].t + t, 2.0f - nb[j].t - t};
-        for (float const x : dt) {
-            TimeImage const c{x, nb[j].d2};
-            if (m < kept) {
-                images[m++] = c;
-                sift_up(images, m);
-            } else if (c < images[0]) {
-                replace_top(images, kept, c);
-            }
-        }
-    }
+    for (Index j = 0; j < k; ++j)
+        add_images(images, kept, m, times[i].t, nb[j]);
     r2 = 0.0f;
     for (Index j = 0; j < kept; ++j)
         r2 = (max)(r2, images[j].d2);

@@ -37,8 +37,12 @@ int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexce
 // (path_pool.cpp:914), unclamped: cskBeamMapBuild refuses a box past 1.844e18.
 int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept;
 // Queues a device beam build's check of n > 0 beam::Headers on `stream`: their csk_reserved
-// zeroed, and *refused = 1 where cskBeamMapBuild refuses one. The launch's cudaError_t.
-int beam_check(void* beams, uint32_t n, uint32_t* refused, void* stream) noexcept;
+// zeroed; found[0] = 1 where cskBeamMapBuild refuses one or, of the PhotonTimes `times` if not
+// null, a time is not finite, and found[1] counts the timed (h < 1). The launch's cudaError_t.
+int beam_check(void* beams, uint32_t n, void const* times, uint32_t* found, void* stream) noexcept;
+// Queues n > 0 beams' midpoints as PhotonNodes into `nodes` on `stream`, for their kd order.
+// The launch's cudaError_t.
+int beam_nodes(void const* beams, uint32_t n, void* nodes, void* stream) noexcept;
 // Queues a device build's radii for n > 0 deposits' PhotonNodes on `stream`: `radius` for each
 // (Global's) or, if it is negative, each one's own (Deposited's), and their reserved fields
 // zeroed; found[0] = 1 where a radius is NaN or negative or a position or, of the PhotonTimes
@@ -66,6 +70,17 @@ int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
 int time_widths(void* nodes, uint32_t n, void const* in, void* out, uint32_t N, uint32_t kept,
                 float cap2, void* heaps, uint32_t threads, void* stream) noexcept;
 
+// beam_widths' threads for n > 0 beams, as time_width_heaps', and the bytes of their heaps of M
+// and kept (a cudaError_t).
+int beam_width_heaps(uint32_t n, uint32_t M, uint32_t kept, uint32_t& threads,
+                     std::size_t& bytes) noexcept;
+// Queues beam_widths.h's beam_time_width over n > 0 beams on `stream`, in that many threads, by
+// their kd order's index (kd_order of beam_nodes) and its boxes (kd_beam_boxes): `in`, their
+// times, is not written, and `out` takes them with their widths, from M neighbours
+// (time_neighbours - 1) and kept = Np + 1. The launch's cudaError_t.
+int beam_widths(void const* beams, uint32_t const* index, Bounds3f const* boxes, uint32_t n,
+                void const* in, void* out, uint32_t M, uint32_t kept, float max_radius, void* heaps,
+                uint32_t threads, void* stream) noexcept;
 // A kd order of deposits (kd.cu), in kd_order's scratch: the deposit of each node, each node's
 // split axis, and the bits of the deposits' box (kd_box).
 struct KdOrder {
@@ -87,6 +102,10 @@ int kd_rows(void const* from, uint32_t bytes, KdOrder const& order, uint32_t n, 
             std::size_t pitch, void* stream) noexcept;
 // Queues reach (photon_map.cpp reach_range) over n > 0 nodes in kd order, their radii set.
 int kd_reach(void* nodes, uint32_t n, void* stream) noexcept;
+// Queues the boxes of the beams' tree in their kd order into n boxes, a range's at its middle
+// (beam_widths.h beam_walk).
+int kd_beam_boxes(void const* beams, KdOrder const& order, uint32_t n, Bounds3f* boxes,
+                  void* stream) noexcept;
 // A GPU deposits' or beams' slots or store (deposits.cu): headers (PhotonNodes or
 // beam::Headers), records of record_bytes, times if timed, and a photon store's slots' flags.
 struct DepositArrays {

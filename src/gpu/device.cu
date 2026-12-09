@@ -28,16 +28,33 @@ __global__ void beam_boxes_kernel(beam::Header const* beams, uint32_t n, Box* bo
     boxes[i] = {{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}};
 }
 
-__global__ void beam_check_kernel(beam::Header* beams, uint32_t n, uint32_t* refused) {
+__global__ void beam_check_kernel(beam::Header* beams, uint32_t n, PhotonTime const* times,
+                                  uint32_t* found) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n)
         return;
     beams[i].csk_reserved = 0;
-    // cskBeamMapBuild's test (beam_map.cpp)
+    // cskBeamMapBuild's test (beam_map.cpp), and a finite time as deposit_radii's
     Bounds3f const b = beam::bounds(beams[i]);
     for (int c = 0; c < 3; ++c)
         if (!(beams[i].radius >= 0.0f && b.lo[c] > -1.844e18f && b.hi[c] < 1.844e18f))
-            *refused = 1;
+            found[0] = 1;
+    if (!times)
+        return;
+    PhotonTime const t = times[i];
+    if (!is_finite(t.t) || !is_finite(t.h))
+        found[0] = 1;
+    if (t.h < 1.0f)
+        atomicAdd(&found[1], 1u);
+}
+
+__global__ void beam_nodes_kernel(beam::Header const* beams, uint32_t n, PhotonNode* nodes) {
+    uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    PhotonNode p{};
+    p.pos = 0.5f * (beams[i].p0 + beams[i].p1);
+    nodes[i] = p;
 }
 
 __global__ void deposit_radii_kernel(PhotonNode* nodes, uint32_t n, float radius,
@@ -79,9 +96,15 @@ int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept
     return cudaPeekAtLastError();
 }
 
-int beam_check(void* beams, uint32_t n, uint32_t* refused, void* stream) noexcept {
+int beam_check(void* beams, uint32_t n, void const* times, uint32_t* found, void* stream) noexcept {
     beam_check_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
-        static_cast<beam::Header*>(beams), n, refused);
+        static_cast<beam::Header*>(beams), n, static_cast<PhotonTime const*>(times), found);
+    return cudaPeekAtLastError();
+}
+
+int beam_nodes(void const* beams, uint32_t n, void* nodes, void* stream) noexcept {
+    beam_nodes_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<beam::Header const*>(beams), n, static_cast<PhotonNode*>(nodes));
     return cudaPeekAtLastError();
 }
 

@@ -3,6 +3,8 @@
 #include <cuda_runtime_api.h>
 #include <string>
 
+#include "../knn.h"
+
 CSK_API_NAMESPACE_BEGIN
 
 CSKGpuBeamMapImpl::CSKGpuBeamMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc)
@@ -30,32 +32,42 @@ void CSKGpuBeamMapImpl::upload(CSKBeamMapData const& m) {
              map_.accel.handle()};
 }
 
-// cskBeamMapBuild's untimed build (beam_map.cpp) on the device: the beams copied in their order
-// and checked, then the upload's boxes and structure.
-void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, char const* what) {
+// cskBeamMapBuild on the device: the beams copied in their order and checked, a timed pass's
+// widths (widths), then the upload's boxes and structure.
+void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, float max_radius, char const* what) {
     std::string const w = std::string(what) + ": ";
     uint32_t const n = a.count;
     try {
         csk::detail::GpuMap::check_capacity(*device->gpu, desc_, what, "beams", n);
         if (n) {
             auto const s = static_cast<cudaStream_t>(device->gpu->desc.stream);
-            csk::detail::DeviceMemory refused;
-            refused.allocate(device, sizeof(uint32_t), alignof(uint32_t), (w + "a flag").c_str());
+            csk::detail::DeviceMemory found;
+            found.allocate(device, 2 * sizeof(uint32_t), alignof(uint32_t), (w + "a flag").c_str());
+            if (a.times)
+                map_.times.allocate(device, n * sizeof(csk::PhotonTime), 16, (w + "times").c_str());
             map_.items.upload(device, a.headers, n * sizeof(csk::beam::Header),
                               (w + "beams").c_str());
             map_.records.upload(device, a.records, std::size_t{n} * a.record_bytes,
                                 (w + "records").c_str());
-            csk::detail::check_cuda(cudaMemsetAsync(refused.get(), 0, sizeof(uint32_t), s),
+            csk::detail::check_cuda(cudaMemsetAsync(found.get(), 0, found.bytes(), s),
                                     "cudaMemsetAsync");
-            auto* const flag = static_cast<uint32_t*>(refused.get());
-            csk::detail::check_cuda(csk::detail::beam_check(map_.items.get(), n, flag, s),
+            auto* const flags = static_cast<uint32_t*>(found.get());
+            csk::detail::check_cuda(csk::detail::beam_check(map_.items.get(), n, a.times, flags, s),
                                     (w + "the beams' check").c_str());
-            uint32_t r = 0;
-            csk::detail::read_back(device, &r, flag, sizeof(r));
-            if (r)
+            uint32_t seen[2]; // a refused beam, the timed
+            csk::detail::read_back(device, seen, flags, sizeof(seen));
+            if (seen[0])
                 throw csk::detail::Failure(CSK_ERROR_INVALID_ARGUMENT,
-                                           w + "a beam's radius < 0 or NaN, or its ends +- radius "
-                                               "past 1.844e18");
+                                           w + "a beam's radius < 0 or NaN, its ends +- radius "
+                                               "past 1.844e18, or a time not finite");
+            found.reset();
+            if (seen[1])
+                widths(a.times, n, seen[1], max_radius, w);
+            else if (a.times)
+                csk::detail::check_cuda(cudaMemcpyAsync(map_.times.get(), a.times,
+                                                        n * sizeof(csk::PhotonTime),
+                                                        cudaMemcpyDeviceToDevice, s),
+                                        "cudaMemcpyAsync");
             map_.build(device, desc_, what, n, csk::detail::beam_boxes);
         }
     } catch (...) {
@@ -65,11 +77,41 @@ void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, char const* what) {
     }
     data_ = {static_cast<CSKBeamHeader const*>(map_.items.get()),
              map_.records.get(),
-             nullptr,
+             static_cast<CSKPhotonTime const*>(map_.times.get()),
              n,
              a.record_bytes,
              csk::detail::next_generation(),
              map_.accel.handle()};
+}
+
+// beam_map.cpp set_time_radii over the map's beams into its times, from `in` (n_timed of them
+// timed): the beams' tree in the kd order of their midpoints, then each timed one's width. Its
+// memory is freed, the work done, before the structure is built.
+void CSKGpuBeamMapImpl::widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_timed,
+                               float max_radius, std::string const& w) {
+    using namespace csk::detail;
+    auto const s = static_cast<cudaStream_t>(device->gpu->desc.stream);
+    uint32_t const kept = desc_.np + 1,
+                   M = static_cast<uint32_t>(time_neighbours(desc_.np, n_timed) - 1);
+    std::size_t order_bytes = 0, heap_bytes = 0;
+    uint32_t threads = 0;
+    check_cuda(kd_order_bytes(n, order_bytes), (w + "the kd order").c_str());
+    check_cuda(beam_width_heaps(n, M, kept, threads, heap_bytes), (w + "the time widths").c_str());
+    DeviceMemory nodes, scratch, boxes, heaps;
+    nodes.allocate(device, n * sizeof(csk::PhotonNode), 16, (w + "the beams' midpoints").c_str());
+    scratch.allocate(device, order_bytes, 16, (w + "the kd order").c_str());
+    boxes.allocate(device, n * sizeof(Bounds3f), 16, (w + "the beams' tree").c_str());
+    heaps.allocate(device, heap_bytes, 16, (w + "the time widths' heaps").c_str());
+    check_cuda(beam_nodes(map_.items.get(), n, nodes.get(), s),
+               (w + "the beams' midpoints").c_str());
+    KdOrder order;
+    check_cuda(kd_order(nodes.get(), n, scratch.get(), order, s), (w + "the kd order").c_str());
+    auto* const tree = static_cast<Bounds3f*>(boxes.get());
+    check_cuda(kd_beam_boxes(map_.items.get(), order, n, tree, s), (w + "the beams' tree").c_str());
+    check_cuda(beam_widths(map_.items.get(), order.index, tree, n, in, map_.times.get(), M, kept,
+                           max_radius, heaps.get(), threads, s),
+               (w + "the time widths").c_str());
+    check_cuda(cudaStreamSynchronize(s), "cudaStreamSynchronize");
 }
 
 void CSKGpuBeamMapImpl::clear() noexcept {

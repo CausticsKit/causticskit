@@ -1,5 +1,6 @@
 #include <cuda_runtime_api.h>
 
+#include "../beam_widths.h"
 #include "../knn.h"
 #include "kernels.h"
 
@@ -46,6 +47,26 @@ __global__ void time_widths_kernel(PhotonNode* nodes, uint32_t n, PhotonTime con
     }
 }
 
+// beam_time_width's stage over the beams in kd order (index), a grid-stride loop as
+// time_widths_kernel's: `in`, their times, is read alone, `out` takes them with their widths, and
+// each thread's heaps are M entries of nb and kept of images.
+__global__ void beam_widths_kernel(beam::Header const* beams, uint32_t const* index,
+                                   Bounds3f const* boxes, uint32_t n, PhotonTime const* in,
+                                   PhotonTime* out, uint32_t M, uint32_t kept, float max_radius,
+                                   TimeNeighbour* nb, TimeImage* images) {
+    uint32_t const first = blockIdx.x * blockDim.x + threadIdx.x, threads = gridDim.x * blockDim.x;
+    auto const heap = heap_of(nb, first, M);
+    auto const kept_heap = heap_of(images, first, kept);
+    for (uint32_t p = first; p < n; p += threads) {
+        uint32_t const i = index[p];
+        PhotonTime x = in[i];
+        if (x.h < 1.0f)
+            x.h = beam_time_width(beams, in, index, boxes, n, i, M, kept, max_radius, heap,
+                                  kept_heap);
+        out[i] = x;
+    }
+}
+
 // Its threads: a quarter of those an SM holds, rounded up to whole blocks of 128 (down could be
 // none). Cache- and memory-bound kernels can run faster on fewer threads than the GPU holds
 // [Rogers et al. 2012, Cache-Conscious Wavefront Scheduling; Kayiran et al. 2013, Neither More
@@ -54,22 +75,33 @@ __global__ void time_widths_kernel(PhotonNode* nodes, uint32_t n, PhotonTime con
 // on each (PLAN.md 33).
 constexpr uint32_t kWidthBlock = 128, kWidthDivisor = 4;
 
-} // namespace
-
-int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
-                     std::size_t& bytes) noexcept {
+// A widths kernel's threads and the bytes of their heaps of N and kept.
+template <class Kernel>
+int width_heaps(Kernel kernel, uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
+                std::size_t& bytes) noexcept {
     int device = 0, sms = 0, per_sm = 0;
     cudaError_t e = cudaGetDevice(&device);
     if (e == cudaSuccess)
         e = cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device);
     if (e == cudaSuccess)
-        e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, time_widths_kernel, kWidthBlock,
-                                                          0);
+        e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, kernel, kWidthBlock, 0);
     uint32_t const per = (static_cast<uint32_t>(per_sm) + kWidthDivisor - 1) / kWidthDivisor;
     threads =
         (min)((n + kWidthBlock - 1) / kWidthBlock, static_cast<uint32_t>(sms) * per) * kWidthBlock;
     bytes = std::size_t{threads} * (N * sizeof(TimeNeighbour) + kept * sizeof(TimeImage));
     return e;
+}
+
+} // namespace
+
+int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
+                     std::size_t& bytes) noexcept {
+    return width_heaps(time_widths_kernel, n, N, kept, threads, bytes);
+}
+
+int beam_width_heaps(uint32_t n, uint32_t M, uint32_t kept, uint32_t& threads,
+                     std::size_t& bytes) noexcept {
+    return width_heaps(beam_widths_kernel, n, M, kept, threads, bytes);
 }
 
 int time_widths(void* nodes, uint32_t n, void const* in, void* out, uint32_t N, uint32_t kept,
@@ -80,6 +112,18 @@ int time_widths(void* nodes, uint32_t n, void const* in, void* out, uint32_t N, 
         static_cast<PhotonNode*>(nodes), n, static_cast<PhotonTime const*>(in),
         static_cast<PhotonTime*>(out), N, kept, cap2, nb,
         static_cast<TimeImage*>(static_cast<void*>(nb + std::size_t{threads} * N)));
+    return cudaPeekAtLastError();
+}
+
+int beam_widths(void const* beams, uint32_t const* index, Bounds3f const* boxes, uint32_t n,
+                void const* in, void* out, uint32_t M, uint32_t kept, float max_radius, void* heaps,
+                uint32_t threads, void* stream) noexcept {
+    auto* const nb = static_cast<TimeNeighbour*>(heaps);
+    beam_widths_kernel<<<threads / kWidthBlock, kWidthBlock, 0,
+                         static_cast<cudaStream_t>(stream)>>>(
+        static_cast<beam::Header const*>(beams), index, boxes, n,
+        static_cast<PhotonTime const*>(in), static_cast<PhotonTime*>(out), M, kept, max_radius, nb,
+        static_cast<TimeImage*>(static_cast<void*>(nb + std::size_t{threads} * M)));
     return cudaPeekAtLastError();
 }
 
