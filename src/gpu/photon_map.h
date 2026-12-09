@@ -17,11 +17,9 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
 
     // cskGpuPhotonMapUpload after its argument checks; a failure leaves the map empty.
     void upload(CSKPhotonMapImpl const& cpu);
-    // cskGpuPhotonMapBuild (store null) and BuildDeposits after their argument checks, on the
-    // emptied map: over a's deposits, the store's taken or else a's copied; a failure leaves
-    // the map empty.
-    void build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl* store,
-               CSKRadiusDesc const& radius);
+    // cskGpuPhotonMapBuild and BuildDeposits (`what`) after their argument checks, on the
+    // emptied map, over a's deposits, which it copies; a failure leaves the map empty.
+    void build(CSKGpuDepositArrays const& a, CSKRadiusDesc const& radius, char const* what);
     // Empties the map, keeping its photons' memory for the next upload or build.
     void empty() noexcept;
     void clear() noexcept;

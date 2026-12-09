@@ -224,9 +224,10 @@ constexpr int64_t kCub = 128 << 10;
 
 // photon_map.cpp's tree over nodes: `bad` counts those that break it. A split range's middle
 // is its median along the widest axis of its bounds, a range's middle holds reach_range's
-// reach, and the library's fields are zero elsewhere.
+// reach if `reached` (under NONE), and the library's fields are zero elsewhere.
 struct KdOrder {
     PhotonNode const* p;
+    bool reached;
     uint32_t bad = 0;
     float reach(uint32_t lo, uint32_t hi) {
         if (lo >= hi)
@@ -251,7 +252,7 @@ struct KdOrder {
                 bad += i < mid ? p[i].pos[a] > p[mid].pos[a] : p[i].pos[a] < p[mid].pos[a];
             r = std::max({p[mid].radius, reach(lo, mid), reach(mid + 1, hi)});
         }
-        bad += p[mid].csk_reach != r;
+        bad += p[mid].csk_reach != (reached ? r : 0.0f);
         return r;
     }
 };
@@ -827,11 +828,9 @@ TEST(GpuPhotonMap, BuildsOnTheDevice) {
             if (accel == CSK_GPU_ACCEL_NONE) {
                 EXPECT_EQ(p.n, 0u);
                 EXPECT_EQ(g.view<RgbPhoton>().n, n);
-                EXPECT_EQ(d.kd, 1u);
             } else {
                 ASSERT_EQ(p.n, n);
                 EXPECT_EQ(g.view<RgbPhoton>().n, 0u);
-                EXPECT_EQ(d.kd, 0u);
                 EXPECT_EQ(device_bytes(p.photons, n), photon_bytes(want.data(), records.data(), n));
             }
             EXPECT_EQ(d.times, nullptr);
@@ -941,7 +940,6 @@ void expect_kd_order(csk::Device const& dev, csk::gpu::Device const& gd, Refuser
     CSKGpuPhotonMapData d{};
     ASSERT_TRUE(cskGpuPhotonMapGetData(g.get(), &d));
     ASSERT_EQ(d.count, n);
-    EXPECT_EQ(d.kd, 1u);
     std::vector<PhotonNode> got(n);
     std::vector<RgbPhoton> recs(n);
     if (accel == CSK_GPU_ACCEL_NONE) {
@@ -966,7 +964,7 @@ void expect_kd_order(csk::Device const& dev, csk::gpu::Device const& gd, Refuser
     ASSERT_EQ(v.n, n);
     std::vector<float> const mine = radii(w, got.data(), recs.data());
     EXPECT_EQ(host_bytes(mine.data(), n), host_bytes(radii(w, v.nodes, v.records).data(), n));
-    KdOrder kd{got.data()};
+    KdOrder kd{got.data(), accel == CSK_GPU_ACCEL_NONE};
     kd.reach(0, n);
     EXPECT_EQ(kd.bad, 0u);
     for (int k = 0; k < 3; ++k) {
@@ -974,6 +972,18 @@ void expect_kd_order(csk::Device const& dev, csk::gpu::Device const& gd, Refuser
         EXPECT_EQ(d.hi[k], v.hi[k]);
     }
     EXPECT_EQ(device_bytes(dn.get(), n), host_bytes(nodes.data(), n));
+    if (accel == CSK_GPU_ACCEL_NONE && n) { // over a store, which the device holds already
+        csk::gpu::Deposits<RgbPhoton> dep(gd, n);
+        DeviceArray<Stored> const st(w);
+        queue_stores(dep.slots(), st.get(), n, nullptr);
+        ASSERT_TRUE(dep.compact(n));
+        int64_t const held = h.held;
+        h.peak = held;
+        ASSERT_TRUE(g.build(dep, r));
+        EXPECT_EQ(g.view<RgbPhoton>().n, n);
+        EXPECT_EQ(h.held, held);
+        EXPECT_LE(h.peak - held, int64_t{n} * (int64_t{sizeof(PhotonNode)} + 31) + kCub);
+    }
 }
 
 // A build on the device under NONE is the kd walk's map (expect_kd_order), whatever the
@@ -1026,14 +1036,12 @@ TEST(GpuPhotonMap, BuildsKnnRadiiOnTheDevice) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Critic G17: a build over a store of deposits on the map's device takes its arrays and leaves
-// it empty, without arrays until the next Compact allocates them again: the map frees them
-// once its own hold the deposits, in the store's order or, under NONE and for Knn's radii, in
-// kd order. Refused arguments leave the store as it was: Knn of more than 64 neighbours, a
-// timed store, another device's deposits, a store that has failed (CSK_ERROR_CAPACITY). A NaN
-// Deposited radius fails the build after the store is taken, as cskPhotonMapBuild takes its
-// pass.
-TEST(GpuPhotonMap, BuildTakesTheStore) {
+// A build over a store of deposits on the map's device copies them and empties the store,
+// which keeps its arrays for the next Compact: the map holds the deposits in the store's order
+// or, under NONE and for Knn's radii, in kd order. Refused arguments leave the store as it was:
+// Knn of more than 64 neighbours, a timed store, another device's deposits, a store that has
+// failed (CSK_ERROR_CAPACITY); so does a failed build, of a NaN Deposited radius.
+TEST(GpuPhotonMap, BuildEmptiesTheStore) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Optix const optix;
@@ -1080,11 +1088,11 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
     EXPECT_EQ(device_bytes(p.photons, n), photon_bytes(nodes.data(), records.data(), n));
     EXPECT_NE(g.handle(), 0u);
     EXPECT_EQ(dep.arrays().count, 0u);
-    EXPECT_EQ(dep.arrays().nodes, nullptr);
     ASSERT_TRUE(compact(dep));
     csk::gpu::DepositArrays<RgbPhoton> const again = dep.arrays();
     EXPECT_EQ(again.count, n);
-    EXPECT_NE(again.nodes, nullptr);
+    EXPECT_EQ(again.nodes, a.nodes);
+    EXPECT_EQ(again.records, a.records);
     EXPECT_EQ(photon_bytes(download(again.nodes, n).data(), download(again.records, n).data(), n),
               device_bytes(p.photons, n));
     // Plan-m3 2.5: with the host's CUDA error pending, either build does nothing, leaving it.
@@ -1103,13 +1111,13 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
     pending(g.build(dep, r));
     // In kd order: a NONE map's arrays, and with Knn's radii the photons.
     auto const in_kd_order = [&](std::vector<PhotonNode> const& got,
-                                 std::vector<RgbPhoton> const& recs) {
+                                 std::vector<RgbPhoton> const& recs, bool reached) {
         (void)radii(w, got.data(), recs.data());
-        KdOrder kd{got.data()};
+        KdOrder kd{got.data(), reached};
         kd.reach(0, n);
         EXPECT_EQ(kd.bad, 0u);
         EXPECT_EQ(dep.arrays().count, 0u);
-        EXPECT_EQ(dep.arrays().nodes, nullptr);
+        EXPECT_EQ(dep.arrays().nodes, a.nodes);
     };
     csk::gpu::PhotonMap none(gd, with(CSK_GPU_ACCEL_NONE));
     ASSERT_TRUE(none.build(dep, r));
@@ -1117,7 +1125,7 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
     ASSERT_TRUE(cskGpuPhotonMapGetData(none.get(), &d));
     ASSERT_EQ(d.count, n);
     in_kd_order(download(reinterpret_cast<PhotonNode const*>(d.nodes), n),
-                download(static_cast<RgbPhoton const*>(d.records), n));
+                download(static_cast<RgbPhoton const*>(d.records), n), true);
     ASSERT_TRUE(compact(dep));
     ASSERT_TRUE(g.build(dep, csk::Radius::knn(8, 0.1f)));
     std::vector<PhotonNode> kn(n);
@@ -1127,20 +1135,24 @@ TEST(GpuPhotonMap, BuildTakesTheStore) {
         kn[at] = ph.node;
         kr[at++] = ph.record;
     }
-    in_kd_order(kn, kr);
+    in_kd_order(kn, kr, false);
 
     w[n / 2].d.radius = std::numeric_limits<float>::quiet_NaN();
     DeviceArray<Stored> const bad(w);
     ASSERT_TRUE(dep.clear());
     ASSERT_TRUE(compact(dep, bad.get()));
+    std::vector<unsigned char> const kept = device_bytes(a.nodes, n);
     refused(dep, r, CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(g.generation(), 0u);
-    EXPECT_EQ(dep.arrays().count, 0u);
+    EXPECT_EQ(dep.arrays().count, n);
+    EXPECT_EQ(device_bytes(a.nodes, n), kept);
+    ASSERT_TRUE(g.build(dep, csk::Radius::global(0.05f, 0.5f, 0)));
+    EXPECT_EQ(g.size(), n);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 // CSKGpuPhotonMapData's rule for records of any size or none, built over a store's arrays (the
-// records copied to an odd address) or taking the store: under an accel each photon is its
+// records copied to an odd address) or over the store: under an accel each photon is its
 // record's bytes, then at the next multiple of 4 B its node, in their order or, for Knn's radii,
 // in kd order; under NONE the nodes and the packed records are two arrays in kd order.
 TEST(GpuPhotonMap, HoldsRecordsOfAnySizeOrNone) {
@@ -1237,12 +1249,10 @@ TEST(GpuPhotonMap, HoldsRecordsOfAnySizeOrNone) {
 
 // Plan-m3 GL11 at GL9's sites: each allocation of a build on the device refused in turn
 // (without compaction, whose refused buffer only warns: ARefusalLeavesItEmpty) fails it with
-// the map empty, and a retry builds. Over arrays, with the store as it was: with an accel the
-// photons, then the nodes' copy, the flag, a kd order's scratch, nodes and, under NONE, records,
-// and the structures. Over a store the same but the nodes' copy, with the store as it was until
-// the structures', then taken, every byte of it returned. And the Compact after a take, whose
-// store arrays a refusal leaves unallocated, the wave in its slots for the retry. Each with
-// every later allocation refused too (plan-m5 GH3e), in the arrays' order and for Knn's radii.
+// the map empty, the store as it was and every other byte returned, and a retry builds: with an
+// accel the photons, then the flag, a kd order's scratch, nodes and, under NONE, records, the
+// nodes' copy, and the structures; over arrays and over a store alike. Each with every later
+// allocation refused too (plan-m5 GH3e), for Global's radii and Knn's.
 TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1257,8 +1267,7 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
         return dep.compact(n);
     };
     ASSERT_TRUE(compact());
-    double const held = gd.stat("memory.bytes"),
-                 store = static_cast<double>(n * (sizeof(PhotonNode) + sizeof(RgbPhoton)));
+    double const held = gd.stat("memory.bytes");
     for (int i = 0; i < 12; ++i) {
         CSKGpuAccel const accel = kAccels[i % 3];
         bool const none = accel == CSK_GPU_ACCEL_NONE, knn = i >= 6;
@@ -1277,40 +1286,19 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
         // each structure's temp and output; an IAS's instance and its own
         int const sites = accel == CSK_GPU_ACCEL_NONE ? 0 : accel == CSK_GPU_ACCEL_GAS ? 2 : 5;
         csk::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
-        EXPECT_EQ(each_refusal(
-                      h, gd, [&] { return g.build(a, r); },
-                      [&] {
-                          empty();
-                          EXPECT_EQ(dep.arrays().count, n);
-                          EXPECT_EQ(gd.stat("memory.bytes"), held);
-                      }),
-                  (none ? 2 : 3) + order + sites);
-        g.clear();
-        int kept = 0;
-        EXPECT_EQ(each_refusal(
-                      h, gd,
-                      [&] {
-                          int const k = std::exchange(h.refuse, 0);
-                          bool const ok = dep.clear() && compact();
-                          h.refuse = k;
-                          return ok && g.build(dep, r);
-                      },
-                      [&] {
-                          empty();
-                          bool const taken = dep.arrays().count == 0;
-                          kept += !taken;
-                          EXPECT_EQ(gd.stat("memory.bytes"), taken ? held - store : held);
-                      }),
-                  (none ? 1 : 2) + order + sites);
-        EXPECT_EQ(kept, (none ? 1 : 2) + order);
-        EXPECT_EQ(dep.arrays().nodes, nullptr);
-        double const built = gd.stat("memory.bytes");
-        EXPECT_EQ(each_refusal(h, gd, compact,
-                               [&] {
-                                   EXPECT_EQ(dep.arrays().nodes, nullptr);
-                                   EXPECT_EQ(gd.stat("memory.bytes"), built);
-                               }),
-                  2);
+        for (bool const over_store : {false, true}) {
+            EXPECT_EQ(each_refusal(
+                          h, gd, [&] { return over_store ? g.build(dep, r) : g.build(a, r); },
+                          [&] {
+                              empty();
+                              EXPECT_EQ(dep.arrays().count, n);
+                              EXPECT_EQ(gd.stat("memory.bytes"), held);
+                          }),
+                      (none ? 2 : 3) + order + sites);
+            g.clear();
+        }
+        EXPECT_EQ(dep.arrays().count, 0u);
+        ASSERT_TRUE(compact());
         EXPECT_EQ(dep.arrays().count, n);
     }
     dep = {};

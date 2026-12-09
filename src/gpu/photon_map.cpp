@@ -15,7 +15,6 @@ namespace {
 
 CSKGpuPhotonMapData empty_data() {
     CSKGpuPhotonMapData d{};
-    d.kd = 1;
     for (int a = 0; a < 3; ++a) {
         d.lo[a] = csk::detail::kInfinity;
         d.hi[a] = -csk::detail::kInfinity;
@@ -126,12 +125,11 @@ void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
 
 // Kern et al. 2023 sec. 3.5's per-iteration build, from deposits of a known count (plan-m3 2.3
 // Build), all on the device: the radius of the policy; without an accel, or for the Knn radii,
-// the kd order (kd.cu), those radii and the reach; under an accel the interleave, the boxes and
-// the GAS. Each readback waits for what reads the arrays freed after it, so that no free waits.
-// A store is taken after every allocation but an accel's, so a refusal before that leaves it.
-void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl* store,
-                                CSKRadiusDesc const& radius) {
-    char const* const what = store ? "cskGpuPhotonMapBuildDeposits" : "cskGpuPhotonMapBuild";
+// the kd order (kd.cu) and those radii; without an accel the reach, with one the interleave,
+// the boxes and the GAS. Each readback waits for what reads the arrays freed after it, so
+// that no free waits.
+void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc const& radius,
+                                char const* what) {
     std::string const w = std::string(what) + ": ";
     uint32_t const n = a.count;
     bool const split = desc_.accel == CSK_GPU_ACCEL_NONE;
@@ -139,11 +137,11 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl
     bool const kd = split || knn; // the kd walk's order, which the Knn radii's search takes too
     try {
         if (!split)
-            reserve(n, a.record_bytes, what); // first, so that its refusal leaves the store
+            reserve(n, a.record_bytes, what);
         if (n) {
             void* const s = device->gpu->desc.stream;
             std::size_t const node_bytes = n * sizeof(csk::PhotonNode);
-            DeviceMemory nodes, records, refused, scratch, ordered, sorted;
+            DeviceMemory nodes, refused, scratch, ordered, sorted;
             refused.allocate(device, sizeof(uint32_t), alignof(uint32_t), (w + "a flag").c_str());
             if (kd) {
                 std::size_t bytes = 0;
@@ -154,13 +152,10 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl
                     sorted.allocate(device, std::size_t{n} * a.record_bytes, 16,
                                     (w + "records in kd order").c_str());
             }
-            if (store)
-                store->take(nodes, records);
-            else // last, so that no copy is queued when an allocation is refused
-                nodes.upload(device, a.nodes, node_bytes, (w + "deposits").c_str());
-            void const* const rows = store ? records.get() : a.records;
+            // last, so that no copy is queued when an allocation is refused
+            nodes.upload(device, a.nodes, node_bytes, (w + "deposits").c_str());
             if (!kd)
-                interleave(rows, a.record_bytes, 0, n);
+                interleave(a.records, a.record_bytes, 0, n);
             // One readback finds a refused deposit (plan-m3 2.3).
             check_cuda(cudaMemsetAsync(refused.get(), 0, sizeof(uint32_t), stream(device)),
                        "cudaMemsetAsync");
@@ -186,7 +181,7 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl
                 check_cuda(csk::detail::kd_nodes(nodes.get(), order, n, ordered.get(), s),
                            (w + "deposits in kd order").c_str());
                 if (a.record_bytes)
-                    check_cuda(csk::detail::kd_rows(rows, a.record_bytes, order, n,
+                    check_cuda(csk::detail::kd_rows(a.records, a.record_bytes, order, n,
                                                     split ? sorted.get() : photons_.get(),
                                                     split ? a.record_bytes : pitch_, s),
                                (w + "records in kd order").c_str());
@@ -194,7 +189,6 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl
                 csk::detail::read_back(device, box, order.box, sizeof(box));
                 csk::detail::kd_box(box, data_.lo, data_.hi);
                 nodes = std::move(ordered);
-                records = std::move(sorted);
                 scratch.reset();
                 auto* const p = static_cast<csk::PhotonNode*>(nodes.get());
                 if (knn) // photon_map.cpp's radius stage, in place
@@ -202,13 +196,13 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl
                                                       radius.max_radius * radius.max_radius,
                                                       &p->radius, sizeof(*p), s),
                                (w + "the Knn radii").c_str());
-                check_cuda(csk::detail::kd_reach(p, n, s), (w + "reach").c_str());
+                if (split) // the kd walk's alone
+                    check_cuda(csk::detail::kd_reach(p, n, s), (w + "reach").c_str());
             }
             if (split) {
                 map_.items = std::move(nodes);
-                map_.records = std::move(records);
+                map_.records = std::move(sorted);
             } else {
-                records.reset();
                 interleave(nodes.get(), sizeof(csk::PhotonNode), node_offset(a.record_bytes), n);
                 build_accel(std::move(nodes), n, what);
             }
@@ -226,7 +220,6 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl
     data_.record_bytes = a.record_bytes;
     data_.generation = csk::detail::next_generation();
     data_.handle = map_.accel.handle();
-    data_.kd = kd;
 }
 
 void CSKGpuPhotonMapImpl::empty() noexcept {

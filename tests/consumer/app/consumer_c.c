@@ -146,7 +146,7 @@ int main(void) {
     }
     if (!gbuilt != !g || !store != !g || cskGpuPhotonMapBuild(gbuilt, &arrays, &radius) != !!g ||
         (g && (!cskGpuPhotonMapGetData(gbuilt, &gbuilt_data) || gbuilt_data.count != 3 ||
-               gbuilt_data.kd != 1 || gbuilt_data.generation <= gdata.generation)) ||
+               gbuilt_data.generation <= gdata.generation)) ||
         cskGpuPhotonMapBuildDeposits(gbuilt, store, &radius) != !!g ||
         (g && (!cskGpuPhotonMapGetData(gbuilt, &gbuilt_data) || gbuilt_data.count != 0)))
         return 1;

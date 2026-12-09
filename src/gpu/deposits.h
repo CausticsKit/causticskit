@@ -20,9 +20,8 @@ struct CSKGpuDepositsImpl : csk::detail::Object {
     void compact(uint32_t count);
     bool download(CSKPassImpl& pass, uint32_t block);
     void clear();
-    // A device build's (critic G17): the store's nodes and records moved into `nodes` and
-    // `records`, leaving it empty and without arrays, which the next compact allocates.
-    void take(csk::detail::DeviceMemory& nodes, csk::detail::DeviceMemory& records);
+    // After a device build over the store: empty, its arrays kept for the next compact.
+    void empty() noexcept { count_ = 0; }
     CSKGpuDepositSlots slots() const;
     CSKGpuDepositArrays arrays() const;
 
@@ -32,8 +31,6 @@ struct CSKGpuDepositsImpl : csk::detail::Object {
     struct Arrays {
         csk::detail::DeviceMemory nodes, records, times;
     };
-    // One buffer an array, as a GPU map holds them, so a device-only build can take the store's
-    // (critic G17).
     void allocate(Arrays& a, uint64_t n, char const* what);
     csk::detail::DepositArrays view(Arrays const& a) const;
     void check_failed() const;

@@ -566,7 +566,7 @@ CSK_API bool cskGpuPhotonMapBuild(CSKGpuPhotonMap m, CSKGpuDepositArrays const* 
         check(!a->count || (a->nodes && (a->records || !a->record_bytes)),
               "cskGpuPhotonMapBuild: null arrays");
         check_build("cskGpuPhotonMapBuild", m, a->count, a->times != nullptr, r);
-        m->build(*a, nullptr, *r);
+        m->build(*a, *r, "cskGpuPhotonMapBuild");
         return true;
     });
 }
@@ -582,7 +582,8 @@ CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap m, CSKGpuDeposits g,
         check_device(m, g);
         CSKGpuDepositArrays const a = g->arrays(); // a failed store's CSK_ERROR_CAPACITY
         check_build("cskGpuPhotonMapBuildDeposits", m, a.count, g->desc.timed, r);
-        m->build(a, g, *r);
+        m->build(a, *r, "cskGpuPhotonMapBuildDeposits");
+        g->empty();
         return true;
     });
 }

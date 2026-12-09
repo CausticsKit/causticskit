@@ -58,8 +58,8 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
 
     // Waits for the copy and the build; at the GPU map's generation, makes no CUDA call.
     bool upload(csk::PhotonMap const& m) { return cskGpuPhotonMapUpload(get(), m.get()); }
-    // Built on the device over a store's deposits, taking them, or a copy of the host's own
-    // arrays; it waits. In kd order under NONE or with Knn radii (cskGpuPhotonMapBuild).
+    // Built on the device over a copy of a store's deposits, which it empties, or of the host's
+    // own arrays; it waits. In kd order under NONE or with Knn radii (cskGpuPhotonMapBuild).
     template <class R> bool build(Deposits<R>& d, Radius const& r) {
         return cskGpuPhotonMapBuildDeposits(get(), d.get(), &r.desc);
     }

@@ -244,7 +244,7 @@ TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
 }
 
 // Plan-m3 GL9 and critic G17: a map built on the device over deposits that device code stored
-// (DepositSlots::store, deposit.cu) and Compact kept, taking the store or copying its arrays,
+// (DepositSlots::store, deposit.cu) and Compact kept, over the store or its arrays alone,
 // as an IAS and a bare GAS, against the same deposits downloaded into a CPU pass and built
 // there with the same policy: Global, Deposited with 8 radii of +inf (a clamped box, found
 // within a clipped query's radius), and Knn, whose radii the device finds in kd order. Link's IEEE
@@ -318,18 +318,18 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
         }
         ASSERT_EQ(at.size(), points);
         for (int i = 0; i < 4; ++i) {
-            bool const take = i % 2;
+            bool const from_store = i % 2;
             csk::gpu::MapDesc md;
             md.accel = i < 2 ? CSK_GPU_ACCEL_IAS : CSK_GPU_ACCEL_GAS;
-            SCOPED_TRACE(testing::Message() << "accel " << md.accel << " take " << take);
+            SCOPED_TRACE(testing::Message() << "accel " << md.accel << " store " << from_store);
             ASSERT_TRUE(dep.clear());
             ASSERT_TRUE(compact());
             csk::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
             csk::gpu::PhotonMap gmap(gdev, md);
-            ASSERT_TRUE(take ? gmap.build(dep, r) : gmap.build(a, r));
+            ASSERT_TRUE(from_store ? gmap.build(dep, r) : gmap.build(a, r));
             optix::Photons<RgbPhoton> const ph = gmap.photons<RgbPhoton>();
             ASSERT_EQ(ph.n, v.n);
-            EXPECT_EQ(dep.arrays().count, take ? 0u : v.n);
+            EXPECT_EQ(dep.arrays().count, from_store ? 0u : v.n);
             EXPECT_EQ(gmap.view<RgbPhoton>().n, 0u); // NONE's alone
             std::vector<optix::Photon<RgbPhoton>> records(ph.n);
             ASSERT_EQ(cudaMemcpy(records.data(), ph.photons, ph.n * sizeof(records[0]),
@@ -904,7 +904,7 @@ TEST_F(OptixTest, MiscompileCanary) {
 // Plan-m5 GH5b (PLAN.md 7: one GPU's bits run to run are "a *tested* property, not a
 // guarantee"). Twice in one process, every object and buffer made afresh: device code stores a
 // wave that Compact keeps, the device builds Global, Deposited and Knn maps over the store's
-// arrays and taking the store, and a CPU Knn map of the wave is uploaded; link's IEEE modules and
+// arrays and over the store, and a CPU Knn map of the wave is uploaded; link's IEEE modules and
 // its fast-math ones (csk_optix_ir's default flags) trace each map's IAS, and the kd walk runs over
 // a NONE upload in a plain kernel and in a raygen. The second run's stores, maps' photons, and each
 // lookup's pick, candidates and sum are the first's, bitwise. The structures' bytes are not
@@ -981,15 +981,15 @@ TEST_F(OptixTest, OneGpuRepeatsItsBits) {
                                     : r.desc.policy == CSK_RADIUS_KNN     ? "knn"
                                                                           : "global";
             queue_stores(dep.slots(), stored.get(), slots, nullptr);
-            ASSERT_TRUE(dep.compact(slots)); // refills the store the take below emptied
+            ASSERT_TRUE(dep.compact(slots)); // refills the store the build below emptied
             csk::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
             device(key + " store nodes", a.nodes, a.count * sizeof(PhotonNode));
             device(key + " store records", a.records, a.count * sizeof(RgbPhoton));
-            csk::gpu::PhotonMap copied(gdev), taken(gdev);
+            csk::gpu::PhotonMap copied(gdev), from_store(gdev);
             ASSERT_TRUE(copied.build(a, r));
-            ASSERT_TRUE(taken.build(dep, r));
+            ASSERT_TRUE(from_store.build(dep, r));
             traced(key + " copied", copied);
-            traced(key + " taken", taken);
+            traced(key + " from store", from_store);
         }
         csk::gpu::PhotonMap up(gdev);
         ASSERT_TRUE(up.upload(map));

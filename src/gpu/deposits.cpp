@@ -76,11 +76,6 @@ void CSKGpuDepositsImpl::compact(uint32_t count) {
         return;
     csk::detail::Gpu const& g = *device->gpu;
     csk::detail::Scope const s(g);
-    if (!store_.nodes.get()) { // taken by a build
-        Arrays a;
-        allocate(a, desc.capacity, "a GPU deposits' store");
-        store_ = std::move(a);
-    }
     // CUB's scratch, asked of the current device at every call (CUB device_wide.rst).
     std::size_t bytes = 0;
     check_cuda(csk::detail::select_deposits_bytes(count, bytes), "cub::DeviceSelect::If");
@@ -144,13 +139,6 @@ void CSKGpuDepositsImpl::clear() {
     check_cuda(cudaMemsetAsync(stored_.get(), 0, desc.slots, stream(g)), "cudaMemsetAsync");
     count_ = 0;
     failed_ = false;
-}
-
-void CSKGpuDepositsImpl::take(csk::detail::DeviceMemory& nodes,
-                              csk::detail::DeviceMemory& records) {
-    nodes = std::move(store_.nodes);
-    records = std::move(store_.records);
-    count_ = 0;
 }
 
 CSKGpuDepositSlots CSKGpuDepositsImpl::slots() const {
