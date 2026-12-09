@@ -10,7 +10,8 @@ under Apache-2.0 OR MIT.
 Third-party code
 ----------------
 tests/test_core.cpp and examples/cskref/ carry some, and neither is installed.
-third-party/embree/ is compiled into the runtime's beam gather.
+third-party/embree/ is compiled into the runtime's beam gather, and the walk
+taken from cuBQL into its device beam build.
 
 Embree (github.com/RenderKit/embree at f590db8, v4.4.1): the headers of
 common/simd and those of common/math and common/sys they include, unmodified
@@ -21,6 +22,13 @@ in third-party/embree/, under the Apache License, Version 2.0 (LICENSE-APACHE):
 Its common/simd/arm/sse2neon.h (github.com/DLTcollab/sse2neon), used on Arm,
 is under the MIT license (the terms of LICENSE-MIT). It carries no copyright
 line: its contributors are named in the file and at that repository.
+
+cuBQL (github.com/NVIDIA/cuBQL at 6bd4a51): beam_walk in src/beam_widths.h
+follows cuBQL/traversal/shrinkingRadiusQuery.h's binary-BVH forEachLeaf,
+changed to walk the library's kd ranges, under the Apache License, Version 2.0
+(LICENSE-APACHE):
+
+  Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 pbrt-v3 (github.com/mmp/pbrt-v3 at 13d871f): parts of integrators/sppm.cpp,
 integrators/bdpt.cpp, core/spectrum.h and core/geometry.h, under the
