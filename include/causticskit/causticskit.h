@@ -153,10 +153,18 @@ typedef struct CSKPhotonHeader {
 typedef struct CSKBeamHeader {
     float p0[3];
     float p1[3];
-    float radius;
+    float radius;     /* the kernel's width at p0 */
+    float cone_slope; /* its growth a unit of length along the beam (csk::beam::Header) */
     uint16_t csk_reserved;
     uint16_t host_bits;
 } CSKBeamHeader;
+
+/* csk::beam::PixelFootprint: where a camera sees them, no beam is narrower than angle times
+   its distance from eye; angle 0 for none. */
+typedef struct CSKPixelFootprint {
+    float eye[3];
+    float angle;
+} CSKPixelFootprint;
 
 /* A timed deposit's path time and kernel half width, fractions of the shutter
    (csk::PhotonTime). The host leaves h below 1 where the path met something that moves,
@@ -514,6 +522,7 @@ typedef struct CSKBeamMapDesc {
        rtcBuildBVH builds at HIGH as at MEDIUM. LOW's BVH builds sooner and keeps about half
        as many bytes again (PLAN.md 7); HIGH, mr-sanders' */
     uint32_t rtc_build_quality;
+    CSKPixelFootprint pixel_footprint; /* the beams' (csk::beam::width): none */
 } CSKBeamMapDesc;
 
 static inline void cskBeamMapDescInit(CSKBeamMapDesc* d) {
@@ -534,6 +543,7 @@ typedef struct CSKBeamMapData {
     /* 0 at first; every cskBeamMapBuild, refused or failed too, and cskBeamMapClear takes a
        larger one that no other map or guide has had, until their shared count wraps at 2^32 */
     uint32_t generation;
+    CSKPixelFootprint pixel_footprint; /* the desc's */
 } CSKBeamMapData;
 
 /* csk::beam::Query: a ray Embree takes, its origin and dir within +-1.844e18 and t_near and
@@ -569,7 +579,9 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice device, const CSKBeamMapDesc* desc) C
 CSK_API void cskRetainBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 CSK_API void cskReleaseBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 /* Builds over a beam pass's deposits, taking them; a timed pass's widths come from the
-   beams of other photons within max_radius (> 0). Refusals and failures as
+   beams of other photons within max_radius (> 0). The BVH is over the beams cut under the
+   desc's pixel footprint into pieces 16 widths long, a beam's last taking the rest of it, so it
+   grows with the beams' lengths over their widths. Refusals and failures as
    cskPhotonMapBuild's: every call first empties the map; a null pass, another device's or
    a photon pass, or max_radius <= 0 leaves the pass unchanged, and a refused beam
    (CSKBeamHeader) fails the build after the deposits are taken. */

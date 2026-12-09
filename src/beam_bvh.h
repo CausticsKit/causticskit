@@ -22,20 +22,21 @@ struct alignas(32) BeamNode {
     uintptr_t child[kBeamWide];
 };
 
-// n beams: each one's p0, unit direction, length and radius (beam::hit's v and blen, in a
-// build's FP mode) and its index in the map. A lane past n holds a beam of no length, which
-// beam::hit refuses.
+// n pieces (beam_cut.h): each one's beam's p0, unit direction, length, radius and cone slope
+// (beam::hit's v and blen, in a build's FP mode), its [s0, s1) and the beam's index in the
+// map. A lane past n holds a beam of no length, which beam::hit refuses.
 struct alignas(32) BeamLeaf {
-    float p0[3][kBeamWide], dir[3][kBeamWide], len[kBeamWide], radius[kBeamWide];
+    float p0[3][kBeamWide], dir[3][kBeamWide], len[kBeamWide], radius[kBeamWide],
+        cone_slope[kBeamWide], s0[kBeamWide], s1[kBeamWide];
     uint32_t index[kBeamWide];
     uint32_t n;
 };
 
-// Calls visit for every beam under root that beam::hit accepts for q, with that Hit's
-// floats; a timed pass's beam is weighed by its time kernel and skipped at 0. q is a ray
-// (cskBeamMapGather). The order is the tree's, not the map's.
-using GatherBeams = void(uintptr_t root, beam::Query const& q, PhotonTime const* times,
-                         CSKBeamVisitFunction visit, void* user);
+// Calls visit for every beam under root that beam::hit accepts for q under f within one of
+// its pieces, with that Hit's floats; a timed pass's beam is weighed by its time kernel and
+// skipped at 0. q is a ray (cskBeamMapGather). The order is the tree's, not the map's.
+using GatherBeams = void(uintptr_t root, beam::PixelFootprint const& f, beam::Query const& q,
+                         PhotonTime const* times, CSKBeamVisitFunction visit, void* user);
 GatherBeams gather_beams;
 #if CSK_ISA_V3
 namespace v3 {

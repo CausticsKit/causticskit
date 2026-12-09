@@ -1,7 +1,8 @@
 // The GPU beam map: a CPU beam map's arrays, or a device store's beams (plan-gm GM1), on the
-// device and the acceleration structure over their boxes (plan-m3 2.3-2.5).
+// device and the acceleration structure over their pieces (plan-m3 2.3-2.5, GM4).
 #pragma once
 
+#include <causticskit/beam.h>
 #include <causticskit/causticskit_gpu.h>
 
 #include <string>
@@ -24,9 +25,11 @@ struct CSKGpuBeamMapImpl : csk::detail::Object {
   private:
     void widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_timed, float max_radius,
                 std::string const& w);
+    void build_pieces(uint32_t n, csk::beam::PixelFootprint const& f, char const* what);
 
     CSKGpuMapDesc desc_;
     csk::detail::GpuMap map_;
+    csk::detail::DeviceMemory pieces_;
     CSKGpuBeamMapData data_{};
 };
 

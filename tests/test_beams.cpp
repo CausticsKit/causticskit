@@ -22,6 +22,7 @@
 // csk_tests, or with CSK_TEST_INTERNAL csk_beams_tests, which reaches the device and runs
 // the gather's checks on the object csk_tests' device does not pick (isa.h).
 #if CSK_TEST_INTERNAL
+#include "beam_cut.h"
 #include "device.h"
 #else
 #include <embree4/rtcore.h>
@@ -103,13 +104,13 @@ std::vector<Visit> gather(csk::BeamMap const& m, csk::beam::Query const& q) {
     return v;
 }
 
-// Every beam beam::hit finds, in index order: what a gather must visit.
+// Every whole beam beam::hit finds, in index order: what a gather over the pieces must visit.
 std::vector<Visit> brute_force(csk::BeamMapView<RgbBeam> const& m, csk::beam::Query const& q) {
     std::vector<Visit> v;
     for (uint32_t i = 0; i < m.n; ++i) {
         float const kt = csk::time_kernel(m.times ? m.times + i : nullptr, q.time);
         csk::beam::Hit h{};
-        if (!(kt > 0.f) || !csk::beam::hit(m.headers[i], q, h))
+        if (!(kt > 0.f) || !csk::beam::hit(m.headers[i], q, h, m.footprint))
             continue;
         CSKBeamHit out;
         std::memcpy(&out, &h, sizeof(out));
@@ -128,7 +129,8 @@ void expect_same(std::vector<Visit> const& a, std::vector<Visit> const& b) {
 }
 
 // Traversal visits every beam the window meets once, with beam::hit's values: what brute
-// force over all of them gives, untimed and timed (each with its time kernel).
+// force over all of them gives, untimed under a pixel footprint and timed (each with its time
+// kernel). Half the beams widen along them, so a beam's pieces differ in length.
 void gather_matches_brute_force(csk::Device const& d) {
     std::mt19937 rng(9);
     std::uniform_real_distribution<float> u(0.f, 1.f);
@@ -137,10 +139,13 @@ void gather_matches_brute_force(csk::Device const& d) {
     std::vector<csk::PhotonTime> times;
     for (int i = 0; i < 3000; ++i) {
         Vec3f const p0 = point();
-        all.push_back({p0, p0 + (point() - Vec3f(0.5f)) * 0.3f, 0.005f + 0.03f * u(rng) * u(rng)});
+        all.push_back({p0, p0 + (point() - Vec3f(0.5f)) * 0.3f, 0.005f + 0.03f * u(rng) * u(rng),
+                       i % 2 ? 0.f : 0.1f * u(rng)});
         times.push_back({u(rng), 0.5f});
     }
-    csk::BeamMap untimed(d), timed(d);
+    csk::BeamMapDesc fd;
+    fd.pixel_footprint = {{0.5f, 0.5f, -2.f}, 0.004f}; // 0.008-0.016 over the cube
+    csk::BeamMap untimed(d, fd), timed(d);
     ASSERT_TRUE(untimed.build(fill(d, all), kInf));
     ASSERT_TRUE(timed.build(fill(d, all, &times), kInf));
     std::size_t visits = 0, timed_visits = 0;
@@ -268,6 +273,80 @@ TEST(PhotonBeams, OwnObjectMatchesBruteForce) {
     gather_matches_brute_force(d);
     gather_matches_brute_force_on_axes(d);
     gather_matches_brute_force_on_ties(d);
+}
+
+// The cut (beam_cut.h), on values a float holds exactly: pieces k of their start's widths
+// long, the first from -inf and the last to +inf, so each s of the beam is in one; a width that
+// does not move the cut ends it, as do kMaxPieces.
+TEST(PhotonBeams, CutsPiecesKWidthsLong) {
+    using csk::beam::Piece;
+    auto const cut = [](Header const& b, csk::beam::PixelFootprint const& f) {
+        std::vector<Piece> p;
+        uint32_t const n = csk::detail::cut(b, f, 16.f, 3, [&](Piece const& x) { p.push_back(x); });
+        EXPECT_EQ(n, p.size());
+        return p;
+    };
+    auto const ends = [&](Header const& b, csk::beam::PixelFootprint const& f) {
+        std::vector<float> s;
+        for (Piece const& x : cut(b, f)) {
+            EXPECT_EQ(x.beam, 3u);
+            EXPECT_TRUE(s.empty() || s.back() == x.s0);
+            s.push_back(x.s0);
+            s.push_back(x.s1);
+        }
+        s.erase(std::unique(s.begin(), s.end()), s.end()); // each cut once
+        return s;
+    };
+    using S = std::vector<float>;
+    float const inf = std::numeric_limits<float>::infinity();
+    Header const along{{0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 1.f / 64.f};
+    EXPECT_EQ(ends(along, {}), (S{-inf, 0.25f, 0.5f, 0.75f, inf}));
+    Header cone = along;
+    cone.cone_slope = 1.f / 16.f; // 16 widths from s: 0.25 + 2 s
+    EXPECT_EQ(ends(cone, {}), (S{-inf, 0.25f, 0.75f, inf}));
+    Header const far{{1.f, 0.f, 0.f}, {3.f, 0.f, 0.f}, 0.f};
+    csk::beam::PixelFootprint const origin{{0.f, 0.f, 0.f}, 1.f / 64.f}; // (1 + s) / 4
+    EXPECT_EQ(ends(far, origin), (S{-inf, 0.25f, 0.5625f, 0.953125f, 1.44140625f, inf}));
+    EXPECT_EQ(ends({{0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.f}, {}), (S{-inf, inf}));
+    auto const capped = cut({{0.f, 0.f, 0.f}, {100.f, 0.f, 0.f}, 1e-6f}, {});
+    EXPECT_EQ(capped.size(), csk::detail::kMaxPieces);
+    EXPECT_EQ(capped.back().s1, inf);
+}
+
+// A cut beam's piece boxes hold the kernel over their parts of it at the points beam::hit
+// tests, cone slopes and a footprint widening it. A beam of one piece has beam::bounds
+// (BoundsAreMrSanders).
+TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
+    std::mt19937 rng(4);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    csk::beam::PixelFootprint const f{{0.5f, 0.5f, -2.f}, 0.004f};
+    int cut_beams = 0;
+    for (int i = 0; i < 300; ++i) {
+        Vec3f const p0{u(rng), u(rng), u(rng)};
+        Header const b{p0, p0 + Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f),
+                       0.001f + 0.004f * u(rng), i % 2 ? 0.f : 0.02f * u(rng)};
+        std::vector<csk::beam::Piece> pieces;
+        csk::detail::cut(b, f, 16.f, 0, [&](csk::beam::Piece const& p) { pieces.push_back(p); });
+        if (pieces.size() < 2)
+            continue;
+        ++cut_beams;
+        float const len = length(b.p1 - b.p0);
+        Vec3f const v = (b.p1 - b.p0) / len;
+        for (csk::beam::Piece const& p : pieces) {
+            auto const box = csk::detail::bounds(b, f, p);
+            float const a = std::max(p.s0, 0.f), e = std::min(p.s1, len);
+            for (int j = 0; j <= 64; ++j) {
+                float const s = a + (e - a) * float(j) / 64.f;
+                Vec3f const x = b.p0 + v * s;
+                float const w = csk::beam::width(b, f, x, s);
+                for (int c = 0; c < 3; ++c) {
+                    ASSERT_LE(box.lo[c], x[c] - w) << i;
+                    ASSERT_GE(box.hi[c], x[c] + w) << i;
+                }
+            }
+        }
+    }
+    EXPECT_GT(cut_beams, 250);
 }
 
 #else
@@ -765,16 +844,21 @@ TEST(Beams, RefusedArgumentsLeaveTheMapEmpty) {
 }
 
 // Beams Embree would leave out of the BVH (a box with a NaN, an Inf or a value past
-// 1.844e18) are refused, so no gather or time width silently misses one.
+// 1.844e18) are refused, so no gather or time width silently misses one, as are cone slopes
+// < 0 or NaN.
 TEST(Beams, BeamsOutsideEmbreesRangeAreRefused) {
     csk::Device d{csk::DeviceDesc()};
     csk::BeamMap m(d);
     Header const good{{-1.f, 0.f, 1.f}, {1.f, 0.f, 1.f}, 0.1f};
-    std::vector<Header> const bad = {{good.p0, good.p1, kInf},
-                                     {good.p0, good.p1, std::numeric_limits<float>::quiet_NaN()},
-                                     {good.p0, good.p1, -0.1f},
-                                     {good.p0, good.p1, 1e19f},
-                                     {{1.8e18f, 0.f, 1.f}, good.p1, 1e17f}};
+    std::vector<Header> const bad = {
+        {good.p0, good.p1, kInf},
+        {good.p0, good.p1, std::numeric_limits<float>::quiet_NaN()},
+        {good.p0, good.p1, -0.1f},
+        {good.p0, good.p1, 1e19f},
+        {{1.8e18f, 0.f, 1.f}, good.p1, 1e17f},
+        {good.p0, good.p1, 0.1f, -0.1f},
+        {good.p0, good.p1, 0.1f, std::numeric_limits<float>::quiet_NaN()},
+        {good.p0, {1e18f, 0.f, 1.f}, 0.1f, 1.f}};
     uint32_t generation = 0;
     for (Header const& h : bad) {
         EXPECT_FALSE(m.build(fill(d, {good, h}), kInf));
@@ -816,7 +900,13 @@ TEST(Beams, BudgetRefusesTheBuild) {
         EXPECT_EQ(d.stat("memory.bytes"), 0.0);
     }
     double const joined = double(b.h.size() * (sizeof(Header) + sizeof(RgbBeam)));
-    EXPECT_EQ(pass_bytes, joined + 16.0 * blocks);
+    double blocks_bytes = 0; // a block's segment, a multiple of 8 B (pass.cpp)
+    std::size_t const per = (b.h.size() + blocks - 1) / blocks;
+    for (std::size_t at = 0; at < b.h.size(); at += per) {
+        std::size_t const m = std::min(per, b.h.size() - at);
+        blocks_bytes += double((16 + m * (sizeof(Header) + sizeof(RgbBeam)) + 7) & ~std::size_t{7});
+    }
+    EXPECT_EQ(pass_bytes, blocks_bytes);
     ASSERT_GT(built_bytes, pass_bytes + joined); // the BVH outweighs the pass
 
     Errors errors;
@@ -914,7 +1004,7 @@ TEST(Beams, HostRtcDeviceRefusal) {
 
 // The BVH commit is a library task: on the default backend's device of one thread every
 // Embree allocation comes from that thread, and on a host's dispatcher an untimed build
-// dispatches the commit.
+// dispatches the cut's count and write and the commit.
 TEST(Beams, CommitIsALibraryTask) {
     Beams const b = random_beams(100000, 0.01f, 11);
 #if CSK_TASKING_TBB
@@ -953,7 +1043,7 @@ TEST(Beams, CommitIsALibraryTask) {
     csk::Device d(dd);
     csk::BeamMap m(d);
     ASSERT_TRUE(m.build(fill(d, b.h), kInf));
-    EXPECT_EQ(dispatches.load(), 1);
+    EXPECT_EQ(dispatches.load(), 3);
 }
 
 // With a dispatcher the BVH build runs on Embree's tasking, which a host confines through
@@ -1111,6 +1201,18 @@ TEST(Beams, DescIsValidated) {
     bd.rtc_build_quality = RTC_BUILD_QUALITY_REFIT;
     EXPECT_EQ(cskNewBeamMap(d.get(), &bd), nullptr);
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
+    bd.rtc_build_quality = RTC_BUILD_QUALITY_HIGH;
+    for (int k = 0; k < 3; ++k) { // a finite eye and an angle >= 0
+        CSKBeamMapDesc f = bd;
+        if (k == 0)
+            f.pixel_footprint.angle = -1.f;
+        else if (k == 1)
+            f.pixel_footprint.angle = std::numeric_limits<float>::infinity();
+        else
+            f.pixel_footprint.eye[2] = std::numeric_limits<float>::quiet_NaN();
+        EXPECT_EQ(cskNewBeamMap(d.get(), &f), nullptr) << k;
+        EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
+    }
 }
 
 #endif // CSK_TEST_INTERNAL

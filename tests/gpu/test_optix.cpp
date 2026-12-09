@@ -453,8 +453,10 @@ TEST_F(OptixLink, KListReplaysTheGatherUpTo3AndIsUnbiased) {
 // marking what beam::hit meets (IEEE arithmetic): each window's beams are the CPU map's
 // gather's, so no beam's box is missed, the box kernel's partial last block's included. Plan-m3
 // GL6(c): its sum of flux x k, added through the payload to a random seed, is the CPU's bitwise;
-// the fluxes differ per channel, so that channels mixed up in the payload show. Traced on CUDA
-// devices 0 to devices - 1, each with its own copy of the one CPU map (GL12).
+// the fluxes differ per channel, so that channels mixed up in the payload show. Half the beams
+// widen along them and the map has a pixel footprint, so the device's pieces (8 widths) are not
+// the CPU's (16). Traced on CUDA devices 0 to devices - 1, each with its own copy of the one CPU
+// map (GL12).
 static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
     csk::Device dev(csk::DeviceDesc::defaults());
     if (!dev.supports("beams"))
@@ -470,10 +472,13 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
             h.p0 = {u(), u(), u()};
             h.p1 = {u(), u(), u()};
             h.radius = 0.02f + 0.05f * u();
+            h.cone_slope = i % 2 ? 0.0f : 0.05f * u();
             block.push(h, {{u(), u(), u()}, {0.5f, 0.5f, 0.5f}});
         }
     }
-    csk::BeamMap map(dev);
+    csk::BeamMapDesc bd;
+    bd.pixel_footprint = {{0.5f, 0.5f, -1.0f}, 0.02f};
+    csk::BeamMap map(dev, bd);
     ASSERT_TRUE(map.build(pass, 0.1f));
     BeamMapView<RgbBeam> const v = map.view<RgbBeam>();
     std::vector<beam::Query> queries(1024);
@@ -511,8 +516,7 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
         csktest::Pipeline const pipe(context, p);
         ASSERT_TRUE(pipe);
         BeamMapView<RgbBeam> const g = gmap.view<RgbBeam>();
-        BeamParams const bp{g.headers,  g.records,     q.get(), sets.get(),
-                            sums.get(), gmap.handle(), words};
+        BeamParams const bp{g, q.get(), sets.get(), sums.get(), gmap.handle(), words};
         pipe.launch(bp, n);
         std::vector<uint32_t> const gpu_sets = sets.download();
         std::vector<uint64_t> const gpu_sums = sums.download();

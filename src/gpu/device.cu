@@ -1,6 +1,8 @@
 #include <cfloat>
+#include <cub/device/device_scan.cuh>
 #include <cuda_runtime_api.h>
 
+#include "../beam_cut.h"
 #include "kernels.h"
 
 CSK_NAMESPACE_BEGIN
@@ -20,25 +22,36 @@ __global__ void photon_boxes_kernel(PhotonNode const* nodes, uint32_t n, Box* bo
     boxes[i] = b;
 }
 
-__global__ void beam_boxes_kernel(beam::Header const* beams, uint32_t n, Box* boxes) {
+__global__ void cut_count_kernel(beam::Header const* beams, uint32_t n, beam::PixelFootprint f,
+                                 float k, uint64_t* counts) {
+    uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n)
+        counts[i] = cut(beams[i], f, k, i, [](beam::Piece const&) {});
+}
+
+__global__ void cut_write_kernel(beam::Header const* beams, uint32_t n, beam::PixelFootprint f,
+                                 float k, uint64_t const* first, beam::Piece* pieces, Box* boxes) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n)
         return;
-    Bounds3f const b = beam::bounds(beams[i]);
-    boxes[i] = {{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}};
+    beam::Header const b = beams[i];
+    uint64_t j = first[i];
+    cut(b, f, k, i, [&](beam::Piece const& p) {
+        Bounds3f const x = bounds(b, f, p);
+        pieces[j] = p;
+        boxes[j++] = {{x.lo.x, x.lo.y, x.lo.z}, {x.hi.x, x.hi.y, x.hi.z}};
+    });
 }
 
-__global__ void beam_check_kernel(beam::Header* beams, uint32_t n, PhotonTime const* times,
-                                  uint32_t* found) {
+__global__ void beam_check_kernel(beam::Header* beams, uint32_t n, beam::PixelFootprint f,
+                                  PhotonTime const* times, uint32_t* found) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n)
         return;
     beams[i].csk_reserved = 0;
     // cskBeamMapBuild's test (beam_map.cpp), and a finite time as deposit_radii's
-    Bounds3f const b = beam::bounds(beams[i]);
-    for (int c = 0; c < 3; ++c)
-        if (!(beams[i].radius >= 0.0f && b.lo[c] > -1.844e18f && b.hi[c] < 1.844e18f))
-            found[0] = 1;
+    if (!valid_beam(beams[i], f))
+        found[0] = 1;
     if (!times)
         return;
     PhotonTime const t = times[i];
@@ -90,15 +103,30 @@ int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexce
     return cudaPeekAtLastError();
 }
 
-int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept {
-    beam_boxes_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
-        static_cast<beam::Header const*>(beams), n, boxes);
+int cut_count(void const* beams, uint32_t n, beam::PixelFootprint f, float k, uint64_t* counts,
+              void* stream) noexcept {
+    cut_count_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<beam::Header const*>(beams), n, f, k, counts);
     return cudaPeekAtLastError();
 }
 
-int beam_check(void* beams, uint32_t n, void const* times, uint32_t* found, void* stream) noexcept {
+int piece_offsets(void* scratch, std::size_t& bytes, uint64_t const* counts, uint64_t* first,
+                  uint32_t n, void* stream) noexcept {
+    return cub::DeviceScan::ExclusiveSum(scratch, bytes, counts, first, static_cast<int>(n),
+                                         static_cast<cudaStream_t>(stream));
+}
+
+int cut_write(void const* beams, uint32_t n, beam::PixelFootprint f, float k, uint64_t const* first,
+              beam::Piece* pieces, Box* boxes, void* stream) noexcept {
+    cut_write_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<beam::Header const*>(beams), n, f, k, first, pieces, boxes);
+    return cudaPeekAtLastError();
+}
+
+int beam_check(void* beams, uint32_t n, beam::PixelFootprint f, void const* times, uint32_t* found,
+               void* stream) noexcept {
     beam_check_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
-        static_cast<beam::Header*>(beams), n, static_cast<PhotonTime const*>(times), found);
+        static_cast<beam::Header*>(beams), n, f, static_cast<PhotonTime const*>(times), found);
     return cudaPeekAtLastError();
 }
 

@@ -81,7 +81,9 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
   the estimate already integrates along the ray), times the time kernel. A progressive
   radius is therefore `Radius::global(r0, alpha, pass, 2)` [PPB11 §4]; a beam's, whose
   kernel is 1D, is the host's `beam::Header::radius`, `csk::radius::global(r0, alpha,
-  pass, 1)` [PPB11 eqs. 16–17].
+  pass, 1)` [PPB11 eqs. 16–17], at p0. It grows by `cone_slope` along the beam, as the
+  photon's cone [CK20 eq. 5], and is never narrower than the map's `pixel_footprint`, the
+  angle a pixel subtends at the eye [CK20 §6.2.1] (`csk::beam::width`).
 - A record's flux is Φ / c, Jar08 eq. 21's αᵢ / N: Φ is the photon's power arriving at
   the deposit, as the host's walk carries it, and c the density per unit length at which
   the walk deposits:
@@ -147,6 +149,11 @@ does, and then:
   too, against each beam's unit direction and length as its build made them (FTZ/DAZ):
   they are `beam::hit`'s unless a component of the beam's ends, extent or direction is
   subnormal.
+- A beam map cuts each beam into pieces k of their start's widths long, its primitives:
+  16 under the CPU's BVH and 8 under OptiX's, the least render times measured (PLAN.md 41).
+  A hit counts in the piece whose [s0, s1) holds its s, the first piece starting at −inf
+  and the last ending at +inf, so the cut changes a lookup's speed, not what it finds
+  (`PhotonBeams.GatherMatchesBruteForce`, `OptixTest.BeamsThroughAnUploadedGas`).
 - A beam gather visits beams in its BVH's order, which is unspecified. A host that sums
   with `csk::FixedSum` (fixed point) gets a sum that does not depend on it
   (`FixedSum.ExactWhateverTheOrder`).
@@ -233,7 +240,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 |---|---|---|
 | `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `csk::optix::pick`, `gather`; empty for a NONE map |
 | `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded or built on the device |
-| `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()` |
+| `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()`: primitive p is a piece of beam `beam(p)`, which `hit(p, q, h)` tests |
 | `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
 | `gpu::BeamSlots<R>` | `gpu::Beams<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |

@@ -10,20 +10,43 @@
 CSK_NAMESPACE_BEGIN
 namespace beam {
 
-// The segment a photon traversed in a medium and its kernel radius; the host's record
-// is a separate payload array in the same order.
+// The segment a photon traversed in a medium and its kernel's width: `radius` at p0, growing
+// by `cone_slope` a unit of length along it, as the photon's cone [CK20 eq. 5]. The host's
+// record is a separate payload array in the same order.
 struct Header {
     Vec3f p0, p1;
     float radius = 0.0f;
+    float cone_slope = 0.0f;
     uint16_t csk_reserved = 0; // the library's
     uint16_t host_bits = 0;    // free for the host, as PhotonNode's (mr-sanders: refracted)
 };
-static_assert(sizeof(Header) == 32, "a beam, shared with the device");
+static_assert(sizeof(Header) == 36, "a beam, shared with the device");
 
-// The box a beam's kernel reaches (mr-sanders beam_gather.h beam_bounds). Its lo and hi are
-// the API; the rest of detail::Bounds3f is the library's.
-CSK_HD inline detail::Bounds3f bounds(Header const& b) {
-    Vec3f const r{b.radius, b.radius, b.radius};
+// The width no beam is narrower than where the camera sees it, the pixel's footprint: angle
+// times the distance from the eye [CK20 6.2.1]. Angle 0 for none.
+struct PixelFootprint {
+    Vec3f eye;
+    float angle = 0.0f;
+};
+
+// [s0, s1) of a beam's axis, a GPU map's primitive (BeamMapView::pieces): a beam's first
+// piece starts at -inf and its last ends at +inf, so a hit lies in one of them.
+struct Piece {
+    uint32_t beam;
+    float s0, s1;
+};
+
+// The kernel's width at x, s along the beam from p0.
+CSK_HD inline float width(Header const& b, PixelFootprint const& f, Vec3f const& x, float s) {
+    return (detail::max)(b.radius + b.cone_slope * s, f.angle * length(x - f.eye));
+}
+
+// The box the kernel reaches along the whole beam (mr-sanders beam_gather.h beam_bounds): its
+// width is largest at an end, the cone's being linear and the footprint's convex. Its lo and
+// hi are the API; the rest of detail::Bounds3f is the library's.
+CSK_HD inline detail::Bounds3f bounds(Header const& b, PixelFootprint const& f = {}) {
+    float const w = (detail::max)(width(b, f, b.p0, 0.0f), width(b, f, b.p1, length(b.p1 - b.p0)));
+    Vec3f const r{w, w, w};
     return {(csk::min)(b.p0, b.p1) - r, (csk::max)(b.p0, b.p1) + r};
 }
 
@@ -45,7 +68,9 @@ struct Hit {
     float s, tc, d_cam, k, sin_theta;
 };
 
-CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h) {
+// With a piece, only where s lies in its [s0, s1).
+CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h, PixelFootprint const& f = {},
+                       Piece const* piece = nullptr) {
     Vec3f const bdir = b.p1 - b.p0;
     float const blen = length(bdir);
     if (blen < 1e-9f)
@@ -64,7 +89,7 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h) {
     float const a = dot(u, w0);
     float const bb = dot(v, w0);
     float const s = (bb - uv * a) / denom;
-    if (s < 0.0f || s > blen)
+    if (s < 0.0f || s > blen || (piece && (s < piece->s0 || !(s < piece->s1))))
         return false;
     float const tc = (uv * bb - a) / denom;
     if (tc < q.t_near || tc > q.t_far)
@@ -72,12 +97,13 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h) {
 
     // A width between the pixel's and the beam's own [CK20 6.2.1, Appendix A]; an unknown
     // pixel width is 0.05 w (unsourced, mr-sanders).
-    float const w = b.radius;
+    Vec3f const x = b.p0 + v * s;
+    float const w = width(b, f, x, s);
     float const wp = (detail::min)(q.w_pixel > 0.0f ? q.w_pixel : 0.05f * w, w);
     float const wr = wp + (w - wp) * std::sqrt(detail::clamp(q.u_width, 0.0f, 1.0f));
     if (!(wr > 1e-7f)) // a NaN u_width too, which clamp keeps: no width
         return false;
-    if (length((q.origin + u * tc) - (b.p0 + v * s)) >= wr)
+    if (length((q.origin + u * tc) - x) >= wr)
         return false;
 
     h.dir = v;
@@ -102,7 +128,15 @@ template <class R> struct BeamMapView {
     R const* records = nullptr;
     PhotonTime const* times = nullptr;
     uint32_t n = 0;
+    beam::Piece const* pieces = nullptr; // a GPU map's primitives, where it has a structure
+    beam::PixelFootprint footprint;
     CSK_HD R const& operator[](uint32_t i) const { return records[i]; }
+    // Primitive p's beam.
+    CSK_HD uint32_t beam(uint32_t p) const { return pieces ? pieces[p].beam : p; }
+    // beam::hit for primitive p: its beam's, within its piece.
+    CSK_HD bool hit(uint32_t p, beam::Query const& q, beam::Hit& h) const {
+        return beam::hit(headers[beam(p)], q, h, footprint, pieces ? pieces + p : nullptr);
+    }
 };
 
 // N channels summed in 32.32 fixed point, so a sum does not depend on the order the

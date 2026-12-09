@@ -1657,12 +1657,13 @@ TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
             EXPECT_EQ(g.size(), m.size());
             EXPECT_EQ(cudaGetLastError(), cudaSuccess);
         }
-        // headers, records, times; with an accel the boxes, the IAS's instance, and each
-        // build's temp, output and, compacting, its size word (a refused compacted buffer warns)
+        // headers, records, times; with an accel the cut's counts, offsets and scratch, the
+        // pieces and their boxes, the IAS's instance, and each build's temp, output and,
+        // compacting, its size word (a refused compacted buffer warns)
         int const build = compact ? 3 : 2;
         EXPECT_EQ(refused, accel == CSK_GPU_ACCEL_NONE  ? 3
-                           : accel == CSK_GPU_ACCEL_GAS ? 4 + build
-                                                        : 5 + 2 * build + (h.persistent && compact))
+                           : accel == CSK_GPU_ACCEL_GAS ? 8 + build
+                                                        : 9 + 2 * build + (h.persistent && compact))
             << accel << " compact " << compact << " persistent " << h.persistent;
         g.clear();
         EXPECT_EQ(h.held, 0);
@@ -1755,13 +1756,18 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
     refused(cskGpuBeamMapBuild(g.get(), &small, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(dep.arrays().count, n);
     EXPECT_EQ(others.arrays().count, n);
-    // cskBeamMapBuild's refusals: a radius < 0 or NaN, an end +- radius past 1.844e18.
-    for (int k = 0; k < 3; ++k) {
+    // cskBeamMapBuild's refusals: a radius or cone_slope < 0 or NaN, an end +- its width past
+    // 1.844e18.
+    for (int k = 0; k < 5; ++k) {
         std::vector<Appended> b = w;
         if (k == 0)
             b[n / 2].b.radius = -1.0f;
         else if (k == 1)
             b[n / 3].b.radius = std::numeric_limits<float>::quiet_NaN();
+        else if (k == 2)
+            b[n / 4].b.cone_slope = -1.0f;
+        else if (k == 3)
+            b[n / 5].b.cone_slope = std::numeric_limits<float>::quiet_NaN();
         else
             b[n - 1].b.p1.y = 2e18f;
         DeviceArray<Appended> const bad(b);
@@ -2026,10 +2032,11 @@ TEST(GpuBeamMap, EachBuildRefusalCanBeRetried) {
             SCOPED_TRACE(testing::Message() << "timed " << timed << " accel " << accel
                                             << " persistent " << h.persistent);
             csk::gpu::BeamMap g(gd, with(accel, false));
-            // the boxes; each structure's temp and output; an IAS's instance and its own
+            // the cut's counts, offsets and scratch, the pieces and their boxes; each
+            // structure's temp and output; an IAS's instance and its own
             int const sites = (accel == CSK_GPU_ACCEL_NONE  ? 0
-                               : accel == CSK_GPU_ACCEL_GAS ? 3
-                                                            : 6) +
+                               : accel == CSK_GPU_ACCEL_GAS ? 7
+                                                            : 10) +
                               (timed ? 5 : 0);
             csk::gpu::BeamArrays<RgbBeam> const a = dep.arrays();
             for (bool const over_store : {false, true}) {
@@ -2076,6 +2083,18 @@ TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
     md.sbt_offset = UINT32_MAX;
     EXPECT_FALSE(csk::gpu::BeamMap(with_optix, md));
     EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
+    // a finite eye and an angle >= 0
+    for (int k = 0; k < 3; ++k) {
+        csk::gpu::MapDesc d;
+        if (k == 0)
+            d.pixel_footprint.angle = -1.0f;
+        else if (k == 1)
+            d.pixel_footprint.angle = std::numeric_limits<float>::infinity();
+        else
+            d.pixel_footprint.eye[1] = std::numeric_limits<float>::quiet_NaN();
+        EXPECT_FALSE(csk::gpu::BeamMap(with_optix, d)) << k;
+        EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
+    }
     // CSKBeamMapDesc's np, 1 to (INT_MAX - 3) / 6
     for (uint32_t const np : {0u, 1u, (INT_MAX - 3) / 6u, (INT_MAX - 3) / 6u + 1}) {
         csk::gpu::MapDesc d;

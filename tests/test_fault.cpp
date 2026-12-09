@@ -455,7 +455,7 @@ TEST(EveryNew, BeamMapBuild) {
     std::vector<CSKPhotonTime> t(n);
     for (uint32_t i = 0; i < n; ++i) {
         csk::Vec3f const a = rng.box(-1.0f, 1.0f), b = rng.box(-1.0f, 1.0f);
-        h[i] = {{a.x, a.y, a.z}, {b.x, b.y, b.z}, 0.05f, 0, 0};
+        h[i] = {{a.x, a.y, a.z}, {b.x, b.y, b.z}, 0.05f, 0, 0, 0};
         t[i] = {rng.u(), 0.0f};
     }
     RTCDevice const rtc = rtcNewDevice("threads=1");

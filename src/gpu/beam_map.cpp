@@ -1,10 +1,14 @@
 #include "beam_map.h"
 
+#include <causticskit/causticskit.hpp> // detail::footprint
+
 #include <climits>
 #include <cuda_runtime_api.h>
 #include <string>
 
+#include "../beam_cut.h"
 #include "../knn.h"
+#include "kernels.h"
 
 CSK_API_NAMESPACE_BEGIN
 
@@ -22,15 +26,73 @@ void CSKGpuBeamMapImpl::upload(CSKBeamMapData const& m) {
         return; // critic G9: no CUDA call
     csk::detail::Scope const scope(*device->gpu);
     clear(); // a failure leaves no generation, so the next upload copies (:923)
-    map_.upload(device, desc_, "cskGpuBeamMapUpload", "beams", m.headers, sizeof(csk::beam::Header),
-                m.records, m.record_bytes, m.times, m.count, csk::detail::beam_boxes);
+    char const* const what = "cskGpuBeamMapUpload";
+    CSKGpuMapDesc copy = desc_;
+    copy.accel = CSK_GPU_ACCEL_NONE; // the arrays alone, then the pieces' structure
+    map_.upload(device, copy, what, "beams", m.headers, sizeof(csk::beam::Header), m.records,
+                m.record_bytes, m.times, m.count, nullptr);
+    try {
+        build_pieces(m.count, csk::detail::footprint(m.pixel_footprint), what);
+    } catch (...) {
+        csk::detail::drain(device);
+        clear();
+        throw;
+    }
     data_ = {static_cast<CSKBeamHeader const*>(map_.items.get()),
              map_.records.get(),
              static_cast<CSKPhotonTime const*>(map_.times.get()),
              m.count,
              m.record_bytes,
              m.generation,
-             map_.accel.handle()};
+             map_.accel.handle(),
+             pieces_.get(),
+             m.pixel_footprint};
+}
+
+// The structure over the n beams' pieces, cut on the device (beam_cut.h) 8 widths long, and
+// waits for it; none under NONE. Until it is built it holds the pieces' boxes (24 B a piece),
+// two counts a beam (16 B) and CUB's scratch.
+void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const& f,
+                                     char const* what) {
+    using namespace csk::detail;
+    if (desc_.accel == CSK_GPU_ACCEL_NONE || !n)
+        return;
+    std::string const w = std::string(what) + ": ";
+    auto* const s = device->gpu->desc.stream;
+    std::size_t scratch_bytes = 0;
+    check_cuda(piece_offsets(nullptr, scratch_bytes, nullptr, nullptr, n + 1, nullptr),
+               (w + "the pieces").c_str());
+    DeviceMemory counts, first, scratch;
+    counts.allocate(device, (std::size_t{n} + 1) * sizeof(uint64_t), 16,
+                    (w + "the pieces").c_str());
+    first.allocate(device, (std::size_t{n} + 1) * sizeof(uint64_t), 16, (w + "the pieces").c_str());
+    scratch.allocate(device, scratch_bytes, 16, (w + "the pieces").c_str());
+    auto* const c = static_cast<uint64_t*>(counts.get());
+    auto* const f0 = static_cast<uint64_t*>(first.get());
+    check_cuda(cudaMemsetAsync(c + n, 0, sizeof(uint64_t), static_cast<cudaStream_t>(s)),
+               "cudaMemsetAsync");
+    check_cuda(cut_count(map_.items.get(), n, f, kOptixPieceWidths, c, s),
+               (w + "the pieces").c_str());
+    check_cuda(piece_offsets(scratch.get(), scratch_bytes, c, f0, n + 1, s),
+               (w + "the pieces").c_str());
+    uint64_t total = 0;
+    read_back(device, &total, f0 + n, sizeof(total));
+    if (total > UINT32_MAX)
+        throw Failure(CSK_ERROR_CAPACITY, w + "more than 2^32 - 1 pieces");
+    GpuMap::check_capacity(*device->gpu, desc_, what, "pieces", static_cast<uint32_t>(total));
+    counts.reset();
+    scratch.reset();
+    pieces_.allocate(device, total * sizeof(csk::beam::Piece), 16, (w + "the pieces").c_str());
+    DeviceMemory boxes;
+    boxes.allocate(device, total * sizeof(OptixAabb), OPTIX_AABB_BUFFER_BYTE_ALIGNMENT,
+                   (w + "boxes").c_str());
+    check_cuda(cut_write(map_.items.get(), n, f, kOptixPieceWidths, f0,
+                         static_cast<csk::beam::Piece*>(pieces_.get()),
+                         static_cast<Box*>(boxes.get()), s),
+               (w + "the pieces").c_str());
+    first.reset();
+    map_.accel.build(device, std::move(boxes), static_cast<uint32_t>(total), desc_);
+    check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(s)), "cudaStreamSynchronize");
 }
 
 // cskBeamMapBuild on the device: the beams copied in their order and checked, a timed pass's
@@ -57,13 +119,16 @@ void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, float max_radius, char 
             csk::detail::check_cuda(cudaMemsetAsync(found.get(), 0, found.bytes(), s),
                                     "cudaMemsetAsync");
             auto* const flags = static_cast<uint32_t*>(found.get());
-            csk::detail::check_cuda(csk::detail::beam_check(map_.items.get(), n, a.times, flags, s),
-                                    (w + "the beams' check").c_str());
+            csk::detail::check_cuda(
+                csk::detail::beam_check(map_.items.get(), n,
+                                        csk::detail::footprint(desc_.pixel_footprint), a.times,
+                                        flags, s),
+                (w + "the beams' check").c_str());
             uint32_t seen[2]; // a refused beam, the timed
             csk::detail::read_back(device, seen, flags, sizeof(seen));
             if (seen[0])
                 throw csk::detail::Failure(CSK_ERROR_INVALID_ARGUMENT,
-                                           w + "a beam's radius < 0 or NaN, its ends +- radius "
+                                           w + "a beam's radius or cone_slope < 0 or NaN, its box "
                                                "past 1.844e18, or a time not finite");
             found.reset();
             if (seen[1])
@@ -73,7 +138,7 @@ void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, float max_radius, char 
                                                         n * sizeof(csk::PhotonTime),
                                                         cudaMemcpyDeviceToDevice, s),
                                         "cudaMemcpyAsync");
-            map_.build(device, desc_, what, n, csk::detail::beam_boxes);
+            build_pieces(n, csk::detail::footprint(desc_.pixel_footprint), what);
         }
     } catch (...) {
         csk::detail::drain(device);
@@ -86,7 +151,9 @@ void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, float max_radius, char 
              n,
              a.record_bytes,
              csk::detail::next_generation(),
-             map_.accel.handle()};
+             map_.accel.handle(),
+             pieces_.get(),
+             desc_.pixel_footprint};
 }
 
 // beam_map.cpp set_time_radii over the map's beams into its times, from `in` (n_timed of them
@@ -121,6 +188,7 @@ void CSKGpuBeamMapImpl::widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_t
 
 void CSKGpuBeamMapImpl::clear() noexcept {
     map_.reset();
+    pieces_.reset();
     data_ = {};
 }
 

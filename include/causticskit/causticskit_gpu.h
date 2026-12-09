@@ -117,6 +117,9 @@ typedef struct CSKGpuMapDesc {
     uint32_t np; /* a beam map's built time widths: CSKBeamMapDesc's np (16); a photon map's
                     radius desc has its own */
     CSKBuildQuality build_quality; /* LOW, for maps built every pass */
+    /* a beam map's device builds' beams' (csk::beam::width), as CSKBeamMapDesc's; an upload
+       takes the CPU map's. None */
+    CSKPixelFootprint pixel_footprint;
 } CSKGpuMapDesc;
 
 static inline void cskGpuMapDescInit(CSKGpuMapDesc* d) {
@@ -183,16 +186,23 @@ typedef struct CSKGpuBeamMapData {
     uint32_t record_bytes;
     uint32_t generation; /* the CPU map's last uploaded, a device build's own, or 0 */
     uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
+    /* IAS or GAS: the structure's primitives, a csk::beam::Piece each, the beams cut 8 widths
+       long (BeamMapView::hit); NULL with NONE */
+    const void* pieces;
+    CSKPixelFootprint pixel_footprint; /* the beams' */
 } CSKGpuBeamMapData;
 
 /* An empty beam map on a GPU device; unsupported without beams (cskDeviceSupports "beams"). */
 CSK_API CSKGpuBeamMap cskNewGpuBeamMap(CSKDevice gpu, const CSKGpuMapDesc* desc) CSK_NOEXCEPT;
 CSK_API void cskRetainGpuBeamMap(CSKGpuBeamMap map) CSK_NOEXCEPT;
 CSK_API void cskReleaseGpuBeamMap(CSKGpuBeamMap map) CSK_NOEXCEPT;
-/* Copies a CPU beam map (any CPU device's) to the device and builds the acceleration
-   structure over its beams' boxes (csk::beam::bounds); it waits for the work. Generations,
-   failures, an empty map and OptiX's GAS limit as cskGpuPhotonMapUpload's. The CPU map must not
-   be built or cleared meanwhile. */
+/* Copies a CPU beam map (any CPU device's) to the device and, but with NONE, cuts its beams
+   there under its pixel footprint into pieces 8 widths long (CSKGpuBeamMapData.pieces, 12 B a
+   piece) and builds the acceleration structure over their boxes; it waits for the work.
+   Generations, failures, an empty map and OptiX's GAS limit, on the pieces, as
+   cskGpuPhotonMapUpload's. Until the structure is built it holds the pieces' boxes (24 B a
+   piece), two counts a beam (16 B) and CUB's scratch. The CPU map must not be built or cleared
+   meanwhile. */
 CSK_API bool cskGpuBeamMapUpload(CSKGpuBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
 /* As cskGpuPhotonMapClear. */
 CSK_API void cskGpuBeamMapClear(CSKGpuBeamMap map) CSK_NOEXCEPT;
@@ -411,17 +421,17 @@ CSK_API bool cskGpuBeamsClear(CSKGpuBeams beams) CSK_NOEXCEPT;
 /* Builds the map on the device over arrays.count beams in device memory of the map's device,
    as cskGpuPhotonMapBuild takes deposits: copied in their order, a timed pass's times with
    each timed beam's width as cskBeamMapBuild sets it from the desc's np and max_radius, then
-   the acceleration structure over their boxes (csk::beam::bounds), waiting for the work, with a
-   generation of its own. Refusals and failures as cskBeamMapBuild's for its beams and
-   max_radius, a time that is not finite refused too, and as cskGpuPhotonMapBuild's for the
-   map (a timed pass's beams go in a kd order: at most INT_MAX). The widths are the CPU's bit for
-   bit but where a time, a time difference or a squared distance is subnormal, where a further
-   neighbour lies as near as an ulp or two of the M-th (each build keeps it by its own order), or
-   where one whose radius is below its coordinates' rounding lies that near the search's radius
-   (docs/conventions.md, GPU, Bits). Until the widths are set it holds, besides the map, the beams'
-   midpoints (24 B a beam), their kd order's scratch (about 31 B a beam, and CUB's own), a tree's
-   boxes (24 B) and (M + Np + 1) x 8 B for each of up to about a quarter of the threads the GPU runs
-   at once (M the larger of 2 Np and the timed count's cube root). */
+   their pieces and acceleration structure as cskGpuBeamMapUpload's under the desc's pixel
+   footprint, waiting for the work, with a generation of its own. Refusals and failures as
+   cskBeamMapBuild's for its beams and max_radius, a time that is not finite refused too, and as
+   cskGpuPhotonMapBuild's for the map (a timed pass's beams go in a kd order: at most INT_MAX). The
+   widths are the CPU's bit for bit but where a time, a time difference or a squared distance is
+   subnormal, where a further neighbour lies as near as an ulp or two of the M-th (each build keeps
+   it by its own order), or where one whose radius is below its coordinates' rounding lies that near
+   the search's radius (docs/conventions.md, GPU, Bits). Until the widths are set it holds, besides
+   the map, the beams' midpoints (24 B a beam), their kd order's scratch (about 31 B a beam, and
+   CUB's own), a tree's boxes (24 B) and (M + Np + 1) x 8 B for each of up to about a quarter of the
+   threads the GPU runs at once (M the larger of 2 Np and the timed count's cube root). */
 CSK_API bool cskGpuBeamMapBuild(CSKGpuBeamMap map, const CSKGpuBeamArrays* arrays,
                                 float max_radius) CSK_NOEXCEPT;
 /* The same over the beam store on the map's device, which a build empties, as

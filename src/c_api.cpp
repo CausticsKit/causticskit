@@ -1,5 +1,6 @@
 // The C ABI's entry points: validate, call the device, and turn exceptions into errors.
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -72,6 +73,15 @@ void check_device(csk::detail::Object const* a, csk::detail::Object const* b) {
 void check_cpu(CSKDevice d, char const* message) {
     check(!d->gpu, message);
 }
+
+#if CSK_ENABLE_BEAMS
+// A beam map's: a finite eye and angle >= 0.
+void check_footprint(CSKPixelFootprint const& f, char const* message) {
+    check(std::isfinite(f.eye[0]) && std::isfinite(f.eye[1]) && std::isfinite(f.eye[2]) &&
+              std::isfinite(f.angle) && f.angle >= 0.0f,
+          message);
+}
+#endif
 
 #if CSK_ENABLE_GPU
 // A GPU map's device and desc (plan-m3 2.3; critic G15: OptiX's limits on the device).
@@ -357,6 +367,9 @@ CSK_API CSKGpuBeamMap cskNewGpuBeamMap(CSKDevice d, CSKGpuMapDesc const* desc) C
         check_map(d, desc, "cskNewGpuBeamMap: a CPU device");
         check(desc->np >= 1 && desc->np <= (INT_MAX - 3) / 6,
               "CSKGpuMapDesc: np < 1 or > (INT_MAX - 3) / 6");
+        check_footprint(desc->pixel_footprint,
+                        "CSKGpuMapDesc: pixel_footprint's eye not finite, or its angle < 0 or not "
+                        "finite");
         return new CSKGpuBeamMapImpl(d, *desc);
     });
 }
@@ -1098,6 +1111,9 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice d, CSKBeamMapDesc const* desc) CSK_NO
               "CSKBeamMapDesc: np < 1 or > (INT_MAX - 3) / 6");
         check(desc->rtc_build_quality <= 2, // RTC_BUILD_QUALITY_HIGH
               "CSKBeamMapDesc: rtc_build_quality not LOW, MEDIUM or HIGH");
+        check_footprint(desc->pixel_footprint,
+                        "CSKBeamMapDesc: pixel_footprint's eye not finite, or its angle < 0 or not "
+                        "finite");
         return new CSKBeamMapImpl(d, *desc);
     });
 }

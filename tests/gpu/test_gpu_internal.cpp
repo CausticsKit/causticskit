@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 
+#include "beam_cut.h"
 #include "devices.h"
 #include "gpu/device.h"
 
@@ -342,10 +343,11 @@ TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
     EXPECT_EQ(cudaFree(d_boxes), cudaSuccess);
 }
 
-// Plan-m3 GL5: a beam's box is beam::bounds, mr-sanders' (path_pool.cpp:914), bit for bit,
-// subnormal ends and boxes near cskBeamMapBuild's limit (1.844e18) included. 1017 beams, so the
-// last block is partial.
-TEST(GpuBoxes, AreTheBeamsBounds) {
+// GM4: the device cuts beams as the host does (beam_cut.h), bit for bit under IEEE arithmetic
+// (-fmad=false), each beam's pieces and their boxes from its offset: subnormal ends, boxes near
+// cskBeamMapBuild's limit (1.844e18), widths so small the cut stops at kMaxPieces, cone slopes
+// and a pixel footprint. 1017 beams, so the last block is partial.
+TEST(GpuPieces, AreTheHostsCut) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     std::vector<beam::Header> beams;
@@ -364,29 +366,65 @@ TEST(GpuBoxes, AreTheBeamsBounds) {
         b.p0 = {u(rng), u(rng), u(rng)};
         b.p1 = {u(rng), u(rng), u(rng)};
         b.radius = std::abs(u(rng)) * 0.01f;
+        b.cone_slope = i % 2 ? 0.0f : std::abs(u(rng)) * 0.01f;
         beams.push_back(b);
     }
+    using csk::detail::Box;
     auto const n = static_cast<uint32_t>(beams.size());
+    float const k = csk::detail::kOptixPieceWidths;
     beam::Header* d_beams = nullptr;
-    csk::detail::Box* d_boxes = nullptr;
     ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_beams), n * sizeof(beam::Header)),
-              cudaSuccess);
-    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_boxes), n * sizeof(csk::detail::Box)),
               cudaSuccess);
     ASSERT_EQ(cudaMemcpy(d_beams, beams.data(), n * sizeof(beam::Header), cudaMemcpyHostToDevice),
               cudaSuccess);
-    ASSERT_EQ(csk::detail::beam_boxes(d_beams, n, d_boxes, nullptr), cudaSuccess);
-    std::vector<csk::detail::Box> boxes(n);
-    ASSERT_EQ(
-        cudaMemcpy(boxes.data(), d_boxes, n * sizeof(csk::detail::Box), cudaMemcpyDeviceToHost),
-        cudaSuccess);
-    for (uint32_t i = 0; i < n; ++i) {
-        auto const b = beam::bounds(beams[i]);
-        csk::detail::Box const want{{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}};
-        EXPECT_EQ(std::memcmp(&boxes[i], &want, sizeof(want)), 0) << "beam " << i;
+    for (beam::PixelFootprint const f : {beam::PixelFootprint{}, {{1.0f, 2.0f, 3.0f}, 1e-3f}}) {
+        std::vector<beam::Piece> want;
+        std::vector<Box> want_boxes;
+        for (uint32_t i = 0; i < n; ++i)
+            csk::detail::cut(beams[i], f, k, i, [&](beam::Piece const& p) {
+                auto const b = csk::detail::bounds(beams[i], f, p);
+                want.push_back(p);
+                want_boxes.push_back({{b.lo.x, b.lo.y, b.lo.z}, {b.hi.x, b.hi.y, b.hi.z}});
+            });
+        uint64_t *d_counts = nullptr, *d_first = nullptr;
+        ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_counts), (n + 1) * sizeof(uint64_t)),
+                  cudaSuccess);
+        ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_first), (n + 1) * sizeof(uint64_t)),
+                  cudaSuccess);
+        ASSERT_EQ(cudaMemset(d_counts + n, 0, sizeof(uint64_t)), cudaSuccess);
+        ASSERT_EQ(csk::detail::cut_count(d_beams, n, f, k, d_counts, nullptr), cudaSuccess);
+        std::size_t bytes = 0;
+        void* d_scratch = nullptr;
+        ASSERT_EQ(csk::detail::piece_offsets(nullptr, bytes, nullptr, nullptr, n + 1, nullptr),
+                  cudaSuccess);
+        ASSERT_EQ(cudaMalloc(&d_scratch, bytes), cudaSuccess);
+        ASSERT_EQ(csk::detail::piece_offsets(d_scratch, bytes, d_counts, d_first, n + 1, nullptr),
+                  cudaSuccess);
+        uint64_t total = 0;
+        ASSERT_EQ(cudaMemcpy(&total, d_first + n, sizeof(total), cudaMemcpyDeviceToHost),
+                  cudaSuccess);
+        ASSERT_EQ(total, want.size());
+        beam::Piece* d_pieces = nullptr;
+        Box* d_boxes = nullptr;
+        ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_pieces), total * sizeof(beam::Piece)),
+                  cudaSuccess);
+        ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&d_boxes), total * sizeof(Box)), cudaSuccess);
+        ASSERT_EQ(csk::detail::cut_write(d_beams, n, f, k, d_first, d_pieces, d_boxes, nullptr),
+                  cudaSuccess);
+        std::vector<beam::Piece> got(total);
+        std::vector<Box> boxes(total);
+        ASSERT_EQ(
+            cudaMemcpy(got.data(), d_pieces, total * sizeof(beam::Piece), cudaMemcpyDeviceToHost),
+            cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(boxes.data(), d_boxes, total * sizeof(Box), cudaMemcpyDeviceToHost),
+                  cudaSuccess);
+        EXPECT_EQ(std::memcmp(got.data(), want.data(), total * sizeof(beam::Piece)), 0);
+        EXPECT_EQ(std::memcmp(boxes.data(), want_boxes.data(), total * sizeof(Box)), 0);
+        for (void* p : {static_cast<void*>(d_counts), static_cast<void*>(d_first), d_scratch,
+                        static_cast<void*>(d_pieces), static_cast<void*>(d_boxes)})
+            EXPECT_EQ(cudaFree(p), cudaSuccess);
     }
     EXPECT_EQ(cudaFree(d_beams), cudaSuccess);
-    EXPECT_EQ(cudaFree(d_boxes), cudaSuccess);
 }
 
 // Critic G15: a map with an acceleration structure holds at most OptiX's primitives a GAS, as
@@ -461,7 +499,7 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
                     for (uint32_t i = 0; i < n; ++i) {
                         beam::Header h;
                         h.p0 = {0.1f * static_cast<float>(i), 0.0f, 0.0f};
-                        h.p1 = {0.1f * static_cast<float>(i), 1.0f, 0.0f};
+                        h.p1 = {0.1f * static_cast<float>(i), 0.3f, 0.0f}; // one piece
                         h.radius = 0.05f;
                         b.push(h, {});
                     }

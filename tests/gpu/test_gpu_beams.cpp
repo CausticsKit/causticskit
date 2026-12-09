@@ -334,7 +334,8 @@ TEST(GpuBeams, GrowsItsSlotsAndStore) {
         want.add(w, false);
         EXPECT_TRUE(read(b) == want);
         if (n == 30) { // the store's alone, 600 to 1200
-            EXPECT_EQ(gdev.stat("memory.bytes") - bytes, 600.0 * (32 + sizeof(RgbBeam)));
+            EXPECT_EQ(gdev.stat("memory.bytes") - bytes,
+                      600.0 * (sizeof(Header) + sizeof(RgbBeam)));
         }
     }
     EXPECT_EQ(b.slots().n, 500u);
@@ -440,7 +441,7 @@ TEST(GpuBeams, KeepsRecordsOfAnySizeOrNone) {
 
 // The device accounts for the slots (header, record, time, key, the sort's key and indices, the
 // select's index), the store (header, record and time a beam of its capacity), the count word
-// and CUB's scratch, every byte through the host's hook: per slot 156 B for csk::RgbBeam at the
+// and CUB's scratch, every byte through the host's hook: per slot 164 B for csk::RgbBeam at the
 // default capacity, 16 B more timed. A budget short of them refuses the beams, holding nothing.
 TEST(GpuBeams, MemoryIsTheSlotsTheStoreAndCubsScratch) {
     if (cuda_devices() == 0)
@@ -454,12 +455,12 @@ TEST(GpuBeams, MemoryIsTheSlotsTheStoreAndCubsScratch) {
     gd.free = Hook::free;
     gd.alloc_user = &hook;
     csk::gpu::Device gdev(gd);
-    std::size_t const n = 1000, r = sizeof(RgbBeam);
+    std::size_t const n = 1000, r = sizeof(RgbBeam), hb = sizeof(Header);
     for (bool const timed : {false, true}) {
         for (std::size_t const capacity : {std::size_t{0}, std::size_t{2500}}) {
             std::size_t const c = capacity ? capacity : n, t = timed ? sizeof(PhotonTime) : 0;
-            std::multiset<std::size_t> want{32 * n, r * n, 8 * n, 8 * n,  4 * n,
-                                            4 * n,  4 * n, 12,    32 * c, r * c};
+            std::multiset<std::size_t> want{hb * n, r * n, 8 * n, 8 * n,  4 * n,
+                                            4 * n,  4 * n, 12,    hb * c, r * c};
             if (timed) {
                 want.insert(t * n);
                 want.insert(t * c);
@@ -479,9 +480,9 @@ TEST(GpuBeams, MemoryIsTheSlotsTheStoreAndCubsScratch) {
                 EXPECT_GT(scratch, 0u);
                 total = hook.bytes();
                 EXPECT_EQ(gdev.stat("memory.bytes"), static_cast<double>(total));
-                EXPECT_EQ(total - scratch, n * (60 + r + t) + 12 + c * (32 + r + t));
+                EXPECT_EQ(total - scratch, n * (hb + 28 + r + t) + 12 + c * (hb + r + t));
                 if (!capacity) {
-                    EXPECT_EQ((total - scratch - 12) / n, timed ? 172u : 156u);
+                    EXPECT_EQ((total - scratch - 12) / n, timed ? 180u : 164u);
                 }
                 OnDevice const on_device(b, wave(static_cast<uint32_t>(n), 9), s);
                 ASSERT_TRUE(b.compact());

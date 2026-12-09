@@ -51,7 +51,7 @@ class BoxAccel {
 // What a GPU photon or beam map holds (plan-m3 2.3-2.5): a CPU map's arrays on the device and,
 // unless the desc's accel is NONE, the BoxAccel over their items' boxes.
 struct GpuMap {
-    // photon_boxes or beam_boxes (kernels.h)
+    // photon_boxes (kernels.h); null where the desc's accel is NONE
     using Boxes = int (*)(void const* items, uint32_t n, Box* boxes, void* stream);
 
     // Refuses, with an accel, more items than OptiX's GAS holds (critic G15): CSK_ERROR_CAPACITY,

@@ -87,6 +87,10 @@ static_assert(sizeof(CSKBeamHit) == sizeof(beam::Hit), "the C ABI's beam hit");
 
 namespace detail {
 
+inline beam::PixelFootprint footprint(CSKPixelFootprint const& f) {
+    return {{f.eye[0], f.eye[1], f.eye[2]}, f.angle};
+}
+
 using PassHandle = Handle<CSKPass, cskRetainPass, cskReleasePass>;
 
 // Records cross the C ABI as bytes, into the library's arrays, aligned as malloc's
@@ -428,8 +432,12 @@ class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
         CSKBeamMapData const d = data();
         if (d.count && d.record_bytes != sizeof(R))
             return {};
-        return {reinterpret_cast<beam::Header const*>(d.headers), static_cast<R const*>(d.records),
-                reinterpret_cast<PhotonTime const*>(d.times), d.count};
+        return {reinterpret_cast<beam::Header const*>(d.headers),
+                static_cast<R const*>(d.records),
+                reinterpret_cast<PhotonTime const*>(d.times),
+                d.count,
+                nullptr,
+                detail::footprint(d.pixel_footprint)};
     }
     uint32_t size() const { return data().count; }
     uint32_t generation() const { return data().generation; }

@@ -4,6 +4,7 @@
 #include "beam_map.h"
 
 #include <causticskit/beam.h>
+#include <causticskit/causticskit.hpp> // detail::footprint
 #include <causticskit/photon.h>
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <utility>
 
 #include "beam_bvh.h"
+#include "beam_cut.h"
 #include "beam_widths.h"
 #include "fp_env.h"
 #if CSK_TASKING_TBB || CSK_EMBREE_TBB
@@ -114,7 +116,7 @@ bool beam_neighbour_cb(RTCPointQueryFunctionArguments* args) {
 
 struct CSKBeamMapImpl::State {
     State(CSKDeviceImpl* d, CSKBeamMapDesc const& dd)
-        : device(d), desc(dd), headers(d), records(d), times(d) {}
+        : device(d), desc(dd), headers(d), records(d), times(d), pieces(d), prims(d) {}
     ~State() {
         clear();
         if (rtc)
@@ -126,6 +128,8 @@ struct CSKBeamMapImpl::State {
             rtcReleaseBVH(bvh);
         bvh = nullptr;
         root = 0;
+        pieces.reset();
+        prims.reset();
         headers.reset();
         records.reset();
         times.reset();
@@ -240,7 +244,8 @@ struct CSKBeamMapImpl::State {
         *leaf = {};
         leaf->n = static_cast<uint32_t>(count);
         for (size_t i = 0; i < count; ++i) {
-            Header const& b = beams_at(s.headers.data())[prims[i].primID];
+            csk::beam::Piece const& p = s.pieces[prims[i].primID];
+            Header const& b = beams_at(s.headers.data())[p.beam];
             // beam::hit's v and blen; a beam it refuses for its length keeps no 0 / 0.
             Vec3f const d = b.p1 - b.p0;
             float const len = length(d);
@@ -251,22 +256,55 @@ struct CSKBeamMapImpl::State {
             }
             leaf->len[i] = len;
             leaf->radius[i] = b.radius;
-            leaf->index[i] = prims[i].primID;
+            leaf->cone_slope[i] = b.cone_slope;
+            leaf->s0[i] = p.s0;
+            leaf->s1[i] = p.s1;
+            leaf->index[i] = p.beam;
         }
         return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(leaf) | 1u);
     }
 
-    // The gathers' BVH, on a library task: Embree's builder [Emb rtcBuildBVH] over the
-    // boxes mr-sanders gave Embree's scene (beam::bounds), at desc.rtc_build_quality. With
-    // no split function HIGH builds as MEDIUM does, which is what a scene's user geometry
-    // got.
+    // The beams' pieces (beam_cut.h), counted and then cut in parallel, and the builder's
+    // primitives, their boxes.
+    void cut_pieces() {
+        Header const* const beams = beams_at(headers.data());
+        csk::beam::PixelFootprint const& f = footprint;
+        float const k = csk::detail::kCpuPieceWidths;
+        uint32_t const blocks = n / kBlock + (n % kBlock != 0);
+        csk::detail::Buffer<uint64_t> first(device);
+        first.resize(size_t(n) + 1, "beam pieces");
+        device->parallel_for(blocks, [&](uint32_t block) {
+            csk::detail::FtzScope const ftz;
+            uint32_t const i0 = block * kBlock, i1 = i0 + std::min(kBlock, n - i0);
+            for (uint32_t i = i0; i != i1; ++i)
+                first[i + 1] = csk::detail::cut(beams[i], f, k, i, [](csk::beam::Piece const&) {});
+        });
+        for (uint32_t i = 0; i < n; ++i)
+            first[i + 1] += first[i];
+        if (first[n] > UINT32_MAX) // RTCBuildPrimitive's primID
+            throw Failure(CSK_ERROR_CAPACITY, "cskBeamMapBuild: more than 2^32 - 1 pieces");
+        pieces.resize_for_overwrite(first[n], "beam pieces");
+        prims.resize(first[n], "beam BVH");
+        device->parallel_for(blocks, [&](uint32_t block) {
+            csk::detail::FtzScope const ftz;
+            uint32_t const i0 = block * kBlock, i1 = i0 + std::min(kBlock, n - i0);
+            for (uint32_t i = i0; i != i1; ++i) {
+                uint32_t j = static_cast<uint32_t>(first[i]);
+                csk::detail::cut(beams[i], f, k, i, [&](csk::beam::Piece const& p) {
+                    auto const b = csk::detail::bounds(beams[i], f, p);
+                    pieces[j] = p;
+                    prims[j] = {b.lo.x, b.lo.y, b.lo.z, 0u, b.hi.x, b.hi.y, b.hi.z, j};
+                    ++j;
+                });
+            }
+        });
+    }
+
+    // The gathers' BVH, on a library task: Embree's builder [Emb rtcBuildBVH] over the pieces'
+    // boxes, at desc.rtc_build_quality. With no split function HIGH builds as MEDIUM does,
+    // which is what a scene's user geometry got. The pieces are freed with it.
     void build_bvh() {
-        csk::detail::Buffer<RTCBuildPrimitive> prims(device);
-        prims.resize(n, "beam BVH");
-        for (uint32_t i = 0; i < n; ++i) {
-            auto const b = csk::beam::bounds(beams_at(headers.data())[i]);
-            prims[i] = {b.lo.x, b.lo.y, b.lo.z, 0u, b.hi.x, b.hi.y, b.hi.z, i};
-        }
+        uint32_t const m = static_cast<uint32_t>(prims.size());
         begin();
         bvh = rtcNewBVH(rtc);
         RTCBuildArguments a = rtcDefaultBuildArguments();
@@ -277,7 +315,7 @@ struct CSKBeamMapImpl::State {
         a.maxDepth = kBeamDepth;
         a.bvh = bvh;
         a.primitives = prims.data();
-        a.primitiveCount = a.primitiveArrayCapacity = n;
+        a.primitiveCount = a.primitiveArrayCapacity = m;
         a.createNode = create_node;
         a.setNodeChildren = set_children;
         a.setNodeBounds = set_bounds;
@@ -303,6 +341,8 @@ struct CSKBeamMapImpl::State {
         if (!built)
             throw Failure(CSK_ERROR_UNKNOWN, "beam BVH: no tree built");
         root = reinterpret_cast<uintptr_t>(built);
+        pieces.reset();
+        prims.reset();
     }
 
     // A timed pass's scene for set_time_radii's point queries: MRS PhotonBeamBvh::build
@@ -380,6 +420,7 @@ struct CSKBeamMapImpl::State {
 
     CSKDeviceImpl* const device;
     CSKBeamMapDesc const desc;
+    csk::beam::PixelFootprint const footprint = csk::detail::footprint(desc.pixel_footprint);
     RTCDevice rtc = nullptr;
     RTCBVH bvh = nullptr;
     uintptr_t root = 0; // bvh's: a BeamNode or BeamLeaf (beam_bvh.h)
@@ -392,6 +433,9 @@ struct CSKBeamMapImpl::State {
                                csk::detail::gather_beams;
     csk::detail::Buffer<uint8_t> headers, records;
     csk::detail::Buffer<csk::PhotonTime> times;
+    // A build's, until its BVH is built.
+    csk::detail::Buffer<csk::beam::Piece, csk::detail::NoFill<csk::beam::Piece>> pieces;
+    csk::detail::Buffer<RTCBuildPrimitive> prims;
     uint32_t n = 0, record_bytes = 0, generation = 0;
     std::atomic<int64_t> owed{0};
     std::atomic<bool> refused{false};
@@ -444,22 +488,23 @@ void CSKBeamMapImpl::build(CSKPassImpl& pass, float max_radius) {
         auto* const beams = static_cast<Header*>(static_cast<void*>(s.headers.data()));
         for (uint32_t i = 0; i < s.n; ++i) {
             beams[i].csk_reserved = 0;
-            auto const b = csk::beam::bounds(beams[i]);
-            for (int c = 0; c < 3; ++c)
-                if (!(beams[i].radius >= 0.0f && b.lo[c] > -1.844e18f && b.hi[c] < 1.844e18f))
-                    throw Failure(CSK_ERROR_INVALID_ARGUMENT,
-                                  "cskBeamMapBuild: beam " + std::to_string(i) +
-                                      ": radius < 0 or NaN, or ends +- radius past 1.844e18");
+            if (!csk::detail::valid_beam(beams[i], s.footprint))
+                throw Failure(CSK_ERROR_INVALID_ARGUMENT,
+                              "cskBeamMapBuild: beam " + std::to_string(i) +
+                                  ": radius or cone_slope < 0 or NaN, or its box past 1.844e18");
         }
         if (pass.desc.timed) {
             Scene scene;
             device->parallel_for(1, [&](uint32_t) { scene = s.build_scene(); });
             s.set_time_radii(scene.get(), max_radius);
         }
+        s.cut_pieces();
+        double const pieces = double(s.prims.size());
         device->parallel_for(1, [&](uint32_t) { s.build_bvh(); });
         std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
         device->add_stat("beam_map.build_seconds", seconds.count());
         device->add_stat("beam_map.beams", s.n);
+        device->add_stat("beam_map.pieces", pieces);
     } catch (...) {
         s.clear();
         throw;
@@ -475,7 +520,8 @@ CSKBeamMapData CSKBeamMapImpl::data() const {
                 : static_cast<CSKPhotonTime const*>(static_cast<void const*>(s.times.data())),
             s.n,
             s.record_bytes,
-            s.generation};
+            s.generation,
+            s.desc.pixel_footprint};
 }
 
 // MRS PhotonBeamBvh::gather_: one ray over the window.
@@ -492,7 +538,7 @@ void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, v
                                                   "or an origin or dir past 1.844e18 or NaN");
     if (!s_->root)
         return;
-    s_->gather(s_->root,
+    s_->gather(s_->root, s_->footprint,
                {{q.origin[0], q.origin[1], q.origin[2]},
                 {q.dir[0], q.dir[1], q.dir[2]},
                 q.t_near,

@@ -33,13 +33,23 @@ struct Box {
 // infinite radius's does (plan-m3 graft 10: OptiX documents no infinite box); `boxes` may be
 // `nodes`, each box over its node. The launch's cudaError_t.
 int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexcept;
-// The same for n > 0 beams (beam::Headers): beam::bounds, the box mr-sanders gives OptiX
-// (path_pool.cpp:914), unclamped: cskBeamMapBuild refuses a box past 1.844e18.
-int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept;
-// Queues a device beam build's check of n > 0 beam::Headers on `stream`: their csk_reserved
-// zeroed; found[0] = 1 where cskBeamMapBuild refuses one or, of the PhotonTimes `times` if not
-// null, a time is not finite, and found[1] counts the timed (h < 1). The launch's cudaError_t.
-int beam_check(void* beams, uint32_t n, void const* times, uint32_t* found, void* stream) noexcept;
+// The cut of n > 0 beam::Headers under f into pieces k widths long (beam_cut.h), queued on
+// `stream`: cut_count sets counts[i] to beam i's pieces; piece_offsets, CUB's exclusive sum of
+// n counts into `first` (with scratch null, its scratch's bytes), finds where each begins; and
+// cut_write writes beam i's pieces and their boxes, unclamped (cskBeamMapBuild refuses a box
+// past 1.844e18), from first[i]. The launch's cudaError_t.
+int cut_count(void const* beams, uint32_t n, beam::PixelFootprint f, float k, uint64_t* counts,
+              void* stream) noexcept;
+int piece_offsets(void* scratch, std::size_t& bytes, uint64_t const* counts, uint64_t* first,
+                  uint32_t n, void* stream) noexcept;
+int cut_write(void const* beams, uint32_t n, beam::PixelFootprint f, float k, uint64_t const* first,
+              beam::Piece* pieces, Box* boxes, void* stream) noexcept;
+// Queues a device beam build's check of n > 0 beam::Headers under f on `stream`: their
+// csk_reserved zeroed; found[0] = 1 where cskBeamMapBuild refuses one or, of the PhotonTimes
+// `times` if not null, a time is not finite, and found[1] counts the timed (h < 1). The
+// launch's cudaError_t.
+int beam_check(void* beams, uint32_t n, beam::PixelFootprint f, void const* times, uint32_t* found,
+               void* stream) noexcept;
 // Queues n > 0 beams' midpoints as PhotonNodes into `nodes` on `stream`, for their kd order.
 // The launch's cudaError_t.
 int beam_nodes(void const* beams, uint32_t n, void* nodes, void* stream) noexcept;

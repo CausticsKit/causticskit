@@ -51,8 +51,9 @@ if(CAUSTICSKIT_ENABLE_GPU)
                                        gpu/cull_mask.cpp gpu/deposits.cpp gpu/deposits.cu gpu/device.cpp
                                        gpu/device.cu gpu/guide.cpp gpu/kd.cu gpu/knn.cu
                                        gpu/photon_map.cpp gpu/store.cpp)
-    # No fused multiply-add: its radii are the CPU stage's bit for bit (CausticsKitOptions.cmake).
-    set_source_files_properties(gpu/knn.cu PROPERTIES COMPILE_OPTIONS
+    # No fused multiply-add: knn.cu's radii and device.cu's beam pieces are the CPU's bit for bit
+    # (CausticsKitOptions.cmake).
+    set_source_files_properties(gpu/knn.cu gpu/device.cu PROPERTIES COMPILE_OPTIONS
         "$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-fmad=false,-ffp-contract=off>")
     # OptiX's types and OPTIX_ABI_VERSION, for calls through the host's function table.
     target_include_directories(causticskit SYSTEM PRIVATE "${CSK_OPTIX_INCLUDE}")

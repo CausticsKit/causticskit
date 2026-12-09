@@ -35,8 +35,8 @@ inline F dot3(F const* a, F const* b) {
 
 } // namespace
 
-void gather_beams(uintptr_t root, beam::Query const& q, PhotonTime const* times,
-                  CSKBeamVisitFunction visit, void* user) {
+void gather_beams(uintptr_t root, beam::PixelFootprint const& f, beam::Query const& q,
+                  PhotonTime const* times, CSKBeamVisitFunction visit, void* user) {
     float const origin[3] = {q.origin.x, q.origin.y, q.origin.z};
     float const dir[3] = {q.dir.x, q.dir.y, q.dir.z};
     F o[3], u[3], rd[3];
@@ -78,9 +78,9 @@ void gather_beams(uintptr_t root, beam::Query const& q, PhotonTime const* times,
         }
         BeamLeaf const& l = *reinterpret_cast<BeamLeaf const*>(p & ~uintptr_t{1});
         for (uint32_t h = 0; h < l.n; h += kLanes) {
-            // beam::hit, a lane a beam: its operations in its order, and its tests by < and <=
+            // beam::hit, a lane a piece: its operations in its order, and its tests by < and <=
             // alone, which every instruction set's compare leaves false on a NaN.
-            F const len = F::load(l.len + h), w = F::load(l.radius + h);
+            F const len = F::load(l.len + h);
             F const v[3] = {F::load(l.dir[0] + h), F::load(l.dir[1] + h), F::load(l.dir[2] + h)};
             F const p0[3] = {F::load(l.p0[0] + h), F::load(l.p0[1] + h), F::load(l.p0[2] + h)};
             F const uv = dot3(u, v);
@@ -88,13 +88,19 @@ void gather_beams(uintptr_t root, beam::Query const& q, PhotonTime const* times,
             F const w0[3] = {o[0] - p0[0], o[1] - p0[1], o[2] - p0[2]};
             F const a = dot3(u, w0), bb = dot3(v, w0);
             F const s = (bb - uv * a) / denom, tc = (uv * bb - a) / denom;
+            // beam::width at x, detail::max's select
+            F const x[3] = {p0[0] + v[0] * s, p0[1] + v[1] * s, p0[2] + v[2] * s};
+            F const xe[3] = {x[0] - f.eye.x, x[1] - f.eye.y, x[2] - f.eye.z};
+            F const cone = F::load(l.radius + h) + F::load(l.cone_slope + h) * s;
+            F const foot = f.angle * embree::sqrt(dot3(xe, xe));
+            F const w = select(cone < foot, foot, cone);
             F const wpx = pixel ? F(q.w_pixel) : 0.05f * w;
             F const wp = select(w < wpx, w, wpx); // unqualified: vfloat4's is a friend
             F const wr = wp + (w - wp) * sqrt_u;
-            F const e[3] = {(o[0] + u[0] * tc) - (p0[0] + v[0] * s),
-                            (o[1] + u[1] * tc) - (p0[1] + v[1] * s),
-                            (o[2] + u[2] * tc) - (p0[2] + v[2] * s)};
-            auto const miss = (len < 1e-9f) | (denom < 1e-5f) | (s < 0.0f) | (len < s) | (tc < tn) |
+            F const e[3] = {(o[0] + u[0] * tc) - x[0], (o[1] + u[1] * tc) - x[1],
+                            (o[2] + u[2] * tc) - x[2]};
+            auto const miss = (len < 1e-9f) | (denom < 1e-5f) | (s < 0.0f) | (len < s) |
+                              (s < F::load(l.s0 + h)) | (F::load(l.s1 + h) <= s) | (tc < tn) |
                               (tf < tc) | (wr <= embree::sqrt(dot3(e, e)));
             for (size_t m = embree::movemask(!miss & (1e-7f < wr)); m; m &= m - 1) {
                 size_t const j = embree::bsf(m);
