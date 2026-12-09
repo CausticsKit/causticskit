@@ -151,7 +151,7 @@ does, and then:
   with `csk::FixedSum` (fixed point) gets a sum that does not depend on it
   (`FixedSum.ExactWhateverTheOrder`).
 - `csk::gather` visits a query's photons in an order fixed for a version of the library,
-  not across versions: after 0.4 its kd walk tests ranges of up to 16 nodes one by one,
+  not across versions: from 0.5 its kd walk tests ranges of up to 16 nodes one by one,
   and finds the same photons in another order (`PhotonMap.WalkFindsTheSameAtAnyScan`,
   `PhotonMap.WalkVisitsTheSameInOrder`). A host that sums a query's visits in float, as
   SPPM's photon-storing style does a pixel, gets sums that differ by rounding between
@@ -209,8 +209,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
   builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, both stores' Compact and Download.
   `cskGpuGuideDiscard`, both stores' Clear and `cskGpuCullMaskClear` queue their work and
-  return. A map's clear queues none, though `cudaFree`, the default free, waits for the
-  device (CUDA Programming Guide, Stream-Ordered Memory Allocator).
+  return. A map's clear queues none, though its free may wait for the device (below).
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload at the
   map's generation, a guide upload with nothing to copy, a deposits' Compact of 0, an empty
   store's Download, a Collect or Discard without feedback tables. A beams' Compact always
@@ -243,8 +242,10 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - A map's and a guide's pointers stay valid until their next upload, build or clear, a
   beam store's slots until a Compact grows them, a photon store's slots and a cull mask's
   bits until the release. The call that replaces or clears them frees or overwrites them
-  at once (`cudaFree` waits for the device; a host's free gets its stream), so launches
-  that read them are queued on that stream before it or have finished.
+  at once, so launches that read them are queued on that stream before it or have
+  finished: `cudaFree`, the default free, synchronizes the device (CUDA Programming Guide
+  §4.3; its API reference says only that it may), and a host's free is stream-ordered
+  (`CSKGpuFreeFunction`).
 - `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
   Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two
   32 B sectors at any alignment, as in mr-sanders' `SurfacePhoton`, and `report`

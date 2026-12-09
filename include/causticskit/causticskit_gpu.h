@@ -30,7 +30,9 @@ CSK_API_NAMESPACE_BEGIN
    cuda/__memory_resource/resource.h): `bytes` aligned to `alignment` (a power of two, at most
    128, OptiX's for acceleration structures) on the device's context, which is current; NULL
    refuses (CSK_ERROR_OUT_OF_MEMORY). free gets each pointer alloc returned, with its bytes and
-   alignment, once the work that uses it is queued on `stream`. */
+   alignment, once the work that uses it is queued on `stream`, and must not let the memory be
+   reused before that work has run, as cudaFreeAsync on `stream` does (cudaFree does not wait
+   for a pointer from cudaMallocAsync). */
 typedef void* (*CSKGpuAllocFunction)(void* user, void* stream, size_t bytes, size_t alignment);
 typedef void (*CSKGpuFreeFunction)(void* user, void* stream, void* ptr, size_t bytes,
                                    size_t alignment);

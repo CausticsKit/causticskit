@@ -20,7 +20,7 @@ CSK_HD inline float segment_distance2(beam::Header const& b, Vec3f x) {
 // The beams near x, a shrinking-radius walk over a tree of beams in kd order (kd.cu, of their
 // midpoints), each range's box at its middle (kd_beam_boxes): cuBQL's binary-BVH walk
 // (shrinkingRadiusQuery.h forEachLeaf at 6bd4a51, Copyright (c) 2025 NVIDIA CORPORATION &
-// AFFILIATES, Apache-2.0; NOTICE), changed to these ranges, with Embree's
+// AFFILIATES. All rights reserved. Apache-2.0; NOTICE), changed to these ranges, with Embree's
 // rtcPointQuery contract: visit(i) for kd position i may lower bound2(), and a range whose
 // box's squared distance from x is not below it is skipped. A range's median is visited on
 // entering it, a leaf's positions in turn. The tree is balanced, at most 29 deep below 2^32

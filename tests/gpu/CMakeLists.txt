@@ -12,8 +12,9 @@ add_executable(csk_gpu_tests test_gpu_beams.cpp test_gpu_cull.cpp test_gpu_devic
                              cull.cu deposit.cu)
 # A sticky fault ends CUDA in its process (test_gpu_fault.cpp).
 add_executable(csk_gpu_fault_tests test_gpu_fault.cpp fault.cu)
+# C++ at the public headers' standard, whatever the compiler's default.
 set_target_properties(csk_gpu_tests csk_gpu_fault_tests PROPERTIES
-    CUDA_ARCHITECTURES "${CAUSTICSKIT_CUDA_ARCHITECTURES}")
+    CUDA_ARCHITECTURES "${CAUSTICSKIT_CUDA_ARCHITECTURES}" CXX_STANDARD 17 CXX_EXTENSIONS OFF)
 # The device's internals, reachable only when the runtime is linked statically.
 get_target_property(_csk_type causticskit TYPE)
 if(_csk_type STREQUAL "STATIC_LIBRARY")
