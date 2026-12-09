@@ -71,6 +71,21 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
         CSKGpuDepositArrays const c{sizeof(c), nodes, a.records, times, a.count, sizeof(R)};
         return cskGpuPhotonMapBuild(get(), &c, &r.desc);
     }
+    // Photons [0, count) in as many builds as the store and the device's memory allow, as
+    // csk::PhotonMap::run_passes: trace(first, last) queues the range's waves into the store's
+    // slots, compacting each, the map is built over the store, and use(first, last) reads it
+    // (cskGpuPhotonMapRunPasses).
+    template <class R, class T, class U>
+    bool run_passes(Deposits<R>& d, uint64_t count, Radius const& r, T&& trace, U&& use) {
+        struct F {
+            T& trace;
+            U& use;
+        } f{trace, use};
+        return cskGpuPhotonMapRunPasses(
+            get(), d.get(), &r.desc, count,
+            [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->trace(a, b); },
+            [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->use(a, b); }, &f);
+    }
     void clear() { cskGpuPhotonMapClear(get()); }
     // csk::optix's programs' map (IAS or GAS); empty if R is not the map's record, or under NONE.
     template <class R> optix::Photons<R> photons() const {

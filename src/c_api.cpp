@@ -25,6 +25,7 @@
 #include "gpu/deposits.h"
 #include "gpu/guide.h"
 #include "gpu/photon_map.h"
+#include "run_passes.h"
 #if CSK_ENABLE_BEAMS
 #include "gpu/beam_map.h"
 #endif
@@ -576,8 +577,7 @@ CSK_API bool cskGpuDepositsCompact(CSKGpuDeposits g, uint32_t count) CSK_NOEXCEP
         return false;
     return guarded(g->device, false, [&] {
         check(count <= g->desc.slots, "cskGpuDepositsCompact: count past the slots");
-        g->compact(count);
-        return true;
+        return g->compact(count);
     });
 }
 
@@ -643,6 +643,37 @@ CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap m, CSKGpuDeposits g,
         return true;
     });
 }
+
+CSK_API bool cskGpuPhotonMapRunPasses(CSKGpuPhotonMap m, CSKGpuDeposits g, CSKRadiusDesc const* r,
+                                      uint64_t count, CSKPhotonRangeFunction trace,
+                                      CSKPhotonRangeFunction use, void* user) CSK_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        char const* const what = "cskGpuPhotonMapRunPasses";
+        csk::detail::Scope const s(*m->device->gpu);
+        m->empty();
+        check(g != nullptr, "cskGpuPhotonMapRunPasses: null deposits");
+        check_device(m, g);
+        check(trace && use, "cskGpuPhotonMapRunPasses: null function");
+        check_build(what, m, count != 0, g->desc.timed, r); // as a build of any photons
+        csk::detail::run_passes(
+            *m->device, g->run_photons, g->retrying, r->policy != CSK_RADIUS_KNN, count,
+            [&] {
+                m->empty();
+                g->clear();
+            },
+            [&](uint64_t a, uint64_t b) { trace(user, a, b); },
+            [&] {
+                CSKGpuDepositArrays const a = g->arrays(); // a failed store's CSK_ERROR_CAPACITY
+                check_build(what, m, a.count, g->desc.timed, r);
+                m->build(a, *r, what);
+                g->empty();
+            },
+            [&](uint64_t a, uint64_t b) { use(user, a, b); });
+        return true;
+    });
+}
 #else
 CSK_API CSKGpuDeposits cskNewGpuDeposits(CSKDevice d, CSKGpuDepositsDesc const*) CSK_NOEXCEPT {
     if (d)
@@ -672,6 +703,11 @@ CSK_API bool cskGpuPhotonMapBuild(CSKGpuPhotonMap, CSKGpuDepositArrays const*,
 }
 CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap, CSKGpuDeposits,
                                           CSKRadiusDesc const*) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuPhotonMapRunPasses(CSKGpuPhotonMap, CSKGpuDeposits, CSKRadiusDesc const*,
+                                      uint64_t, CSKPhotonRangeFunction, CSKPhotonRangeFunction,
+                                      void*) CSK_NOEXCEPT {
     return false;
 }
 #endif

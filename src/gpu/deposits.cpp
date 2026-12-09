@@ -50,10 +50,18 @@ void CSKGpuDepositsImpl::check_failed() const {
                                               " deposits; cskGpuDepositsClear empties it");
 }
 
-void CSKGpuDepositsImpl::compact(uint32_t count) {
-    check_failed();
+bool CSKGpuDepositsImpl::compact(uint32_t count) {
+    // A store that fails while a run would retry its range is the run's to report.
+    auto const fail = [&] {
+        failed_ = true;
+        if (!retrying.load(std::memory_order_relaxed))
+            check_failed();
+        return false;
+    };
+    if (failed_)
+        return fail();
     if (count == 0)
-        return;
+        return true;
     csk::detail::Gpu const& g = *device->gpu;
     csk::detail::Scope const s(g);
     // CUB's scratch, asked of the current device at every call (CUB device_wide.rst).
@@ -68,10 +76,8 @@ void CSKGpuDepositsImpl::compact(uint32_t count) {
     check_cuda(cudaMemsetAsync(stored_.get(), 0, count, stream(g)), "cudaMemsetAsync");
     uint32_t kept = 0;
     csk::detail::read_back(device, &kept, index + desc.slots, sizeof(kept));
-    if (kept > desc.capacity - count_) {
-        failed_ = true;
-        check_failed();
-    }
+    if (kept > desc.capacity - count_)
+        return fail();
     if (kept) {
         check_cuda(csk::detail::gather_deposits(view(slots_), false, index, kept, view(store_),
                                                 count_, desc.record_bytes, stream(g)),
@@ -79,6 +85,7 @@ void CSKGpuDepositsImpl::compact(uint32_t count) {
         check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
     }
     count_ += kept;
+    return true;
 }
 
 bool CSKGpuDepositsImpl::download(CSKPassImpl& pass, uint32_t block) {

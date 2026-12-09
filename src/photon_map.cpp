@@ -20,6 +20,7 @@
 
 #include "fp_env.h"
 #include "knn.h"
+#include "run_passes.h"
 
 CSK_API_NAMESPACE_BEGIN
 
@@ -353,23 +354,6 @@ void refuse_timed(CSKPassImpl const& pass, CSKRadiusDesc const& radius) {
                                    "cskPhotonMapBuild: timed deposits take the Knn policy only");
 }
 
-// In a handler: its exception's code and message if it is a lack of room, which a build
-// over fewer deposits may not run into; else CSK_ERROR_NONE.
-CSKError out_of_room(char const*& message) {
-    try {
-        throw;
-    } catch (csk::detail::Failure const& f) {
-        message = f.what();
-        return f.code == CSK_ERROR_CAPACITY || f.code == CSK_ERROR_OUT_OF_MEMORY ? f.code
-                                                                                 : CSK_ERROR_NONE;
-    } catch (std::bad_alloc const&) {
-        message = "out of memory";
-        return CSK_ERROR_OUT_OF_MEMORY;
-    } catch (...) {
-        return CSK_ERROR_NONE;
-    }
-}
-
 // A build's phases, timed in this order; they sum to "photon_map.build_seconds".
 constexpr char const* kPhases[] = {"photon_map.take_seconds",    "photon_map.copy_seconds",
                                    "photon_map.top_seconds",     "photon_map.bottom_seconds",
@@ -516,37 +500,10 @@ void CSKPhotonMapImpl::run(CSKPassImpl& pass, CSKRadiusDesc const& radius, uint6
     refuse_timed(pass, radius);
     // A Knn radius depends on the other deposits stored, so a range's map would give a
     // different estimate: such a run fails as a whole (PLAN.md 7).
-    bool const split = radius.policy != CSK_RADIUS_KNN;
-    struct Reset {
-        std::atomic<bool>& retrying;
-        ~Reset() { retrying.store(false, std::memory_order_relaxed); }
-    } const reset{pass.retrying};
-    for (uint64_t first = 0; first < count;) {
-        uint64_t const last = first + std::min(split ? pass.run_photons : count, count - first);
-        bool const retry = split && last - first > 1;
-        clear(); // the last range's map, which use() is done with
-        pass.retrying.store(retry, std::memory_order_relaxed);
-        trace(user, first, last);
-        pass.retrying.store(false, std::memory_order_relaxed);
-        try {
-            build(pass, radius);
-        } catch (...) {
-            char const* message = nullptr;
-            CSKError const code = retry ? out_of_room(message) : CSK_ERROR_NONE;
-            if (code == CSK_ERROR_NONE)
-                throw;
-            device->warn(code, message);
-            pass.run_photons = (last - first) / 2;
-            continue;
-        }
-        try {
-            use(user, first, last);
-        } catch (...) {
-            clear(); // a failed run leaves the map empty
-            throw;
-        }
-        first = last;
-    }
+    csk::detail::run_passes(
+        *device, pass.run_photons, pass.retrying, radius.policy != CSK_RADIUS_KNN, count,
+        [&] { clear(); }, [&](uint64_t a, uint64_t b) { trace(user, a, b); },
+        [&] { build(pass, radius); }, [&](uint64_t a, uint64_t b) { use(user, a, b); });
 }
 
 CSKPhotonMapData CSKPhotonMapImpl::data() const {
