@@ -1826,7 +1826,8 @@ bool near_tie(std::vector<Appended> const& w, uint32_t i, uint32_t M, float max_
 // timed beams and more), from 1 to 40,000 beams, all, most, a few or none timed, max_radius 0.1
 // and a scene's 2000, under each accel and over a store. Under NONE the device holds no more
 // than causticskit_gpu.h says meanwhile. A time that is not finite is refused
-// (INVALID_ARGUMENT), the map left empty.
+// (INVALID_ARGUMENT), and a timed pass past INT_MAX beams under NONE (CAPACITY), the map left
+// empty.
 TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1959,6 +1960,21 @@ TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
             }
             EXPECT_EQ(g.size(), k == 2 ? n : 0u);
         }
+        // more than the kd order's sort counts, refused before anything is allocated or read
+        csk::gpu::BeamMap none(gd, with(CSK_GPU_ACCEL_NONE));
+        DeviceArray<PhotonTime> const dt{std::vector<PhotonTime>(n, PhotonTime{0.5f, 0.5f})};
+        ASSERT_TRUE(
+            none.build(csk::gpu::BeamArrays<RgbBeam>{dh.get(), dr.get(), dt.get(), n}, 0.1f));
+        h.refuse = 1;
+        EXPECT_FALSE(none.build(
+            csk::gpu::BeamArrays<RgbBeam>{dh.get(), dr.get(), dt.get(), 0x80000000u}, 0.1f));
+        EXPECT_EQ(h.refuse, 1);
+        h.refuse = 0;
+        std::string message;
+        EXPECT_EQ(gd.error(&message), CSK_ERROR_CAPACITY);
+        EXPECT_NE(message.find("INT_MAX"), std::string::npos) << message;
+        EXPECT_EQ(none.size(), 0u);
+        EXPECT_EQ(none.generation(), 0u);
     }
     EXPECT_EQ(h.held, 0);
     EXPECT_EQ(h.allocs, h.frees);

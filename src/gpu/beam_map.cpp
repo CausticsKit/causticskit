@@ -1,5 +1,6 @@
 #include "beam_map.h"
 
+#include <climits>
 #include <cuda_runtime_api.h>
 #include <string>
 
@@ -39,6 +40,10 @@ void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, float max_radius, char 
     uint32_t const n = a.count;
     try {
         csk::detail::GpuMap::check_capacity(*device->gpu, desc_, what, "beams", n);
+        if (a.times && n > static_cast<uint32_t>(INT_MAX))
+            throw csk::detail::Failure(CSK_ERROR_CAPACITY,
+                                       w + "a timed pass of more beams than the kd order's sort "
+                                           "counts (INT_MAX)");
         if (n) {
             auto const s = static_cast<cudaStream_t>(device->gpu->desc.stream);
             csk::detail::DeviceMemory found;

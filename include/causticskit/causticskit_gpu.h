@@ -403,14 +403,14 @@ CSK_API bool cskGpuBeamsClear(CSKGpuBeams beams) CSK_NOEXCEPT;
    the acceleration structure over their boxes (csk::beam::bounds), waiting for the work, with a
    generation of its own. Refusals and failures as cskBeamMapBuild's for its beams and
    max_radius, a time that is not finite refused too, and as cskGpuPhotonMapBuild's for the
-   map. The widths are the CPU's bit for bit but where a time, a time difference or a squared
-   distance is subnormal, where a further neighbour lies as near as an ulp or two of the M-th
-   (each build keeps it by its own order), or where one whose radius is below its coordinates'
-   rounding lies that near the search's radius (docs/conventions.md, GPU, Bits). Until the widths
-   are set it holds, besides the map, the beams' midpoints (24 B a beam), their kd order's scratch
-   (about 31 B a beam, and CUB's own), a tree's boxes (24 B) and (M + Np + 1) x 8 B for each of up
-   to about a quarter of the threads the GPU runs at once (M the larger of 2 Np and the timed
-   count's cube root). */
+   map (a timed pass's beams go in a kd order: at most INT_MAX). The widths are the CPU's bit for
+   bit but where a time, a time difference or a squared distance is subnormal, where a further
+   neighbour lies as near as an ulp or two of the M-th (each build keeps it by its own order), or
+   where one whose radius is below its coordinates' rounding lies that near the search's radius
+   (docs/conventions.md, GPU, Bits). Until the widths are set it holds, besides the map, the beams'
+   midpoints (24 B a beam), their kd order's scratch (about 31 B a beam, and CUB's own), a tree's
+   boxes (24 B) and (M + Np + 1) x 8 B for each of up to about a quarter of the threads the GPU runs
+   at once (M the larger of 2 Np and the timed count's cube root). */
 CSK_API bool cskGpuBeamMapBuild(CSKGpuBeamMap map, const CSKGpuBeamArrays* arrays,
                                 float max_radius) CSK_NOEXCEPT;
 /* The same over the beam store on the map's device, which a build empties, as
