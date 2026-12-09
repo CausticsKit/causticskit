@@ -1,8 +1,10 @@
-// The Knn radius stage's search, shared by the CPU build (photon_map.cpp) and a GPU's kernel
+// The Knn radius stage's search, shared by the CPU build (photon_map.cpp) and a GPU's kernels
 // (gpu/knn.cu): the library's public headers only, as a .cu takes.
 #pragma once
 
 #include <causticskit/photon.h>
+
+#include <cmath>
 
 CSK_NAMESPACE_BEGIN
 namespace detail {
@@ -16,11 +18,12 @@ inline constexpr uint32_t kKnnHeap = 65;
 
 // A max-heap's top replaced by a smaller x in one sift down, where a pop and a push sift
 // twice (Python's heapq.heapreplace; FAISS 1.8.0 heap_replace_top).
-template <class Index> CSK_HD inline void replace_top(float* heap, Index n, float x) {
+template <class Heap, class T, class Index>
+CSK_HD inline void replace_top(Heap heap, Index n, T x) {
     Index i = 0;
     for (Index c; (c = 2 * i + 1) < n; i = c) {
-        c += (c + 1 < n && heap[c + 1] > heap[c]);
-        if (!(heap[c] > x))
+        c += (c + 1 < n && heap[c] < heap[c + 1]);
+        if (!(x < heap[c]))
             break;
         heap[i] = heap[c];
     }
@@ -28,8 +31,8 @@ template <class Index> CSK_HD inline void replace_top(float* heap, Index n, floa
 }
 
 // std::push_heap, which a kernel lacks: heap[n - 1] sifted up the max-heap heap[0, n - 1).
-template <class Index> CSK_HD inline void sift_up(float* heap, Index n) {
-    float const x = heap[n - 1];
+template <class Heap, class Index> CSK_HD inline void sift_up(Heap heap, Index n) {
+    auto const x = heap[n - 1];
     Index i = n - 1;
     for (Index parent; i > 0 && heap[parent = (i - 1) / 2] < x; i = parent)
         heap[i] = heap[parent];
@@ -63,6 +66,14 @@ CSK_HD inline float knn_radius2(PhotonNode const* p, uint32_t n, uint32_t i, Ind
                 r2 = d2[0];
         });
     return r2;
+}
+
+// The time widths' M + 1 neighbours, M = max(2 Np, cube root of the timed count) for Np = knn
+// (photon_map.cpp time_widths).
+inline uint64_t time_neighbours(uint32_t knn, uint32_t n_timed) {
+    return (max)(2 * uint64_t{knn},
+                 static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed)))) +
+           1;
 }
 
 } // namespace detail

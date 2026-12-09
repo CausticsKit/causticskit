@@ -131,8 +131,8 @@ void check_build(char const* what, CSKGpuPhotonMap m, uint32_t n, bool timed,
         if (refused)
             throw csk::detail::Failure(e, std::string(what) + why);
     };
-    // PLAN.md 3.3: timed deposits take Knn only, whose time widths no kernel finds.
-    refuse(timed, CSK_ERROR_UNSUPPORTED, ": timed deposits need the CPU map");
+    // PLAN.md 3.3, as cskPhotonMapBuild
+    refuse(timed && !knn, CSK_ERROR_UNSUPPORTED, ": timed deposits take the Knn policy only");
     static_assert(csk::detail::kKnnHeap == 65, "the message names 64");
     refuse(knn && r->knn >= csk::detail::kKnnHeap, CSK_ERROR_UNSUPPORTED,
            ": Knn radii of more than 64 neighbours need the CPU map");

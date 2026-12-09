@@ -29,7 +29,7 @@ __global__ void beam_boxes_kernel(beam::Header const* beams, uint32_t n, Box* bo
 }
 
 __global__ void deposit_radii_kernel(PhotonNode* nodes, uint32_t n, float radius,
-                                     uint32_t* refused) {
+                                     PhotonTime const* times, uint32_t* found) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n)
         return;
@@ -40,9 +40,13 @@ __global__ void deposit_radii_kernel(PhotonNode* nodes, uint32_t n, float radius
     p.csk_axis = 0;
     nodes[i] = p;
     // The CPU build's Deposited test (photon_map.cpp), and a finite box: OptiX documents none
-    // for a non-finite one.
-    if (!(p.radius >= 0.0f) || !is_finite(p.pos.x) || !is_finite(p.pos.y) || !is_finite(p.pos.z))
-        *refused = 1;
+    // for a non-finite one. A pass drops a non-finite time (pass.h).
+    PhotonTime const t = times ? times[i] : PhotonTime{};
+    if (!(p.radius >= 0.0f) || !is_finite(p.pos.x) || !is_finite(p.pos.y) || !is_finite(p.pos.z) ||
+        !is_finite(t.t) || !is_finite(t.h))
+        found[0] = 1;
+    if (t.h < 1.0f)
+        atomicAdd(&found[1], 1u);
 }
 
 } // namespace
@@ -63,9 +67,10 @@ int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept
     return cudaPeekAtLastError();
 }
 
-int deposit_radii(void* nodes, uint32_t n, float radius, uint32_t* refused, void* stream) noexcept {
+int deposit_radii(void* nodes, uint32_t n, float radius, void const* times, uint32_t* found,
+                  void* stream) noexcept {
     deposit_radii_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
-        static_cast<PhotonNode*>(nodes), n, radius, refused);
+        static_cast<PhotonNode*>(nodes), n, radius, static_cast<PhotonTime const*>(times), found);
     return cudaPeekAtLastError();
 }
 

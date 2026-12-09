@@ -5,6 +5,8 @@
 #include <cuda_runtime_api.h>
 #include <string>
 
+#include "../knn.h"
+
 CSK_API_NAMESPACE_BEGIN
 
 using csk::detail::check_cuda;
@@ -125,9 +127,9 @@ void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
 
 // Kern et al. 2023 sec. 3.5's per-iteration build, from deposits of a known count (plan-m3 2.3
 // Build), all on the device: the radius of the policy; without an accel, or for the Knn radii,
-// the kd order (kd.cu) and those radii; without an accel the reach, with one the interleave,
-// the boxes and the GAS. Each readback waits for what reads the arrays freed after it, so
-// that no free waits.
+// the kd order (kd.cu), those radii and the time widths; without an accel the reach, with one
+// the interleave, the boxes and the GAS. Each readback waits for what reads the arrays freed
+// after it, so that no free waits.
 void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc const& radius,
                                 char const* what) {
     std::string const w = std::string(what) + ": ";
@@ -141,8 +143,9 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc cons
         if (n) {
             void* const s = device->gpu->desc.stream;
             std::size_t const node_bytes = n * sizeof(csk::PhotonNode);
-            DeviceMemory nodes, refused, scratch, ordered, sorted;
-            refused.allocate(device, sizeof(uint32_t), alignof(uint32_t), (w + "a flag").c_str());
+            std::size_t const time_bytes = a.times ? n * sizeof(csk::PhotonTime) : 0;
+            DeviceMemory nodes, found, scratch, ordered, sorted, times, heaps;
+            found.allocate(device, 2 * sizeof(uint32_t), alignof(uint32_t), (w + "a flag").c_str());
             if (kd) {
                 std::size_t bytes = 0;
                 check_cuda(csk::detail::kd_order_bytes(n, bytes), (w + "the kd order").c_str());
@@ -152,28 +155,30 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc cons
                     sorted.allocate(device, std::size_t{n} * a.record_bytes, 16,
                                     (w + "records in kd order").c_str());
             }
+            if (time_bytes) // Knn's
+                times.allocate(device, time_bytes, 16, (w + "times in kd order").c_str());
             // last, so that no copy is queued when an allocation is refused
             nodes.upload(device, a.nodes, node_bytes, (w + "deposits").c_str());
             if (!kd)
                 interleave(a.records, a.record_bytes, 0, n);
-            // One readback finds a refused deposit (plan-m3 2.3).
-            check_cuda(cudaMemsetAsync(refused.get(), 0, sizeof(uint32_t), stream(device)),
+            // One readback finds a refused deposit and counts the timed (plan-m3 2.3).
+            check_cuda(cudaMemsetAsync(found.get(), 0, found.bytes(), stream(device)),
                        "cudaMemsetAsync");
             float const r = radius.policy == CSK_RADIUS_GLOBAL
                                 ? csk::radius::global(radius.r0, radius.alpha, radius.pass,
                                                       static_cast<int>(radius.dims))
                             : radius.policy == CSK_RADIUS_DEPOSITED ? -1.0f
                                                                     : csk::detail::kInfinity;
-            auto* const flag = static_cast<uint32_t*>(refused.get());
-            check_cuda(csk::detail::deposit_radii(nodes.get(), n, r, flag, s),
+            check_cuda(csk::detail::deposit_radii(nodes.get(), n, r, a.times,
+                                                  static_cast<uint32_t*>(found.get()), s),
                        (w + "radii").c_str());
-            uint32_t bad = 0;
-            csk::detail::read_back(device, &bad, flag, sizeof(bad));
-            if (bad)
+            uint32_t seen[2]; // a refused deposit, the timed
+            csk::detail::read_back(device, seen, found.get(), sizeof(seen));
+            if (seen[0])
                 throw Failure(CSK_ERROR_INVALID_ARGUMENT,
-                              w + "a Deposited radius is NaN or negative, or a position is not "
-                                  "finite");
-            refused.reset();
+                              w + "a Deposited radius is NaN or negative, or a position or a "
+                                  "time is not finite");
+            found.reset();
             if (kd) {
                 csk::detail::KdOrder order;
                 check_cuda(csk::detail::kd_order(nodes.get(), n, scratch.get(), order, s),
@@ -185,17 +190,38 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc cons
                                                     split ? sorted.get() : photons_.get(),
                                                     split ? a.record_bytes : pitch_, s),
                                (w + "records in kd order").c_str());
+                if (time_bytes)
+                    check_cuda(csk::detail::kd_rows(a.times, sizeof(csk::PhotonTime), order, n,
+                                                    times.get(), sizeof(csk::PhotonTime), s),
+                               (w + "times in kd order").c_str());
                 uint32_t box[6];
                 csk::detail::read_back(device, box, order.box, sizeof(box));
                 csk::detail::kd_box(box, data_.lo, data_.hi);
                 nodes = std::move(ordered);
                 scratch.reset();
+                // The time widths' memory, now that no work is queued, or the times as they are.
+                uint32_t const kept = radius.knn + 1,
+                               N = static_cast<uint32_t>(
+                                   csk::detail::time_neighbours(radius.knn, seen[1]));
+                uint32_t threads = 0;
+                if (seen[1]) {
+                    std::size_t bytes = 0;
+                    check_cuda(csk::detail::time_width_heaps(n, N, kept, threads, bytes),
+                               (w + "the time widths").c_str());
+                    heaps.allocate(device, bytes, 16, (w + "the time widths' heaps").c_str());
+                    map_.times.allocate(device, time_bytes, 16, (w + "times").c_str());
+                } else {
+                    map_.times = std::move(times);
+                }
                 auto* const p = static_cast<csk::PhotonNode*>(nodes.get());
+                float const cap2 = radius.max_radius * radius.max_radius;
                 if (knn) // photon_map.cpp's radius stage, in place
-                    check_cuda(csk::detail::knn_radii(p, n, radius.knn + 1,
-                                                      radius.max_radius * radius.max_radius,
-                                                      &p->radius, sizeof(*p), s),
+                    check_cuda(csk::detail::knn_radii(p, n, kept, cap2, &p->radius, sizeof(*p), s),
                                (w + "the Knn radii").c_str());
+                if (seen[1])
+                    check_cuda(csk::detail::time_widths(p, n, times.get(), map_.times.get(), N,
+                                                        kept, cap2, heaps.get(), threads, s),
+                               (w + "the time widths").c_str());
                 if (split) // the kd walk's alone
                     check_cuda(csk::detail::kd_reach(p, n, s), (w + "reach").c_str());
             }
@@ -216,6 +242,7 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc cons
     data_.nodes = static_cast<CSKPhotonHeader const*>(map_.items.get());
     data_.records = map_.records.get();
     data_.photons = photons_.get();
+    data_.times = static_cast<CSKPhotonTime const*>(map_.times.get());
     data_.count = n;
     data_.record_bytes = a.record_bytes;
     data_.generation = csk::detail::next_generation();

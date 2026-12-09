@@ -296,21 +296,26 @@ CSK_API bool cskGpuDepositsClear(CSKGpuDeposits deposits) CSK_NOEXCEPT;
    stay the caller's, and waits for the work. The radius is the policy's, as cskPhotonMapBuild's:
    Global's (csk::radius::global) for every deposit; Deposited's, the deposit's own, where NaN
    or negative fails the build (CSK_ERROR_INVALID_ARGUMENT) and +inf finds within each query's
-   radius, its box clamped as cskGpuPhotonMapUpload's; Knn's, of 64 neighbours at most; or,
-   under NONE, PerQuery's. A position that is not finite fails the build too. Under NONE, and
-   for Knn's radii, the deposits are put in kd order: cskPhotonMapBuild's, but for the order
-   within a leaf, the side of deposits equal along a split's axis, and where coordinates or
-   extents are subnormal (which the CPU flushes to 0). Until the build returns it holds,
-   besides the map, a copy of the deposits' nodes (24 B a deposit), under an IAS or GAS their
-   kd order too (24 B), and the order's scratch (about 31 B a deposit, and CUB's own).
-   Otherwise the map keeps the arrays' order, unsorted, for csk::optix's programs. It has a
-   new generation of its own. Unless a CUDA error not the library's is pending (when it does
-   nothing), it first empties the map, so the arrays must not be the map's own
-   (cskGpuPhotonMapGetData's), and a refused or failed build leaves it empty and without a
-   generation. Refused are timed deposits and Knn radii of more neighbours
-   (CSK_ERROR_UNSUPPORTED: they need the CPU map), PerQuery radii under an IAS or GAS, as
-   cskGpuPhotonMapUpload refuses them, and more deposits than OptiX's GAS holds with an
-   acceleration structure, or than INT_MAX for a kd order (CSK_ERROR_CAPACITY). */
+   radius, its box clamped as cskGpuPhotonMapUpload's; Knn's, of Np <= 64 neighbours, with
+   timed deposits' widths; or, under NONE, PerQuery's. A position or a time that is not finite
+   fails the build too. Under NONE, and for Knn's radii, the deposits are put in kd order:
+   cskPhotonMapBuild's, but for the order within a leaf, the side of deposits equal along a
+   split's axis, and where coordinates or extents are subnormal (which the CPU flushes to 0);
+   a width and its radius are the CPU's but where neighbours tie, in distance at the last of the
+   M + 1 it searches or in time at the last of the Np + 1 it keeps, or a time is subnormal (M
+   the larger of 2 Np and the timed count's cube root). Until the build returns it holds,
+   besides the map, a copy of the deposits' nodes (24 B a deposit) and times (8 B), under an IAS
+   or GAS their kd order too (24 B), and the order's scratch (about 31 B a deposit, and CUB's
+   own); then, where some are timed, the copy of the times and the widths' (M + Np + 2) x 8 B
+   for each thread the GPU runs at once. Otherwise the map keeps the arrays' order, unsorted,
+   for csk::optix's programs. It has a new generation of its own. Unless a CUDA error not the
+   library's is pending (when it does nothing), it first empties the map, so the arrays must not
+   be the map's own (cskGpuPhotonMapGetData's), and a refused or failed build leaves it empty
+   and without a generation. Refused are Knn radii of more neighbours (CSK_ERROR_UNSUPPORTED:
+   they need the CPU map), timed deposits under another policy, as cskPhotonMapBuild refuses
+   them, and PerQuery radii under an IAS or GAS, as cskGpuPhotonMapUpload does
+   (CSK_ERROR_UNSUPPORTED), and more deposits than OptiX's GAS holds with an acceleration
+   structure, or than INT_MAX for a kd order (CSK_ERROR_CAPACITY). */
 CSK_API bool cskGpuPhotonMapBuild(CSKGpuPhotonMap map, const CSKGpuDepositArrays* arrays,
                                   const CSKRadiusDesc* radius) CSK_NOEXCEPT;
 /* The same over the store of deposits on the map's device, which a build then empties, as

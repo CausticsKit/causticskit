@@ -38,9 +38,11 @@ int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexce
 int beam_boxes(void const* beams, uint32_t n, Box* boxes, void* stream) noexcept;
 // Queues a device build's radii for n > 0 deposits' PhotonNodes on `stream`: `radius` for each
 // (Global's) or, if it is negative, each one's own (Deposited's), and their reserved fields
-// zeroed; *refused = 1 where a radius is NaN or negative or a position is not finite. The
+// zeroed; found[0] = 1 where a radius is NaN or negative or a position or, of the PhotonTimes
+// `times` if not null, a time is not finite, and found[1] counts the timed (h < 1). The
 // launch's cudaError_t.
-int deposit_radii(void* nodes, uint32_t n, float radius, uint32_t* refused, void* stream) noexcept;
+int deposit_radii(void* nodes, uint32_t n, float radius, void const* times, uint32_t* found,
+                  void* stream) noexcept;
 
 // Queues the Knn radius stage (knn.h) over n > 0 nodes in kd order on `stream`: node i's radius,
 // of its N <= kKnnHeap nearest, itself counted, goes to the float `stride` bytes after the one
@@ -48,6 +50,17 @@ int deposit_radii(void* nodes, uint32_t n, float radius, uint32_t* refused, void
 // launch's cudaError_t.
 int knn_radii(void const* nodes, uint32_t n, uint32_t N, float cap2, float* radii,
               std::size_t stride, void* stream) noexcept;
+
+// time_widths' threads for n > 0 nodes on the current device, as many as it runs at once and
+// at most blocks(n) blocks of them, and the bytes of their heaps of N and kept (a cudaError_t).
+int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
+                     std::size_t& bytes) noexcept;
+// Queues photon_map.cpp's time_widths over n > 0 nodes in kd order, their Knn radii set, on
+// `stream`, in that many threads: `in`, their times, is not written, and `out` takes them with
+// their widths, from N = M + 1 neighbours (time_neighbours) and kept = Np + 1. The launch's
+// cudaError_t.
+int time_widths(void* nodes, uint32_t n, void const* in, void* out, uint32_t N, uint32_t kept,
+                float cap2, void* heaps, uint32_t threads, void* stream) noexcept;
 
 // A kd order of deposits (kd.cu), in kd_order's scratch: the deposit of each node, each node's
 // split axis, and the bits of the deposits' box (kd_box).

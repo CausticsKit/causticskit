@@ -184,13 +184,14 @@ std::vector<Stored> deposits(uint32_t n) {
     return w;
 }
 
-// The CPU's map of a wave's deposits.
-csk::PhotonMap cpu_map(csk::Device const& d, std::vector<Stored> const& w, csk::Radius const& r) {
-    csk::PhotonPass<RgbPhoton> pass(d);
+// The CPU's map of a wave's deposits, with their times if `timed`.
+csk::PhotonMap cpu_map(csk::Device const& d, std::vector<Stored> const& w, csk::Radius const& r,
+                       bool timed = false) {
+    csk::PhotonPass<RgbPhoton> pass(d, 0, timed);
     {
         auto b = pass.block(0);
         for (Stored const& s : w)
-            b.push(s.d, s.record);
+            b.push(s.d, s.record, s.t);
     }
     csk::PhotonMap m(d);
     EXPECT_TRUE(m.build(pass, r));
@@ -771,8 +772,9 @@ TEST(GpuPhotonMap, TwoGpusTakeOneCpuMap) {
 // under an accel the map keeps the arrays' order and records, with no kd order, under NONE it
 // is the kd walk's (GpuKdOrder.IsTheCpuBuildsOnTheDevice); it has a generation of its own, and an
 // upload copies again. A NaN or negative Deposited radius or a position that is not finite
-// fails it (CSK_ERROR_INVALID_ARGUMENT); timed deposits, Knn of more than 64 neighbours and,
-// under an accel, PerQuery are refused (CSK_ERROR_UNSUPPORTED), as are null arrays and a bad
+// fails it (CSK_ERROR_INVALID_ARGUMENT), as does a time that is not finite; timed deposits but
+// for Knn, Knn of more than 64 neighbours and, under an accel, PerQuery are refused
+// (CSK_ERROR_UNSUPPORTED), as are null arrays and a bad
 // radius (CSK_ERROR_INVALID_ARGUMENT) and, for a kd order, more than INT_MAX deposits
 // (CSK_ERROR_CAPACITY); each leaves the map empty. No deposits build an empty
 // map of a new generation.
@@ -854,9 +856,17 @@ TEST(GpuPhotonMap, BuildsOnTheDevice) {
     };
     refused(a, csk::Radius::knn(65, 0.1f), CSK_ERROR_UNSUPPORTED);
     refused(a, csk::Radius::per_query(), CSK_ERROR_UNSUPPORTED);
-    DeviceArray<PhotonTime> const times(n);
-    for (csk::Radius const& r : {csk::Radius::deposited(), csk::Radius::knn(8, 0.1f)})
-        refused({dn.get(), dr.get(), times.get(), n}, r, CSK_ERROR_UNSUPPORTED);
+    std::vector<PhotonTime> t(n);
+    DeviceArray<PhotonTime> const times(t);
+    refused({dn.get(), dr.get(), times.get(), n}, csk::Radius::deposited(), CSK_ERROR_UNSUPPORTED,
+            "Knn policy only");
+    for (int k = 0; k < 4; ++k) {
+        std::vector<PhotonTime> b = t;
+        (k % 2 ? b[n / 3].t : b[n / 3].h) = k < 2 ? nan : inf;
+        DeviceArray<PhotonTime> const db(b);
+        refused({dn.get(), dr.get(), db.get(), n}, csk::Radius::knn(8, 0.1f),
+                CSK_ERROR_INVALID_ARGUMENT, "time");
+    }
     refused(a, csk::Radius::global(0.0f, 2.0f / 3.0f, 0), CSK_ERROR_INVALID_ARGUMENT);
     refused({nullptr, dr.get(), nullptr, n}, csk::Radius::deposited(), CSK_ERROR_INVALID_ARGUMENT);
     // more than the kd order's sort counts, refused before the arrays are read
@@ -1036,11 +1046,137 @@ TEST(GpuPhotonMap, BuildsKnnRadiiOnTheDevice) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
+// Which deposits of a timed wave are timed: two in three, the first few, or none.
+enum class Timed { Most, Few, None };
+
+// Each deposit's radius and time in a map, by the deposit its record's guide names (radii's).
+std::vector<unsigned char> widths(std::vector<Stored> const& w, PhotonNode const* nodes,
+                                  RgbPhoton const* records, PhotonTime const* times) {
+    (void)radii(w, nodes, records);
+    std::vector<PhotonTime> t(w.size());
+    std::vector<float> r(w.size());
+    for (std::size_t j = 0; j < w.size(); ++j) {
+        t[records[j].guide] = times[j];
+        r[records[j].guide] = nodes[j].radius;
+    }
+    std::vector<unsigned char> b = host_bytes(t.data(), t.size());
+    std::vector<unsigned char> const rb = host_bytes(r.data(), r.size());
+    b.insert(b.end(), rb.begin(), rb.end());
+    return b;
+}
+
+// Knn's time widths on the device, under each accel and over a store: each deposit's radius
+// and time are the CPU build's bit for bit (no tie among its neighbours changes them), from 1
+// to 200,000 deposits, as many timed as cube roots take M past 2 Np, too few for a width, or
+// none; the times are the map's own, beside its nodes. Under NONE the device holds no more
+// than causticskit_gpu.h says meanwhile.
+TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    Hook h;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    {
+        csk::gpu::Device const gd = gpu_device(optix.context, &h);
+        ASSERT_TRUE(gd);
+        for (uint32_t const n : {1u, 17u, 3000u, 200000u})
+            for (Timed const timed : {Timed::Most, Timed::Few, Timed::None})
+                for (csk::Radius const& r : {csk::Radius::knn(8), csk::Radius::knn(16, 0.05f)})
+                    for (CSKGpuAccel const accel : kAccels) {
+                        SCOPED_TRACE(testing::Message()
+                                     << "n " << n << " timed " << static_cast<int>(timed) << " knn "
+                                     << r.desc.knn << " accel " << accel);
+                        std::vector<Stored> w = deposits(n);
+                        std::mt19937 rng(n + 1);
+                        std::uniform_real_distribution<float> u(0.0f, 1.0f);
+                        uint32_t n_timed = 0;
+                        for (uint32_t i = 0; i < n; ++i) {
+                            bool const t =
+                                timed == Timed::Most ? i % 3 != 0 : timed == Timed::Few && i < 5;
+                            w[i].t = {u(rng), t ? 0.0f : 1.0f};
+                            n_timed += t;
+                        }
+                        std::vector<PhotonNode> nodes(n);
+                        std::vector<RgbPhoton> records(n);
+                        std::vector<PhotonTime> times(n);
+                        for (uint32_t i = 0; i < n; ++i) {
+                            nodes[i].pos = w[i].d.pos;
+                            nodes[i].radius = w[i].d.radius;
+                            records[i] = w[i].record;
+                            times[i] = w[i].t;
+                        }
+                        DeviceArray<PhotonNode> const dn(nodes);
+                        DeviceArray<RgbPhoton> const dr(records);
+                        DeviceArray<PhotonTime> const dt(times);
+                        csk::gpu::PhotonMap g(gd, with(accel));
+                        int64_t const before = h.held;
+                        h.peak = before;
+                        ASSERT_TRUE(g.build(
+                            csk::gpu::DepositArrays<RgbPhoton>{dn.get(), dr.get(), dt.get(), n},
+                            r));
+                        CSKGpuPhotonMapData d{};
+                        ASSERT_TRUE(cskGpuPhotonMapGetData(g.get(), &d));
+                        ASSERT_NE(d.times, nullptr);
+                        std::vector<PhotonNode> got(n);
+                        std::vector<RgbPhoton> recs(n);
+                        if (accel == CSK_GPU_ACCEL_NONE) {
+                            got = download(reinterpret_cast<PhotonNode const*>(d.nodes), n);
+                            recs = download(static_cast<RgbPhoton const*>(d.records), n);
+                            // the map; then the copies and scratch of the order or the widths
+                            int64_t const map = n * (sizeof(PhotonNode) + sizeof(RgbPhoton) +
+                                                     sizeof(PhotonTime)),
+                                          N = std::max<int64_t>(2 * r.desc.knn,
+                                                                static_cast<int64_t>(
+                                                                    std::cbrt(double(n_timed)))) +
+                                              1,
+                                          heaps = (n + 255) / 256 * 256 * (N + r.desc.knn + 1) * 8;
+                            EXPECT_EQ(h.held - before, map);
+                            EXPECT_LE(h.peak - before,
+                                      map + std::max(n * int64_t{24 + 31} + kCub,
+                                                     n_timed ? n * int64_t{8} + heaps : 0));
+                        } else {
+                            for (uint32_t j = 0;
+                                 auto const& ph : download(g.photons<RgbPhoton>().photons, n)) {
+                                got[j] = ph.node;
+                                recs[j++] = ph.record;
+                            }
+                        }
+                        csk::PhotonMap const cpu = cpu_map(dev, w, r, true);
+                        PhotonMapView<RgbPhoton> const v = cpu.view<RgbPhoton>();
+                        ASSERT_EQ(v.n, n);
+                        EXPECT_EQ(
+                            widths(
+                                w, got.data(), recs.data(),
+                                download(reinterpret_cast<PhotonTime const*>(d.times), n).data()),
+                            widths(w, v.nodes, v.records, v.times));
+                        if (accel == CSK_GPU_ACCEL_NONE && n == 3000) { // over a store
+                            csk::gpu::Deposits<RgbPhoton> dep(gd, n, true);
+                            DeviceArray<Stored> const st(w);
+                            queue_stores(dep.slots(), st.get(), n, nullptr);
+                            ASSERT_TRUE(dep.compact(n));
+                            ASSERT_TRUE(g.build(dep, r));
+                            ASSERT_TRUE(cskGpuPhotonMapGetData(g.get(), &d));
+                            EXPECT_EQ(
+                                widths(w,
+                                       download(reinterpret_cast<PhotonNode const*>(d.nodes), n)
+                                           .data(),
+                                       download(static_cast<RgbPhoton const*>(d.records), n).data(),
+                                       download(reinterpret_cast<PhotonTime const*>(d.times), n)
+                                           .data()),
+                                widths(w, v.nodes, v.records, v.times));
+                        }
+                    }
+    }
+    EXPECT_EQ(h.held, 0);
+    EXPECT_EQ(h.allocs, h.frees);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
 // A build over a store of deposits on the map's device copies them and empties the store,
 // which keeps its arrays for the next Compact: the map holds the deposits in the store's order
 // or, under NONE and for Knn's radii, in kd order. Refused arguments leave the store as it was:
-// Knn of more than 64 neighbours, a timed store, another device's deposits, a store that has
-// failed (CSK_ERROR_CAPACITY); so does a failed build, of a NaN Deposited radius.
+// Knn of more than 64 neighbours, a timed store but for Knn, another device's deposits, a
+// store that has failed (CSK_ERROR_CAPACITY); so does a failed build, of a NaN Deposited radius.
 TEST(GpuPhotonMap, BuildEmptiesTheStore) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1301,7 +1437,30 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
         ASSERT_TRUE(compact());
         EXPECT_EQ(dep.arrays().count, n);
     }
+    // A timed store's Knn build adds its times' copy, then the widths' heaps and the map's times.
+    std::vector<Stored> tw = deposits(n);
+    for (uint32_t i = 0; i < n; ++i)
+        tw[i].t = {static_cast<float>(i) / n, 0.0f};
+    DeviceArray<Stored> const timed_stored(tw);
+    csk::gpu::Deposits<RgbPhoton> timed(gd, n, true);
+    for (CSKGpuAccel const accel : kAccels) {
+        SCOPED_TRACE(testing::Message() << "timed, accel " << accel);
+        bool const none = accel == CSK_GPU_ACCEL_NONE;
+        queue_stores(timed.slots(), timed_stored.get(), n, nullptr);
+        ASSERT_TRUE(timed.compact(n));
+        csk::gpu::PhotonMap g(gd, with(accel, false));
+        int const sites = none ? 0 : accel == CSK_GPU_ACCEL_GAS ? 2 : 5;
+        EXPECT_EQ(each_refusal(
+                      h, gd, [&] { return g.build(timed, csk::Radius::knn(8, 0.1f)); },
+                      [&] {
+                          EXPECT_EQ(g.size(), 0u);
+                          EXPECT_EQ(timed.arrays().count, n);
+                      }),
+                  (none ? 2 : 3) + (none ? 3 : 2) + 3 + sites);
+        EXPECT_EQ(timed.arrays().count, 0u);
+    }
     dep = {};
+    timed = {};
     EXPECT_EQ(h.held, 0);
     EXPECT_EQ(h.allocs, h.frees);
 }

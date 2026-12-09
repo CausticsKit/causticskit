@@ -162,8 +162,9 @@ does, and then:
   radii) is `cskPhotonMapBuild`'s over the same deposits, but for the order within a leaf,
   the side of deposits equal along a split's axis, and where coordinates or extents are
   subnormal (the CPU build runs with FTZ and DAZ, `src/fp_env.h`): a walk finds the same
-  photons in another order, each with the CPU build's radius, Knn's under "Bits" below
-  (`GpuKdOrder.IsTheCpuBuildsOnTheDevice`).
+  photons in another order, each with the CPU build's radius and time width, Knn's and the
+  widths' under "Bits" below (`GpuKdOrder.IsTheCpuBuildsOnTheDevice`,
+  `GpuPhotonMap.BuildsTimeWidthsOnTheDevice`).
 - On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread
   stored first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`); lookups are
   under GPU's "Bits" below. One GPU repeats its bits run to run in a test
@@ -322,6 +323,12 @@ and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   (two coordinates within 1.1e-19 of each other) is zero in the CPU's build, which flushes
   to zero, and itself on the device, so radii below about 4.4e-16 may differ, and one the
   CPU gives as 0 may be up to 1.9e-19 there.
+- A device build's time widths are the CPU build's bit for bit under the same terms, but
+  for subnormal times, which the CPU reads as 0, and for ties
+  (`GpuPhotonMap.BuildsTimeWidthsOnTheDevice`): their kernel searches with its own heaps,
+  so where timed deposits lie equally far at the last of the M + 1 a width searches, or
+  equally near in time at the last of the Np + 1 it keeps, the two builds may keep
+  different ones.
 - Under `--use_fast_math` (mr-sanders' module flags), measured on driver 615.78.08 with
   OptiX 9.1 (commits c42f0c8, 9c02ed6):
   - fast math implies `-fmad=true`, and OptiX contracts differently at level 0 and at

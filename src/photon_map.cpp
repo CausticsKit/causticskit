@@ -316,9 +316,7 @@ void time_widths(CSKDeviceImpl* d, PhotonNode* p, csk::PhotonTime* times, uint32
     uint32_t n_timed = 0;
     for (uint32_t i = 0; i < n; ++i)
         n_timed += timed[i] = times[i].h < 1.0f;
-    uint64_t const M =
-        std::max(2 * uint64_t{knn}, static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed))));
-    uint64_t const N = M + 1, kept = uint64_t{knn} + 1;
+    uint64_t const N = csk::detail::time_neighbours(knn, n_timed), kept = uint64_t{knn} + 1;
     struct Neighbour {
         float d2, t;
     };
