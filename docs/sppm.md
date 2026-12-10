@@ -107,6 +107,24 @@ csk::gather(view, csk::Query{x}, csk::Kernel::Uniform, [&](uint32_t j, float) {
 
 A point query (`Query::r` = 0) finds every visible point within its own radius.
 
+On a GPU the photon walk need not gather where it deposits. It can store its deposits in a
+`csk::gpu::Deposits` store, as the photon-storing style does, and let the visible points' map
+find every (deposit, visible point) pair, by the kd walk or, under an IAS or GAS, on the RT
+cores through the library's own OptiX module. The host's kernel then credits the pairs:
+
+```cpp
+csk::gpu::Pairs pairs(gpu);
+gmap.find_pairs(csk::gpu::Queries(store.arrays()), pairs, [&](uint64_t, uint64_t) {
+    credit<<<blocks, threads, 0, stream>>>(pairs.view(), store.arrays(), gmap.records<uint32_t>());
+});
+// credit, pair k: the deposit store.arrays().records[view.query(k)], the pixel records[view.deposit(k)]
+```
+
+The pairs are the visits `csk::gather` makes, so the credit is the walk's visit, moved into a
+kernel of its own. With pbrt-v4's BSDFs on an RTX 3090, finding the pairs on the RT cores and
+crediting them took 0.48 to 0.78 of the kd walk's time in five of six measured cases, and the
+same time in the sixth.
+
 ## Checks
 
 `cskref sppm` gates both styles: on S0's floor and at C1's points they agree within 1e-5

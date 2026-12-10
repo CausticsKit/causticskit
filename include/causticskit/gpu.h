@@ -6,6 +6,7 @@
 #include <causticskit/guide.h>
 #include <causticskit/records.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -97,6 +98,26 @@ template <class R> struct BeamSlots {
 #endif
 };
 
+// A GPU photon map's records by deposit index under any accel (gpu::PhotonMap::records): a NONE
+// map's array, or the records of an IAS or GAS map's photons.
+template <class R> struct Records {
+    unsigned char const* base = nullptr;
+    uint32_t stride = 0;
+
+    CSK_HD R const& operator[](uint32_t i) const {
+        return *reinterpret_cast<R const*>(base + std::size_t{i} * stride);
+    }
+};
+
+// The pairs a find left (gpu::Pairs): pair k is a query's index and a deposit's in the map.
+struct PairsView {
+    uint32_t const* pairs = nullptr;
+    uint32_t count = 0;
+
+    CSK_HD uint32_t query(uint32_t k) const { return pairs[2 * std::size_t{k}]; }
+    CSK_HD uint32_t deposit(uint32_t k) const { return pairs[2 * std::size_t{k} + 1]; }
+};
+
 } // namespace gpu
 
 // Launch params are copied as bytes, and a host binds a field as an OptiX bound value by its
@@ -121,6 +142,12 @@ static_assert(std::is_standard_layout_v<guide::FeedbackView> &&
                   std::is_trivially_copyable_v<guide::FeedbackView>,
               "a launch param");
 static_assert(std::is_standard_layout_v<CullMaskView> && std::is_trivially_copyable_v<CullMaskView>,
+              "a launch param");
+static_assert(std::is_standard_layout_v<gpu::Records<RgbPhoton>> &&
+                  std::is_trivially_copyable_v<gpu::Records<RgbPhoton>>,
+              "a launch param");
+static_assert(std::is_standard_layout_v<gpu::PairsView> &&
+                  std::is_trivially_copyable_v<gpu::PairsView>,
               "a launch param");
 
 CSK_NAMESPACE_END

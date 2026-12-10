@@ -147,5 +147,49 @@ int gather_deposits(DepositArrays const& slots, bool beams, uint32_t const* inde
                     DepositArrays const& store, uint32_t at, uint32_t record_bytes,
                     void* stream) noexcept;
 
+// A find's queries (CSKGpuQueries, its strides resolved), each the Query of its x, r and time.
+// No member initializers, as a __constant__ launch param's members (PairParams).
+struct QueryArrays {
+    unsigned char const* x;
+    unsigned char const* r;    // null: none (0)
+    unsigned char const* time; // null: none (-1)
+    uint32_t x_stride, r_stride, time_stride;
+
+    CSK_HD Query operator[](uint32_t i) const {
+        float const* const p = reinterpret_cast<float const*>(x + std::size_t{i} * x_stride);
+        Query q;
+        q.x = {p[0], p[1], p[2]};
+        if (r)
+            q.r = *reinterpret_cast<float const*>(r + std::size_t{i} * r_stride);
+        if (time)
+            q.time = *reinterpret_cast<float const*>(time + std::size_t{i} * time_stride);
+        return q;
+    }
+};
+
+// Where a find appends its pairs: pair k = (*count)++ is written where k < capacity, so the
+// count past it is the buffer a batch needs (oc-work GN8m: one atomic a pair, as cheap as a
+// warp's aggregated one).
+struct PairSink {
+    uint32_t* pairs;
+    unsigned long long* count;
+    uint64_t capacity;
+
+#if defined(__CUDACC__)
+    __device__ void add(uint32_t q, uint32_t i) const {
+        unsigned long long const k = atomicAdd(count, 1ull);
+        if (k < capacity) {
+            pairs[2 * k] = q;
+            pairs[2 * k + 1] = i;
+        }
+    }
+#endif
+};
+
+// Queues on `stream` the pairs of queries [first, first + n), n > 0, over a NONE map's kd walk
+// (csk::gather). A cudaError_t.
+int find_pairs_kd(PhotonMapView<unsigned char> const& m, QueryArrays const& q, uint32_t first,
+                  uint32_t n, PairSink const& sink, void* stream) noexcept;
+
 } // namespace detail
 CSK_NAMESPACE_END

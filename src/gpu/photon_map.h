@@ -29,6 +29,9 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     void clear() noexcept;
     CSKGpuPhotonMapData data() const { return data_; }
     CSKGpuMapDesc const& desc() const { return desc_; }
+    // Under an IAS or GAS: its GAS, and a photon's bytes.
+    uint64_t gas() const { return map_.accel.gas(); }
+    std::size_t pitch() const { return pitch_; }
 
   private:
     // A map's photons as a CPU map holds them (PLAN.md Q17): nodes with their radii (and

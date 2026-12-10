@@ -1,8 +1,8 @@
 // The GPU photon and beam maps (plan-m3 2.3-2.5, GL5): uploads byte-equal to the CPU map, the
 // generation skip, refusals, the memory an upload takes, what its builds pass OptiX, one CPU
 // map on two GPUs (GL12), builds on the device over deposits there (GL9) and beams (plan-gm
-// GM1), and separate objects on separate threads (plan-m5 GH3d). The OptiX table is
-// test_gpu_device.cpp's.
+// GM1), the pairs a find gives (GN11), and separate objects on separate threads (plan-m5 GH3d).
+// The OptiX table is test_gpu_device.cpp's.
 #include <optix_stubs.h>
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.
 #include <causticskit/causticskit_gpu.hpp>
@@ -1748,6 +1748,343 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
     timed = {};
     EXPECT_EQ(h.held, 0);
     EXPECT_EQ(h.allocs, h.frees);
+}
+
+namespace {
+
+using PairList = std::vector<std::pair<uint32_t, uint32_t>>;
+using Batches = std::vector<std::pair<uint64_t, uint64_t>>;
+
+// The (query, deposit) pairs the CPU's csk::gather visits at qs, each deposit by its record's
+// guide, sorted.
+PairList gathered_pairs(csk::PhotonMap const& m, std::vector<Query> const& qs) {
+    PhotonMapView<RgbPhoton> const v = m.view<RgbPhoton>();
+    PairList p;
+    for (uint32_t i = 0; i < qs.size(); ++i)
+        csk::gather(v, qs[i], Kernel::Uniform,
+                    [&](uint32_t d, float) { p.emplace_back(i, v.records[d].guide); });
+    std::sort(p.begin(), p.end());
+    return p;
+}
+
+// A find's pairs, so named and sorted, after checking that each batch's name its queries and
+// the map's deposits; and its batches. As a host's kernel would, use reads each batch's pairs
+// in work queued on the device's stream (the default one), here a copy read after the find.
+struct Found {
+    bool ok;
+    PairList pairs;
+    Batches batches;
+};
+Found find(csk::gpu::PhotonMap& g, csk::gpu::Queries const& q, csk::gpu::Pairs& p) {
+    uint32_t const n = g.size();
+    csk::gpu::Records<RgbPhoton> const r = g.records<RgbPhoton>();
+    std::vector<unsigned char> const records =
+        n ? download(r.base, std::size_t{n} * r.stride) : std::vector<unsigned char>{};
+    DeviceArray<uint32_t> const all(2 * std::size_t{q.count} * n); // a query visits a deposit once
+    std::vector<std::size_t> ends;                                 // each batch's, in all
+    Found f{};
+    f.ok = g.find_pairs(q, p, [&](uint64_t first, uint64_t last) {
+        f.batches.emplace_back(first, last);
+        csk::gpu::PairsView const v = p.view();
+        std::size_t const at = ends.empty() ? 0 : ends.back();
+        if (at + v.count > std::size_t{q.count} * n) {
+            ADD_FAILURE() << "more pairs than queries times deposits";
+            ends.push_back(at);
+            return;
+        }
+        EXPECT_EQ(cudaMemcpyAsync(all.get() + 2 * at, v.pairs, 2 * sizeof(uint32_t) * v.count,
+                                  cudaMemcpyDeviceToDevice, nullptr),
+                  cudaSuccess);
+        ends.push_back(at + v.count);
+    });
+    std::vector<uint32_t> const h = download(all.get(), 2 * (ends.empty() ? 0 : ends.back()));
+    for (std::size_t b = 0, k = 0; b < ends.size(); ++b)
+        for (; k < ends[b]; ++k) {
+            uint32_t const i = h[2 * k], d = h[2 * k + 1];
+            if (i < f.batches[b].first || i >= f.batches[b].second || d >= n) {
+                ADD_FAILURE() << i << ' ' << d;
+                continue;
+            }
+            RgbPhoton record;
+            std::memcpy(&record, records.data() + std::size_t{d} * r.stride, sizeof(record));
+            f.pairs.emplace_back(i, record.guide);
+        }
+    std::sort(f.pairs.begin(), f.pairs.end());
+    return f;
+}
+
+// A query as a host may keep one, its fields strided.
+struct QueryRecord {
+    Vec3f x;
+    float r, time;
+    uint32_t host;
+};
+
+csk::gpu::Queries strided(QueryRecord const* q, uint32_t n, bool timed) {
+    csk::gpu::Queries s;
+    s.x = &q->x.x;
+    s.r = &q->r;
+    s.x_stride = s.r_stride = sizeof(QueryRecord);
+    if (timed) {
+        s.time = &q->time;
+        s.time_stride = sizeof(QueryRecord);
+    }
+    s.count = n;
+    return s;
+}
+
+// n queries in the unit cube, radii that clip some deposits' and times.
+std::vector<QueryRecord> query_records(uint32_t n) {
+    std::mt19937 rng(n + 1);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    std::vector<QueryRecord> q(n);
+    for (QueryRecord& r : q)
+        r = {{u01(rng), u01(rng), u01(rng)}, 0.01f + 0.06f * u01(rng), u01(rng), 0};
+    return q;
+}
+
+std::vector<Vec3f> positions(std::vector<QueryRecord> const& q) {
+    std::vector<Vec3f> x;
+    for (QueryRecord const& r : q)
+        x.push_back(r.x);
+    return x;
+}
+
+} // namespace
+
+// GN11 (B3): a find's pairs are those the CPU's gather visits, each once, under every accel: a
+// Deposited map at packed points; a Global map at strided points whose radii clip some
+// deposits'; a timed Knn map at strided points with times. A buffer of one pair grows and the
+// batch is searched again, and a second find fills it as it is.
+TEST(GpuPairs, AreTheCpuGathersVisits) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::gpu::Device const gd = gpu_device(optix.context);
+    uint32_t const n = 4000, nq = 500;
+    std::vector<Stored> w = deposits(n);
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    for (Stored& s : w)
+        s.t = {u01(rng), 1.0f};
+    std::vector<QueryRecord> const qr = query_records(nq);
+    DeviceArray<QueryRecord> const dq(qr);
+    DeviceArray<Vec3f> const dx(positions(qr));
+    struct Case {
+        csk::Radius r;
+        bool clipped, timed;
+    };
+    for (Case const& c : {Case{csk::Radius::deposited(), false, false},
+                          Case{csk::Radius::global(0.05f, 0.5f, 0), true, false},
+                          Case{csk::Radius::knn(8, 0.1f), true, true}}) {
+        csk::PhotonMap const m = cpu_map(dev, w, c.r, c.timed);
+        std::vector<Query> qs(nq);
+        for (uint32_t i = 0; i < nq; ++i)
+            qs[i] = {qr[i].x, 0.0f, c.clipped ? qr[i].r : 0.0f, c.timed ? qr[i].time : -1.0f};
+        PairList const want = gathered_pairs(m, qs);
+        EXPECT_GT(want.size(), nq / 2);
+        csk::gpu::Queries q;
+        if (c.clipped) {
+            q = strided(dq.get(), nq, c.timed);
+        } else {
+            q.x = &dx.get()->x;
+            q.count = nq;
+        }
+        for (CSKGpuAccel accel : kAccels) {
+            SCOPED_TRACE(testing::Message() << "policy " << c.r.desc.policy << " accel " << accel);
+            csk::gpu::PhotonMap g(gd, with(accel));
+            ASSERT_TRUE(g.upload(m));
+            csk::gpu::Pairs p(gd, 1);
+            for (int k = 0; k < 2; ++k) {
+                Found const f = find(g, q, p);
+                ASSERT_TRUE(f.ok);
+                EXPECT_EQ(f.batches, (Batches{{0, nq}}));
+                EXPECT_EQ(f.pairs, want);
+                EXPECT_EQ(p.view().count, want.size());
+            }
+        }
+    }
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// GN11: a store's deposits serve as queries (gpu::Queries(DepositArrays)), here over the map
+// built from them on the device, where each finds itself.
+TEST(GpuPairs, TakeAStoresDepositsAsQueries) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::gpu::Device const gd = gpu_device(optix.context);
+    uint32_t const n = 1500;
+    std::vector<Stored> const w = deposits(n);
+    std::vector<PhotonNode> nodes(n);
+    std::vector<RgbPhoton> records(n);
+    std::vector<Query> qs(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        nodes[i].pos = qs[i].x = w[i].d.pos;
+        nodes[i].radius = w[i].d.radius;
+        records[i] = w[i].record;
+    }
+    DeviceArray<PhotonNode> const dn(nodes);
+    DeviceArray<RgbPhoton> const dr(records);
+    csk::gpu::DepositArrays<RgbPhoton> const a{dn.get(), dr.get(), nullptr, n};
+    PairList const want = gathered_pairs(cpu_map(dev, w, csk::Radius::deposited()), qs);
+    for (uint32_t i = 0; i < n; ++i)
+        ASSERT_TRUE(std::binary_search(want.begin(), want.end(), std::make_pair(i, i))) << i;
+    for (CSKGpuAccel accel : kAccels) {
+        SCOPED_TRACE(testing::Message() << "accel " << accel);
+        csk::gpu::PhotonMap g(gd, with(accel));
+        ASSERT_TRUE(g.build(a, csk::Radius::deposited()));
+        csk::gpu::Pairs p(gd);
+        Found const f = find(g, csk::gpu::Queries(a), p);
+        ASSERT_TRUE(f.ok);
+        EXPECT_EQ(f.pairs, want);
+    }
+}
+
+// GN11: where the device refuses a buffer for a batch's pairs, its first half is searched, once
+// warned, and later finds keep the half (run_passes); where it refuses only the doubled buffer,
+// the exact one serves. The pipeline's own allocations, refused, fail the find, which a retry
+// makes. Each pipeline is made by a find of no queries, before the refusals counted.
+TEST(GpuPairs, HalveTheBatchForARefusedBuffer) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    Hook h;
+    csk::gpu::Device const gd = gpu_device(optix.context, &h);
+    uint32_t const nq = 400;
+    csk::PhotonMap const m = cpu_map(dev, deposits(2000), csk::Radius::deposited());
+    std::vector<QueryRecord> const qr = query_records(nq);
+    std::vector<Query> qs(nq);
+    for (uint32_t i = 0; i < nq; ++i)
+        qs[i].x = qr[i].x;
+    PairList const want = gathered_pairs(m, qs);
+    // The second half has more pairs: its search grows the buffer the first half's use read.
+    auto const half = std::lower_bound(want.begin(), want.end(), std::pair{nq / 2, 0u});
+    EXPECT_GT(want.end() - half, half - want.begin());
+    DeviceArray<Vec3f> const dx(positions(qr));
+    csk::gpu::Queries q, none;
+    q.x = none.x = &dx.get()->x;
+    q.count = nq;
+    Batches const halves{{0, nq / 2}, {nq / 2, nq}};
+    for (CSKGpuAccel accel : kAccels) {
+        SCOPED_TRACE(testing::Message() << "accel " << accel);
+        csk::gpu::PhotonMap g(gd, with(accel));
+        ASSERT_TRUE(g.upload(m));
+        int const warnings = h.warnings;
+        csk::gpu::Pairs p(gd, 1);
+        ASSERT_TRUE(find(g, none, p).ok);
+        h.refuse = 1;
+        Found f = find(g, q, p);
+        EXPECT_EQ(h.refuse, 0);
+        ASSERT_TRUE(f.ok);
+        EXPECT_EQ(h.warnings, warnings + 1);
+        EXPECT_EQ(h.warned, CSK_ERROR_OUT_OF_MEMORY);
+        EXPECT_EQ(f.batches, halves);
+        EXPECT_EQ(f.pairs, want);
+        f = find(g, q, p);
+        EXPECT_EQ(f.batches, halves);
+        EXPECT_EQ(f.pairs, want);
+
+        csk::gpu::Pairs exact(gd, static_cast<uint32_t>(want.size() / 2 + 1));
+        ASSERT_TRUE(find(g, none, exact).ok);
+        h.refuse = 1;
+        f = find(g, q, exact);
+        EXPECT_EQ(h.refuse, 0);
+        EXPECT_EQ(h.warnings, warnings + 1);
+        EXPECT_EQ(f.batches, (Batches{{0, nq}}));
+        EXPECT_EQ(f.pairs, want);
+
+        bool const optix_map = accel != CSK_GPU_ACCEL_NONE;
+        csk::gpu::Pairs fresh;
+        EXPECT_EQ(each_refusal(
+                      h, gd,
+                      [&] {
+                          fresh = csk::gpu::Pairs(gd, static_cast<uint32_t>(want.size()));
+                          return fresh && find(g, q, fresh).ok;
+                      },
+                      [&] { EXPECT_EQ(fresh.view().count, 0u); }),
+                  optix_map ? 4 : 2); // the count, the buffer, the pipeline's records and params
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// GN11: refused before use runs, changing nothing: null pairs, function or positions,
+// misaligned queries, a short desc, the pairs of another device, and an OptiX map whose
+// geometry flags skip its any-hit or may call it twice. An empty map's batches have no pairs,
+// so use sees none; no queries, no batch.
+TEST(GpuPairs, RefuseWhatTheyCannotFind) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::gpu::Device const gd = gpu_device(optix.context), other = gpu_device(optix.context);
+    csk::PhotonMap const m = cpu_map(dev, deposits(500), csk::Radius::deposited());
+    DeviceArray<QueryRecord> const dq(query_records(100));
+    csk::gpu::Queries const q = strided(dq.get(), 100, true);
+    csk::gpu::PhotonMap g(gd, with(CSK_GPU_ACCEL_GAS));
+    ASSERT_TRUE(g.upload(m));
+    csk::gpu::Pairs p(gd);
+    ASSERT_TRUE(find(g, q, p).ok);
+    uint32_t const count = p.view().count;
+    ASSERT_GT(count, 0u);
+    int used = 0;
+    auto const use = [](void* u, uint64_t, uint64_t) { ++*static_cast<int*>(u); };
+    auto const refused = [&](csk::gpu::PhotonMap const& map, CSKGpuQueries const* qs,
+                             CSKGpuPairs pairs, CSKPhotonRangeFunction f, CSKError code) {
+        EXPECT_FALSE(cskGpuPhotonMapFindPairs(map.get(), qs, pairs, f, &used));
+        EXPECT_EQ(gd.error(), code);
+        EXPECT_EQ(p.view().count, count);
+    };
+    refused(g, &q, nullptr, use, CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, &q, p.get(), nullptr, CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, nullptr, p.get(), use, CSK_ERROR_INVALID_ARGUMENT);
+    csk::gpu::Pairs const elsewhere(other);
+    refused(g, &q, elsewhere.get(), use, CSK_ERROR_INVALID_ARGUMENT);
+    for (int k = 0; k < 5; ++k) {
+        csk::gpu::Queries bad = q;
+        if (k == 0)
+            bad.x = nullptr;
+        else if (k == 1)
+            bad.r = reinterpret_cast<float const*>(reinterpret_cast<char const*>(bad.r) + 2);
+        else if (k == 2)
+            bad.time_stride = 6;
+        else if (k == 3)
+            bad.x_stride = 13;
+        else
+            bad.size = sizeof(CSKGpuQueries) - 1;
+        SCOPED_TRACE(testing::Message() << "queries " << k);
+        refused(g, &bad, p.get(), use, CSK_ERROR_INVALID_ARGUMENT);
+    }
+    for (unsigned flags : {unsigned{OPTIX_GEOMETRY_FLAG_NONE},
+                           unsigned{OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT |
+                                    OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL}}) {
+        csk::gpu::MapDesc md = with(CSK_GPU_ACCEL_IAS);
+        md.geometry_flags = flags;
+        csk::gpu::PhotonMap f(gd, md);
+        ASSERT_TRUE(f.upload(m));
+        refused(f, &q, p.get(), use, CSK_ERROR_UNSUPPORTED);
+    }
+    EXPECT_EQ(used, 0);
+
+    for (CSKGpuAccel accel : kAccels) {
+        SCOPED_TRACE(testing::Message() << "accel " << accel);
+        csk::gpu::PhotonMap empty(gd, with(accel));
+        Found const f = find(empty, q, p);
+        EXPECT_TRUE(f.ok);
+        EXPECT_TRUE(f.batches.empty()); // no pairs, no use
+        EXPECT_TRUE(f.pairs.empty());
+    }
+    csk::gpu::Queries none = q;
+    none.count = 0;
+    Found const f = find(g, none, p);
+    EXPECT_TRUE(f.ok);
+    EXPECT_TRUE(f.batches.empty());
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 // Plan-m3 GL5: a beam map's arrays are the CPU map's bytes, timed or not, under every accel,

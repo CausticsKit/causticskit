@@ -215,7 +215,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
   return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
   builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuPhotonMapDownload` and
-  `CopyFrom`, both stores' Compact and Download.
+  `CopyFrom`, both stores' Compact and Download, and each search of
+  `cskGpuPhotonMapFindPairs`, for its pairs' count.
   `cskGpuGuideDiscard`, both stores' Clear and `cskGpuCullMaskClear` queue their work and
   return. A map's clear queues none, though its free may wait for the device (below).
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload, download
@@ -245,10 +246,14 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
 | `gpu::BeamSlots<R>` | `gpu::Beams<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
+| `gpu::PairsView` | `gpu::Pairs::view()` | a find's batch, in `use`'s kernels: pair k is `query(k)` and `deposit(k)` |
+| `gpu::Records<R>` | `gpu::PhotonMap::records<R>()` | a pair's deposit's record, `[deposit(k)]`, under any accel |
 | `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
 - A map's and a guide's pointers stay valid until their next upload, copy, build or clear, a
-  beam store's slots until a Compact grows them, a photon store's slots and a cull mask's
+  beam store's slots until a Compact grows them, a find's pairs until its next batch's
+  search and the last batch's until a later find passes its checks, a photon store's slots
+  and a cull mask's
   bits until the release. The call that replaces or clears them frees or overwrites them
   at once, so launches that read them are queued on the device's stream before it or
   have finished: `cudaFree`, the default free, synchronizes the device (CUDA Programming
@@ -261,7 +266,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   and `host_bits(i)` read photon i. A record for a GPU map is aligned to at most 8 B
   (`gpu.h` asserts it). A NONE map, the kd walk's, holds two arrays as a CPU map's, uploaded or
   built on the device, whose nodes the walk reads 24 B apart.
-- Each view is standard layout and trivially copyable (`gpu.h`:105-124 asserts it for all
+- Each view is standard layout and trivially copyable (`gpu.h`:126-151 asserts it for all
   but `PhotonMapView`, whose members are plain: `photon.h`:89-99), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values
   (`OptixModuleCompileOptions::boundValues`). mr-sanders binds its map's count to 0
@@ -308,7 +313,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   (each release to 9.1 checked). With an OptiX context the device takes the host's
   function table and `OPTIX_ABI_VERSION`, which must be the runtime's
   (`CSK_ERROR_VERSION_MISMATCH`). `gpu::DeviceDesc` fills both where OptiX 9's
-  `<optix.h>` is included first; before OptiX 9 the host passes `&g_optixFunctionTable`
+  `<optix_function_table.h>` is included first, as a host compiler's `<optix.h>` does
+  (nvcc's has the device API only); before OptiX 9 the host passes `&g_optixFunctionTable`
   and the version itself.
 - Custom primitives (`usesPrimitiveTypeFlags` 0, or with
   `OPTIX_PRIMITIVE_TYPE_FLAGS_CUSTOM`), and `traversableGraphFlags` that allow the
@@ -323,7 +329,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   at least 1 (attribute 0), which OptiX's minimum of 2 covers.
 - A miss program, which may be empty; `maxTraceDepth` 2 where a closest-hit looks up.
   Direct callables cannot trace, so a host that shades there or in plain kernels walks
-  `view<R>()` or drains a lookup queue in a raygen (PLAN.md 6).
+  `view<R>()`, credits a find's pairs (`find_pairs`) or drains a lookup queue in a raygen
+  (PLAN.md 6).
 
 ### Bits
 

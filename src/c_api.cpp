@@ -1,6 +1,7 @@
 // The C ABI's entry points: validate, call the device, and turn exceptions into errors.
 #include <climits>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -24,6 +25,7 @@
 #include "gpu/cull_mask.h"
 #include "gpu/deposits.h"
 #include "gpu/guide.h"
+#include "gpu/pairs.h"
 #include "gpu/photon_map.h"
 #include "run_passes.h"
 #if CSK_ENABLE_BEAMS
@@ -737,6 +739,70 @@ CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap, CSKGpuDeposits,
 CSK_API bool cskGpuPhotonMapRunPasses(CSKGpuPhotonMap, CSKGpuDeposits, CSKRadiusDesc const*,
                                       uint64_t, CSKPhotonRangeFunction, CSKPhotonRangeFunction,
                                       void*) CSK_NOEXCEPT {
+    return false;
+}
+#endif
+
+/* --------------------------------------------------------------- gpu pairs */
+
+#if CSK_ENABLE_GPU
+CSK_API CSKGpuPairs cskNewGpuPairs(CSKDevice d, uint32_t capacity) CSK_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, CSKGpuPairs{}, [&] {
+        check(d->gpu != nullptr, "cskNewGpuPairs: not a GPU device");
+        return new CSKGpuPairsImpl(d, capacity);
+    });
+}
+
+CSK_API void cskRetainGpuPairs(CSKGpuPairs p) CSK_NOEXCEPT {
+    retain(p);
+}
+CSK_API void cskReleaseGpuPairs(CSKGpuPairs p) CSK_NOEXCEPT {
+    csk::detail::release_object(p);
+}
+
+CSK_API bool cskGpuPairsGetData(CSKGpuPairs p, CSKGpuPairsData* data) CSK_NOEXCEPT {
+    if (!p || !data)
+        return false;
+    *data = p->data();
+    return true;
+}
+
+CSK_API bool cskGpuPhotonMapFindPairs(CSKGpuPhotonMap m, CSKGpuQueries const* q, CSKGpuPairs p,
+                                      CSKPhotonRangeFunction use, void* user) CSK_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        csk::detail::Scope const s(*m->device->gpu);
+        check(p != nullptr, "cskGpuPhotonMapFindPairs: null pairs");
+        check_device(m, p);
+        check_desc(q, "CSKGpuQueries: size < sizeof(CSKGpuQueries)");
+        check(use != nullptr, "cskGpuPhotonMapFindPairs: null function");
+        check(!q->count || q->x, "CSKGpuQueries: null positions");
+        auto const aligned = [](void const* a, uint32_t stride) {
+            return reinterpret_cast<std::uintptr_t>(a) % 4 == 0 && stride % 4 == 0;
+        };
+        check(aligned(q->x, q->x_stride) && aligned(q->r, q->r_stride) &&
+                  aligned(q->time, q->time_stride),
+              "CSKGpuQueries: a pointer or stride not a multiple of 4");
+        p->find(*m, *q, use, user);
+        return true;
+    });
+}
+#else
+CSK_API CSKGpuPairs cskNewGpuPairs(CSKDevice d, uint32_t) CSK_NOEXCEPT {
+    if (d)
+        d->record(CSK_ERROR_UNSUPPORTED, "this build has no GPU runtime (CAUSTICSKIT_ENABLE_GPU)");
+    return nullptr;
+}
+CSK_API void cskRetainGpuPairs(CSKGpuPairs) CSK_NOEXCEPT {}
+CSK_API void cskReleaseGpuPairs(CSKGpuPairs) CSK_NOEXCEPT {}
+CSK_API bool cskGpuPairsGetData(CSKGpuPairs, CSKGpuPairsData*) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuPhotonMapFindPairs(CSKGpuPhotonMap, CSKGpuQueries const*, CSKGpuPairs,
+                                      CSKPhotonRangeFunction, void*) CSK_NOEXCEPT {
     return false;
 }
 #endif

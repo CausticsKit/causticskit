@@ -12,10 +12,10 @@
    CUDA refuses gives CSK_ERROR_OUT_OF_MEMORY, and any other failed CUDA or OptiX call of the
    library's CSK_ERROR_DEVICE, naming the call and its result; the library consumes its CUDA
    error (cudaGetLastError), which a sticky fault returns again at every later call.
-   Uploads, copies, builds, collects, compacts and downloads that make a CUDA call wait for
-   the stream (cudaStreamSynchronize) before they return; discards, clears and the Get calls
-   do not. cskPhotonMapBuildWith's GPU device only helps: what fails on it is a warning.
-   Calls on one object must not overlap; separate objects may be used from separate
+   Uploads, copies, builds, collects, compacts, downloads and each search of a find that make a CUDA
+   call wait for the stream (cudaStreamSynchronize) before they return; discards, clears and the
+   Get calls do not. cskPhotonMapBuildWith's GPU device only helps: what fails on it is a
+   warning. Calls on one object must not overlap; separate objects may be used from separate
    threads. */
 #pragma once
 
@@ -394,6 +394,76 @@ CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap map, CSKGpuDeposits de
 CSK_API bool cskGpuPhotonMapRunPasses(CSKGpuPhotonMap map, CSKGpuDeposits deposits,
                                       const CSKRadiusDesc* radius, uint64_t count,
                                       CSKPhotonRangeFunction trace, CSKPhotonRangeFunction use,
+                                      void* user) CSK_NOEXCEPT;
+
+/* ------------------------------------------------------------------- pairs */
+
+/* Points that look a GPU photon map up (cskGpuPhotonMapFindPairs), in device memory of its
+   device: count positions, three floats each, x_stride bytes apart; and where not NULL a radius
+   each (csk::Query::r: > 0 clips each deposit's) and a camera time each (Query::time: < 0 none),
+   a float r_stride and time_stride bytes apart. A stride of 0 is the item's own size; pointers
+   and strides are multiples of 4. A store's deposits serve as they are (CSKGpuDepositArrays.nodes,
+   stride sizeof(CSKPhotonHeader)). */
+typedef struct CSKGpuQueries {
+    uint32_t size;
+    const float* x;
+    uint32_t x_stride;
+    const float* r;
+    uint32_t r_stride;
+    const float* time;
+    uint32_t time_stride;
+    uint32_t count;
+} CSKGpuQueries;
+
+static inline void cskGpuQueriesInit(CSKGpuQueries* q) {
+    memset(q, 0, sizeof(*q));
+    q->size = sizeof(*q);
+}
+
+typedef struct CSKGpuPairsImpl* CSKGpuPairs;
+
+/* A batch's pairs, in device memory: count pairs of two words, a query's index in the
+   CSKGpuQueries and a deposit's in the map (CSKGpuPhotonMapData's order), in no order. */
+typedef struct CSKGpuPairsData {
+    const uint32_t* pairs;
+    uint32_t count;
+} CSKGpuPairsData;
+
+/* A buffer for the pairs cskGpuPhotonMapFindPairs finds, of `capacity` pairs at first, which
+   finds grow, 8 B a pair and 8 B for their count against the device's budget; and, made at its
+   first find in a map with an IAS or GAS, the library's OptiX pipeline that finds them there,
+   whose SBT records and launch params, about 200 B, the budget counts too. */
+CSK_API CSKGpuPairs cskNewGpuPairs(CSKDevice gpu, uint32_t capacity) CSK_NOEXCEPT;
+CSK_API void cskRetainGpuPairs(CSKGpuPairs pairs) CSK_NOEXCEPT;
+CSK_API void cskReleaseGpuPairs(CSKGpuPairs pairs) CSK_NOEXCEPT;
+/* The last batch's pairs, valid until a later find passes its checks; none after a failed one.
+   No CUDA call. */
+CSK_API bool cskGpuPairsGetData(CSKGpuPairs pairs, CSKGpuPairsData* data) CSK_NOEXCEPT;
+
+/* Finds every (query, deposit) pair that csk::gather visits for queries [0, count) of
+   `queries`, each the Query of its x, r and time, under the Uniform kernel. The pairs come in
+   batches of consecutive queries [first, last), as many as the buffer and the device's memory
+   allow. After each batch is found, use(user, first, last) reads its pairs (cskGpuPairsGetData)
+   in device work it queues on the device's stream, which the next batch's search follows. A
+   batch without pairs skips use: a kernel over them would launch no blocks, which CUDA refuses.
+   Each search waits for its pairs' count. use is called with the map's CUDA context current, unless
+   use changed it.
+   Under NONE a kernel finds the pairs by the kd walk. Under an IAS or GAS the library's OptiX
+   module finds them over the map's GAS (csk::optix::gather, at OptiX's default register cap),
+   which needs the device's OptiX context; a batch there holds at most 2^30 queries, an OptiX
+   launch's most.
+   A batch whose pairs outgrow the buffer grows it, to the larger of double and the batch's pairs,
+   or to the batch's pairs alone where the memory refuses that, and is searched again; the old
+   buffer is held until the new one is allocated. Where the budget or CUDA refuses the buffer, or
+   the batch has more than 2^32 - 1 pairs, the batch's first half is searched instead, while it
+   holds more than one query, and the pairs keep the smaller batch for later finds.
+   Refused before use runs, changing nothing: null queries, pairs or use; pairs of another
+   device; queries whose x is null where count > 0, or whose pointers or strides are not
+   multiples of 4; and an IAS or GAS map whose geometry_flags disable its any-hit or lack
+   REQUIRE_SINGLE_ANYHIT_CALL (CSK_ERROR_UNSUPPORTED). A find that fails after these checks
+   leaves the pairs without a batch. The map must not change during the find. */
+CSK_API bool cskGpuPhotonMapFindPairs(CSKGpuPhotonMap map, const CSKGpuQueries* queries,
+                                      CSKGpuPairs pairs, CSKPhotonRangeFunction use,
                                       void* user) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------- beams */

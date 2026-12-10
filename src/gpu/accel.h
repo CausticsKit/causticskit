@@ -39,6 +39,7 @@ class BoxAccel {
     // Takes n boxes (OptixAabbs) in device memory, freed once the GAS is built.
     void build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMapDesc const& desc);
     OptixTraversableHandle handle() const { return ias_.handle() ? ias_.handle() : gas_.handle(); }
+    OptixTraversableHandle gas() const { return gas_.handle(); }
     void reset() noexcept {
         ias_.reset();
         gas_.reset();

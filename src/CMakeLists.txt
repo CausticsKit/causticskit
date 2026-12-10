@@ -50,11 +50,43 @@ if(CAUSTICSKIT_ENABLE_GPU)
     target_sources(causticskit PRIVATE gpu/accel.cpp gpu/beam_map.cpp gpu/beams.cpp
                                        gpu/cull_mask.cpp gpu/deposits.cpp gpu/deposits.cu gpu/device.cpp
                                        gpu/device.cu gpu/guide.cpp gpu/kd.cu gpu/knn.cu
-                                       gpu/photon_map.cpp gpu/store.cpp)
-    # No fused multiply-add: knn.cu's radii, and device.cu's beam refusals and pieces, are the CPU's bit for bit
-    # (CausticsKitOptions.cmake).
-    set_source_files_properties(gpu/knn.cu gpu/device.cu PROPERTIES COMPILE_OPTIONS
-        "$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-fmad=false,-ffp-contract=off>")
+                                       gpu/pairs.cpp gpu/pairs.cu gpu/photon_map.cpp gpu/store.cpp)
+    # No fused multiply-add: knn.cu's radii, device.cu's beam refusals and pieces, and the pairs a
+    # find finds are the CPU's bit for bit (CausticsKitOptions.cmake).
+    set(_csk_no_fma "$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-fmad=false,-ffp-contract=off>")
+    set_source_files_properties(gpu/knn.cu gpu/device.cu gpu/pairs.cu PROPERTIES COMPILE_OPTIONS
+        "${_csk_no_fma}")
+    # The library's OptiX module, PTX for the lowest architecture's virtual one, embedded
+    # (mr-sanders cmake/Gpu.cmake): CMake emits OptiX-IR only from 3.27.
+    add_library(causticskit_optix_pairs OBJECT gpu/optix_pairs.cu)
+    set(_csk_arch "")
+    foreach(_a IN LISTS CAUSTICSKIT_CUDA_ARCHITECTURES)
+        string(REGEX REPLACE "-(real|virtual)$" "" _a "${_a}")
+        if(_a MATCHES "^[0-9]+$" AND (NOT _csk_arch OR _a LESS _csk_arch))
+            set(_csk_arch "${_a}")
+        endif()
+    endforeach()
+    if(NOT _csk_arch) # all, all-major, native: the option's default
+        set(_csk_arch 75)
+    endif()
+    set_target_properties(causticskit_optix_pairs PROPERTIES
+        CUDA_PTX_COMPILATION ON
+        CUDA_ARCHITECTURES "${_csk_arch}-virtual")
+    target_compile_features(causticskit_optix_pairs PRIVATE cuda_std_17)
+    target_compile_options(causticskit_optix_pairs PRIVATE "${_csk_no_fma}")
+    target_include_directories(causticskit_optix_pairs SYSTEM PRIVATE "${CSK_OPTIX_INCLUDE}")
+    target_link_libraries(causticskit_optix_pairs PRIVATE causticskit_core csk_options)
+    set(_csk_ptx "${CMAKE_CURRENT_BINARY_DIR}/optix_pairs_ptx.cpp")
+    add_custom_command(OUTPUT "${_csk_ptx}"
+        COMMAND "${CMAKE_COMMAND}" -DNAME=pairs_ptx
+                "-DINPUT=$<TARGET_OBJECTS:causticskit_optix_pairs>" "-DOUTPUT=${_csk_ptx}"
+                -P "${PROJECT_SOURCE_DIR}/cmake/CausticsKitEmbed.cmake"
+        DEPENDS "$<TARGET_OBJECTS:causticskit_optix_pairs>"
+                "${PROJECT_SOURCE_DIR}/cmake/CausticsKitEmbed.cmake"
+        VERBATIM)
+    # $<TARGET_OBJECTS> in DEPENDS orders nothing under Makefiles (mr-sanders cmake/Gpu.cmake).
+    add_dependencies(causticskit causticskit_optix_pairs)
+    target_sources(causticskit PRIVATE "${_csk_ptx}")
     # OptiX's types and OPTIX_ABI_VERSION, for calls through the host's function table.
     target_include_directories(causticskit SYSTEM PRIVATE "${CSK_OPTIX_INCLUDE}")
     set_target_properties(causticskit PROPERTIES

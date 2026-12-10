@@ -1,5 +1,6 @@
 // CausticsKit GPU runtime: header-only C++ RAII over causticskit_gpu.h. A host that includes
-// OptiX 9's headers (<optix.h>) before this one gets gpu::DeviceDesc with its function table,
+// OptiX 9's <optix_function_table.h> before this one (a host compiler's <optix.h> does; nvcc's
+// has the device API only) gets gpu::DeviceDesc with its function table,
 // OPTIX_FUNCTION_TABLE_SYMBOL; an earlier SDK's host sets its g_optixFunctionTable itself.
 #pragma once
 
@@ -47,6 +48,17 @@ struct MapDesc : CSKGpuMapDesc {
 
 template <class R> struct DepositArrays;
 template <class R> class Deposits;
+class Pairs;
+
+// The points of a find (CSKGpuQueries), filled by the host, or a store's deposits.
+struct Queries : CSKGpuQueries {
+    Queries() { cskGpuQueriesInit(this); }
+    template <class R> explicit Queries(DepositArrays<R> const& a) : Queries() {
+        x = a.nodes ? &a.nodes->pos.x : nullptr;
+        x_stride = sizeof(PhotonNode);
+        count = a.count;
+    }
+};
 template <class R> struct BeamArrays;
 template <class R> class Beams;
 
@@ -91,7 +103,21 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
             [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->trace(a, b); },
             [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->use(a, b); }, &f);
     }
+    // Every (query, deposit) pair csk::gather would visit, in batches of queries [first, last):
+    // use(first, last) reads each batch's pairs (Pairs::view), if it has any, in its device work
+    // (cskGpuPhotonMapFindPairs).
+    template <class U> bool find_pairs(Queries const& q, Pairs& p, U&& use) const;
     void clear() { cskGpuPhotonMapClear(get()); }
+    // A pair's deposit's record, under any accel; empty if R is not the map's record.
+    template <class R> Records<R> records() const {
+        static_assert(detail::is_record<R>());
+        CSKGpuPhotonMapData const d = data();
+        if (d.record_bytes != sizeof(R))
+            return {};
+        if (d.photons)
+            return {static_cast<unsigned char const*>(d.photons), sizeof(optix::Photon<R>)};
+        return {static_cast<unsigned char const*>(d.records), sizeof(R)};
+    }
     // csk::optix's programs' map (IAS or GAS); empty if R is not the map's record, or under NONE.
     template <class R> optix::Photons<R> photons() const {
         static_assert(detail::is_record<R>());
@@ -126,6 +152,30 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
         return d;
     }
 };
+
+// Where a find leaves its pairs (cskNewGpuPairs), grown as finds need.
+class Pairs : public Handle<CSKGpuPairs, cskRetainGpuPairs, cskReleaseGpuPairs> {
+  public:
+    Pairs() = default;
+    explicit Pairs(Device const& d, uint32_t capacity = 0)
+        : Handle(cskNewGpuPairs(d.get(), capacity)) {}
+
+    // The last batch's, in device memory.
+    PairsView view() const {
+        CSKGpuPairsData d{};
+        cskGpuPairsGetData(get(), &d);
+        return {d.pairs, d.count};
+    }
+};
+
+template <class U> bool PhotonMap::find_pairs(Queries const& q, Pairs& p, U&& use) const {
+    struct F {
+        U& use;
+    } f{use};
+    return cskGpuPhotonMapFindPairs(
+        get(), &q, p.get(), [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->use(a, b); },
+        &f);
+}
 
 // A CPU beam map's copy on the device (cskGpuBeamMapUpload), or a map built there over beams on
 // it (cskGpuBeamMapBuild), its records typed R where it is read.

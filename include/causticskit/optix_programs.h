@@ -67,13 +67,14 @@ template <class H> __forceinline__ __device__ decltype(auto) host() {
 // the ray's object-space origin, reported at tmax as attribute 0 if positive and finite, as
 // csk::pick's walk weighs i (photon.h). Its record is loaded with its node, so that both loads
 // are issued before the radius test (driver 615.78 keeps that order; nothing forces it), and
-// weighed only inside its kernel radius (PLAN.md Q17; M3's ablation).
-template <class R, class W, class A>
-__forceinline__ __device__ void report(Photons<R> const& m, Kernel k, float qr, float qt,
-                                       W const& weight, A const& accept) {
+// weighed only inside its kernel radius (PLAN.md Q17; M3's ablation). M is a Photons<R>, or
+// any map with its n, handle, times, node(i) and [i].
+template <class M, class W, class A>
+__forceinline__ __device__ void report(M const& m, Kernel k, float qr, float qt, W const& weight,
+                                       A const& accept) {
     uint32_t const i = optixGetPrimitiveIndex();
     float3 const o = optixGetObjectRayOrigin();
-    R const record = m[i];
+    auto const record = m[i];
     float const r = kernel_radius(m.node(i).radius, qr);
     float const d2 = length_squared(m.node(i).pos - Vec3f{o.x, o.y, o.z});
     if (!(d2 < r * r) || !accept(i))
@@ -151,9 +152,9 @@ __forceinline__ __device__ void photon_anyhit() {
 // visit(i, kernel x time kernel) in an order OptiX does not specify, so a visitor sums order-
 // independently (FixedSum) or is unbiased in any order (KList). Payload words 0-1 point to q and
 // visit on the caller's stack (Kern et al. 2023 sec. 3.6). A map with n = 0 traces nothing.
-template <class R, class V>
-__forceinline__ __device__ void gather(Photons<R> const& m, Query const& q, V& visit,
-                                       Trace t = {}) {
+// M as report's.
+template <class M, class V>
+__forceinline__ __device__ void gather(M const& m, Query const& q, V& visit, Trace t = {}) {
     if (m.n == 0)
         return;
     detail::Gathering<V> const g{q, &visit};
@@ -161,11 +162,10 @@ __forceinline__ __device__ void gather(Photons<R> const& m, Query const& q, V& v
 }
 
 // gather's intersection program; accept(i) as csk::gather's.
-template <class R, class A = AcceptAll>
-__forceinline__ __device__ void gather_intersection(Photons<R> const& m, Kernel k,
-                                                    A const& accept = {}) {
+template <class M, class A = AcceptAll>
+__forceinline__ __device__ void gather_intersection(M const& m, Kernel k, A const& accept = {}) {
     Query const& q = *detail::pointer<Query const>(optixGetPayload_0(), optixGetPayload_1());
-    detail::report(m, k, q.r, q.time, [](R const&) { return 1.0f; }, accept);
+    detail::report(m, k, q.r, q.time, [](auto const&) { return 1.0f; }, accept);
 }
 
 // gather's any-hit program, for its V.
