@@ -247,7 +247,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
 | `gpu::BeamSlots<R>` | `gpu::Beams<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
 | `gpu::PairsView` | `gpu::Pairs::view()` | a find's batch, in `use`'s kernels: pair k is `query(k)` and `deposit(k)` |
-| `gpu::Records<R>` | `gpu::PhotonMap::records<R>()` | a pair's deposit's record, `[deposit(k)]`, under any accel |
+| `gpu::Records<R>` | `gpu::PhotonMap::records<R>()`, `gpu::records(DepositArrays)` | a pair's deposit, `[deposit(k)]` and `host_bits(deposit(k))`, under any accel; or a store's deposit, a query, `[query(k)]` and `host_bits(query(k))`: a kd-order build reorders the map's, so never `[deposit(k)]` |
 | `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
 - A map's and a guide's pointers stay valid until their next upload, copy, build or clear, a
@@ -266,8 +266,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   and `host_bits(i)` read photon i. A record for a GPU map is aligned to at most 8 B
   (`gpu.h` asserts it). A NONE map, the kd walk's, holds two arrays as a CPU map's, uploaded or
   built on the device, whose nodes the walk reads 24 B apart.
-- Each view is standard layout and trivially copyable (`gpu.h`:126-151 asserts it for all
-  but `PhotonMapView`, whose members are plain: `photon.h`:89-99), so params copy it as
+- Each view is standard layout and trivially copyable (`gpu.h`:132-157 asserts it for all
+  but `PhotonMapView`, whose members are plain: `photon.h`:90-100), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values
   (`OptixModuleCompileOptions::boundValues`). mr-sanders binds its map's count to 0
   without surface caustics and its times to null in an untimed render

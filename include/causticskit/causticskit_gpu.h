@@ -402,8 +402,8 @@ CSK_API bool cskGpuPhotonMapRunPasses(CSKGpuPhotonMap map, CSKGpuDeposits deposi
    device: count positions, three floats each, x_stride bytes apart; and where not NULL a radius
    each (csk::Query::r: > 0 clips each deposit's) and a camera time each (Query::time: < 0 none),
    a float r_stride and time_stride bytes apart. A stride of 0 is the item's own size; pointers
-   and strides are multiples of 4. A store's deposits serve as they are (CSKGpuDepositArrays.nodes,
-   stride sizeof(CSKPhotonHeader)). */
+   and strides are multiples of 4. A store's deposits serve as they are, each clipped at its
+   radius: x and r in CSKGpuDepositArrays.nodes, stride sizeof(CSKPhotonHeader). */
 typedef struct CSKGpuQueries {
     uint32_t size;
     const float* x;

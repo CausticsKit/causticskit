@@ -50,12 +50,14 @@ template <class R> struct DepositArrays;
 template <class R> class Deposits;
 class Pairs;
 
-// The points of a find (CSKGpuQueries), filled by the host, or a store's deposits.
+// The points of a find (CSKGpuQueries), filled by the host, or a store's deposits, each clipped
+// at its radius (0: unclipped).
 struct Queries : CSKGpuQueries {
     Queries() { cskGpuQueriesInit(this); }
     template <class R> explicit Queries(DepositArrays<R> const& a) : Queries() {
         x = a.nodes ? &a.nodes->pos.x : nullptr;
-        x_stride = sizeof(PhotonNode);
+        r = a.nodes ? &a.nodes->radius : nullptr;
+        x_stride = r_stride = sizeof(PhotonNode);
         count = a.count;
     }
 };
@@ -108,15 +110,22 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
     // (cskGpuPhotonMapFindPairs).
     template <class U> bool find_pairs(Queries const& q, Pairs& p, U&& use) const;
     void clear() { cskGpuPhotonMapClear(get()); }
-    // A pair's deposit's record, under any accel; empty if R is not the map's record.
+    // A pair's deposit, its record and host bits, under any accel; empty if R is not the map's
+    // record.
     template <class R> Records<R> records() const {
         static_assert(detail::is_record<R>());
+        static_assert(alignof(R) <= 8, "a GPU map's record needs at most 8 B alignment");
         CSKGpuPhotonMapData const d = data();
         if (d.record_bytes != sizeof(R))
             return {};
-        if (d.photons)
-            return {static_cast<unsigned char const*>(d.photons), sizeof(optix::Photon<R>)};
-        return {static_cast<unsigned char const*>(d.records), sizeof(R)};
+        if (d.photons) {
+            // CSKGpuPhotonMapData's layout: the node at the record's size rounded up to 4 B
+            constexpr uint32_t node = (sizeof(R) + 3) / 4 * 4, stride = node + sizeof(PhotonNode);
+            auto const p = static_cast<unsigned char const*>(d.photons);
+            return {p, p + node, stride, stride};
+        }
+        return {static_cast<unsigned char const*>(d.records),
+                reinterpret_cast<unsigned char const*>(d.nodes), sizeof(R), sizeof(PhotonNode)};
     }
     // csk::optix's programs' map (IAS or GAS); empty if R is not the map's record, or under NONE.
     template <class R> optix::Photons<R> photons() const {
@@ -256,6 +265,13 @@ template <class R> struct DepositArrays {
     PhotonTime const* times = nullptr; // a timed store's
     uint32_t count = 0;
 };
+
+// A store's deposits by index, as a map's records<R>() gives a pair's deposit: a query's
+// (query(k)), as a kd-order build reorders the map's.
+template <class R> Records<R> records(DepositArrays<R> const& a) {
+    return {reinterpret_cast<unsigned char const*>(a.records),
+            reinterpret_cast<unsigned char const*>(a.nodes), sizeof(R), sizeof(PhotonNode)};
+}
 
 // A wave's deposit slots of the host's record R, which its device code fills through slots(),
 // and the store compact() keeps them in (cskNewGpuDeposits).

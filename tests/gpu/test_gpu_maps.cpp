@@ -173,13 +173,18 @@ OptixResult record_build(OptixDeviceContext c, CUstream s, OptixAccelBuildOption
                                                        out_bytes, h, emit, emitted);
 }
 
+// The host bits deposit i carries.
+uint16_t bits_of(uint32_t i) {
+    return static_cast<uint16_t>(~i);
+}
+
 // n deposits in the unit cube, every slot stored, record.guide naming slot i.
 std::vector<Stored> deposits(uint32_t n) {
     std::mt19937 rng(n);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     std::vector<Stored> w(n);
     for (uint32_t i = 0; i < n; ++i) {
-        w[i].d = {{u01(rng), u01(rng), u01(rng)}, 0.02f + 0.05f * u01(rng)};
+        w[i].d = {{u01(rng), u01(rng), u01(rng)}, 0.02f + 0.05f * u01(rng), bits_of(i)};
         w[i].record = {{0.0f, 0.0f, 1.0f}, {u01(rng), u01(rng), u01(rng)}, i};
         w[i].store = 1;
     }
@@ -1386,6 +1391,7 @@ TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
                         for (uint32_t i = 0; i < n; ++i) {
                             nodes[i].pos = w[i].d.pos;
                             nodes[i].radius = w[i].d.radius;
+                            nodes[i].host_bits = w[i].d.host_bits;
                             records[i] = w[i].record;
                             times[i] = w[i].t;
                         }
@@ -1768,8 +1774,9 @@ PairList gathered_pairs(csk::PhotonMap const& m, std::vector<Query> const& qs) {
 }
 
 // A find's pairs, so named and sorted, after checking that each batch's name its queries and
-// the map's deposits; and its batches. As a host's kernel would, use reads each batch's pairs
-// in work queued on the device's stream (the default one), here a copy read after the find.
+// the map's deposits, whose host bits records<R>() reads; and its batches. As a host's kernel
+// would, use reads each batch's pairs in work queued on the device's stream (the default one), here
+// a copy read after the find.
 struct Found {
     bool ok;
     PairList pairs;
@@ -1780,6 +1787,11 @@ Found find(csk::gpu::PhotonMap& g, csk::gpu::Queries const& q, csk::gpu::Pairs& 
     csk::gpu::Records<RgbPhoton> const r = g.records<RgbPhoton>();
     std::vector<unsigned char> const records =
         n ? download(r.base, std::size_t{n} * r.stride) : std::vector<unsigned char>{};
+    std::vector<unsigned char> const nodes =
+        n ? download(r.nodes, std::size_t{n - 1} * r.node_stride + sizeof(PhotonNode))
+          : std::vector<unsigned char>{};
+    csk::gpu::Records<RgbPhoton> const host{records.data(), nodes.data(), r.stride,
+                                            r.node_stride};
     DeviceArray<uint32_t> const all(2 * std::size_t{q.count} * n); // a query visits a deposit once
     std::vector<std::size_t> ends;                                 // each batch's, in all
     Found f{};
@@ -1805,9 +1817,8 @@ Found find(csk::gpu::PhotonMap& g, csk::gpu::Queries const& q, csk::gpu::Pairs& 
                 ADD_FAILURE() << i << ' ' << d;
                 continue;
             }
-            RgbPhoton record;
-            std::memcpy(&record, records.data() + std::size_t{d} * r.stride, sizeof(record));
-            f.pairs.emplace_back(i, record.guide);
+            EXPECT_EQ(host.host_bits(d), bits_of(host[d].guide)) << d;
+            f.pairs.emplace_back(i, host[d].guide);
         }
     std::sort(f.pairs.begin(), f.pairs.end());
     return f;
@@ -1909,8 +1920,9 @@ TEST(GpuPairs, AreTheCpuGathersVisits) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// GN11: a store's deposits serve as queries (gpu::Queries(DepositArrays)), here over the map
-// built from them on the device, where each finds itself.
+// GN11: a store's deposits serve as queries (gpu::Queries(DepositArrays)), each clipped at its
+// radius, here over the map built from them on the device, where each finds itself; and
+// gpu::records gives a store's deposits by index.
 TEST(GpuPairs, TakeAStoresDepositsAsQueries) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1925,14 +1937,25 @@ TEST(GpuPairs, TakeAStoresDepositsAsQueries) {
     for (uint32_t i = 0; i < n; ++i) {
         nodes[i].pos = qs[i].x = w[i].d.pos;
         nodes[i].radius = w[i].d.radius;
+        nodes[i].host_bits = w[i].d.host_bits;
         records[i] = w[i].record;
     }
     DeviceArray<PhotonNode> const dn(nodes);
     DeviceArray<RgbPhoton> const dr(records);
     csk::gpu::DepositArrays<RgbPhoton> const a{dn.get(), dr.get(), nullptr, n};
-    PairList const want = gathered_pairs(cpu_map(dev, w, csk::Radius::deposited()), qs);
+    csk::PhotonMap const m = cpu_map(dev, w, csk::Radius::deposited());
+    PairList const unclipped = gathered_pairs(m, qs);
+    for (uint32_t i = 0; i < n; ++i)
+        qs[i].r = w[i].d.radius;
+    PairList const want = gathered_pairs(m, qs);
+    EXPECT_LT(want.size(), unclipped.size());
     for (uint32_t i = 0; i < n; ++i)
         ASSERT_TRUE(std::binary_search(want.begin(), want.end(), std::make_pair(i, i))) << i;
+    csk::gpu::Records<RgbPhoton> const r = csk::gpu::records(a);
+    EXPECT_EQ(r.base, reinterpret_cast<unsigned char const*>(dr.get()));
+    EXPECT_EQ(r.nodes, reinterpret_cast<unsigned char const*>(dn.get()));
+    EXPECT_EQ(r.stride, sizeof(RgbPhoton));
+    EXPECT_EQ(r.node_stride, sizeof(PhotonNode));
     for (CSKGpuAccel accel : kAccels) {
         SCOPED_TRACE(testing::Message() << "accel " << accel);
         csk::gpu::PhotonMap g(gd, with(accel));

@@ -22,7 +22,8 @@ struct PhotonNode {
 };
 static_assert(sizeof(PhotonNode) == 24, "a kd-tree node, shared with the device");
 
-// A deposit's header as the host gives it: radius only for the Deposited policy.
+// A deposit's header as the host gives it. radius: the Deposited policy's, and the
+// deposit's clip where its store serves as queries (gpu::Queries); else 0.
 struct Deposit {
     Vec3f pos;
     float radius = 0.0f;

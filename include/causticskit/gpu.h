@@ -98,14 +98,20 @@ template <class R> struct BeamSlots {
 #endif
 };
 
-// A GPU photon map's records by deposit index under any accel (gpu::PhotonMap::records): a NONE
-// map's array, or the records of an IAS or GAS map's photons.
+// Deposits by index, each its record and its node: a GPU photon map's under any accel
+// (gpu::PhotonMap::records), a NONE map's two arrays or an IAS or GAS map's photons; or a store's
+// (gpu::records).
 template <class R> struct Records {
     unsigned char const* base = nullptr;
-    uint32_t stride = 0;
+    unsigned char const* nodes = nullptr;
+    uint32_t stride = 0, node_stride = 0;
 
     CSK_HD R const& operator[](uint32_t i) const {
         return *reinterpret_cast<R const*>(base + std::size_t{i} * stride);
+    }
+    // The bits the host gave deposit i (Deposit::host_bits), as PhotonMapView::host_bits.
+    CSK_HD uint16_t host_bits(uint32_t i) const {
+        return reinterpret_cast<PhotonNode const*>(nodes + std::size_t{i} * node_stride)->host_bits;
     }
 };
 

@@ -138,7 +138,8 @@ CSK_API bool cskDeviceGetStat(CSKDevice device, const char* name, double* value)
 /* ------------------------------------------------------------------ passes */
 
 /* A deposit as the library stores it (csk::PhotonNode): the host sets pos, host_bits
-   and, for the Deposited policy, radius; the build sets the rest. */
+   and radius, the Deposited policy's and the deposit's clip where its store serves as
+   queries (csk::gpu::Queries), else 0; the build sets the rest. */
 typedef struct CSKPhotonHeader {
     float pos[3];
     float radius;

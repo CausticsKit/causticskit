@@ -115,10 +115,14 @@ cores through the library's own OptiX module. The host's kernel then credits the
 ```cpp
 csk::gpu::Pairs pairs(gpu);
 gmap.find_pairs(csk::gpu::Queries(store.arrays()), pairs, [&](uint64_t, uint64_t) {
-    credit<<<blocks, threads, 0, stream>>>(pairs.view(), store.arrays(), gmap.records<uint32_t>());
+    credit<<<blocks, threads, 0, stream>>>(pairs.view(), csk::gpu::records(store.arrays()),
+                                           gmap.records<uint32_t>());
 });
-// credit, pair k: the deposit store.arrays().records[view.query(k)], the pixel records[view.deposit(k)]
+// credit, pair k: the deposit deposits[view.query(k)] with host_bits(view.query(k)), the
+// pixel pixels[view.deposit(k)]
 ```
+
+The photons are stored at radius 0 (`{x, 0, bits}`), so each is a point query.
 
 The pairs are the visits `csk::gather` makes, so the credit is the walk's visit, moved into a
 kernel of its own. With pbrt-v4's BSDFs on an RTX 3090, finding the pairs on the RT cores and
