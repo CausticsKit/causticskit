@@ -751,8 +751,9 @@ TEST(GpuDeposits, LeavesAnErrorNotItsOwn) {
 // meanwhile, however often the host calls it; each range's map holds the range's deposits, the
 // store is emptied, and the next run starts at 625. A Knn run is one build, which the store's
 // capacity fails as a whole, with one error from Compact and the run's. A build out of the
-// device's memory is retried as the store; a CUDA error the host leaves pending fails the run
-// and stays the host's. Refused: a timed store's Deposited radius; no photons calls nothing.
+// device's memory is retried as the store; a CUDA error the host's trace or use leaves pending
+// fails the run, which leaves the map empty, and stays the host's. Refused: a timed store's
+// Deposited radius; no photons calls nothing.
 TEST(GpuDeposits, RunPassesHalveToTheStore) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -779,7 +780,8 @@ TEST(GpuDeposits, RunPassesHalveToTheStore) {
     ASSERT_EQ(cudaMemcpy(all, w.data(), n * sizeof(Stored), cudaMemcpyHostToDevice), cudaSuccess);
     std::vector<std::pair<uint64_t, uint64_t>> traced, used;
     bool refused = false;
-    uint64_t pending_at = n; // the range whose trace leaves a CUDA error pending
+    uint64_t pending_at = n, pending_use_at = n; // the range whose trace or use leaves a CUDA
+                                                 // error pending
     auto const run = [&](csk::gpu::Deposits<RgbPhoton>& d, csk::Radius const& r) {
         traced.clear();
         used.clear();
@@ -800,6 +802,9 @@ TEST(GpuDeposits, RunPassesHalveToTheStore) {
             [&](uint64_t first, uint64_t last) {
                 used.emplace_back(first, last);
                 EXPECT_EQ(map.size(), last - first);
+                if (first == pending_use_at) {
+                    EXPECT_TRUE(host_error());
+                }
             });
     };
     auto const covered = [&] {
@@ -852,6 +857,14 @@ TEST(GpuDeposits, RunPassesHalveToTheStore) {
     EXPECT_EQ(used.size(), 1u);
     EXPECT_EQ(map.size(), 0u);
     pending_at = n;
+    pending_use_at = 0; // found by the next range's Clear
+    EXPECT_FALSE(run(dep, csk::Radius::deposited()));
+    EXPECT_EQ(gdev.error(&m), CSK_ERROR_DEVICE);
+    EXPECT_NE(m.find("pending"), std::string::npos) << m;
+    EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+    EXPECT_EQ(used.size(), 1u);
+    EXPECT_EQ(map.size(), 0u);
+    pending_use_at = n;
     ASSERT_TRUE(run(dep, csk::Radius::deposited()));
     covered();
 

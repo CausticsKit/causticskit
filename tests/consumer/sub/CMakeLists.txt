@@ -25,3 +25,5 @@ endforeach()
 
 add_executable(sub ../app/consumer.cpp)
 target_link_libraries(sub PRIVATE CausticsKit::runtime)
+target_compile_definitions(sub PRIVATE "GPU_FOUND=$<BOOL:${CAUSTICSKIT_ENABLE_GPU}>"
+                                       "BEAMS_FOUND=$<BOOL:${CAUSTICSKIT_ENABLE_BEAMS}>")

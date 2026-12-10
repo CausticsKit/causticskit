@@ -357,12 +357,14 @@ CSK_API bool cskGpuPhotonMapBuildDeposits(CSKGpuPhotonMap map, CSKGpuDeposits de
    compacted (cskGpuDepositsCompact), the map is built over the store
    (cskGpuPhotonMapBuildDeposits), and use(user, first, last) reads it, its device work queued
    on the device's stream. Each range first empties the map and clears the store
-   (cskGpuDepositsClear), the first range too, and the last range's map stays. The map's CUDA
-   context is current in trace and use, which may call the store's and the map's functions. A
+   (cskGpuDepositsClear), the first range too, and the last range's map stays. trace and use
+   are called with the map's CUDA context current, unless they changed it, and may call the
+   store's and the map's functions. A
    store or a build that fails with CSK_ERROR_CAPACITY or CSK_ERROR_OUT_OF_MEMORY is retried
    over the first half of its range, traced again, while the range holds more than one photon;
-   the store keeps the smaller range for later runs. Refused before either function runs: a
-   null function, and what cskGpuPhotonMapBuildDeposits refuses of count photons. A failed run
+   the store keeps the smaller range for later runs. Refused before either function runs: null
+   deposits or functions, another device's deposits, and the radius and timing
+   cskGpuPhotonMapBuildDeposits refuses. A failed run
    leaves the map empty and the store as the failure left it. Knn radii, splits and failures
    as cskPhotonMapRunPasses'. */
 CSK_API bool cskGpuPhotonMapRunPasses(CSKGpuPhotonMap map, CSKGpuDeposits deposits,

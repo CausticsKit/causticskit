@@ -5,6 +5,7 @@
 #include "deposits.h"
 
 #include <cuda_runtime_api.h>
+#include <new>
 #include <string>
 
 CSK_API_NAMESPACE_BEGIN
@@ -51,8 +52,6 @@ void CSKGpuDepositsImpl::check_failed() const {
 // As CSKPassImpl::fail: the store keeps its first failure, which a build over it throws, and
 // reports it once, unless a run would retry the range, whose failure is the run's to report.
 bool CSKGpuDepositsImpl::fail(Failure const& f) {
-    if (failure_)
-        return false;
     failure_ = f;
     if (retrying.load(std::memory_order_relaxed))
         return false;
@@ -94,6 +93,9 @@ bool CSKGpuDepositsImpl::compact(uint32_t count) {
     } catch (Failure const& f) {
         csk::detail::drain(device);
         return fail(f);
+    } catch (std::bad_alloc const&) {
+        csk::detail::drain(device);
+        return fail(Failure(CSK_ERROR_OUT_OF_MEMORY, "out of memory"));
     }
 }
 

@@ -132,9 +132,9 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
             fails(o[i].pm.upload(again), true);
             if (beams)
                 fails(o[i].bm.upload(bm_again), true);
-            fails(o[i].dep.compact(8));
             fails(o[i].dep.download(pass, 0));
             fails(o[i].pm.build(o[i].dep.arrays(), csk::Radius::deposited()), true);
+            fails(o[i].dep.compact(8)); // last: it fails the store
             fails(o[i].guide.collect(g));
             fails(o[i].cull.clear());
             if (beams) {

@@ -30,16 +30,15 @@ inline CSKError out_of_room(char const*& message) {
     }
 }
 
-// Photons [0, count) in ranges, in order: clear() empties the map (and a GPU's store),
-// trace(first, last) deposits the range, build() builds the map over it and use(first, last)
-// reads it. A build out of room is retried over the first half of its range, traced again, while
-// the range holds more than one photon and `split`; `run`, the store's, keeps the smaller range
-// for later runs. `retrying` is set while such a range is traced, so that its failure is the
-// run's to report, once, as a warning. A failed use leaves the map empty (empty(), noexcept).
-template <class Clear, class Trace, class Build, class Use, class Empty>
+// Photons [0, count) in ranges, in order: clear() empties the map (noexcept), trace(first, last)
+// deposits the range, build() builds the map over it and use(first, last) reads it. A build out
+// of room is retried over the first half of its range, traced again, while the range holds more
+// than one photon and `split`; `run`, the store's, keeps the smaller range for later runs.
+// `retrying` is set while such a range is traced, so that its failure is the run's to report,
+// once, as a warning. A failed use leaves the map empty.
+template <class Clear, class Trace, class Build, class Use>
 void run_passes(CSKDeviceImpl const& device, uint64_t& run, std::atomic<bool>& retrying, bool split,
-                uint64_t count, Clear&& clear, Trace&& trace, Build&& build, Use&& use,
-                Empty&& empty) {
+                uint64_t count, Clear&& clear, Trace&& trace, Build&& build, Use&& use) {
     struct Reset {
         std::atomic<bool>& retrying;
         ~Reset() { retrying.store(false, std::memory_order_relaxed); }
@@ -65,7 +64,7 @@ void run_passes(CSKDeviceImpl const& device, uint64_t& run, std::atomic<bool>& r
         try {
             use(first, last);
         } catch (...) {
-            empty();
+            clear();
             throw;
         }
         first = last;
