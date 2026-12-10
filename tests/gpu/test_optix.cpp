@@ -503,7 +503,8 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1, bool built =
         csk::gpu::Device const gdev(gd);
         csk::gpu::MapDesc md;
         md.accel = accel;
-        md.pixel_footprint = bd.pixel_footprint;
+        if (built) // an upload takes the CPU map's
+            md.pixel_footprint = bd.pixel_footprint;
         csk::gpu::BeamMap gmap(gdev, md);
         DeviceArray<beam::Header> const headers(
             std::vector<beam::Header>(v.headers, v.headers + v.n));

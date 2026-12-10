@@ -583,9 +583,9 @@ CSK_API void cskReleaseBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 /* Builds over a beam pass's deposits, taking them; a timed pass's widths come from the
    beams of other photons within max_radius (> 0). The BVH is over the beams cut under the
    desc's pixel footprint into pieces 16 widths long, a beam's last taking the rest of it, so it
-   grows with the beams' lengths over their widths. Refusals and failures as
-   cskPhotonMapBuild's: every call first empties the map; a null pass, another device's or
-   a photon pass, or max_radius <= 0 leaves the pass unchanged, and a refused beam
+   grows with the beams' lengths over their widths; a beam of width 0 at p0 is one piece. Refusals
+   and failures as cskPhotonMapBuild's: every call first empties the map; a null pass, another
+   device's or a photon pass, or max_radius <= 0 leaves the pass unchanged, and a refused beam
    (CSKBeamHeader) fails the build after the deposits are taken. */
 CSK_API bool cskBeamMapBuild(CSKBeamMap map, CSKPass pass, float max_radius) CSK_NOEXCEPT;
 /* As cskPhotonMapClear; the BVH is freed too. */

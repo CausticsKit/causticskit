@@ -33,13 +33,6 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     bd.rtc_build_quality = p.ConsumeIntegral<uint32_t>();
     bd.rtc_scene_flags = p.ConsumeIntegral<uint8_t>() &
                          (RTC_SCENE_FLAG_DYNAMIC | RTC_SCENE_FLAG_COMPACT | RTC_SCENE_FLAG_ROBUST);
-    for (float* f : {&bd.pixel_footprint.eye[0], &bd.pixel_footprint.eye[1],
-                     &bd.pixel_footprint.eye[2], &bd.pixel_footprint.angle})
-        *f = cskfuzz::any_float(p);
-    csk::beam::PixelFootprint const foot = csk::detail::footprint(bd.pixel_footprint);
-    bool const foot_ok = std::isfinite(foot.eye.x) && std::isfinite(foot.eye.y) &&
-                         std::isfinite(foot.eye.z) && std::isfinite(foot.angle) &&
-                         foot.angle >= 0.0f;
     CSKPassDesc pd;
     cskPassDescInit(&pd);
     pd.kind = CSK_PASS_BEAMS;
@@ -55,6 +48,14 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
               &queries[q].dir[0], &queries[q].dir[1], &queries[q].dir[2], &queries[q].t_near,
               &queries[q].t_far, &queries[q].u_width, &queries[q].w_pixel, &queries[q].time})
             *f = cskfuzz::any_float(p);
+    // Last before the beams, so that older corpus inputs keep their earlier fields.
+    for (float* f : {&bd.pixel_footprint.eye[0], &bd.pixel_footprint.eye[1],
+                     &bd.pixel_footprint.eye[2], &bd.pixel_footprint.angle})
+        *f = cskfuzz::any_float(p);
+    csk::beam::PixelFootprint const foot = csk::detail::footprint(bd.pixel_footprint);
+    bool const foot_ok = std::isfinite(foot.eye.x) && std::isfinite(foot.eye.y) &&
+                         std::isfinite(foot.eye.z) && std::isfinite(foot.angle) &&
+                         foot.angle >= 0.0f;
 
     // H3's raw values, the library's own fields too (csk_reserved is the build's).
     size_t const stride = sizeof(CSKBeamHeader) + (pd.timed ? sizeof(CSKPhotonTime) : 0);
@@ -64,8 +65,8 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* bytes, size_t size) {
     std::vector<CSKPhotonTime> times(pd.timed ? n : 0);
     std::vector<uint8_t> records(size_t{n} * pd.record_bytes, 7);
     int64_t kept = 0;
-    bool refused =
-        false; // a kept beam the build refuses (causticskit.h CSKBeamHeader), without DAZ
+    // a kept beam the build refuses (causticskit.h CSKBeamHeader), without DAZ
+    bool refused = false;
     for (uint32_t i = 0; i < n; ++i) {
         std::memcpy(&headers[i], &raw[i * stride], sizeof(CSKBeamHeader));
         if (pd.timed)

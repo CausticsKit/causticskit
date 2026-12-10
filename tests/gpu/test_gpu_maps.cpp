@@ -1727,6 +1727,7 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
             EXPECT_EQ(device_bytes(gv.headers, n), host_bytes(v.headers, n));
             EXPECT_EQ(device_bytes(gv.records, n), host_bytes(v.records, n));
             EXPECT_EQ(gv.times, nullptr);
+            EXPECT_EQ(gv.pieces != nullptr, accel != CSK_GPU_ACCEL_NONE);
             EXPECT_EQ(dep.arrays().count, over_store ? 0u : n);
         }
         ASSERT_TRUE(compact(dep, stored.get()));
@@ -1757,7 +1758,7 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
     EXPECT_EQ(dep.arrays().count, n);
     EXPECT_EQ(others.arrays().count, n);
     // cskBeamMapBuild's refusals: a radius or cone_slope < 0 or NaN, an end +- its width past
-    // 1.844e18.
+    // 1.844e18, its own or the footprint's.
     for (int k = 0; k < 5; ++k) {
         std::vector<Appended> b = w;
         if (k == 0)
@@ -1778,6 +1779,14 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
     }
     ASSERT_TRUE(dep.clear());
     ASSERT_TRUE(compact(dep, stored.get()));
+    { // and by the map's pixel footprint alone
+        csk::gpu::MapDesc md;
+        md.pixel_footprint = {{0.0f, 0.0f, 0.0f}, 1e30f};
+        csk::gpu::BeamMap far(gd, md);
+        EXPECT_FALSE(far.build(a, 0.1f));
+        EXPECT_EQ(gd.error(), CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(far.size(), 0u);
+    }
     ASSERT_TRUE(g.build(a, 0.1f));
     uint32_t const built = g.generation();
     for (bool const over_store : {false, true}) {

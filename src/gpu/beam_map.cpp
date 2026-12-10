@@ -52,8 +52,8 @@ void CSKGpuBeamMapImpl::upload(CSKBeamMapData const& m) {
 }
 
 // The structure over the n beams' pieces, cut on the device (beam_cut.h) 8 widths long, none
-// under NONE; then waits for the stream, so for the build's copies too. Until it is built it
-// holds the pieces' boxes (24 B a piece), two counts a beam (16 B) and CUB's scratch.
+// under NONE; then, with beams, waits for the stream, so for the build's copies too. Until it is
+// built it holds the pieces' boxes (24 B a piece), two counts a beam (16 B) and CUB's scratch.
 void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const& f,
                                      char const* what) {
     using namespace csk::detail;
@@ -91,7 +91,8 @@ void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const
         first.reset();
         map_.accel.build(device, std::move(boxes), static_cast<uint32_t>(total), desc_);
     }
-    check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(s)), "cudaStreamSynchronize");
+    if (n) // critic G9: only a call that copies waits
+        check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(s)), "cudaStreamSynchronize");
 }
 
 // cskBeamMapBuild on the device: the beams copied in their order and checked, a timed pass's

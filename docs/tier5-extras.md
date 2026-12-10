@@ -46,7 +46,7 @@ segment crosses.
 csk::BeamPass<csk::RgbBeam> beams(dev);
 beam_block.push({p0, p1, radius, 0, 0, cone_slope}, {flux_at_p0, sigma_t}); // beams.block(b)
 csk::BeamMapDesc desc;
-desc.pixel_footprint = {eye, pixel_angle};                           // optional
+desc.pixel_footprint = {{eye.x, eye.y, eye.z}, pixel_angle};        // optional
 csk::BeamMap map(dev, desc);
 map.build(beams, max_radius);
 auto const view = map.view<csk::RgbBeam>();

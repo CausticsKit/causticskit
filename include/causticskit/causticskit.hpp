@@ -73,7 +73,8 @@ static_assert(sizeof(CSKPhotonHeader) == sizeof(PhotonNode) &&
                   offsetof(CSKPhotonHeader, host_bits) == offsetof(PhotonNode, host_bits),
               "the C ABI's node");
 static_assert(sizeof(CSKBeamHeader) == sizeof(beam::Header) &&
-                  offsetof(CSKBeamHeader, host_bits) == offsetof(beam::Header, host_bits),
+                  offsetof(CSKBeamHeader, host_bits) == offsetof(beam::Header, host_bits) &&
+                  offsetof(CSKBeamHeader, cone_slope) == offsetof(beam::Header, cone_slope),
               "the C ABI's beam");
 static_assert(sizeof(CSKPhotonTime) == sizeof(PhotonTime), "the C ABI's time");
 static_assert(sizeof(CSKQuery) == sizeof(Query) &&
