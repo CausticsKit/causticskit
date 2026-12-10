@@ -18,6 +18,9 @@ using csk::detail::kStoreAlign;
 using csk::detail::product;
 using csk::detail::stream;
 
+// Made at load, so a store fails on a refused allocation without allocating.
+Failure const kOutOfMemory(CSK_ERROR_OUT_OF_MEMORY, "GPU deposits: out of memory");
+
 } // namespace
 
 CSKGpuDepositsImpl::CSKGpuDepositsImpl(CSKDeviceImpl* d, CSKGpuDepositsDesc const& dd)
@@ -95,7 +98,7 @@ bool CSKGpuDepositsImpl::compact(uint32_t count) {
         return fail(f);
     } catch (std::bad_alloc const&) {
         csk::detail::drain(device);
-        return fail(Failure(CSK_ERROR_OUT_OF_MEMORY, "out of memory"));
+        return fail(kOutOfMemory);
     }
 }
 

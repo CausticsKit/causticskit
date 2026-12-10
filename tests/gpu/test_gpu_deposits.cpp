@@ -751,9 +751,9 @@ TEST(GpuDeposits, LeavesAnErrorNotItsOwn) {
 // meanwhile, however often the host calls it; each range's map holds the range's deposits, the
 // store is emptied, and the next run starts at 625. A Knn run is one build, which the store's
 // capacity fails as a whole, with one error from Compact and the run's. A build out of the
-// device's memory is retried as the store; a CUDA error the host's trace or use leaves pending
-// fails the run, which leaves the map empty, and stays the host's. Refused: a timed store's
-// Deposited radius; no photons calls nothing.
+// device's memory is retried as the store; a CUDA error the host's trace, or its use before the
+// last range, leaves pending fails the run, which leaves the map empty, and stays the host's.
+// Refused: a timed store's Deposited radius; no photons calls nothing.
 TEST(GpuDeposits, RunPassesHalveToTheStore) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
