@@ -1,4 +1,4 @@
-// The GPU photon map: a CPU map's deposits uploaded, or a pass's built on the device, each
+// The GPU photon map: a CPU or GPU map's deposits copied, or a pass's built on the device, each
 // record and node interleaved (optix::Photon), and the acceleration structure over their balls
 // (plan-m3 2.3-2.5); under NONE, the kd walk's, two arrays as a CPU map's (PLAN.md Q17).
 #pragma once
@@ -16,7 +16,8 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     CSKGpuPhotonMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc);
 
     // cskGpuPhotonMapUpload, Download and CopyFrom after their argument checks; a failed
-    // upload or copy leaves the map empty, a failed download the CPU map.
+    // upload leaves the map empty, a failed download the CPU map, and a copy failing on this
+    // map's device this map, on the other's both maps as they were.
     void upload(CSKPhotonMapImpl const& cpu);
     void download(CSKPhotonMapImpl& cpu) const;
     void copy_from(CSKGpuPhotonMapImpl const& from);
@@ -30,23 +31,25 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     CSKGpuMapDesc const& desc() const { return desc_; }
 
   private:
-    // A map's photons as a CPU map holds them (PLAN.md Q17): nodes in kd order with their
-    // radii and reach, then records and times, in host or any device's memory (unified
-    // addressing), and what else a CPU map keeps.
+    // A map's photons as a CPU map holds them (PLAN.md Q17): nodes with their radii, in kd
+    // order with their reach if `kd`, then records and times, in host or any device's memory
+    // (unified addressing), and what else a CPU map keeps.
     struct Source {
         void const *nodes, *records, *times;
         uint32_t n, record_bytes;
         float lo[3], hi[3];
         CSKRadiusPolicy policy;
         uint32_t generation;
+        bool kd;
     };
     // The map's Source on its device: under NONE its arrays, under an accel copies made apart
-    // from its photons, in a kd order of its own if the build made none. Waits for the stream.
+    // from its photons, which for a kd walk (`walk`) are put in kd order, if the build made
+    // none, and given their reach. Waits for the stream.
     struct Layout {
         csk::detail::DeviceMemory nodes, records;
         Source source;
     };
-    Layout layout(char const* what) const;
+    Layout layout(char const* what, bool walk) const;
     // upload's and copy_from's: copies `m` into the emptied map, then builds its structure.
     void take(Source const& m, char const* what);
     // photons_ for n photons of record_bytes; throws a Failure.
@@ -63,7 +66,7 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     std::size_t pitch_ = 0;             // a photon's bytes
     CSKGpuPhotonMapData data_;
     CSKRadiusPolicy policy_ = CSK_RADIUS_KNN; // as CSKPhotonMapImpl's
-    bool kd_ = false;                         // under an accel, whether the photons are in kd order
+    bool kd_ = false;                         // whether the photons are in kd order
 };
 
 CSK_API_NAMESPACE_END

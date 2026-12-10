@@ -932,9 +932,10 @@ TEST(GpuPhotonMap, DownloadsAsTheCpuBuildsIt) {
 }
 
 // xpu: a copy from another GPU map, of another device, holds what the other map would download,
-// under every accel on either side and every policy, at its generation; a second copy makes no
-// CUDA call. A PerQuery map is refused under an accel (CSK_ERROR_UNSUPPORTED), which empties
-// the map; a failure on the other device (its budget) leaves both maps as they were.
+// under every accel on either side and every policy, at its generation; between accels it
+// makes no kd order the build made none of (its box empty); a second copy makes no CUDA call.
+// A PerQuery map is refused under an accel (CSK_ERROR_UNSUPPORTED), which empties the map; a
+// failure on the other device (its budget) leaves both maps as they were.
 TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -969,6 +970,12 @@ TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
                 EXPECT_EQ(g.generation(), from.generation());
                 EXPECT_EQ(g.size(), n);
                 EXPECT_EQ(g.handle() != 0, accel != CSK_GPU_ACCEL_NONE);
+                bool const unordered = r.desc.policy != CSK_RADIUS_KNN &&
+                                       from_accel != CSK_GPU_ACCEL_NONE &&
+                                       accel != CSK_GPU_ACCEL_NONE;
+                CSKGpuPhotonMapData d{};
+                ASSERT_TRUE(cskGpuPhotonMapGetData(g.get(), &d));
+                EXPECT_EQ(d.lo[0] > d.hi[0], unordered);
                 csk::PhotonMap c(dev);
                 ASSERT_TRUE(g.download(c));
                 EXPECT_EQ(map_bytes(c), map_bytes(want));
@@ -978,15 +985,17 @@ TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
             }
         }
 
-    csk::gpu::PhotonMap from(there, with(CSK_GPU_ACCEL_NONE)), g(here, with(CSK_GPU_ACCEL_GAS));
-    ASSERT_TRUE(from.build(a, csk::Radius::per_query()));
-    EXPECT_FALSE(g.copy_from(from));
+    csk::gpu::PhotonMap per_query(there, with(CSK_GPU_ACCEL_NONE)),
+        knn(there, with(CSK_GPU_ACCEL_GAS)), global(there, with(CSK_GPU_ACCEL_GAS)),
+        g(here, with(CSK_GPU_ACCEL_GAS));
+    ASSERT_TRUE(per_query.build(a, csk::Radius::per_query()));
+    ASSERT_TRUE(knn.build(a, csk::Radius::knn(8, 0.1f)));
+    ASSERT_TRUE(global.build(a, kPolicies[1]));
+    ASSERT_TRUE(g.copy_from(knn));
+    EXPECT_FALSE(g.copy_from(per_query));
     EXPECT_EQ(here.error(), CSK_ERROR_UNSUPPORTED);
     EXPECT_EQ(g.size(), 0u);
     EXPECT_EQ(g.generation(), 0u);
-    csk::gpu::PhotonMap knn(there, with(CSK_GPU_ACCEL_GAS)), global(there, with(CSK_GPU_ACCEL_GAS));
-    ASSERT_TRUE(knn.build(a, csk::Radius::knn(8, 0.1f)));
-    ASSERT_TRUE(global.build(a, kPolicies[1]));
     ASSERT_TRUE(g.copy_from(knn));
     ASSERT_TRUE(there.set_memory_budget(static_cast<int64_t>(there.stat("memory.bytes")) + 1));
     EXPECT_FALSE(g.copy_from(global)); // its layout's

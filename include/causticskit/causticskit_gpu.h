@@ -12,9 +12,9 @@
    CUDA refuses gives CSK_ERROR_OUT_OF_MEMORY, and any other failed CUDA or OptiX call of the
    library's CSK_ERROR_DEVICE, naming the call and its result; the library consumes its CUDA
    error (cudaGetLastError), which a sticky fault returns again at every later call.
-   Uploads, builds, collects, compacts and downloads that make a CUDA call wait for the
-   stream (cudaStreamSynchronize) before they return; discards, clears and the Get calls do
-   not. cskPhotonMapBuildWith's GPU device only helps: what fails on it is a warning.
+   Uploads, copies, builds, collects, compacts and downloads that make a CUDA call wait for
+   the stream (cudaStreamSynchronize) before they return; discards, clears and the Get calls
+   do not. cskPhotonMapBuildWith's GPU device only helps: what fails on it is a warning.
    Calls on one object must not overlap; separate objects may be used from separate
    threads. */
 #pragma once
@@ -145,9 +145,10 @@ typedef struct CSKGpuPhotonMapData {
     const CSKPhotonTime* times;
     uint32_t count;
     uint32_t record_bytes;
-    uint32_t generation; /* the CPU map's last uploaded, a device build's own, or 0 */
+    uint32_t generation; /* the copied map's (CPU or GPU), a device build's own, or 0 */
     uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
-    float lo[3], hi[3];  /* an upload's or a kd order's box (cskPhotonMapGetBounds); else lo > hi */
+    /* the copied map's box or a kd order's (cskPhotonMapGetBounds); else lo > hi */
+    float lo[3], hi[3];
 } CSKGpuPhotonMapData;
 
 /* An empty photon map on a GPU device. */
@@ -184,14 +185,15 @@ CSK_API bool cskGpuPhotonMapDownload(CSKGpuPhotonMap map, CSKPhotonMap cpu) CSK_
    copied between the devices by unified addressing, then this map's acceleration structure
    built over them; it takes the other map's generation. Refusals and failures as
    cskGpuPhotonMapUpload's, but one on the other device, as cskGpuPhotonMapDownload's there,
-   leaves both maps as they were. xpu builds on one GPU and copies the map to the others and
-   to the CPU. */
+   leaves both maps as they were; either's is this map's device's error. The other map must
+   not be built, uploaded, copied into or cleared meanwhile. xpu builds on one GPU and copies
+   the map to the others and to the CPU. */
 CSK_API bool cskGpuPhotonMapCopyFrom(CSKGpuPhotonMap map, CSKGpuPhotonMap from) CSK_NOEXCEPT;
 /* Frees what the map holds and forgets its generation. It queues no work and does not wait
    itself; the free it calls may (cudaFree, the default, "may perform implicit
    synchronization"). */
 CSK_API void cskGpuPhotonMapClear(CSKGpuPhotonMap map) CSK_NOEXCEPT;
-/* No CUDA call; valid until the next upload, build or clear. */
+/* No CUDA call; valid until the next upload, copy, build or clear. */
 CSK_API bool cskGpuPhotonMapGetData(CSKGpuPhotonMap map, CSKGpuPhotonMapData* data) CSK_NOEXCEPT;
 
 typedef struct CSKGpuBeamMapImpl* CSKGpuBeamMap;

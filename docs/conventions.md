@@ -214,13 +214,14 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
   return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
-  builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, both stores' Compact and Download.
+  builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuPhotonMapDownload` and
+  `CopyFrom`, both stores' Compact and Download.
   `cskGpuGuideDiscard`, both stores' Clear and `cskGpuCullMaskClear` queue their work and
   return. A map's clear queues none, though its free may wait for the device (below).
-  The Get calls make no CUDA call, nor does a call with nothing to do: an upload at the
-  map's generation, a guide upload with nothing to copy, a deposits' Compact of 0, an empty
-  store's Download, a Collect or Discard without feedback tables. A beams' Compact always
-  makes one: it reads the wave's count.
+  The Get calls make no CUDA call, nor does a call with nothing to do: an upload, download
+  or copy at the map's generation, a guide upload with nothing to copy, a deposits' Compact
+  of 0, an empty store's Download, a Collect or Discard without feedback tables. A beams'
+  Compact always makes one: it reads the wave's count.
 - Compact, Collect and the builds read what device code wrote once the work queued on
   the device's stream before them is done; the host orders other streams' work first.
 - A call that finds a CUDA error pending that is not the library's does nothing and fails
@@ -246,7 +247,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | `gpu::BeamSlots<R>` | `gpu::Beams<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
 | `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
-- A map's and a guide's pointers stay valid until their next upload, build or clear, a
+- A map's and a guide's pointers stay valid until their next upload, copy, build or clear, a
   beam store's slots until a Compact grows them, a photon store's slots and a cull mask's
   bits until the release. The call that replaces or clears them frees or overwrites them
   at once, so launches that read them are queued on the device's stream before it or

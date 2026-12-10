@@ -114,9 +114,9 @@ gmap.build(deposits, csk::Radius::knn(16, scene_radius));
 map.build(pass, csk::Radius::knn(16, scene_radius), gpu);
 gmap.upload(map);
 params.photons = gmap.photons<csk::RgbPhoton>();      // in the launch params
-// xpu: built on one GPU, then copied to the other GPUs and to the CPU's workers
-other_gmap.copy_from(gmap);                          // another GPU device's map
-gmap.download(map);                                  // as a CPU build of it
+// xpu: after gmap.build(deposits, ...) on one GPU, its map copied to the others and the CPU
+other_gmap.copy_from(gmap);                           // another GPU device's map
+gmap.download(map);                                   // as a CPU build of it
 ```
 
 **Device side** (`tests/gpu/link_raygen.cu`, `link_hit.cu`, `klist.cu`):

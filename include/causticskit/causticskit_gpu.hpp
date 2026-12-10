@@ -50,8 +50,9 @@ template <class R> class Deposits;
 template <class R> struct BeamArrays;
 template <class R> class Beams;
 
-// A CPU map's copy on the device (cskGpuPhotonMapUpload), or a map built there over deposits on
-// it (cskGpuPhotonMapBuild), its records typed R where it is read.
+// A CPU map's or another GPU map's copy on the device (cskGpuPhotonMapUpload, CopyFrom), or a
+// map built there over deposits on it (cskGpuPhotonMapBuild), its records typed R where it is
+// read.
 class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskReleaseGpuPhotonMap> {
   public:
     PhotonMap() = default;

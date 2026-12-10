@@ -72,8 +72,8 @@ void CSKGpuPhotonMapImpl::build_accel(DeviceMemory nodes, uint32_t n, char const
 
 void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
     CSKPhotonMapData const m = cpu.data();
-    Source s{m.nodes, m.records, m.times,      m.count,     m.record_bytes,
-             {},      {},        cpu.policy(), m.generation};
+    Source s{m.nodes, m.records, m.times,      m.count,      m.record_bytes,
+             {},      {},        cpu.policy(), m.generation, true};
     cpu.bounds(s.lo, s.hi);
     take(s, "cskGpuPhotonMapUpload");
 }
@@ -133,15 +133,16 @@ void CSKGpuPhotonMapImpl::take(Source const& m, char const* what) {
         data_.hi[a] = m.hi[a];
     }
     policy_ = m.policy;
-    kd_ = true;
+    kd_ = m.kd;
 }
 
-// Under an accel the nodes and records are copied apart from the photons; a map built in no kd
-// order is ordered as build() orders one, and the reach is set as under NONE.
-CSKGpuPhotonMapImpl::Layout CSKGpuPhotonMapImpl::layout(char const* what) const {
+// Under an accel the nodes and records are copied apart from the photons; for a walk, a map
+// built in no kd order is ordered as build() orders one, and the reach is set as under NONE.
+CSKGpuPhotonMapImpl::Layout CSKGpuPhotonMapImpl::layout(char const* what, bool walk) const {
     Layout l;
     uint32_t const n = data_.count, rb = data_.record_bytes;
-    l.source = {data_.nodes, data_.records, data_.times, n, rb, {}, {}, policy_, data_.generation};
+    l.source = {data_.nodes, data_.records, data_.times,      n,  rb, {},
+                {},          policy_,       data_.generation, kd_};
     for (int a = 0; a < 3; ++a) {
         l.source.lo[a] = data_.lo[a];
         l.source.hi[a] = data_.hi[a];
@@ -163,7 +164,7 @@ CSKGpuPhotonMapImpl::Layout CSKGpuPhotonMapImpl::layout(char const* what) const 
         };
         apart(l.nodes.get(), sizeof(csk::PhotonNode), node_offset(rb));
         apart(l.records.get(), rb, 0);
-        if (!kd_) { // no times: they take Knn
+        if (walk && !kd_) { // no times: they take Knn
             std::size_t bytes = 0;
             check_cuda(csk::detail::kd_order_bytes(n, bytes), (w + "the kd order").c_str());
             DeviceMemory scratch, ordered, sorted;
@@ -183,8 +184,10 @@ CSKGpuPhotonMapImpl::Layout CSKGpuPhotonMapImpl::layout(char const* what) const 
             csk::detail::kd_box(box, l.source.lo, l.source.hi);
             l.nodes = std::move(ordered);
             l.records = std::move(sorted);
+            l.source.kd = true;
         }
-        check_cuda(csk::detail::kd_reach(l.nodes.get(), n, s), (w + "reach").c_str());
+        if (walk)
+            check_cuda(csk::detail::kd_reach(l.nodes.get(), n, s), (w + "reach").c_str());
         check_cuda(cudaStreamSynchronize(stream(device)), "cudaStreamSynchronize");
     } catch (...) {
         csk::detail::drain(device);
@@ -200,7 +203,7 @@ void CSKGpuPhotonMapImpl::download(CSKPhotonMapImpl& cpu) const {
         return; // as an upload: no CUDA call
     csk::detail::Scope const scope(*device->gpu);
     try {
-        Layout const l = layout("cskGpuPhotonMapDownload");
+        Layout const l = layout("cskGpuPhotonMapDownload", true);
         Source const& m = l.source;
         CSKPhotonMapImpl::Arrays const a = cpu.receive(m.n, m.record_bytes, m.times != nullptr);
         if (m.n) {
@@ -224,7 +227,7 @@ void CSKGpuPhotonMapImpl::copy_from(CSKGpuPhotonMapImpl const& from) {
     if (from.data_.generation == data_.generation)
         return;
     csk::detail::Scope const there(*from.device->gpu);
-    Layout const l = from.layout("cskGpuPhotonMapCopyFrom");
+    Layout const l = from.layout("cskGpuPhotonMapCopyFrom", desc_.accel == CSK_GPU_ACCEL_NONE);
     take(l.source, "cskGpuPhotonMapCopyFrom");
 }
 
