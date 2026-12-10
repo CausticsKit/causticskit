@@ -143,7 +143,9 @@ extern "C" __global__ void __anyhit__gather() { csk::optix::gather_anyhit<Sum>()
   program. It sums in fixed point (`tests/gpu/kd_walk.h`'s `LinkVisit`, a `FixedSum<1>`),
   or is `csk::KList<K>`, unbiased in any order (`klist.cu`).
 - Beam programs keep their own traversal. A beam map's primitive is a piece: the
-  intersection program tests `view.hit(p, q, h)`, credits beam `view.beam(p)` and sums
+  intersection program tests `view.hit(p, q, h)` and only then reads beam `view.beam(p)`'s
+  record, a load after the piece's (read first, it cost mr-sanders 3-7 % on the RTX 3090,
+  PLAN.md §41), credits the beam and sums
   through `csk::optix::fixed_sum_payload` and `set_fixed_sum_payload`; the raygen packs the
   six payload words itself (`tests/gpu/beam.cu`).
 - Without a ray-tracing pipeline, a map uploaded or built with
