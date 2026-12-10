@@ -171,8 +171,9 @@ CSK_API void cskReleaseGpuPhotonMap(CSKGpuPhotonMap map) CSK_NOEXCEPT;
    (CSK_ERROR_CAPACITY). The CPU map must not be built or cleared meanwhile. */
 CSK_API bool cskGpuPhotonMapUpload(CSKGpuPhotonMap map, CSKPhotonMap cpu) CSK_NOEXCEPT;
 /* Copies the GPU map into a CPU map (any CPU device's) as a CPU build over its deposits would
-   hold them, but for the order within a leaf where the device ordered them: in a kd order
-   with their radii and reach, their records, times and box, the build's radius policy, and
+   hold them, but, where the device ordered them or found their Knn radii, for
+   cskGpuPhotonMapBuild's differences from cskPhotonMapBuild: in a kd order with their radii and
+   reach, their records, times and box, the build's radius policy, and
    the GPU map's generation, so that an upload of it to this map copies nothing. Under an IAS
    or GAS the deposits are first copied apart from their records on the device, 24 B a
    deposit and its record, and, where they are in no kd order (a device build's Global or
@@ -183,11 +184,11 @@ CSK_API bool cskGpuPhotonMapUpload(CSKGpuPhotonMap map, CSKPhotonMap cpu) CSK_NO
    must not be built, uploaded, copied into or cleared meanwhile. */
 CSK_API bool cskGpuPhotonMapDownload(CSKGpuPhotonMap map, CSKPhotonMap cpu) CSK_NOEXCEPT;
 /* Copies another GPU map, of any GPU device, into this one, as cskGpuPhotonMapUpload copies a
-   CPU map: the other map's deposits, copied apart from their records on its device and, for a
-   NONE map, put in kd order with their reach as cskGpuPhotonMapDownload puts them, are copied
-   between the devices by unified addressing, then this map's acceleration structure is built
-   over them; into an IAS or GAS map they keep the other map's order and box. It takes the
-   other map's generation. Refusals and failures as
+   CPU map: the other map's deposits (under an IAS or GAS first copied apart from their records
+   on its device and, into a NONE map, put in kd order with their reach as
+   cskGpuPhotonMapDownload puts them) are copied between the devices by unified addressing, then
+   this map's acceleration structure is built over them; into an IAS or GAS map they keep the
+   other map's order and box. It takes the other map's generation. Refusals and failures as
    cskGpuPhotonMapUpload's, but one on the other device, as cskGpuPhotonMapDownload's there,
    leaves both maps as they were; either's is this map's device's error. The other map must
    not be built, uploaded, copied into or cleared meanwhile. xpu builds on one GPU and copies

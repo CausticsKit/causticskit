@@ -44,7 +44,7 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     };
     // The map's Source on its device: under NONE its arrays, under an accel copies made apart
     // from its photons, which for a kd walk (`walk`) are put in kd order as build() orders
-    // them, if they are in none, and given their reach. Waits for the stream.
+    // them, if they are in none, and given their reach; under an accel it waits for the stream.
     struct Layout {
         csk::detail::DeviceMemory nodes, records;
         Source source;

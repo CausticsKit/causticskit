@@ -986,6 +986,10 @@ TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
                 csk::PhotonMap c(dev);
                 ASSERT_TRUE(g.download(c));
                 EXPECT_EQ(map_bytes(c), map_bytes(want));
+                float clo[3], chi[3];
+                ASSERT_TRUE(cskPhotonMapGetBounds(c.get(), clo, chi));
+                EXPECT_TRUE(std::equal(lo, lo + 3, clo));
+                EXPECT_TRUE(std::equal(hi, hi + 3, chi));
                 ASSERT_TRUE(host_error());
                 EXPECT_TRUE(g.copy_from(from));
                 EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
