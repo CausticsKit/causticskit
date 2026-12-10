@@ -145,9 +145,9 @@ extern "C" __global__ void __anyhit__gather() { csk::optix::gather_anyhit<Sum>()
 - Beam programs keep their own traversal. A beam map's primitive is a piece: the
   intersection program tests `view.hit(p, q, h)` and only then reads beam `view.beam(p)`'s
   record, a load after the piece's (read first, it cost mr-sanders 3-7 % on the RTX 3090,
-  PLAN.md §41), credits the beam and sums
-  through `csk::optix::fixed_sum_payload` and `set_fixed_sum_payload`; the raygen packs the
-  six payload words itself (`tests/gpu/beam.cu`).
+  PLAN.md §41), credits the beam and sums through `csk::optix::fixed_sum_payload` and
+  `set_fixed_sum_payload`; the raygen packs the six payload words itself
+  (`tests/gpu/beam.cu`).
 - Without a ray-tracing pipeline, a map uploaded or built with
   `MapDesc::accel = CSK_GPU_ACCEL_NONE` gives a `PhotonMapView` over device memory through
   `view<R>()`, and `csk::pick` and `csk::gather` run in a plain CUDA kernel

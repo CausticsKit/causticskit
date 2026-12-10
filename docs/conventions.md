@@ -368,10 +368,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
     PTX keeps the source's order: `HgMedium`'s `flux * (sigma_s * Tr * c)` became
     `((sigma_s * flux) * Tr) * c`, 1-3 ulps off on 24159-24277 of 52411 hits per
     channel. Across a branch's merge the order held, so a host that needs another
-    implementation's bits can keep the flux multiply after the hit's branch, though it then
-    reads each candidate's record before its hit (mr-sanders did, until a GPU piece's beam
-    was a load away: PLAN.md §41); `csk::HgMedium` multiplies within its block
-    (`records.h`:83);
+    implementation's bits can keep the flux multiply after the hit's branch;
+    `csk::HgMedium` multiplies within its block (`records.h`:83);
   - given nvcc's PTX rather than OptiX-IR, OptiX compiled `div.approx(x, sqrt.approx(y))`
     differently with the sqrt in another block (16604 of 52411 hits differ). Give OptiX
     OptiX-IR, as mr-sanders does.

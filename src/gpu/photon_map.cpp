@@ -220,7 +220,7 @@ void CSKGpuPhotonMapImpl::download(CSKPhotonMapImpl& cpu) const {
 }
 
 // The source's layout is made, and freed, in its context; the copy, by unified addressing (CUDA
-// Programming Guide, peer-to-peer memory copy), on this map's stream.
+// Programming Guide §3.4.2.1), on this map's stream.
 void CSKGpuPhotonMapImpl::copy_from(CSKGpuPhotonMapImpl const& from) {
     if (from.data_.generation == data_.generation)
         return;
