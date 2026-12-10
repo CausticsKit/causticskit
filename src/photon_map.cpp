@@ -544,6 +544,23 @@ void CSKPhotonMapImpl::bounds(float lo[3], float hi[3]) const {
     }
 }
 
+CSKPhotonMapImpl::Arrays CSKPhotonMapImpl::receive(uint32_t n, uint32_t record_bytes, bool timed) {
+    clear();
+    nodes_.resize_for_overwrite(n, "photon map: nodes");
+    records_.resize_for_overwrite(std::size_t{n} * record_bytes, "photon map: records");
+    times_.resize_for_overwrite(timed ? n : 0, "photon map: times");
+    record_bytes_ = record_bytes;
+    return {nodes_.data(), records_.data(), timed ? times_.data() : nullptr};
+}
+
+void CSKPhotonMapImpl::take(float const lo[3], float const hi[3], CSKRadiusPolicy policy,
+                            uint32_t generation) noexcept {
+    lo_ = csk::Vec3f(lo[0], lo[1], lo[2]);
+    hi_ = csk::Vec3f(hi[0], hi[1], hi[2]);
+    policy_ = policy;
+    generation_ = generation;
+}
+
 void CSKPhotonMapImpl::discard() noexcept {
     lo_ = csk::Vec3f(csk::detail::kInfinity);
     hi_ = csk::Vec3f(-csk::detail::kInfinity);

@@ -334,6 +334,26 @@ CSK_API bool cskGpuPhotonMapUpload(CSKGpuPhotonMap m, CSKPhotonMap cpu) CSK_NOEX
     });
 }
 
+CSK_API bool cskGpuPhotonMapDownload(CSKGpuPhotonMap m, CSKPhotonMap cpu) CSK_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(cpu != nullptr, "cskGpuPhotonMapDownload: null map");
+        m->download(*cpu);
+        return true;
+    });
+}
+
+CSK_API bool cskGpuPhotonMapCopyFrom(CSKGpuPhotonMap m, CSKGpuPhotonMap from) CSK_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        check(from != nullptr, "cskGpuPhotonMapCopyFrom: null map");
+        m->copy_from(*from);
+        return true;
+    });
+}
+
 CSK_API void cskGpuPhotonMapClear(CSKGpuPhotonMap m) CSK_NOEXCEPT {
     if (m)
         m->clear();
@@ -354,6 +374,12 @@ CSK_API CSKGpuPhotonMap cskNewGpuPhotonMap(CSKDevice d, CSKGpuMapDesc const*) CS
 CSK_API void cskRetainGpuPhotonMap(CSKGpuPhotonMap) CSK_NOEXCEPT {}
 CSK_API void cskReleaseGpuPhotonMap(CSKGpuPhotonMap) CSK_NOEXCEPT {}
 CSK_API bool cskGpuPhotonMapUpload(CSKGpuPhotonMap, CSKPhotonMap) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuPhotonMapDownload(CSKGpuPhotonMap, CSKPhotonMap) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuPhotonMapCopyFrom(CSKGpuPhotonMap, CSKGpuPhotonMap) CSK_NOEXCEPT {
     return false;
 }
 CSK_API void cskGpuPhotonMapClear(CSKGpuPhotonMap) CSK_NOEXCEPT {}

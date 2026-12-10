@@ -46,6 +46,18 @@ struct CSKPhotonMapImpl : csk::detail::Object {
     // (plan-m3 graft 12).
     CSKRadiusPolicy policy() const { return policy_; }
 
+    // A GPU map's download (gpu/photon_map.cpp): the cleared map's arrays for n deposits in
+    // kd order, with their records and, if timed, times, for the caller to fill; then take()
+    // sets what a build would. Throws a Failure; the caller clears the map on any failure.
+    struct Arrays {
+        csk::PhotonNode* nodes;
+        uint8_t* records;
+        csk::PhotonTime* times;
+    };
+    Arrays receive(uint32_t n, uint32_t record_bytes, bool timed);
+    void take(float const lo[3], float const hi[3], CSKRadiusPolicy policy,
+              uint32_t generation) noexcept;
+
   private:
     void discard() noexcept; // clear() without the generation
 

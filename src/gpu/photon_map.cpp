@@ -70,22 +70,28 @@ void CSKGpuPhotonMapImpl::build_accel(DeviceMemory nodes, uint32_t n, char const
     map_.accel.build(device, std::move(nodes), n, desc_);
 }
 
+void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
+    CSKPhotonMapData const m = cpu.data();
+    Source s{m.nodes, m.records, m.times,      m.count,     m.record_bytes,
+             {},      {},        cpu.policy(), m.generation};
+    cpu.bounds(s.lo, s.hi);
+    take(s, "cskGpuPhotonMapUpload");
+}
+
 // mr-sanders AoPool::upload_caustics (path_pool.cpp:670-693). Under an accel it interleaves on
 // the device, as that did on the host: the records' staging is freed before the nodes' is
 // allocated, the boxes overwrite the latter, and the structure is built last, as over arrays.
-void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
-    CSKPhotonMapData const m = cpu.data();
+void CSKGpuPhotonMapImpl::take(Source const& m, char const* what) {
     if (m.generation == data_.generation)
         return; // critic G9: no CUDA call
     csk::detail::Scope const scope(*device->gpu);
     empty(); // a refusal or failure leaves no generation, so the next upload copies
     // A PerQuery map's radii are infinite until its query's (plan-m3 graft 12); an empty map,
     // whatever its last build, has none.
-    if (desc_.accel != CSK_GPU_ACCEL_NONE && m.count && cpu.policy() == CSK_RADIUS_PER_QUERY)
+    if (desc_.accel != CSK_GPU_ACCEL_NONE && m.n && m.policy == CSK_RADIUS_PER_QUERY)
         throw Failure(CSK_ERROR_UNSUPPORTED,
-                      "cskGpuPhotonMapUpload: a PerQuery map takes CSK_GPU_ACCEL_NONE");
-    char const* const what = "cskGpuPhotonMapUpload";
-    uint32_t const n = m.count;
+                      std::string(what) + ": a PerQuery map takes CSK_GPU_ACCEL_NONE");
+    uint32_t const n = m.n;
     if (desc_.accel == CSK_GPU_ACCEL_NONE) {
         map_.upload(device, desc_, what, "deposits", m.nodes, sizeof(csk::PhotonNode), m.records,
                     m.record_bytes, m.times, n, csk::detail::photon_boxes);
@@ -122,7 +128,104 @@ void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
     data_.record_bytes = m.record_bytes;
     data_.generation = m.generation;
     data_.handle = map_.accel.handle();
-    cpu.bounds(data_.lo, data_.hi);
+    for (int a = 0; a < 3; ++a) {
+        data_.lo[a] = m.lo[a];
+        data_.hi[a] = m.hi[a];
+    }
+    policy_ = m.policy;
+    kd_ = true;
+}
+
+// Under an accel the nodes and records are copied apart from the photons; a map built in no kd
+// order is ordered as build() orders one, and the reach is set as under NONE.
+CSKGpuPhotonMapImpl::Layout CSKGpuPhotonMapImpl::layout(char const* what) const {
+    Layout l;
+    uint32_t const n = data_.count, rb = data_.record_bytes;
+    l.source = {data_.nodes, data_.records, data_.times, n, rb, {}, {}, policy_, data_.generation};
+    for (int a = 0; a < 3; ++a) {
+        l.source.lo[a] = data_.lo[a];
+        l.source.hi[a] = data_.hi[a];
+    }
+    if (desc_.accel == CSK_GPU_ACCEL_NONE || !n)
+        return l;
+    std::string const w = std::string(what) + ": ";
+    void* const s = device->gpu->desc.stream;
+    std::size_t const node_bytes = n * sizeof(csk::PhotonNode);
+    try {
+        l.nodes.allocate(device, node_bytes, 16, (w + "nodes").c_str());
+        l.records.allocate(device, std::size_t{n} * rb, 16, (w + "records").c_str());
+        auto const apart = [&](void* to, std::size_t bytes, std::size_t offset) {
+            if (bytes)
+                check_cuda(
+                    cudaMemcpy2DAsync(to, bytes, static_cast<char const*>(photons_.get()) + offset,
+                                      pitch_, bytes, n, cudaMemcpyDeviceToDevice, stream(device)),
+                    "cudaMemcpy2DAsync");
+        };
+        apart(l.nodes.get(), sizeof(csk::PhotonNode), node_offset(rb));
+        apart(l.records.get(), rb, 0);
+        if (!kd_) { // no times: they take Knn
+            std::size_t bytes = 0;
+            check_cuda(csk::detail::kd_order_bytes(n, bytes), (w + "the kd order").c_str());
+            DeviceMemory scratch, ordered, sorted;
+            scratch.allocate(device, bytes, 16, (w + "the kd order").c_str());
+            ordered.allocate(device, node_bytes, 16, (w + "nodes in kd order").c_str());
+            sorted.allocate(device, std::size_t{n} * rb, 16, (w + "records in kd order").c_str());
+            csk::detail::KdOrder order;
+            check_cuda(csk::detail::kd_order(l.nodes.get(), n, scratch.get(), order, s),
+                       (w + "the kd order").c_str());
+            check_cuda(csk::detail::kd_nodes(l.nodes.get(), order, n, ordered.get(), s),
+                       (w + "nodes in kd order").c_str());
+            if (rb)
+                check_cuda(csk::detail::kd_rows(l.records.get(), rb, order, n, sorted.get(), rb, s),
+                           (w + "records in kd order").c_str());
+            uint32_t box[6];
+            csk::detail::read_back(device, box, order.box, sizeof(box));
+            csk::detail::kd_box(box, l.source.lo, l.source.hi);
+            l.nodes = std::move(ordered);
+            l.records = std::move(sorted);
+        }
+        check_cuda(csk::detail::kd_reach(l.nodes.get(), n, s), (w + "reach").c_str());
+        check_cuda(cudaStreamSynchronize(stream(device)), "cudaStreamSynchronize");
+    } catch (...) {
+        csk::detail::drain(device);
+        throw;
+    }
+    l.source.nodes = l.nodes.get();
+    l.source.records = l.records.get();
+    return l;
+}
+
+void CSKGpuPhotonMapImpl::download(CSKPhotonMapImpl& cpu) const {
+    if (cpu.data().generation == data_.generation)
+        return; // as an upload: no CUDA call
+    csk::detail::Scope const scope(*device->gpu);
+    try {
+        Layout const l = layout("cskGpuPhotonMapDownload");
+        Source const& m = l.source;
+        CSKPhotonMapImpl::Arrays const a = cpu.receive(m.n, m.record_bytes, m.times != nullptr);
+        if (m.n) {
+            csk::detail::read_back(device, a.nodes, m.nodes, m.n * sizeof(csk::PhotonNode));
+            if (m.record_bytes)
+                csk::detail::read_back(device, a.records, m.records,
+                                       std::size_t{m.n} * m.record_bytes);
+            if (m.times)
+                csk::detail::read_back(device, a.times, m.times, m.n * sizeof(csk::PhotonTime));
+        }
+        cpu.take(m.lo, m.hi, m.policy, m.generation);
+    } catch (...) {
+        cpu.clear();
+        throw;
+    }
+}
+
+// The source's layout is made, and freed, in its context; the copy, by unified addressing (CUDA
+// Programming Guide, peer-to-peer memory copy), on this map's stream.
+void CSKGpuPhotonMapImpl::copy_from(CSKGpuPhotonMapImpl const& from) {
+    if (from.data_.generation == data_.generation)
+        return;
+    csk::detail::Scope const there(*from.device->gpu);
+    Layout const l = from.layout("cskGpuPhotonMapCopyFrom");
+    take(l.source, "cskGpuPhotonMapCopyFrom");
 }
 
 // Kern et al. 2023 sec. 3.5's per-iteration build, from deposits of a known count (plan-m3 2.3
@@ -252,6 +355,8 @@ void CSKGpuPhotonMapImpl::build(CSKGpuDepositArrays const& a, CSKRadiusDesc cons
     data_.record_bytes = a.record_bytes;
     data_.generation = csk::detail::next_generation();
     data_.handle = map_.accel.handle();
+    policy_ = radius.policy;
+    kd_ = kd;
 }
 
 void CSKGpuPhotonMapImpl::empty() noexcept {

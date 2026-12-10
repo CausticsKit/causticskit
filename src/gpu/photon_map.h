@@ -15,8 +15,11 @@ CSK_API_NAMESPACE_BEGIN
 struct CSKGpuPhotonMapImpl : csk::detail::Object {
     CSKGpuPhotonMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc);
 
-    // cskGpuPhotonMapUpload after its argument checks; a failure leaves the map empty.
+    // cskGpuPhotonMapUpload, Download and CopyFrom after their argument checks; a failed
+    // upload or copy leaves the map empty, a failed download the CPU map.
     void upload(CSKPhotonMapImpl const& cpu);
+    void download(CSKPhotonMapImpl& cpu) const;
+    void copy_from(CSKGpuPhotonMapImpl const& from);
     // cskGpuPhotonMapBuild and BuildDeposits (`what`) after their argument checks, on the
     // emptied map, over a's deposits, which it copies; a failure leaves the map empty.
     void build(CSKGpuDepositArrays const& a, CSKRadiusDesc const& radius, char const* what);
@@ -27,6 +30,25 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     CSKGpuMapDesc const& desc() const { return desc_; }
 
   private:
+    // A map's photons as a CPU map holds them (PLAN.md Q17): nodes in kd order with their
+    // radii and reach, then records and times, in host or any device's memory (unified
+    // addressing), and what else a CPU map keeps.
+    struct Source {
+        void const *nodes, *records, *times;
+        uint32_t n, record_bytes;
+        float lo[3], hi[3];
+        CSKRadiusPolicy policy;
+        uint32_t generation;
+    };
+    // The map's Source on its device: under NONE its arrays, under an accel copies made apart
+    // from its photons, in a kd order of its own if the build made none. Waits for the stream.
+    struct Layout {
+        csk::detail::DeviceMemory nodes, records;
+        Source source;
+    };
+    Layout layout(char const* what) const;
+    // upload's and copy_from's: copies `m` into the emptied map, then builds its structure.
+    void take(Source const& m, char const* what);
     // photons_ for n photons of record_bytes; throws a Failure.
     void reserve(uint32_t n, uint32_t record_bytes, char const* what);
     // Queues the copy of n packed rows of `bytes` from device memory into each photon at
@@ -40,6 +62,8 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     csk::detail::DeviceMemory photons_; // under an accel
     std::size_t pitch_ = 0;             // a photon's bytes
     CSKGpuPhotonMapData data_;
+    CSKRadiusPolicy policy_ = CSK_RADIUS_KNN; // as CSKPhotonMapImpl's
+    bool kd_ = false;                         // under an accel, whether the photons are in kd order
 };
 
 CSK_API_NAMESPACE_END

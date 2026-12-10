@@ -815,6 +815,221 @@ TEST(GpuPhotonMap, TwoGpusTakeOneCpuMap) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
+namespace {
+
+// What a gather over m finds at 64 points, each photon by its record's guide, with its weight.
+std::vector<std::pair<uint32_t, float>> gathered(csk::PhotonMap const& m) {
+    PhotonMapView<RgbPhoton> const v = m.view<RgbPhoton>();
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    std::vector<std::pair<uint32_t, float>> found;
+    for (int k = 0; k < 64; ++k) {
+        Query q;
+        q.x = {u01(rng), u01(rng), u01(rng)};
+        csk::gather(v, q, Kernel::Cone,
+                    [&](uint32_t i, float w) { found.emplace_back(v.records[i].guide, w); });
+    }
+    std::sort(found.begin(), found.end());
+    return found;
+}
+
+// A GPU map built on the device over the host's arrays of w, with Knn, Global or Deposited radii.
+csk::Radius const kPolicies[] = {csk::Radius::knn(8, 0.1f), csk::Radius::global(0.05f, 0.5f, 0),
+                                 csk::Radius::deposited()};
+
+} // namespace
+
+// xpu (PLAN.md 40, B): a download is the CPU map a CPU build of the GPU map's deposits makes
+// for its gathers, under every accel and policy: each deposit once with its record and the
+// device's radius, the CPU build's, in a kd order with reach, the CPU build's box and the GPU
+// map's generation, so an upload of it back and a second download make no CUDA call. A map
+// uploaded with times comes back as the CPU map's bytes. A failure (the CPU device's budget)
+// leaves the CPU map empty; an empty GPU map downloads as one.
+TEST(GpuPhotonMap, DownloadsAsTheCpuBuildsIt) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::gpu::Device const gd = gpu_device(optix.context);
+    uint32_t const n = 1500;
+    std::vector<Stored> const w = deposits(n);
+    std::vector<PhotonNode> nodes(n);
+    std::vector<RgbPhoton> records(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        nodes[i].pos = w[i].d.pos;
+        nodes[i].radius = w[i].d.radius;
+        nodes[i].host_bits = w[i].d.host_bits;
+        records[i] = w[i].record;
+    }
+    DeviceArray<PhotonNode> const dn(nodes);
+    DeviceArray<RgbPhoton> const dr(records);
+    csk::gpu::DepositArrays<RgbPhoton> const a{dn.get(), dr.get(), nullptr, n};
+    for (csk::Radius const& r : kPolicies) {
+        csk::PhotonMap const want = cpu_map(dev, w, r);
+        PhotonMapView<RgbPhoton> const wv = want.view<RgbPhoton>();
+        std::vector<float> const want_radii = radii(w, wv.nodes, wv.records);
+        for (CSKGpuAccel accel : kAccels) {
+            SCOPED_TRACE(testing::Message() << "policy " << r.desc.policy << " accel " << accel);
+            csk::gpu::PhotonMap g(gd, with(accel));
+            ASSERT_TRUE(g.build(a, r));
+            csk::PhotonMap c(dev);
+            ASSERT_TRUE(g.download(c));
+            EXPECT_EQ(c.generation(), g.generation());
+            PhotonMapView<RgbPhoton> const v = c.view<RgbPhoton>();
+            ASSERT_EQ(v.n, n);
+            EXPECT_EQ(v.times, nullptr);
+            EXPECT_EQ(radii(w, v.nodes, v.records), want_radii);
+            KdOrder tree{v.nodes, true};
+            tree.reach(0, n);
+            EXPECT_EQ(tree.bad, 0u);
+            for (int k = 0; k < 3; ++k) {
+                EXPECT_EQ(v.lo[k], wv.lo[k]);
+                EXPECT_EQ(v.hi[k], wv.hi[k]);
+            }
+            std::vector<std::pair<uint32_t, float>> const found = gathered(c);
+            EXPECT_FALSE(found.empty());
+            EXPECT_EQ(found, gathered(want));
+            if (accel == CSK_GPU_ACCEL_NONE) {
+                PhotonMapView<RgbPhoton> const gv = g.view<RgbPhoton>();
+                std::vector<unsigned char> b = device_bytes(gv.nodes, n);
+                std::vector<unsigned char> const rb = device_bytes(gv.records, n);
+                b.insert(b.end(), rb.begin(), rb.end());
+                EXPECT_EQ(map_bytes(c), b);
+            }
+            ASSERT_TRUE(host_error()); // neither call makes one
+            EXPECT_TRUE(g.upload(c));
+            EXPECT_TRUE(g.download(c));
+            EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+        }
+    }
+
+    csk::PhotonMap const m = cpu_map(dev, 1000, csk::Radius::knn(8, 0.1f), true);
+    for (CSKGpuAccel accel : kAccels) {
+        SCOPED_TRACE(testing::Message() << "uploaded, accel " << accel);
+        csk::gpu::PhotonMap g(gd, with(accel));
+        ASSERT_TRUE(g.upload(m));
+        csk::PhotonMap c(dev);
+        ASSERT_TRUE(g.download(c));
+        EXPECT_EQ(map_bytes(c), map_bytes(m));
+        EXPECT_EQ(c.generation(), m.generation());
+
+        csk::Device small(csk::DeviceDesc::defaults());
+        csk::PhotonMap d = cpu_map(small, 10, csk::Radius::deposited());
+        uint32_t const before = d.generation();
+        ASSERT_TRUE(small.set_memory_budget(1));
+        EXPECT_FALSE(g.download(d));
+        EXPECT_EQ(gd.error(), CSK_ERROR_OUT_OF_MEMORY);
+        EXPECT_EQ(d.size(), 0u);
+        EXPECT_NE(d.generation(), before);
+        EXPECT_NE(d.generation(), g.generation());
+        ASSERT_TRUE(small.set_memory_budget(0));
+        g.clear();
+        ASSERT_TRUE(g.download(c));
+        EXPECT_EQ(c.size(), 0u);
+        EXPECT_EQ(c.generation(), 0u);
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// xpu: a copy from another GPU map, of another device, holds what the other map would download,
+// under every accel on either side and every policy, at its generation; a second copy makes no
+// CUDA call. A PerQuery map is refused under an accel (CSK_ERROR_UNSUPPORTED), which empties
+// the map; a failure on the other device (its budget) leaves both maps as they were.
+TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::gpu::Device const here = gpu_device(optix.context);
+    csk::gpu::Device there = gpu_device(optix.context);
+    uint32_t const n = 1200;
+    std::vector<Stored> const w = deposits(n);
+    std::vector<PhotonNode> nodes(n);
+    std::vector<RgbPhoton> records(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        nodes[i].pos = w[i].d.pos;
+        nodes[i].radius = w[i].d.radius;
+        nodes[i].host_bits = w[i].d.host_bits;
+        records[i] = w[i].record;
+    }
+    DeviceArray<PhotonNode> const dn(nodes);
+    DeviceArray<RgbPhoton> const dr(records);
+    csk::gpu::DepositArrays<RgbPhoton> const a{dn.get(), dr.get(), nullptr, n};
+    for (csk::Radius const& r : kPolicies)
+        for (CSKGpuAccel from_accel : kAccels) {
+            csk::gpu::PhotonMap from(there, with(from_accel));
+            ASSERT_TRUE(from.build(a, r));
+            csk::PhotonMap want(dev);
+            ASSERT_TRUE(from.download(want));
+            for (CSKGpuAccel accel : kAccels) {
+                SCOPED_TRACE(testing::Message() << "policy " << r.desc.policy << " from "
+                                                << from_accel << " to " << accel);
+                csk::gpu::PhotonMap g(here, with(accel));
+                ASSERT_TRUE(g.copy_from(from));
+                EXPECT_EQ(g.generation(), from.generation());
+                EXPECT_EQ(g.size(), n);
+                EXPECT_EQ(g.handle() != 0, accel != CSK_GPU_ACCEL_NONE);
+                csk::PhotonMap c(dev);
+                ASSERT_TRUE(g.download(c));
+                EXPECT_EQ(map_bytes(c), map_bytes(want));
+                ASSERT_TRUE(host_error());
+                EXPECT_TRUE(g.copy_from(from));
+                EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+            }
+        }
+
+    csk::gpu::PhotonMap from(there, with(CSK_GPU_ACCEL_NONE)), g(here, with(CSK_GPU_ACCEL_GAS));
+    ASSERT_TRUE(from.build(a, csk::Radius::per_query()));
+    EXPECT_FALSE(g.copy_from(from));
+    EXPECT_EQ(here.error(), CSK_ERROR_UNSUPPORTED);
+    EXPECT_EQ(g.size(), 0u);
+    EXPECT_EQ(g.generation(), 0u);
+    csk::gpu::PhotonMap knn(there, with(CSK_GPU_ACCEL_GAS)), global(there, with(CSK_GPU_ACCEL_GAS));
+    ASSERT_TRUE(knn.build(a, csk::Radius::knn(8, 0.1f)));
+    ASSERT_TRUE(global.build(a, kPolicies[1]));
+    ASSERT_TRUE(g.copy_from(knn));
+    ASSERT_TRUE(there.set_memory_budget(static_cast<int64_t>(there.stat("memory.bytes")) + 1));
+    EXPECT_FALSE(g.copy_from(global)); // its layout's
+    EXPECT_EQ(here.error(), CSK_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(g.generation(), knn.generation());
+    EXPECT_EQ(g.size(), n);
+    EXPECT_EQ(global.size(), n);
+    ASSERT_TRUE(there.set_memory_budget(0));
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// xpu across two GPUs: a map built on each is copied to the other, its photons on the other's
+// device, and both download alike.
+TEST(GpuPhotonMap, TwoGpusCopyEachOthersMap) {
+    if (!two_gpus())
+        GTEST_SKIP() << "fewer than two CUDA devices";
+    Optix const optix[2] = {Optix(0), Optix(1)};
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::PhotonMap const m = cpu_map(dev, 1000, csk::Radius::knn(8, 0.1f), true);
+    csk::gpu::Device g[2];
+    csk::gpu::PhotonMap built[2], copied[2];
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(cudaSetDevice(i), cudaSuccess);
+        g[i] = gpu_device(optix[i].context, nullptr, i);
+        built[i] = csk::gpu::PhotonMap(g[i], with(i ? CSK_GPU_ACCEL_NONE : CSK_GPU_ACCEL_GAS));
+        copied[i] = csk::gpu::PhotonMap(g[i], with(i ? CSK_GPU_ACCEL_GAS : CSK_GPU_ACCEL_NONE));
+        ASSERT_TRUE(built[i].upload(m));
+    }
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_TRUE(copied[i].copy_from(built[1 - i]));
+        EXPECT_EQ(copied[i].generation(), m.generation());
+        cudaPointerAttributes at{};
+        void const* p = i ? static_cast<void const*>(copied[i].photons<RgbPhoton>().photons)
+                          : static_cast<void const*>(copied[i].view<RgbPhoton>().nodes);
+        ASSERT_EQ(cudaPointerGetAttributes(&at, p), cudaSuccess);
+        EXPECT_EQ(at.device, i);
+        csk::PhotonMap c(dev);
+        ASSERT_TRUE(copied[i].download(c));
+        EXPECT_EQ(map_bytes(c), map_bytes(m));
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
 // Plan-m3 GL9: a build on the device over a host's own arrays copies them, which stay as they
 // were, and sets each deposit's radius by the policy, Global's csk::radius::global bit for bit
 // (whatever was deposited) or Deposited's own, +inf kept, with the reserved fields zeroed;

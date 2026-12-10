@@ -20,7 +20,8 @@ void queue_fault(cudaStream_t stream);
 
 // After the fault, from a thread with no context current, each object's call that would do work
 // fails (plan-m5 GH3b; causticskit_gpu.h:13-14: the fault returns at every later call): uploads of
-// CPU photon and beam maps of a new generation, a photon or beam store's Compact and non-empty
+// CPU photon and beam maps of a new generation, a download and a copy of a photon map, a photon
+// or beam store's Compact and non-empty
 // Download, builds on the device, a collect and the clears, with CSK_ERROR_DEVICE, or
 // CSK_ERROR_OUT_OF_MEMORY where the host's allocator returns null as its cudaMalloc meets the fault
 // (causticskit_gpu.h:11-12, 31-32); a CPU map's Knn build with the device succeeds
@@ -63,7 +64,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
     csk::Device const parent = r.parent();
     csk::gpu::Device gdev[2] = {on(0, nullptr, &parent, &r), on(0, nullptr, &parent)};
     struct Objects {
-        csk::gpu::PhotonMap pm;
+        csk::gpu::PhotonMap pm, again; // again: a copy's source
         csk::gpu::BeamMap bm;
         csk::gpu::Guide guide;
         csk::gpu::Deposits<RgbPhoton> dep;
@@ -75,6 +76,8 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
     for (int i = 0; i < 2; ++i) {
         o[i].pm = csk::gpu::PhotonMap(gdev[i], md);
         ASSERT_TRUE(o[i].pm.upload(pm));
+        o[i].again = csk::gpu::PhotonMap(gdev[i], md);
+        ASSERT_TRUE(o[i].again.upload(again));
         if (beams) {
             o[i].bm = csk::gpu::BeamMap(gdev[i], md);
             ASSERT_TRUE(o[i].bm.upload(bm));
@@ -129,7 +132,10 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
                     << e;
             };
             csk::PhotonPass<RgbPhoton> pass(cpu);
+            csk::PhotonMap into(cpu); // which a failed download empties
+            fails(o[i].pm.download(into));
             fails(o[i].pm.upload(again), true);
+            fails(o[i].pm.copy_from(o[1 - i].again), true);
             if (beams)
                 fails(o[i].bm.upload(bm_again), true);
             fails(o[i].dep.download(pass, 0));

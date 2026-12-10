@@ -169,6 +169,24 @@ CSK_API void cskReleaseGpuPhotonMap(CSKGpuPhotonMap map) CSK_NOEXCEPT;
    acceleration structure (CSK_ERROR_UNSUPPORTED), and more deposits than OptiX's GAS holds
    (CSK_ERROR_CAPACITY). The CPU map must not be built or cleared meanwhile. */
 CSK_API bool cskGpuPhotonMapUpload(CSKGpuPhotonMap map, CSKPhotonMap cpu) CSK_NOEXCEPT;
+/* Copies the GPU map into a CPU map (any CPU device's) as a CPU build over its deposits would
+   hold them: in a kd order with their radii and reach, their records, times and box, the
+   build's radius policy, and the GPU map's generation, so that an upload of it to this map
+   copies nothing. Under an IAS or GAS the deposits are first copied apart from their records
+   on the device, 24 B a deposit and its record, and, if no Knn radii ordered them, put in kd
+   order there, as many bytes again and the order's scratch; it waits. When the CPU map holds
+   the GPU map's generation it returns true at once, with no CUDA call. Otherwise a failure
+   leaves the CPU map empty, as a failed cskPhotonMapBuild; a CUDA error not the library's
+   pending does nothing. The GPU map must not be built, uploaded or cleared meanwhile. */
+CSK_API bool cskGpuPhotonMapDownload(CSKGpuPhotonMap map, CSKPhotonMap cpu) CSK_NOEXCEPT;
+/* Copies another GPU map, of any GPU device, into this one, as cskGpuPhotonMapUpload copies a
+   CPU map: the other map's deposits as cskGpuPhotonMapDownload makes them, on its device,
+   copied between the devices by unified addressing, then this map's acceleration structure
+   built over them; it takes the other map's generation. Refusals and failures as
+   cskGpuPhotonMapUpload's, but one on the other device, as cskGpuPhotonMapDownload's there,
+   leaves both maps as they were. xpu builds on one GPU and copies the map to the others and
+   to the CPU. */
+CSK_API bool cskGpuPhotonMapCopyFrom(CSKGpuPhotonMap map, CSKGpuPhotonMap from) CSK_NOEXCEPT;
 /* Frees what the map holds and forgets its generation. It queues no work and does not wait
    itself; the free it calls may (cudaFree, the default, "may perform implicit
    synchronization"). */
