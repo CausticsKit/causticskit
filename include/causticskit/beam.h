@@ -29,12 +29,20 @@ struct PixelFootprint {
     float angle = 0.0f;
 };
 
-// [s0, s1) of a beam's axis, a GPU map's primitive (BeamMapView::pieces): a beam's first
-// piece starts at -inf and its last ends at +inf, so a hit lies in one of them.
+// [s0, s1) of a beam's axis, a map's primitive: a beam's first piece starts at -inf and its last
+// ends at +inf, so a hit lies in one of them.
 struct Piece {
     uint32_t beam;
     float s0, s1;
 };
+
+// A GPU map's primitive (BeamMapView::pieces): a piece with a copy of its beam's header, so a
+// hit reads one record, not the piece and then the header (PLAN.md §41).
+struct alignas(16) GpuPiece {
+    Header header;
+    Piece piece;
+};
+static_assert(sizeof(GpuPiece) == 48, "a GPU map's primitive, shared with the device");
 
 // The kernel's width at x, s along the beam from p0.
 CSK_HD inline float width(Header const& b, PixelFootprint const& f, Vec3f const& x, float s) {
@@ -128,14 +136,16 @@ template <class R> struct BeamMapView {
     R const* records = nullptr;
     PhotonTime const* times = nullptr;
     uint32_t n = 0;
-    beam::Piece const* pieces = nullptr; // a GPU map's primitives, where it has a structure
+    beam::GpuPiece const* pieces = nullptr; // a GPU map's primitives, where it has a structure
     beam::PixelFootprint footprint;
     CSK_HD R const& operator[](uint32_t i) const { return records[i]; }
     // Primitive p's beam.
-    CSK_HD uint32_t beam(uint32_t p) const { return pieces ? pieces[p].beam : p; }
+    CSK_HD uint32_t beam(uint32_t p) const { return pieces ? pieces[p].piece.beam : p; }
     // beam::hit for primitive p: its beam's, within its piece.
     CSK_HD bool hit(uint32_t p, beam::Query const& q, beam::Hit& h) const {
-        return beam::hit(headers[beam(p)], q, h, footprint, pieces ? pieces + p : nullptr);
+        if (!pieces)
+            return beam::hit(headers[p], q, h, footprint);
+        return beam::hit(pieces[p].header, q, h, footprint, &pieces[p].piece);
     }
 };
 

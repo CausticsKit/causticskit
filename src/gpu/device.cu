@@ -30,7 +30,8 @@ __global__ void cut_count_kernel(beam::Header const* beams, uint32_t n, beam::Pi
 }
 
 __global__ void cut_write_kernel(beam::Header const* beams, uint32_t n, beam::PixelFootprint f,
-                                 float k, uint64_t const* first, beam::Piece* pieces, Box* boxes) {
+                                 float k, uint64_t const* first, beam::GpuPiece* pieces,
+                                 Box* boxes) {
     uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n)
         return;
@@ -39,7 +40,7 @@ __global__ void cut_write_kernel(beam::Header const* beams, uint32_t n, beam::Pi
     float const pad = cut_pad(b, f);
     cut(b, f, k, i, [&](beam::Piece const& p) {
         Bounds3f const x = bounds(b, f, p, pad);
-        pieces[j] = p;
+        pieces[j] = {b, p};
         boxes[j++] = {{x.lo.x, x.lo.y, x.lo.z}, {x.hi.x, x.hi.y, x.hi.z}};
     });
 }
@@ -118,7 +119,7 @@ int piece_offsets(void* scratch, std::size_t& bytes, uint64_t const* counts, uin
 }
 
 int cut_write(void const* beams, uint32_t n, beam::PixelFootprint f, float k, uint64_t const* first,
-              beam::Piece* pieces, Box* boxes, void* stream) noexcept {
+              beam::GpuPiece* pieces, Box* boxes, void* stream) noexcept {
     cut_write_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
         static_cast<beam::Header const*>(beams), n, f, k, first, pieces, boxes);
     return cudaPeekAtLastError();

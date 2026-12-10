@@ -80,12 +80,13 @@ void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const
         GpuMap::check_capacity(*device->gpu, desc_, what, "pieces", static_cast<uint32_t>(total));
         counts.reset();
         scratch.reset();
-        pieces_.allocate(device, total * sizeof(csk::beam::Piece), 16, at.c_str());
+        pieces_.allocate(device, total * sizeof(csk::beam::GpuPiece), alignof(csk::beam::GpuPiece),
+                         at.c_str());
         DeviceMemory boxes;
         boxes.allocate(device, total * sizeof(OptixAabb), OPTIX_AABB_BUFFER_BYTE_ALIGNMENT,
                        (w + "boxes").c_str());
         check_cuda(cut_write(map_.items.get(), n, f, kOptixPieceWidths, f0,
-                             static_cast<csk::beam::Piece*>(pieces_.get()),
+                             static_cast<csk::beam::GpuPiece*>(pieces_.get()),
                              static_cast<Box*>(boxes.get()), s),
                    at.c_str());
         first.reset();

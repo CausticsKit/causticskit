@@ -43,7 +43,7 @@ int cut_count(void const* beams, uint32_t n, beam::PixelFootprint f, float k, ui
 int piece_offsets(void* scratch, std::size_t& bytes, uint64_t const* counts, uint64_t* first,
                   uint32_t n, void* stream) noexcept;
 int cut_write(void const* beams, uint32_t n, beam::PixelFootprint f, float k, uint64_t const* first,
-              beam::Piece* pieces, Box* boxes, void* stream) noexcept;
+              beam::GpuPiece* pieces, Box* boxes, void* stream) noexcept;
 // Queues a device beam build's check of n > 0 beam::Headers under f on `stream`: their
 // csk_reserved zeroed; found[0] = 1 where cskBeamMapBuild refuses one or, of the PhotonTimes
 // `times` if not null, a time is not finite, and found[1] counts the timed (h < 1). The

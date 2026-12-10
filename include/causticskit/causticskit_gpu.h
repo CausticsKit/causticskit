@@ -186,7 +186,7 @@ typedef struct CSKGpuBeamMapData {
     uint32_t record_bytes;
     uint32_t generation; /* the CPU map's last uploaded, a device build's own, or 0 */
     uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
-    /* IAS or GAS: the structure's primitives, a csk::beam::Piece each, the beams cut 8 widths
+    /* IAS or GAS: the structure's primitives, a csk::beam::GpuPiece each, the beams cut 8 widths
        long (BeamMapView::hit); NULL with NONE */
     const void* pieces;
     CSKPixelFootprint pixel_footprint; /* the beams' */
@@ -197,7 +197,7 @@ CSK_API CSKGpuBeamMap cskNewGpuBeamMap(CSKDevice gpu, const CSKGpuMapDesc* desc)
 CSK_API void cskRetainGpuBeamMap(CSKGpuBeamMap map) CSK_NOEXCEPT;
 CSK_API void cskReleaseGpuBeamMap(CSKGpuBeamMap map) CSK_NOEXCEPT;
 /* Copies a CPU beam map (any CPU device's) to the device and, but with NONE, cuts its beams
-   there under its pixel footprint into pieces 8 widths long (CSKGpuBeamMapData.pieces, 12 B a
+   there under its pixel footprint into pieces 8 widths long (CSKGpuBeamMapData.pieces, 48 B a
    piece) and builds the acceleration structure over their boxes; it waits for the work.
    Generations, failures, an empty map and OptiX's GAS limit, on the pieces, as
    cskGpuPhotonMapUpload's. Until the structure is built it holds the pieces' boxes (24 B a

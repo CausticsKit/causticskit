@@ -138,7 +138,7 @@ class BeamMap : public Handle<CSKGpuBeamMap, cskRetainGpuBeamMap, cskReleaseGpuB
         return {
             reinterpret_cast<beam::Header const*>(d.headers), static_cast<R const*>(d.records),
             reinterpret_cast<PhotonTime const*>(d.times),     d.count,
-            static_cast<beam::Piece const*>(d.pieces),        detail::footprint(d.pixel_footprint)};
+            static_cast<beam::GpuPiece const*>(d.pieces),     detail::footprint(d.pixel_footprint)};
     }
     uint64_t handle() const { return data().handle; }
     uint32_t size() const { return data().count; }
