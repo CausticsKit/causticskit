@@ -85,7 +85,7 @@ struct BeamNeighbours {
     csk::PhotonTime const* times;
     uint8_t const* timed;
     Vec3f at;
-    float time; // the asking beam's photon's, which its own chunks share
+    float time; // the asking beam's photon's, which its other beams share
     Near* near; // M of them
     int M;
     int k = 0;
