@@ -454,7 +454,8 @@ TEST(GpuPhotonMap, PeaksWithinOptixsSizing) {
     in.customPrimitiveArray.flags = &flags;
     in.customPrimitiveArray.numSbtRecords = 1;
     OptixAccelBuildOptions o{};
-    o.buildFlags = OPTIX_BUILD_FLAG_PREFER_FAST_BUILD | OPTIX_BUILD_FLAG_ALLOW_COMPACTION;
+    // The default's flags, HIGH
+    o.buildFlags = OPTIX_BUILD_FLAG_PREFER_FAST_TRACE | OPTIX_BUILD_FLAG_ALLOW_COMPACTION;
     o.operation = OPTIX_BUILD_OPERATION_BUILD;
     OptixAccelBufferSizes s{};
     ASSERT_EQ(optixAccelComputeMemoryUsage(optix.context, &o, &in, 1, &s), OPTIX_SUCCESS);
@@ -670,7 +671,7 @@ TEST(GpuPhotonMap, TakesPerQueryWithoutAccel) {
 // Plan-m3 2.3 and critic G15: what the builds pass OptiX, seen through the host's table, which
 // the runtime calls OptiX through. The GAS's input has the desc's geometry flags, a photon map's
 // REQUIRE_SINGLE_ANYHIT_CALL by default (optix_programs.h); both builds take the preference of
-// the desc's quality, PREFER_FAST_BUILD by default, and allow compaction and emit its size only
+// the desc's quality, PREFER_FAST_TRACE by default, and allow compaction and emit its size only
 // when the desc compacts.
 TEST(GpuPhotonMap, BuildsWithTheDescsFlags) {
     if (cuda_devices() == 0)
@@ -693,7 +694,7 @@ TEST(GpuPhotonMap, BuildsWithTheDescsFlags) {
             uint32_t const q = k++ % 3;
             csk::gpu::MapDesc md = with(CSK_GPU_ACCEL_IAS, compact);
             md.geometry_flags = flags;
-            if (q) // LOW the default's
+            if (q != CSK_BUILD_QUALITY_HIGH) // HIGH the default's
                 md.build_quality = static_cast<CSKBuildQuality>(q);
             csk::gpu::PhotonMap gm(g, md);
             builds.clear();

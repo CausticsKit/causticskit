@@ -301,11 +301,9 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   host's instance's. A lookup reaches the map only where its mask and the instance's
   share a bit (`OptixLink.ThroughAnInstancesOffsetAndMask`).
 - The structures' build preference (`CSKGpuMapDesc::build_quality`, Embree's qualities
-  as `CSKBeamMapDesc`'s): by default LOW, OptiX's `PREFER_FAST_BUILD`, for maps built
-  every pass; MEDIUM is no preference and HIGH `PREFER_FAST_TRACE`. HIGH rendered
-  mr-sanders' gwc5m in 0.974-0.976 of LOW's time and its other GPU scenes in
-  1.000-1.012 (PLAN.md 32); the order OptiX visits primitives in changes, so images do
-  too.
+  as `CSKBeamMapDesc`'s): by default HIGH, OptiX's `PREFER_FAST_TRACE`; MEDIUM is no
+  preference and LOW `PREFER_FAST_BUILD`, which builds faster with a smaller peak. The
+  order OptiX visits primitives in changes with it, so images do too.
 
 ### Pipeline requirements
 

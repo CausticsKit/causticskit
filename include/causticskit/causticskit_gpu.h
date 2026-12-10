@@ -116,7 +116,7 @@ typedef struct CSKGpuMapDesc {
     bool compact;             /* compacted after the build, where that is smaller */
     uint32_t np; /* a beam map's built time widths: CSKBeamMapDesc's np (16); a photon map's
                     radius desc has its own */
-    CSKBuildQuality build_quality; /* LOW, for maps built every pass */
+    CSKBuildQuality build_quality; /* HIGH */
     /* a beam map's device builds' beams' (csk::beam::width), as CSKBeamMapDesc's; an upload
        takes the CPU map's. None */
     CSKPixelFootprint pixel_footprint;
@@ -130,6 +130,7 @@ static inline void cskGpuMapDescInit(CSKGpuMapDesc* d) {
     d->geometry_flags = CSK_GPU_GEOMETRY_FLAGS_DEFAULT;
     d->compact = true;
     d->np = 16;
+    d->build_quality = CSK_BUILD_QUALITY_HIGH;
 }
 
 typedef struct CSKGpuPhotonMapImpl* CSKGpuPhotonMap;
