@@ -240,7 +240,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | View | From | For |
 |---|---|---|
 | `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `csk::optix::pick`, `gather`; empty for a NONE map |
-| `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded or built on the device |
+| `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded, copied or built on the device |
 | `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()`: primitive p is a piece of beam `beam(p)`, which `hit(p, q, h)` tests |
 | `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |

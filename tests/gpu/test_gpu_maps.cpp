@@ -932,8 +932,9 @@ TEST(GpuPhotonMap, DownloadsAsTheCpuBuildsIt) {
 }
 
 // xpu: a copy from another GPU map, of another device, holds what the other map would download,
-// under every accel on either side and every policy, at its generation; between accels it
-// makes no kd order the build made none of (its box empty); a second copy makes no CUDA call.
+// under every accel on either side and every policy, at its generation, with the download's
+// box; between accels it makes no kd order the build made none of (its box empty); a second
+// copy makes no CUDA call.
 // A PerQuery map is refused under an accel (CSK_ERROR_UNSUPPORTED), which empties the map; a
 // failure on the other device (its budget) leaves both maps as they were.
 TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
@@ -962,6 +963,8 @@ TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
             ASSERT_TRUE(from.build(a, r));
             csk::PhotonMap want(dev);
             ASSERT_TRUE(from.download(want));
+            float lo[3], hi[3];
+            ASSERT_TRUE(cskPhotonMapGetBounds(want.get(), lo, hi));
             for (CSKGpuAccel accel : kAccels) {
                 SCOPED_TRACE(testing::Message() << "policy " << r.desc.policy << " from "
                                                 << from_accel << " to " << accel);
@@ -976,6 +979,10 @@ TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
                 CSKGpuPhotonMapData d{};
                 ASSERT_TRUE(cskGpuPhotonMapGetData(g.get(), &d));
                 EXPECT_EQ(d.lo[0] > d.hi[0], unordered);
+                if (!unordered) {
+                    EXPECT_TRUE(std::equal(lo, lo + 3, d.lo));
+                    EXPECT_TRUE(std::equal(hi, hi + 3, d.hi));
+                }
                 csk::PhotonMap c(dev);
                 ASSERT_TRUE(g.download(c));
                 EXPECT_EQ(map_bytes(c), map_bytes(want));

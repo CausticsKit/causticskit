@@ -15,25 +15,25 @@ CSK_API_NAMESPACE_BEGIN
 struct CSKGpuPhotonMapImpl : csk::detail::Object {
     CSKGpuPhotonMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc);
 
-    // cskGpuPhotonMapUpload, Download and CopyFrom after their argument checks; a failed
-    // upload leaves the map empty, a failed download the CPU map, and a copy failing on this
-    // map's device this map, on the other's both maps as they were.
+    // cskGpuPhotonMapUpload, Download and CopyFrom after their argument checks. A failure
+    // leaves the map copied into empty, but for a copy's on the other map's device, which
+    // leaves both maps as they were.
     void upload(CSKPhotonMapImpl const& cpu);
     void download(CSKPhotonMapImpl& cpu) const;
     void copy_from(CSKGpuPhotonMapImpl const& from);
     // cskGpuPhotonMapBuild and BuildDeposits (`what`) after their argument checks, on the
     // emptied map, over a's deposits, which it copies; a failure leaves the map empty.
     void build(CSKGpuDepositArrays const& a, CSKRadiusDesc const& radius, char const* what);
-    // Empties the map, keeping its photons' memory for the next upload or build.
+    // Empties the map, keeping its photons' memory for the next upload, copy or build.
     void empty() noexcept;
     void clear() noexcept;
     CSKGpuPhotonMapData data() const { return data_; }
     CSKGpuMapDesc const& desc() const { return desc_; }
 
   private:
-    // A map's photons as a CPU map holds them (PLAN.md Q17): nodes with their radii, in kd
-    // order with their reach if `kd`, then records and times, in host or any device's memory
-    // (unified addressing), and what else a CPU map keeps.
+    // A map's photons as a CPU map holds them (PLAN.md Q17): nodes with their radii (and
+    // reach, for a kd walk), in kd order if `kd`, then records and times, in host or any
+    // device's memory (unified addressing), and what else a CPU map keeps.
     struct Source {
         void const *nodes, *records, *times;
         uint32_t n, record_bytes;
@@ -43,8 +43,8 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
         bool kd;
     };
     // The map's Source on its device: under NONE its arrays, under an accel copies made apart
-    // from its photons, which for a kd walk (`walk`) are put in kd order, if the build made
-    // none, and given their reach. Waits for the stream.
+    // from its photons, which for a kd walk (`walk`) are put in kd order as build() orders
+    // them, if they are in none, and given their reach. Waits for the stream.
     struct Layout {
         csk::detail::DeviceMemory nodes, records;
         Source source;

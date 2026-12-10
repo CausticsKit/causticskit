@@ -136,8 +136,6 @@ void CSKGpuPhotonMapImpl::take(Source const& m, char const* what) {
     kd_ = m.kd;
 }
 
-// Under an accel the nodes and records are copied apart from the photons; for a walk, a map
-// built in no kd order is ordered as build() orders one, and the reach is set as under NONE.
 CSKGpuPhotonMapImpl::Layout CSKGpuPhotonMapImpl::layout(char const* what, bool walk) const {
     Layout l;
     uint32_t const n = data_.count, rb = data_.record_bytes;
