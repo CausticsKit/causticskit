@@ -463,6 +463,26 @@ CSK_API bool cskGpuBeamMapBuildBeams(CSKGpuBeamMap m, CSKGpuBeams b,
         return true;
     });
 }
+
+CSK_API bool cskGpuBeamMapFindPairs(CSKGpuBeamMap m, CSKGpuBeamQueries const* q, CSKGpuPairs p,
+                                    CSKPhotonRangeFunction use, void* user) CSK_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        csk::detail::Scope const s(*m->device->gpu);
+        check(p != nullptr, "cskGpuBeamMapFindPairs: null pairs");
+        check_device(m, p);
+        check_desc(q, "CSKGpuBeamQueries: size < sizeof(CSKGpuBeamQueries)");
+        check(use != nullptr, "cskGpuBeamMapFindPairs: null function");
+        check(!q->count || q->queries, "CSKGpuBeamQueries: null queries");
+        check(reinterpret_cast<std::uintptr_t>(q->queries) % 4 == 0 && q->stride % 4 == 0 &&
+                  (!q->stride || q->stride >= sizeof(CSKBeamQuery)),
+              "CSKGpuBeamQueries: a pointer or stride not a multiple of 4, or a stride below "
+              "sizeof(CSKBeamQuery)");
+        p->find(*m, *q, use, user);
+        return true;
+    });
+}
 #else
 CSK_API CSKGpuBeamMap cskNewGpuBeamMap(CSKDevice d, CSKGpuMapDesc const*) CSK_NOEXCEPT {
     if (d)
@@ -483,6 +503,10 @@ CSK_API bool cskGpuBeamMapBuild(CSKGpuBeamMap, CSKGpuBeamArrays const*, float) C
     return false;
 }
 CSK_API bool cskGpuBeamMapBuildBeams(CSKGpuBeamMap, CSKGpuBeams, float) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuBeamMapFindPairs(CSKGpuBeamMap, CSKGpuBeamQueries const*, CSKGpuPairs,
+                                    CSKPhotonRangeFunction, void*) CSK_NOEXCEPT {
     return false;
 }
 #endif

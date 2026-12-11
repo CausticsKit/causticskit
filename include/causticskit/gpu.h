@@ -115,7 +115,8 @@ template <class R> struct Records {
     }
 };
 
-// The pairs a find left (gpu::Pairs): pair k is a query's index and a deposit's in the map.
+// The pairs a find left (gpu::Pairs): pair k is a query's index and a deposit's, a photon's or
+// beam's, in the map.
 struct PairsView {
     uint32_t const* pairs = nullptr;
     uint32_t count = 0;

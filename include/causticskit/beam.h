@@ -68,6 +68,16 @@ struct Query {
     float time = -1.0f;   // the camera path's, a fraction of the shutter; < 0 for none
 };
 
+// A window Embree takes as a ray [Emb RayK::valid]: t_near and t_far >= 0, origin and dir within
+// +-1.844e18. From six times that, hit's dot of the two overflows and the NaN that follows
+// passes its tests.
+CSK_HD inline bool valid(Query const& q) {
+    bool ok = q.t_near >= 0.0f && q.t_far >= 0.0f;
+    for (int c = 0; c < 3; ++c)
+        ok = ok && std::abs(q.origin[c]) <= 1.844e18f && std::abs(q.dir[c]) <= 1.844e18f;
+    return ok;
+}
+
 // Where a beam meets the window: s along the beam from p0 (dir its unit direction), tc
 // along the camera ray, d_cam = tc - t_near (>= 0), and the box kernel k = 1 / (2 w) over
 // the randomised width w. The estimate is flux x sigma_s x Tr x phase x k / sin_theta.

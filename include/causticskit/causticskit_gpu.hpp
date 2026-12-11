@@ -61,6 +61,10 @@ struct Queries : CSKGpuQueries {
         count = a.count;
     }
 };
+// The camera windows of a beam find (CSKGpuBeamQueries), filled by the host.
+struct BeamQueries : CSKGpuBeamQueries {
+    BeamQueries() { cskGpuBeamQueriesInit(this); }
+};
 template <class R> struct BeamArrays;
 template <class R> class Beams;
 
@@ -208,6 +212,16 @@ class BeamMap : public Handle<CSKGpuBeamMap, cskRetainGpuBeamMap, cskReleaseGpuB
         return cskGpuBeamMapBuild(get(), &c, max_radius);
     }
     void clear() { cskGpuBeamMapClear(get()); }
+    // Every (query, beam) pair cskBeamMapGather would visit, in batches as
+    // PhotonMap::find_pairs' (cskGpuBeamMapFindPairs).
+    template <class U> bool find_pairs(BeamQueries const& q, Pairs& p, U&& use) const {
+        struct F {
+            U& use;
+        } f{use};
+        return cskGpuBeamMapFindPairs(
+            get(), &q, p.get(),
+            [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->use(a, b); }, &f);
+    }
     // Over device memory; empty if R is not the map's record.
     template <class R> BeamMapView<R> view() const {
         static_assert(detail::is_record<R>());

@@ -94,9 +94,9 @@ typedef enum CSKGpuAccel {
     CSK_GPU_ACCEL_NONE
 } CSKGpuAccel;
 
-/* CSKGpuMapDesc.geometry_flags' default: the map type's OptixGeometryFlags, a photon map's
-   REQUIRE_SINGLE_ANYHIT_CALL (csk::optix's pick and gather), a beam map's DISABLE_ANYHIT
-   (mr-sanders', whose intersection programs gather). */
+/* CSKGpuMapDesc.geometry_flags' default: REQUIRE_SINGLE_ANYHIT_CALL, as the library's own
+   lookups need (csk::optix's pick and gather, the finds of pairs). A host whose intersection
+   programs gather and report nothing may set DISABLE_ANYHIT. */
 #define CSK_GPU_GEOMETRY_FLAGS_DEFAULT 0xFFFFFFFFu
 
 /* CSKGpuMapDesc.build_quality, Embree's RTCBuildQuality values: the structures' OptiX
@@ -424,16 +424,18 @@ static inline void cskGpuQueriesInit(CSKGpuQueries* q) {
 typedef struct CSKGpuPairsImpl* CSKGpuPairs;
 
 /* A batch's pairs, in device memory: count pairs of two words, a query's index in the
-   CSKGpuQueries and a deposit's in the map (CSKGpuPhotonMapData's order), in no order. */
+   queries and a deposit's or beam's in the map (CSKGpuPhotonMapData's, CSKGpuBeamMapData's
+   order), in no order. */
 typedef struct CSKGpuPairsData {
     const uint32_t* pairs;
     uint32_t count;
 } CSKGpuPairsData;
 
-/* A buffer for the pairs cskGpuPhotonMapFindPairs finds, of `capacity` pairs at first, which
-   finds grow, 8 B a pair and 8 B for their count against the device's budget; and, made at its
-   first find in a map with an IAS or GAS, the library's OptiX pipeline that finds them there,
-   whose SBT records and launch params, about 200 B, the budget counts too. */
+/* A buffer for the pairs cskGpuPhotonMapFindPairs and cskGpuBeamMapFindPairs find, of
+   `capacity` pairs at first, which finds grow, 8 B a pair and 8 B for their count against the
+   device's budget; and, made at its first find in a map with an IAS or GAS, the library's OptiX
+   pipeline that finds them there, whose SBT records and launch params, about 330 B, the budget
+   counts too. */
 CSK_API CSKGpuPairs cskNewGpuPairs(CSKDevice gpu, uint32_t capacity) CSK_NOEXCEPT;
 CSK_API void cskRetainGpuPairs(CSKGpuPairs pairs) CSK_NOEXCEPT;
 CSK_API void cskReleaseGpuPairs(CSKGpuPairs pairs) CSK_NOEXCEPT;
@@ -556,6 +558,33 @@ CSK_API bool cskGpuBeamMapBuild(CSKGpuBeamMap map, const CSKGpuBeamArrays* array
    cskGpuPhotonMapBuildDeposits a photon store. */
 CSK_API bool cskGpuBeamMapBuildBeams(CSKGpuBeamMap map, CSKGpuBeams beams,
                                      float max_radius) CSK_NOEXCEPT;
+
+/* Camera windows that look a GPU beam map up (cskGpuBeamMapFindPairs): count CSKBeamQuery in
+   device memory of the map's device, stride bytes apart (0: sizeof(CSKBeamQuery)), so a host may
+   keep each at the head of its own record; the pointer and stride multiples of 4. */
+typedef struct CSKGpuBeamQueries {
+    uint32_t size;
+    const CSKBeamQuery* queries;
+    uint32_t stride;
+    uint32_t count;
+} CSKGpuBeamQueries;
+
+static inline void cskGpuBeamQueriesInit(CSKGpuBeamQueries* q) {
+    memset(q, 0, sizeof(*q));
+    q->size = sizeof(*q);
+}
+
+/* As cskGpuPhotonMapFindPairs, for every (query, beam) pair cskBeamMapGather would visit: each
+   beam the query's window meets (csk::beam::hit) whose time kernel is > 0, once, a pair's second
+   word the beam's index in CSKGpuBeamMapData's order; a host's kernel takes the hit's geometry
+   from csk::BeamMapView::hit or csk::beam::hit. A query cskBeamMapGather refuses finds none.
+   The library's OptiX module finds them over the map's GAS, which needs an IAS or GAS map and
+   the device's OptiX context. Refused before use runs, changing nothing: as
+   cskGpuPhotonMapFindPairs' refusals, for queries whose pointer is null where count > 0 or
+   whose stride is below sizeof(CSKBeamQuery) but 0; and a NONE map (CSK_ERROR_UNSUPPORTED). */
+CSK_API bool cskGpuBeamMapFindPairs(CSKGpuBeamMap map, const CSKGpuBeamQueries* queries,
+                                    CSKGpuPairs pairs, CSKPhotonRangeFunction use,
+                                    void* user) CSK_NOEXCEPT;
 
 /* -------------------------------------------------------------- cull masks */
 

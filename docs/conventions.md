@@ -216,7 +216,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
   builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuPhotonMapDownload` and
   `CopyFrom`, both stores' Compact and Download, and each search of
-  `cskGpuPhotonMapFindPairs`, for its pairs' count.
+  `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its pairs' count.
   `cskGpuGuideDiscard`, both stores' Clear and `cskGpuCullMaskClear` queue their work and
   return. A map's clear queues none, though its free may wait for the device (below).
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload, download
@@ -317,10 +317,10 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - Custom primitives (`usesPrimitiveTypeFlags` 0, or with
   `OPTIX_PRIMITIVE_TYPE_FLAGS_CUSTOM`), and `traversableGraphFlags` that allow the
   handle: single-level instancing for an IAS, a single GAS for a bare GAS traced alone.
-- The GAS's flags (`CSKGpuMapDesc::geometry_flags`): by default, a photon map's
-  `REQUIRE_SINGLE_ANYHIT_CALL`, without which OptiX may call a photon's any-hit more
-  than once, and a beam map's `DISABLE_ANYHIT`, for intersection programs that sum
-  (mr-sanders').
+- The GAS's flags (`CSKGpuMapDesc::geometry_flags`): by default
+  `REQUIRE_SINGLE_ANYHIT_CALL`, without which OptiX may call a primitive's any-hit more
+  than once; a host whose intersection programs sum and report nothing may set
+  `DISABLE_ANYHIT`.
 - `numPayloadValues` at least the lookup's words, or, with payload types
   (`OptixModuleCompileOptions::payloadTypes`, `numPayloadValues` 0), a type whose
   semantics let the lookup's programs read and write those words; `numAttributeValues`

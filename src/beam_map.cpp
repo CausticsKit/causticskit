@@ -525,27 +525,22 @@ CSKBeamMapData CSKBeamMapImpl::data() const {
 
 // MRS PhotonBeamBvh::gather_: one ray over the window.
 void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const {
-    // A ray Embree calls valid [Emb RayK::valid]: a segment in [0, inf], its origin and dir
-    // within +-1.844e18. From six times that, beam::hit's dot of the two overflows and the
-    // NaN that follows passes its tests; past 1/FLT_MIN a dir's reciprocal is 0 under FTZ, the
-    // walk's slab test of an empty slot then a NaN too.
-    bool ray = q.t_near >= 0.0f && q.t_far >= 0.0f;
-    for (int c = 0; c < 3; ++c)
-        ray = ray && std::abs(q.origin[c]) <= 1.844e18f && std::abs(q.dir[c]) <= 1.844e18f;
-    if (!ray)
+    csk::beam::Query const b{{q.origin[0], q.origin[1], q.origin[2]},
+                             {q.dir[0], q.dir[1], q.dir[2]},
+                             q.t_near,
+                             q.t_far,
+                             q.u_width,
+                             q.w_pixel,
+                             q.time};
+    // Also past 1/FLT_MIN a dir's reciprocal is 0 under FTZ, the walk's slab test of an empty
+    // slot then a NaN.
+    if (!csk::beam::valid(b))
         throw Failure(CSK_ERROR_INVALID_ARGUMENT, "cskBeamMapGather: t_near or t_far < 0 or NaN, "
                                                   "or an origin or dir past 1.844e18 or NaN");
     if (!s_->root)
         return;
-    s_->gather(s_->root, s_->footprint,
-               {{q.origin[0], q.origin[1], q.origin[2]},
-                {q.dir[0], q.dir[1], q.dir[2]},
-                q.t_near,
-                q.t_far,
-                q.u_width,
-                q.w_pixel,
-                q.time},
-               s_->times.empty() ? nullptr : s_->times.data(), visit, user);
+    s_->gather(s_->root, s_->footprint, b, s_->times.empty() ? nullptr : s_->times.data(), visit,
+               user);
 }
 
 CSK_API_NAMESPACE_END

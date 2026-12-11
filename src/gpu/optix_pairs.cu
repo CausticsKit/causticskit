@@ -1,10 +1,12 @@
 // The library's OptiX module (PLAN.md §6, §42): each deposit csk::optix::gather visits for a
-// query, appended as a (query, deposit) pair for the host to credit in its own kernels, as
-// pbrt-v4's wavefront splits OptiX's search from CUDA's shading (oc-work GN8m's B3).
+// query, or each beam a window meets, appended as a (query, deposit) pair for the host to credit
+// in its own kernels, as pbrt-v4's wavefront splits OptiX's search from CUDA's shading (oc-work
+// GN8m's B3).
 // Compiled to PTX, at OptiX's default register cap: beside heavier programs at 255, these took
 // 1.8 times as long (GN8m amendment 5).
 #include <causticskit/optix_programs.h>
 
+#include <cfloat>
 #include <optix_device.h>
 
 #include "pairs_module.h"
@@ -41,3 +43,28 @@ extern "C" __global__ void __anyhit__pairs() {
 }
 
 extern "C" __global__ void __miss__pairs() {}
+
+// A beam's pair is appended by its any-hit, the one program OptiX calls once a primitive
+// (OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL); the hit group is the ray's SBT offset 1.
+extern "C" __global__ void __raygen__beam_pairs() {
+    csk::beam::Query const q = params.beams.query(params.first + optixGetLaunchIndex().x);
+    float const t_max = fminf(q.t_far, FLT_MAX); // OptiX's tmax, finite
+    if (!csk::beam::valid(q) || !(q.t_near <= t_max))
+        return;
+    optixTrace(params.beams.handle, {q.origin.x, q.origin.y, q.origin.z},
+               {q.dir.x, q.dir.y, q.dir.z}, q.t_near, t_max, 0.0f, OptixVisibilityMask(0xFF),
+               OPTIX_RAY_FLAG_NONE, 1, 1, 0);
+}
+
+extern "C" __global__ void __intersection__beam_pairs() {
+    csk::beam::Hit h;
+    if (params.beams.hit(optixGetPrimitiveIndex(),
+                         params.beams.query(params.first + optixGetLaunchIndex().x), h))
+        optixReportIntersection(h.tc, 0);
+}
+
+extern "C" __global__ void __anyhit__beam_pairs() {
+    params.sink.add(params.first + optixGetLaunchIndex().x,
+                    params.beams.pieces[optixGetPrimitiveIndex()].piece.beam);
+    optixIgnoreIntersection();
+}

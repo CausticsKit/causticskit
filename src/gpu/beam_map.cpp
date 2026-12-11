@@ -14,10 +14,9 @@ CSK_API_NAMESPACE_BEGIN
 
 CSKGpuBeamMapImpl::CSKGpuBeamMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc)
     : Object(d), desc_(desc) {
-    // mr-sanders' (path_pool.cpp:919): its beam intersection programs gather and report
-    // nothing (plan-m3 2.2)
+    // cskGpuBeamMapFindPairs' any-hit (optix_pairs.cu)
     if (desc_.geometry_flags == CSK_GPU_GEOMETRY_FLAGS_DEFAULT)
-        desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT;
+        desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;
 }
 
 // mr-sanders AoPool::upload_beams (path_pool.cpp:903-925)

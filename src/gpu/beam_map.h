@@ -21,6 +21,9 @@ struct CSKGpuBeamMapImpl : csk::detail::Object {
     void build(CSKGpuBeamArrays const& a, float max_radius, char const* what);
     void clear() noexcept;
     CSKGpuBeamMapData data() const { return data_; }
+    CSKGpuMapDesc const& desc() const { return desc_; }
+    // The pieces' GAS, under an IAS too; 0 with NONE or when empty.
+    uint64_t gas() const { return map_.accel.gas(); }
 
   private:
     void widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_timed, float max_radius,

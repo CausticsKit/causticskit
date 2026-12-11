@@ -1,7 +1,8 @@
 // The GPU photon and beam maps (plan-m3 2.3-2.5, GL5): uploads byte-equal to the CPU map, the
 // generation skip, refusals, the memory an upload takes, what its builds pass OptiX, one CPU
 // map on two GPUs (GL12), builds on the device over deposits there (GL9) and beams (plan-gm
-// GM1), the pairs a find gives (GN11), and separate objects on separate threads (plan-m5 GH3d).
+// GM1), the pairs a find gives (GN11), a beam find's too, and separate objects on separate
+// threads (plan-m5 GH3d).
 // The OptiX table is test_gpu_device.cpp's.
 #include <optix_stubs.h>
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.
@@ -265,8 +266,10 @@ struct KdOrder {
     }
 };
 
-// n beams in the unit cube; a timed map's widths are its neighbours'.
-csk::BeamMap cpu_beams(csk::Device const& d, uint32_t n, bool timed = false) {
+// n beams in the unit cube, the same whether timed or not; a timed map's widths are its
+// neighbours'.
+csk::BeamMap cpu_beams(csk::Device const& d, uint32_t n, bool timed = false,
+                       CSKPixelFootprint const& f = {}) {
     std::mt19937 rng(n);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     auto const u = [&] { return u01(rng); };
@@ -282,7 +285,9 @@ csk::BeamMap cpu_beams(csk::Device const& d, uint32_t n, bool timed = false) {
             b.push(h, {{u(), u(), u()}, {0.5f, 0.5f, 0.5f}}, {u(), 0.1f});
         }
     }
-    csk::BeamMap m(d);
+    BeamMapDesc bd;
+    bd.pixel_footprint = f;
+    csk::BeamMap m(d, bd);
     EXPECT_TRUE(m.build(pass, 0.1f));
     return m;
 }
@@ -1774,34 +1779,27 @@ PairList gathered_pairs(csk::PhotonMap const& m, std::vector<Query> const& qs) {
     return p;
 }
 
-// A find's pairs, so named and sorted, after checking that each batch's name its queries and
-// the map's deposits, whose host bits records<R>() reads; and its batches. As a host's kernel
-// would, use reads each batch's pairs in work queued on the device's stream (the default one), here
-// a copy read after the find.
 struct Found {
     bool ok;
     PairList pairs;
     Batches batches;
 };
-Found find(csk::gpu::PhotonMap& g, csk::gpu::Queries const& q, csk::gpu::Pairs& p) {
-    uint32_t const n = g.size();
-    csk::gpu::Records<RgbPhoton> const r = g.records<RgbPhoton>();
-    std::vector<unsigned char> const records =
-        n ? download(r.base, std::size_t{n} * r.stride) : std::vector<unsigned char>{};
-    std::vector<unsigned char> const nodes =
-        n ? download(r.nodes, std::size_t{n - 1} * r.node_stride + sizeof(PhotonNode))
-          : std::vector<unsigned char>{};
-    csk::gpu::Records<RgbPhoton> const host{records.data(), nodes.data(), r.stride,
-                                            r.node_stride};
-    DeviceArray<uint32_t> const all(2 * std::size_t{q.count} * n); // a query visits a deposit once
-    std::vector<std::size_t> ends;                                 // each batch's, in all
+
+// A find's pairs, each second word as key names it, sorted, after checking that each batch's
+// name its queries and the map's n items; and its batches. As a host's kernel would, use reads
+// each batch's pairs in work queued on the device's stream (the default one), here a copy read
+// after the find.
+template <class Find, class Key>
+Found collect(uint32_t nq, uint32_t n, csk::gpu::Pairs const& p, Find&& find, Key&& key) {
+    DeviceArray<uint32_t> const all(2 * std::size_t{nq} * n); // a query visits an item once
+    std::vector<std::size_t> ends;                            // each batch's, in all
     Found f{};
-    f.ok = g.find_pairs(q, p, [&](uint64_t first, uint64_t last) {
+    f.ok = find([&](uint64_t first, uint64_t last) {
         f.batches.emplace_back(first, last);
         csk::gpu::PairsView const v = p.view();
         std::size_t const at = ends.empty() ? 0 : ends.back();
-        if (at + v.count > std::size_t{q.count} * n) {
-            ADD_FAILURE() << "more pairs than queries times deposits";
+        if (at + v.count > std::size_t{nq} * n) {
+            ADD_FAILURE() << "more pairs than queries times items";
             ends.push_back(at);
             return;
         }
@@ -1818,11 +1816,35 @@ Found find(csk::gpu::PhotonMap& g, csk::gpu::Queries const& q, csk::gpu::Pairs& 
                 ADD_FAILURE() << i << ' ' << d;
                 continue;
             }
-            EXPECT_EQ(host.host_bits(d), bits_of(host[d].guide)) << d;
-            f.pairs.emplace_back(i, host[d].guide);
+            f.pairs.emplace_back(i, key(d));
         }
     std::sort(f.pairs.begin(), f.pairs.end());
     return f;
+}
+
+// A photon find's, each deposit named by its record's guide, whose host bits records<R>() reads.
+Found find(csk::gpu::PhotonMap& g, csk::gpu::Queries const& q, csk::gpu::Pairs& p) {
+    uint32_t const n = g.size();
+    csk::gpu::Records<RgbPhoton> const r = g.records<RgbPhoton>();
+    std::vector<unsigned char> const records =
+        n ? download(r.base, std::size_t{n} * r.stride) : std::vector<unsigned char>{};
+    std::vector<unsigned char> const nodes =
+        n ? download(r.nodes, std::size_t{n - 1} * r.node_stride + sizeof(PhotonNode))
+          : std::vector<unsigned char>{};
+    csk::gpu::Records<RgbPhoton> const host{records.data(), nodes.data(), r.stride, r.node_stride};
+    return collect(
+        q.count, n, p, [&](auto&& use) { return g.find_pairs(q, p, use); },
+        [&](uint32_t d) {
+            EXPECT_EQ(host.host_bits(d), bits_of(host[d].guide)) << d;
+            return host[d].guide;
+        });
+}
+
+// A beam find's, each beam by its index.
+Found find(csk::gpu::BeamMap& g, csk::gpu::BeamQueries const& q, csk::gpu::Pairs& p) {
+    return collect(
+        q.count, g.size(), p, [&](auto&& use) { return g.find_pairs(q, p, use); },
+        [](uint32_t b) { return b; });
 }
 
 // A query as a host may keep one, its fields strided.
@@ -2112,9 +2134,8 @@ TEST(GpuPairs, RefuseWhatTheyCannotFind) {
 }
 
 // Plan-m3 GL5: a beam map's arrays are the CPU map's bytes, timed or not, under every accel,
-// compacted or not, with its generation; and the builds take a beam map's DISABLE_ANYHIT
-// (mr-sanders path_pool.cpp:919) by default, a desc's flags otherwise. Without beams a GPU
-// device makes none.
+// compacted or not, with its generation; and the builds take REQUIRE_SINGLE_ANYHIT_CALL by
+// default, a desc's flags otherwise. Without beams a GPU device makes none.
 TEST(GpuBeamMap, CopiesTheCpuMap) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2153,7 +2174,7 @@ TEST(GpuBeamMap, CopiesTheCpuMap) {
                                                                   : 0u);
             if (!builds.empty()) {
                 EXPECT_EQ(builds[0].geometry_flags,
-                          timed ? 0u : unsigned{OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT});
+                          timed ? 0u : unsigned{OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL});
             }
             BeamMapView<RgbBeam> const gv = g.view<RgbBeam>();
             ASSERT_EQ(gv.n, v.n);
@@ -2269,7 +2290,7 @@ TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
 
 // GM1: a map built on the device over the host's arrays or a store's beams holds the CPU build's
 // arrays of the same beams, in their order and csk_reserved zeroed, under every accel, compacted
-// or not, with a generation of its own and the beam map's DISABLE_ANYHIT; over a store it
+// or not, with a generation of its own and the default flags; over a store it
 // empties it, which keeps its memory. Refused, leaving the map empty and the store as it was:
 // max_radius <= 0, another device's store, none, and a beam cskBeamMapBuild refuses; with the
 // host's CUDA error pending a build does nothing.
@@ -2316,7 +2337,8 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
                                      : accel == CSK_GPU_ACCEL_GAS ? 1u
                                                                   : 0u);
             if (!builds.empty()) {
-                EXPECT_EQ(builds[0].geometry_flags, unsigned{OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT});
+                EXPECT_EQ(builds[0].geometry_flags,
+                          unsigned{OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL});
             }
             BeamMapView<RgbBeam> const gv = g.view<RgbBeam>();
             ASSERT_EQ(gv.n, n);
@@ -2713,6 +2735,197 @@ TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
     csk::gpu::BeamMap g(with_optix);
     EXPECT_FALSE(cskGpuBeamMapUpload(g.get(), nullptr));
     EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+namespace {
+
+// A window as a host may keep one, beside a word of its own.
+struct BeamQueryRecord {
+    beam::Query q;
+    uint32_t host;
+};
+
+// n windows from the unit cube, one in eight reaching infinity, with widths and times drawn and
+// half the pixels' footprints unknown.
+std::vector<BeamQueryRecord> beam_query_records(uint32_t n) {
+    std::mt19937 rng(n + 2);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    auto const u = [&] { return u01(rng); };
+    std::vector<BeamQueryRecord> q(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        beam::Query& w = q[i].q;
+        w.origin = {u(), u(), u()};
+        Vec3f const d{u() - 0.5f, u() - 0.5f, u() - 0.5f};
+        w.dir = d / length(d);
+        w.t_near = 0.1f * u();
+        w.t_far = i % 8 ? 0.2f + u() : std::numeric_limits<float>::infinity();
+        w.u_width = u();
+        w.w_pixel = i % 2 ? 0.005f * u() : 0.0f;
+        w.time = u();
+    }
+    return q;
+}
+
+// The (query, beam) pairs the CPU's gather visits at qs, sorted.
+PairList gathered_beam_pairs(csk::BeamMap const& m, std::vector<BeamQueryRecord> const& qs) {
+    PairList p;
+    for (uint32_t i = 0; i < qs.size(); ++i)
+        m.gather(qs[i].q, [&](uint32_t b, beam::Hit const&, float) { p.emplace_back(i, b); });
+    std::sort(p.begin(), p.end());
+    return p;
+}
+
+csk::gpu::BeamQueries beam_queries(void const* q, uint32_t stride, uint32_t n) {
+    csk::gpu::BeamQueries b;
+    b.queries = static_cast<CSKBeamQuery const*>(q);
+    b.stride = stride;
+    b.count = n;
+    return b;
+}
+
+} // namespace
+
+// A beam find's pairs are those the CPU's gather visits, each once, under the IAS and the GAS:
+// untimed beams at packed windows; timed beams, and beams under a pixel footprint, at strided
+// ones. Windows the gather refuses find none. A buffer of one pair grows and the batch is
+// searched again, and a second find fills it as it is.
+TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    if (!dev.supports("beams"))
+        GTEST_SKIP() << "no beams";
+    csk::gpu::Device const gd = gpu_device(optix.context);
+    uint32_t const n = 2000, nq = 400;
+    std::vector<BeamQueryRecord> qr = beam_query_records(nq);
+    float const nan = std::numeric_limits<float>::quiet_NaN();
+    qr[1].q.t_near = -1.0f;
+    qr[2].q.t_far = nan;
+    qr[3].q.origin.x = 2e18f;
+    qr[4].q.dir.y = nan;
+    std::vector<beam::Query> packed;
+    for (BeamQueryRecord const& r : qr)
+        packed.push_back(r.q);
+    DeviceArray<BeamQueryRecord> const dq(qr);
+    DeviceArray<beam::Query> const dp(packed);
+    struct Case {
+        bool timed;
+        CSKPixelFootprint f;
+    };
+    PairList plain;
+    for (Case const& c :
+         {Case{false, {}}, Case{true, {}}, Case{false, {{0.5f, 0.5f, -2.0f}, 0.01f}}}) {
+        csk::BeamMap const m = cpu_beams(dev, n, c.timed, c.f);
+        PairList const want = gathered_beam_pairs(m, qr);
+        EXPECT_GT(want.size(), nq);
+        bool const packed_queries = !c.timed && c.f.angle == 0.0f;
+        if (packed_queries)
+            plain = want;
+        else
+            EXPECT_NE(want, plain); // the times and the footprint matter
+        for (uint32_t i = 1; i <= 4; ++i)
+            EXPECT_FALSE(m.gather(qr[i].q, [](uint32_t, beam::Hit const&, float) {})) << i;
+        csk::gpu::BeamQueries const q =
+            packed_queries ? beam_queries(dp.get(), 0, nq)
+                           : beam_queries(&dq.get()->q, sizeof(BeamQueryRecord), nq);
+        for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS}) {
+            SCOPED_TRACE(testing::Message() << "timed " << c.timed << " footprint " << c.f.angle
+                                            << " accel " << accel);
+            csk::gpu::BeamMap g(gd, with(accel));
+            ASSERT_TRUE(g.upload(m));
+            csk::gpu::Pairs p(gd, 1);
+            for (int k = 0; k < 2; ++k) {
+                Found const f = find(g, q, p);
+                ASSERT_TRUE(f.ok);
+                EXPECT_EQ(f.batches, (Batches{{0, nq}}));
+                EXPECT_EQ(f.pairs, want);
+            }
+        }
+    }
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// As GpuPairs.RefuseWhatTheyCannotFind: null pairs, function or windows, a misaligned window, a
+// stride not a multiple of 4 or below a window's, a short desc, the pairs of another device, a
+// map without an IAS or GAS, and one whose geometry flags skip its any-hit or may call it twice.
+// An empty map's batches have no pairs; no windows, no batch.
+TEST(GpuBeamPairs, RefuseWhatTheyCannotFind) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    if (!dev.supports("beams"))
+        GTEST_SKIP() << "no beams";
+    csk::gpu::Device const gd = gpu_device(optix.context), other = gpu_device(optix.context);
+    csk::BeamMap const m = cpu_beams(dev, 500);
+    DeviceArray<BeamQueryRecord> const dq(beam_query_records(100));
+    csk::gpu::BeamQueries const q = beam_queries(&dq.get()->q, sizeof(BeamQueryRecord), 100);
+    csk::gpu::BeamMap g(gd, with(CSK_GPU_ACCEL_GAS));
+    ASSERT_TRUE(g.upload(m));
+    csk::gpu::Pairs p(gd);
+    ASSERT_TRUE(find(g, q, p).ok);
+    uint32_t const count = p.view().count;
+    ASSERT_GT(count, 0u);
+    int used = 0;
+    auto const use = [](void* u, uint64_t, uint64_t) { ++*static_cast<int*>(u); };
+    auto const refused = [&](csk::gpu::BeamMap const& map, CSKGpuBeamQueries const* qs,
+                             CSKGpuPairs pairs, CSKPhotonRangeFunction f, CSKError code) {
+        EXPECT_FALSE(cskGpuBeamMapFindPairs(map.get(), qs, pairs, f, &used));
+        EXPECT_EQ(gd.error(), code);
+        EXPECT_EQ(p.view().count, count);
+    };
+    refused(g, &q, nullptr, use, CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, &q, p.get(), nullptr, CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, nullptr, p.get(), use, CSK_ERROR_INVALID_ARGUMENT);
+    csk::gpu::Pairs const elsewhere(other);
+    refused(g, &q, elsewhere.get(), use, CSK_ERROR_INVALID_ARGUMENT);
+    for (int k = 0; k < 5; ++k) {
+        csk::gpu::BeamQueries bad = q;
+        if (k == 0)
+            bad.queries = nullptr;
+        else if (k == 1)
+            bad.queries = reinterpret_cast<CSKBeamQuery const*>(
+                reinterpret_cast<char const*>(bad.queries) + 2);
+        else if (k == 2)
+            bad.stride = sizeof(BeamQueryRecord) + 2;
+        else if (k == 3)
+            bad.stride = sizeof(CSKBeamQuery) - 4;
+        else
+            bad.size = sizeof(CSKGpuBeamQueries) - 1;
+        SCOPED_TRACE(testing::Message() << "queries " << k);
+        refused(g, &bad, p.get(), use, CSK_ERROR_INVALID_ARGUMENT);
+    }
+    csk::gpu::BeamMap none(gd, with(CSK_GPU_ACCEL_NONE));
+    ASSERT_TRUE(none.upload(m));
+    refused(none, &q, p.get(), use, CSK_ERROR_UNSUPPORTED);
+    for (unsigned flags : {unsigned{OPTIX_GEOMETRY_FLAG_NONE},
+                           unsigned{OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT |
+                                    OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL}}) {
+        csk::gpu::MapDesc md = with(CSK_GPU_ACCEL_IAS);
+        md.geometry_flags = flags;
+        csk::gpu::BeamMap f(gd, md);
+        ASSERT_TRUE(f.upload(m));
+        refused(f, &q, p.get(), use, CSK_ERROR_UNSUPPORTED);
+    }
+    EXPECT_EQ(used, 0);
+
+    for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS}) {
+        SCOPED_TRACE(testing::Message() << "accel " << accel);
+        csk::gpu::BeamMap empty(gd, with(accel));
+        Found const f = find(empty, q, p);
+        EXPECT_TRUE(f.ok);
+        EXPECT_TRUE(f.batches.empty()); // no pairs, no use
+        EXPECT_TRUE(f.pairs.empty());
+    }
+    csk::gpu::BeamQueries none_q = q;
+    none_q.count = 0;
+    Found const f = find(g, none_q, p);
+    EXPECT_TRUE(f.ok);
+    EXPECT_TRUE(f.batches.empty());
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
