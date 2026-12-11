@@ -1102,54 +1102,11 @@ CSK_API bool cskGuideReset(CSKGuide g) CSK_NOEXCEPT {
     });
 }
 
-CSK_API bool cskGuideAddFeedback(CSKGuide g, CSKChannel c, void const* fixed,
-                                 uint32_t n) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        check(c == CSK_CHANNEL_SURFACE || c == CSK_CHANNEL_BEAM,
-              "cskGuideAddFeedback: unknown channel");
-        check(fixed || n == 0, "cskGuideAddFeedback: null credits");
-        g->add_feedback(c, fixed, n);
-        return true;
-    });
-}
-
 CSK_API bool cskGuideGetData(CSKGuide g, CSKGuideData* data) CSK_NOEXCEPT {
     if (!g || !data)
         return false;
     *data = g->data();
     return true;
-}
-
-CSK_API size_t cskGuideStore(CSKGuide g, void* buffer, size_t size) CSK_NOEXCEPT {
-    if (!g)
-        return 0;
-    return guarded(g->device, size_t{0}, [&] {
-        check(buffer || size == 0, "cskGuideStore: null buffer");
-        return g->store(buffer, size);
-    });
-}
-
-CSK_API bool cskGuideLoad(CSKGuide g, void const* buffer, size_t size) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        check(buffer || size == 0, "cskGuideLoad: null buffer");
-        g->load(buffer, size);
-        return true;
-    });
-}
-
-CSK_API bool cskGuideDebugImage(CSKGuide g, float* out, uint32_t* width,
-                                uint32_t* height) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        check(width && height, "cskGuideDebugImage: null size");
-        g->debug_image(out, width, height);
-        return true;
-    });
 }
 
 CSK_API bool cskGuideUpload(CSKGuide g, CSKGuide from, uint32_t parts) CSK_NOEXCEPT {

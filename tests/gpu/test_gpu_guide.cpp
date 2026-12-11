@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
@@ -95,19 +96,12 @@ std::vector<Credit> credits(uint32_t cells, uint32_t n, uint32_t seed) {
     return c;
 }
 
-// Adds to g what the credits add, by cskGuideAddFeedback of their quantized sums, made on the
-// host in reverse order.
+// Credits g on the host with the credits of `channels`, in reverse order.
 void add(csk::Guide const& g, std::vector<Credit> const& c, uint32_t channels = kSurface | kBeam) {
-    uint32_t const n = g.feedback().n;
-    std::array<std::vector<uint64_t>, 2> sum{std::vector<uint64_t>(n), std::vector<uint64_t>(n)};
+    csk::guide::FeedbackView const f = g.feedback();
     for (auto k = c.rbegin(); k != c.rend(); ++k)
-        if (k->id < n)
-            sum[static_cast<std::size_t>(k->channel)][k->id] += csk::guide::quantize(k->w);
-    for (uint32_t ch = 0; ch < 2; ++ch) {
-        if (channels >> ch & 1u) {
-            EXPECT_TRUE(g.add_feedback(static_cast<csk::guide::Channel>(ch), sum[ch].data(), n));
-        }
-    }
+        if (channels >> static_cast<uint32_t>(k->channel) & 1u)
+            csk::guide::credit(f, k->channel, k->id, k->w);
 }
 
 // The cells where two guides' feedback tables differ, of both channels.
@@ -143,8 +137,8 @@ class Credited {
 
 } // namespace
 
-// Plan-m3 GL7: the device's credits, collected, are what cskGuideAddFeedback of the same credits
-// gives, bit for bit, in any order; channel by channel too; a collected table is zeroed.
+// Plan-m3 GL7: the device's credits, collected, are what the same credits give on the host, bit
+// for bit, in any order; channel by channel too; a collected table is zeroed.
 TEST(GpuGuide, CollectsWhatTheDeviceCredits) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -463,8 +457,7 @@ TEST(GpuGuide, EachRefusalLeavesItEmpty) {
 }
 
 // Collect refuses a guide of other cells before it touches the tables, so their credits stay
-// for the right one; and unknown parts, channels, null or GPU guides as from or into, and a CPU
-// guide's call.
+// for the right one; and unknown parts, channels, and null or GPU guides as from or into.
 TEST(GpuGuide, RefusesWhatItCannotCollect) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -490,9 +483,6 @@ TEST(GpuGuide, RefusesWhatItCannotCollect) {
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(gg.collect(on_gpu));
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
-    uint64_t const one = 1;
-    EXPECT_FALSE(cskGuideAddFeedback(gg.get(), CSK_CHANNEL_SURFACE, &one, 1));
-    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_OPERATION);
     EXPECT_TRUE(gg.collect(g));
     uint64_t const* const beam = g.feedback().beam;
     ASSERT_NE(beam, nullptr);
@@ -766,7 +756,7 @@ TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
 // credits. The host orders each launch before or after each collect with a mutex, as the header
 // asks, and paces four launches a collect, so they interleave; the kernels stay asynchronous, so a
 // collect waits for those queued before it. With a final collect, the CPU guide has every credit,
-// exactly.
+// exactly, with those a CPU thread made meanwhile: Collect's adds are atomic.
 TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -786,6 +776,12 @@ TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
     std::mutex order;
     std::condition_variable turn;
     int launched = 0, collected = 0; // under order
+    std::atomic<bool> collecting{true};
+    int host_rounds = 0;
+    std::thread host([&] {
+        for (; collecting.load(std::memory_order_relaxed); ++host_rounds)
+            add(got, c);
+    });
     std::thread render([&] {
         EXPECT_EQ(cudaSetDevice(s.device), cudaSuccess);
         for (int i = 0; i < launches; ++i) {
@@ -805,8 +801,10 @@ TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
         turn.notify_one();
     }
     render.join();
+    collecting = false;
+    host.join();
     EXPECT_TRUE(gg.collect(got));
-    for (int i = 0; i < launches; ++i)
+    for (int i = 0; i < launches + host_rounds; ++i)
         add(want, c);
     EXPECT_EQ(differ(got, want), 0);
     EXPECT_EQ(cudaFree(d), cudaSuccess);
@@ -842,7 +840,8 @@ TEST(GpuGuide, CreditsAndCollectsSaturate) {
     EXPECT_EQ(
         cudaMemcpy(gg.feedback().surface, dev.data(), n * sizeof(uint64_t), cudaMemcpyHostToDevice),
         cudaSuccess);
-    EXPECT_TRUE(g.add_feedback(csk::guide::Channel::Surface, host.data(), n));
+    // Into the built guide's zeroed cells.
+    std::copy(host.begin(), host.end(), g.feedback().surface);
     {
         Credited const on_device(gg, c, s);
         EXPECT_TRUE(gg.collect(g));

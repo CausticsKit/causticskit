@@ -371,12 +371,6 @@ class Guide : public Handle<CSKGuide, cskRetainGuide, cskReleaseGuide> {
     // Before photon pass k >= 1.
     bool update(uint32_t k) { return cskGuideUpdate(get(), k); }
     bool reset() { return cskGuideReset(get()); }
-    // A device's credits (cskGuideAddFeedback) as uint64_t or CUDA's unsigned long long,
-    // another type on LP64; any thread.
-    template <class U, class = std::enable_if_t<std::is_unsigned_v<U> && sizeof(U) == 8>>
-    bool add_feedback(guide::Channel c, U const* fixed, uint32_t n) const {
-        return cskGuideAddFeedback(get(), static_cast<CSKChannel>(c), fixed, n);
-    }
 
     // A GPU guide's: from and into are CPU guides.
     bool upload(Guide const& from,
@@ -388,7 +382,7 @@ class Guide : public Handle<CSKGuide, cskRetainGuide, cskReleaseGuide> {
     }
     bool discard() { return cskGuideDiscard(get()); }
 
-    // In the device's memory, valid until the next build, update, reset, load or upload.
+    // In the device's memory, valid until the next build, update, reset or upload.
     guide::GuideView view() const {
         CSKGuideData d{};
         return cskGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};
@@ -396,22 +390,6 @@ class Guide : public Handle<CSKGuide, cskRetainGuide, cskReleaseGuide> {
     guide::FeedbackView feedback() const {
         CSKGuideData d{};
         return cskGuideGetData(get(), &d) ? detail::feedback_view(d) : guide::FeedbackView{};
-    }
-    std::vector<uint8_t> store() const {
-        std::vector<uint8_t> b(cskGuideStore(get(), nullptr, 0));
-        if (!b.empty() && cskGuideStore(get(), b.data(), b.size()) != b.size())
-            b.clear();
-        return b;
-    }
-    bool load(std::vector<uint8_t> const& b) { return cskGuideLoad(get(), b.data(), b.size()); }
-    std::vector<float> debug_image(uint32_t& width, uint32_t& height) const {
-        std::vector<float> img;
-        if (!cskGuideDebugImage(get(), nullptr, &width, &height))
-            return img;
-        img.resize(std::size_t(width) * height);
-        if (!cskGuideDebugImage(get(), img.data(), &width, &height))
-            img.clear();
-        return img;
     }
 };
 

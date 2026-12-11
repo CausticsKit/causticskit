@@ -138,9 +138,8 @@ does, and then:
   the tasks last first and one that shuffles them). So a host assigns photons to blocks by
   index, not by thread.
 - Credits add in fixed point, stopping at 2^64 - 1, so the guide's update does not depend
-  on their order or threads (`Guide.CreditOrderDoesNotMatter`; `cskGuideAddFeedback` from
-  eight threads, `Guide.FeedbackFromAnyThread`; at 2^64 - 1,
-  `Credit.SumsDoNotDependOnOrderOrThreads`, `Guide.CreditsAndSumsSaturate` and
+  on their order or threads (`Guide.CreditOrderDoesNotMatter`; at 2^64 - 1,
+  `Credit.SumsDoNotDependOnOrderOrThreads`; saturating, `Guide.CreditsAndSumsSaturate` and
   `GpuGuide.CreditsAndCollectsSaturate`).
 - Lookups are the core's templates compiled into the host, so their bits follow the
   host's flags (`-ffast-math`, FMA contraction) and the calling thread's floating-point

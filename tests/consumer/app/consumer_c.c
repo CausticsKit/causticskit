@@ -49,10 +49,7 @@ int main(void) {
     float prior = 1.0f;
     CSKGuideDesc guide_desc;
     CSKGuideData guide_data;
-    CSKGuide guide, copy;
-    uint64_t credits[4] = {1, 2, 3, 4};
-    unsigned char blob[256], again[256];
-    size_t stored;
+    CSKGuide guide;
     static const float xs[3] = {0.0f, 0.5f, 2.0f};
     int i;
     bool gpu;
@@ -95,7 +92,7 @@ int main(void) {
         f.visits != 2u)
         return 1;
 
-    /* A Pairs guide's credits, stored and loaded into a guide built from the same desc. */
+    /* A Pairs guide of one pair's 2 x 2 cells. */
     cskGuideDescInit(&guide_desc);
     guide_desc.kind = CSK_GUIDE_PAIRS;
     guide_desc.emitters = &emitter;
@@ -105,16 +102,9 @@ int main(void) {
     guide_desc.weights = &prior;
     guide_desc.tile_res = 2;
     guide = cskNewGuide(d);
-    copy = cskNewGuide(d);
-    if (!cskGuideBuild(guide, &guide_desc) || !cskGuideBuild(copy, &guide_desc) ||
-        !cskGuideGetData(guide, &guide_data) || guide_data.n_feedback != 4 ||
-        !cskGuideAddFeedback(guide, CSK_CHANNEL_SURFACE, credits, 4) ||
-        memcmp(guide_data.feedback_surface, credits, sizeof credits) != 0 ||
-        (stored = cskGuideStore(guide, blob, sizeof blob)) == 0 || stored > sizeof blob ||
-        !cskGuideLoad(copy, blob, stored) || cskGuideStore(copy, again, sizeof again) != stored ||
-        memcmp(blob, again, stored) != 0)
+    if (!cskGuideBuild(guide, &guide_desc) || !cskGuideGetData(guide, &guide_data) ||
+        guide_data.n_feedback != 4)
         return 1;
-    cskReleaseGuide(copy);
     cskReleaseGuide(guide);
 
     cskGpuDeviceDescInit(&gpu_desc);

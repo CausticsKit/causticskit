@@ -170,11 +170,13 @@ void GpuGuide::build(CSKGuideDesc const& desc) {
 }
 
 // Each table is copied out and zeroed in stream order, so a credit queued before the call is
-// added once.
+// added once; into's cells take it as credit() does, atomically, as the host may credit them
+// meanwhile.
 void GpuGuide::collect(CpuGuide& cpu, uint32_t channels) {
     if (!n_ || !channels)
         return;
-    if (cpu.data().n_feedback != n_)
+    CSKGuideData const into = cpu.data();
+    if (into.n_feedback != n_)
         throw Failure(CSK_ERROR_INVALID_ARGUMENT,
                       "cskGuideCollect: into's cells are not the tables'");
     Gpu const& g = *device->gpu;
@@ -190,9 +192,15 @@ void GpuGuide::collect(CpuGuide& cpu, uint32_t channels) {
             check_cuda(cudaMemsetAsync(table, 0, bytes, stream(g)), "cudaMemsetAsync");
         }
     check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
-    for (uint32_t c = 0; c < 2; ++c)
-        if (channels >> c & 1u)
-            cpu.add_feedback(static_cast<CSKChannel>(c), staging_.data() + std::size_t{c} * n_, n_);
+    for (uint32_t c = 0; c < 2; ++c) {
+        if (!(channels >> c & 1u))
+            continue;
+        uint64_t* const cells = c == CSK_CHANNEL_BEAM ? into.feedback_beam : into.feedback_surface;
+        uint64_t const* const add = staging_.data() + std::size_t{c} * n_;
+        for (uint32_t i = 0; i < n_; ++i)
+            if (add[i])
+                atomic_add(cells + i, add[i]);
+    }
 }
 
 void GpuGuide::discard() {

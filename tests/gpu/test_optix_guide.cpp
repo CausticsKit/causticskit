@@ -70,10 +70,9 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpu) {
     ASSERT_TRUE(pairs.build(csk::GuideDesc::pairs(em.data(), 3, ca.data(), 3, w.data(), 16)));
     ASSERT_TRUE(power.build(csk::GuideDesc::power(em.data(), 5, w.data())));
     csk::guide::FeedbackView const fb = pairs.feedback();
-    std::vector<uint64_t> credits(fb.n);
-    for (uint64_t& c : credits)
-        c = rng() % 4 ? 0 : csk::guide::quantize(100.0f * u());
-    ASSERT_TRUE(pairs.add_feedback(csk::guide::Channel::Surface, credits.data(), fb.n));
+    for (uint32_t i = 0; i < fb.n; ++i)
+        if (rng() % 4 == 0)
+            csk::guide::credit(fb, csk::guide::Channel::Surface, i, 100.0f * u());
     ASSERT_TRUE(pairs.update(1));
 
     // GH6-F3: a Pairs guide whose first rows have no mass, their integrals flushed at build

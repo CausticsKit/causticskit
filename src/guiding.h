@@ -3,7 +3,6 @@
 
 #include <causticskit/guide.h>
 
-#include <cstddef>
 #include <cstdint>
 
 #include "object.h"
@@ -52,16 +51,6 @@ struct CSKGuideImpl : csk::detail::Object {
     virtual void reset() = 0;
     virtual CSKGuideData data() const = 0;
 
-    virtual void add_feedback(CSKChannel, void const*, uint32_t) {
-        csk::detail::wrong_device("cskGuideAddFeedback");
-    }
-    virtual std::size_t store(void*, std::size_t) const {
-        csk::detail::wrong_device("cskGuideStore");
-    }
-    virtual void load(void const*, std::size_t) { csk::detail::wrong_device("cskGuideLoad"); }
-    virtual void debug_image(float*, uint32_t*, uint32_t*) const {
-        csk::detail::wrong_device("cskGuideDebugImage");
-    }
     virtual void upload(csk::detail::CpuGuide const&, uint32_t) {
         csk::detail::wrong_device("cskGuideUpload");
     }
@@ -85,10 +74,6 @@ struct CpuGuide final : CSKGuideImpl {
     void update(uint32_t pass) override;
     void reset() override;
     CSKGuideData data() const override;
-    void add_feedback(CSKChannel channel, void const* fixed, uint32_t n) override;
-    std::size_t store(void* buffer, std::size_t size) const override;
-    void load(void const* buffer, std::size_t size) override;
-    void debug_image(float* out, uint32_t* width, uint32_t* height) const override;
     // A Pairs guide's every-pass visibility of `channel`, data().n_feedback cells [CK20 eq. 6].
     double const* visibility(CSKChannel channel) const;
 

@@ -85,9 +85,6 @@ cone. This page covers them.
    credits in [CK20 eq. 7]. `guide.view()` and `guide.feedback()` are then valid until the
    next update.
 
-`guide.store()` and `guide.load()` keep a guide across renders, and `guide.debug_image()`
-shows what it learned (CK20 Fig. 8).
-
 ## Checks
 
 - `cskref tier3` must store over twice as many photons in its last pass as in its first:

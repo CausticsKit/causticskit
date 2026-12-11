@@ -3,11 +3,11 @@
    keeps its device alive and reports errors on it.
 
    Threads: appends, credits and lookups may come from any thread during rendering;
-   builds, clears, updates, resets, stores and loads run between passes. The runtime's
-   tasks run with flush-to-zero and denormals-are-zero, so builds do not depend on who
-   schedules them; lookups (the core's, cskPhotonMapGather, cskBeamMapGather) run in the
-   calling thread's floating-point mode, so a host that wants mr-sanders' bits renders
-   with FTZ/DAZ set, as it does. */
+   builds, clears, updates and resets run between passes. The runtime's tasks run with
+   flush-to-zero and denormals-are-zero, so builds do not depend on who schedules them;
+   lookups (the core's, cskPhotonMapGather, cskBeamMapGather) run in the calling thread's
+   floating-point mode, so a host that wants mr-sanders' bits renders with FTZ/DAZ set, as
+   it does. */
 #pragma once
 
 #include <causticskit/common.h>
@@ -436,7 +436,7 @@ typedef struct CSKGuidePair {
 } CSKGuidePair;
 
 /* What csk::guide::GuideView and FeedbackView read, in the guide's device's memory, valid until
-   the next build, update, reset, load or upload. */
+   the next build, update, reset or upload. */
 typedef struct CSKGuideData {
     CSKGuideKind kind;
     const CSKGuidePair* pairs;
@@ -456,15 +456,15 @@ typedef struct CSKGuideData {
     const uint8_t* infinite;
     uint32_t n_lights;
     /* n_feedback cells each, credited with relaxed atomic adds that stop at 2^64 - 1
-       (csk::guide::credit, cskGuideAddFeedback), so a sum does not depend on its order;
+       (csk::guide::credit, cskGuideCollect), so a sum does not depend on its order;
        mr-sanders' wrap at 2^64 (PLAN.md 6) */
     uint64_t* feedback_surface;
     uint64_t* feedback_beam;
     uint32_t n_feedback;
-    /* 0 at first; every build, update and reset, and a load that succeeds, takes a larger
-       one that no other guide or map has had, until their shared count wraps at 2^32. On a GPU
-       device an emission upload takes from's; a guide without an emission (a failed build,
-       update, reset or emission upload) has 0. */
+    /* 0 at first; every build, update and reset takes a larger one that no other guide or map
+       has had, until their shared count wraps at 2^32. On a GPU device an emission upload takes
+       from's; a guide without an emission (a failed build, update, reset or emission upload)
+       has 0. */
     uint32_t generation;
 } CSKGuideData;
 
@@ -491,26 +491,7 @@ CSK_API bool cskGuideBuild(CSKGuide guide, const CSKGuideDesc* desc) CSK_NOEXCEP
 CSK_API bool cskGuideUpdate(CSKGuide guide, uint32_t pass) CSK_NOEXCEPT;
 /* Forgets what was learned; on a GPU device it syncs, refused and failing as Update. */
 CSK_API bool cskGuideReset(CSKGuide guide) CSK_NOEXCEPT;
-/* Adds, stopping at 2^64 - 1, a device's credits, already in fixed point
-   (csk::guide::quantize), one per cell: fixed holds n unsigned 64-bit integers, uint64_t or
-   the unsigned long long of CUDA's atomics, read as bytes; n is CSKGuideData.n_feedback
-   (else CSK_ERROR_INVALID_ARGUMENT), and the guide Pairs (else CSK_ERROR_INVALID_OPERATION); a
-   refusal adds nothing. Any thread, as credits. A host's own table should stop at 2^64 - 1
-   the same way: an add that wraps stores 2^64 - 1 after it. */
-CSK_API bool cskGuideAddFeedback(CSKGuide guide, CSKChannel channel, const void* fixed,
-                                 uint32_t n) CSK_NOEXCEPT;
 CSK_API bool cskGuideGetData(CSKGuide guide, CSKGuideData* data) CSK_NOEXCEPT;
-/* The learned state, to load into a guide built from the same desc (a load checks its
-   kind, emitter count and cells, and each pair's light, caster and infinite flag; Power:
-   each emitter's): returns the bytes it needs, writing them if size allows; 0 on error.
-   Both run between passes, as builds do: no credits may land meanwhile. A refused load
-   changes nothing. */
-CSK_API size_t cskGuideStore(CSKGuide guide, void* buffer, size_t size) CSK_NOEXCEPT;
-CSK_API bool cskGuideLoad(CSKGuide guide, const void* buffer, size_t size) CSK_NOEXCEPT;
-/* The table's density per cell, every pair's tile stacked (CK20 Fig. 8): width
-   tile_res, height n_pairs x tile_res. With out null, only the size. */
-CSK_API bool cskGuideDebugImage(CSKGuide guide, float* out, uint32_t* width,
-                                uint32_t* height) CSK_NOEXCEPT;
 
 /* GPU guides. A call the guide's device cannot do fails with CSK_ERROR_INVALID_OPERATION. from
    and into must be CPU devices' guides, else CSK_ERROR_INVALID_ARGUMENT. Upload's parts: */
@@ -523,7 +504,7 @@ CSK_API bool cskGuideDebugImage(CSKGuide guide, float* out, uint32_t* width,
 /* Copies `parts` of a CPU guide to a GPU guide, and syncs. The emission is copied when from's
    generation is not the one copied last; the feedback tables are allocated and zeroed when
    from's n_feedback is not theirs, with a host copy of both for Collect, which the device's
-   parent, if any, accounts for; after a build, reset or load of from that keeps the count,
+   parent, if any, accounts for; after a build or reset of from that keeps the count,
    Discard drops the credits made before it. The visibility goes with the emission, or alone
    where the copy has from's emission and none; an emission copied without it drops the copy's.
    With nothing to copy, no CUDA call. A failed upload leaves the parts it was copying empty. */
