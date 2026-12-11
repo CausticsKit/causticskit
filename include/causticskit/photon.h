@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
 CSK_NAMESPACE_BEGIN
 
@@ -111,6 +112,11 @@ struct AcceptAll {
     template <class... H> CSK_HD bool operator()(uint32_t, H const&...) const { return true; }
 };
 
+// pick without visibility credits.
+struct SeeNone {
+    template <class... H> CSK_HD void operator()(uint32_t, float, H const&...) const {}
+};
+
 namespace detail {
 
 // Nodes in implicit kd order [Jen01c 2.2]: [lo, hi)'s node is its middle, and ranges of
@@ -196,32 +202,42 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
 // One photon chosen in proportion to kernel x weight(i) x time kernel, among those gather
 // would visit, the product finite, and the scale that turns its flux into the gather's
 // estimate: flux * scale (Conty & Kulla 2020 sec. 6.1; weight per mr-sanders 2bdc5f3, e.g.
-// the luminance a camera path sees); no photon where the scale would not be finite.
+// the luminance a camera path sees); no photon where the scale would not be finite. With
+// `seen`, the walk also reaches each photon's own radius, unclipped, and calls seen(i, kernel x
+// weight x time kernel there) for each photon within it that accept takes, for the visibility
+// a guide learns from (CK20 6.1: "we only use the large radius for accumulating the visibility
+// signal and clip the rendering radius to the pixel footprint").
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;
     CSK_HD explicit operator bool() const { return index != kNone; }
 };
 
-template <class R, class W, class A = AcceptAll>
+template <class R, class W, class A = AcceptAll, class S = SeeNone>
 CSK_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&& weight,
-                          A&& accept = {}) {
+                          A&& accept = {}, S&& seen = {}) {
+    constexpr bool sees = !std::is_same_v<std::decay_t<S>, SeeNone>;
     detail::StreamPick sp{0.0f, q.u};
     uint32_t chosen = kNone;
     float chosen_w = 0.0f;
     detail::walk(
         m.nodes, m.n, q.x,
         [&](uint32_t i) {
-            float const r = kernel_radius(m.nodes[i].csk_reach, q.r);
+            float const r = sees ? m.nodes[i].csk_reach : kernel_radius(m.nodes[i].csk_reach, q.r);
             return r * r;
         },
         [&](uint32_t i, float d2) {
-            float const r = kernel_radius(m.nodes[i].radius, q.r);
-            if (!(d2 < r * r) || !accept(i))
+            float const own = m.nodes[i].radius, r = kernel_radius(own, q.r);
+            bool const in = d2 < r * r;
+            if (!(sees ? d2 < own * own : in) || !accept(i))
                 return;
             float const hw = weight(i);
-            float const w =
-                kernel(k, hw, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
+            float const t = time_kernel(m.times ? m.times + i : nullptr, q.time);
+            if constexpr (sees)
+                seen(i, kernel(k, hw, d2, own) * t);
+            if (!in)
+                return;
+            float const w = kernel(k, hw, d2, r) * t;
             if (detail::is_finite(w) && sp.add(w)) {
                 chosen = i;
                 chosen_w = hw;

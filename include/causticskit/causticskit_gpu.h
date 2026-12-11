@@ -469,6 +469,76 @@ CSK_API bool cskGpuPhotonMapFindPairs(CSKGpuPhotonMap map, const CSKGpuQueries* 
                                       CSKGpuPairs pairs, CSKPhotonRangeFunction use,
                                       void* user) CSK_NOEXCEPT;
 
+/* ------------------------------------------------------------------- picks */
+
+/* A deposit's energy for a library pick: the sum over c < channels (1 to 4) of coeffs[c] times
+   the float `offset` + 4c bytes into its record, e.g. RgbPhoton's flux under the host's
+   RGB-to-luminance weights. */
+typedef struct CSKRecordEnergy {
+    uint32_t offset;
+    uint32_t channels;
+    float coeffs[4];
+} CSKRecordEnergy;
+
+/* What cskGpuPhotonMapPick takes beside its queries: arrays in device memory of the map's device,
+   each element `stride` bytes from the last (0: its size), every pointer and stride a multiple of
+   4. */
+typedef struct CSKGpuPickDesc {
+    uint32_t size;
+    CSKKernel kernel;       /* the pick's and the credits' (CK20's 1/r^2: UNIFORM, the default) */
+    CSKRecordEnergy energy; /* the pick's weight */
+    const float* u;         /* each query's uniform in [0, 1) (csk::Query::u) */
+    uint32_t u_stride;
+    uint32_t* index; /* out: the deposit picked (CSKGpuPhotonMapData's order), or CSK_NONE */
+    uint32_t index_stride;
+    float* scale; /* out: its scale (csk::Picked), 0 with none */
+    uint32_t scale_stride;
+    /* Visibility [CK20 5]: with credit and a guide's feedback, each query credits each deposit
+       within its own radius, unclipped, credit times its weight there (the kernel at that radius,
+       energy and time kernel) to the guide's Surface cell named by the uint32_t `guide_offset`
+       bytes into its record (csk::guide::credit). NULL: no credits. */
+    const float* credit;
+    uint32_t credit_stride;
+    uint32_t guide_offset;
+    /* NULL, or a count in device memory: queries from *count on pick nothing and their outputs
+       are not written, for a host whose queue's length is on the device. */
+    const uint32_t* count;
+} CSKGpuPickDesc;
+
+static inline void cskGpuPickDescInit(CSKGpuPickDesc* d) {
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+    d->kernel = CSK_KERNEL_UNIFORM;
+}
+
+typedef struct CSKGpuPicksImpl* CSKGpuPicks;
+
+/* What a thread's picks need: made at its first pick in a map with an IAS or GAS, the library's
+   OptiX pipeline (about 280 B against the device's budget). */
+CSK_API CSKGpuPicks cskNewGpuPicks(CSKDevice gpu) CSK_NOEXCEPT;
+CSK_API void cskRetainGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;
+CSK_API void cskReleaseGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;
+
+/* For each of queries [0, count), the Query of its x, r, time and u, csk::pick's one deposit, in
+   proportion to the kernel at its clipped radius times its energy and time kernel [CK20 6.1], with
+   the scale that turns its flux into the estimate; with credits, the visibility of every deposit
+   within its own radius (csk::pick's seen). Queued on the device's stream without waiting, so work
+   the host queues after it reads the outputs, and the guide's feedback stays the host's to collect
+   after the work. Under NONE, or in an empty map, a kernel picks by the kd walk; under an IAS or
+   GAS, the library's OptiX module over the map's GAS (csk::optix::pick), which needs the device's
+   OptiX context. The walk's pick is the CPU's; OptiX's any-hit order may pick another deposit for
+   the same u, from the same distribution, and the credits are the same.
+   Refused, changing nothing: null queries, desc or picks; picks or a guide of another device;
+   queries as cskGpuPhotonMapFindPairs refuses them; a desc whose size is short, kernel unknown,
+   channels not 1 to 4, or u, index or scale null where count > 0; energy or, with credits, the
+   guide's cell beyond the record or not at a multiple of 4, and records whose size is not a
+   multiple of 4, in a map with deposits; and an IAS or GAS map whose geometry_flags disable its
+   any-hit or lack REQUIRE_SINGLE_ANYHIT_CALL (CSK_ERROR_UNSUPPORTED). The map, guide and arrays
+   must stay as they are until the work is done. */
+CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap map, const CSKGpuQueries* queries,
+                                 const CSKGpuPickDesc* desc, CSKGpuGuide guide,
+                                 CSKGpuPicks picks) CSK_NOEXCEPT;
+
 /* ------------------------------------------------------------------- beams */
 
 typedef struct CSKGpuBeamsDesc {

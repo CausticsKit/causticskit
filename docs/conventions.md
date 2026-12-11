@@ -217,8 +217,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuPhotonMapDownload` and
   `CopyFrom`, both stores' Compact and Download, and each search of
   `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its pairs' count.
-  `cskGpuGuideDiscard`, both stores' Clear and `cskGpuCullMaskClear` queue their work and
-  return. A map's clear queues none, though its free may wait for the device (below).
+  `cskGpuGuideDiscard`, both stores' Clear, `cskGpuCullMaskClear` and `cskGpuPhotonMapPick`
+  queue their work and return. A map's clear queues none, though its free may wait for the device (below).
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload, download
   or copy at the map's generation, a guide upload with nothing to copy, a deposits' Compact
   of 0, an empty store's Download, a Collect or Discard without feedback tables. A beams'
@@ -320,16 +320,16 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - The GAS's flags (`CSKGpuMapDesc::geometry_flags`): by default
   `REQUIRE_SINGLE_ANYHIT_CALL`, without which OptiX may call a primitive's any-hit more
   than once; a host whose intersection programs sum and report nothing may set
-  `DISABLE_ANYHIT`, and the library's finds then refuse the map, as they do one without
-  `REQUIRE_SINGLE_ANYHIT_CALL`.
+  `DISABLE_ANYHIT`, and the library's finds and pick then refuse the map, as they do one
+  without `REQUIRE_SINGLE_ANYHIT_CALL`.
 - `numPayloadValues` at least the lookup's words, or, with payload types
   (`OptixModuleCompileOptions::payloadTypes`, `numPayloadValues` 0), a type whose
   semantics let the lookup's programs read and write those words; `numAttributeValues`
   at least 1 (attribute 0), which OptiX's minimum of 2 covers.
 - A miss program, which may be empty; `maxTraceDepth` 2 where a closest-hit looks up.
   Direct callables cannot trace, so a host that shades there or in plain kernels walks
-  `view<R>()`, credits a find's pairs (`find_pairs`) or drains a lookup queue in a raygen
-  (PLAN.md 6).
+  `view<R>()`, credits a find's pairs (`find_pairs`), takes the library's picks (`pick`) or
+  drains a lookup queue in a raygen (PLAN.md 6).
 
 ### Bits
 

@@ -1,6 +1,7 @@
 // cskGpuPhotonMapFindPairs (oc-work GN8m's B3): every (query, deposit) pair csk::gather visits,
 // appended to a buffer the host's kernels read, by the kd walk or the library's OptiX module;
-// and cskGpuBeamMapFindPairs, every (query, beam) pair cskBeamMapGather visits, by the module.
+// cskGpuBeamMapFindPairs, every (query, beam) pair cskBeamMapGather visits, by the module; and
+// cskGpuPhotonMapPick, a query's csk::pick [CK20 6.1], by either.
 #include "pairs.h"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 
 #include "../run_passes.h"
 #include "beam_map.h"
+#include "guide.h"
 #include "store.h"
 
 CSK_API_NAMESPACE_BEGIN
@@ -194,6 +196,69 @@ void CSKGpuPairsImpl::find(CSKGpuBeamMapImpl const& map, CSKGpuBeamQueries const
             use, user, [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
                 beams_->launch({{}, {}, beams, sink, first}, n);
             });
+}
+
+CSKGpuPicksImpl::CSKGpuPicksImpl(CSKDeviceImpl* d) : Object(d) {}
+
+CSKGpuPicksImpl::~CSKGpuPicksImpl() = default;
+
+void CSKGpuPicksImpl::pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& q,
+                           CSKGpuPickDesc const& d, CSKGpuGuideImpl const* guide) {
+    check_any_hit(map.desc(), "cskGpuPhotonMapPick");
+    CSKGpuPhotonMapData const m = map.data();
+    // An empty map's picks, none, need no pipeline.
+    bool const walk = map.desc().accel == CSK_GPU_ACCEL_NONE || !m.count;
+    CSKGuideData const g = guide ? guide->data() : CSKGuideData{};
+    auto const bytes = [](void const* p) { return static_cast<unsigned char const*>(p); };
+    csk::detail::PickArrays const a{bytes(d.u),
+                                    bytes(d.credit),
+                                    static_cast<unsigned char*>(static_cast<void*>(d.index)),
+                                    static_cast<unsigned char*>(static_cast<void*>(d.scale)),
+                                    d.count,
+                                    g.feedback_surface,
+                                    g.n_feedback,
+                                    d.guide_offset,
+                                    d.u_stride ? d.u_stride : uint32_t{sizeof(float)},
+                                    d.credit_stride ? d.credit_stride : uint32_t{sizeof(float)},
+                                    d.index_stride ? d.index_stride : uint32_t{sizeof(uint32_t)},
+                                    d.scale_stride ? d.scale_stride : uint32_t{sizeof(float)}};
+    csk::detail::Energy const e{
+        d.energy.offset,
+        d.energy.channels,
+        {d.energy.coeffs[0], d.energy.coeffs[1], d.energy.coeffs[2], d.energy.coeffs[3]}};
+    auto const k = static_cast<csk::Kernel>(d.kernel);
+    csk::detail::QueryArrays const queries = query_arrays(q);
+    if (!walk && !pipeline_)
+        pipeline_ = std::make_unique<csk::detail::Module>(device, csk::detail::Module::kPicks);
+    auto const s = stream(*device->gpu);
+    // An OptiX launch has at most 2^30 indices (Programming Guide, Limits).
+    for (uint64_t first = 0; first < q.count;) {
+        auto const f = static_cast<uint32_t>(first);
+        auto const n =
+            static_cast<uint32_t>((std::min)(uint64_t{q.count} - first, uint64_t{1} << 30));
+        if (walk) {
+            csk::PhotonMapView<unsigned char> const v{
+                reinterpret_cast<csk::PhotonNode const*>(m.nodes),
+                static_cast<unsigned char const*>(m.records),
+                reinterpret_cast<csk::PhotonTime const*>(m.times),
+                m.count,
+                {m.lo[0], m.lo[1], m.lo[2]},
+                {m.hi[0], m.hi[1], m.hi[2]}};
+            check_cuda(csk::detail::pick_kd(v, m.record_bytes, queries, a, e, k, f, n, s),
+                       "cskGpuPhotonMapPick: the kd walk");
+        } else {
+            auto const pitch = static_cast<uint32_t>(map.pitch());
+            csk::detail::NodeMap const nodes{bytes(m.photons),
+                                             reinterpret_cast<csk::PhotonTime const*>(m.times),
+                                             map.gas(),
+                                             m.count,
+                                             pitch,
+                                             pitch -
+                                                 static_cast<uint32_t>(sizeof(csk::PhotonNode))};
+            pipeline_->launch(csk::detail::PickParams{nodes, queries, a, e, k, f}, n);
+        }
+        first += n;
+    }
 }
 
 CSK_API_NAMESPACE_END

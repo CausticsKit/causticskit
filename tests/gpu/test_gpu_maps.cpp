@@ -2992,6 +2992,248 @@ TEST(GpuBeamPairs, RefuseWhatTheyCannotFind) {
 
 namespace {
 
+// RgbPhoton's flux under Rec. 709's luminance, and csk::detail::Energy's sum of it.
+constexpr CSKRecordEnergy kFluxEnergy{offsetof(RgbPhoton, flux), 3, {0.2126f, 0.7152f, 0.0722f}};
+float flux_energy(RgbPhoton const& r) {
+    float e = 0.0f;
+    for (int c = 0; c < 3; ++c)
+        e += kFluxEnergy.coeffs[c] * r.flux[c];
+    return e;
+}
+
+// A pick's outputs where a host keeps them, side by side.
+struct PickOut {
+    uint32_t index;
+    float scale;
+    bool operator==(PickOut const& o) const { return index == o.index && scale == o.scale; }
+};
+
+// The CPU's picks of the first `live` queries with seen's credits (csk::guide::credit), and the
+// deposits each could pick.
+struct CpuPicks {
+    std::vector<Picked> picks;
+    std::vector<std::vector<uint32_t>> could;
+    std::vector<uint64_t> credits;
+};
+CpuPicks cpu_picks(csk::PhotonMap const& m, std::vector<Query> const& qs,
+                   std::vector<float> const& credit, uint32_t live, Kernel k, uint32_t cells) {
+    PhotonMapView<RgbPhoton> const v = m.view<RgbPhoton>();
+    CpuPicks c;
+    c.credits.assign(cells, 0);
+    guide::FeedbackView const fb{c.credits.data(), nullptr, cells};
+    for (uint32_t i = 0; i < live; ++i) {
+        c.picks.push_back(pick(
+            v, qs[i], k, [&](uint32_t d) { return flux_energy(v[d]); }, AcceptAll{},
+            [&](uint32_t d, float w) {
+                guide::credit(fb, guide::Channel::Surface, v[d].guide, credit[i] * w);
+            }));
+        std::vector<uint32_t> could;
+        gather(v, qs[i], k, [&](uint32_t d, float w) {
+            if (w > 0.0f)
+                could.push_back(d);
+        });
+        c.could.push_back(could);
+    }
+    return c;
+}
+
+// A Pairs guide of 4 x 16 x 16 cells, more than the deposits' ids.
+csk::Guide pairs_guide(csk::Device const& d) {
+    std::vector<CSKEmitter> const em{{7, 0}, {9, 0}};
+    std::vector<CSKCaster> const ca{{3, {0.0f, 0.0f, 0.0f}, 0.5f}, {4, {2.0f, 1.0f, 0.0f}, 0.25f}};
+    std::vector<float> const w{1.0f, 2.0f, 3.0f, 4.0f};
+    csk::Guide g(d);
+    EXPECT_TRUE(g.build(csk::GuideDesc::pairs(em.data(), 2, ca.data(), 2, w.data())));
+    return g;
+}
+
+} // namespace
+
+// A pick is csk::pick's under every accel [CK20 6.1], and so are its credits [CK20 5], of each
+// deposit within its own radius: a Knn map at clipped queries under the Uniform kernel, and a
+// timed one with times under the Cone. The kd walk picks the CPU's deposit and scale; OptiX,
+// whose any-hit order is its own, a deposit the CPU's could pick, its scale times its energy the
+// CPU's sum. Queries from the device's count on keep their outputs, and credit nothing.
+TEST(GpuPicks, AreTheCpuPicks) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::gpu::Device const gd = gpu_device(optix.context);
+    uint32_t const n = 1000, nq = 500, live = 400;
+    std::vector<Stored> w = deposits(n);
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    for (Stored& s : w)
+        s.t = {u01(rng), 1.0f};
+    std::vector<QueryRecord> const qr = query_records(nq);
+    std::vector<float> u(nq), credit(nq);
+    for (uint32_t i = 0; i < nq; ++i) {
+        u[i] = u01(rng);
+        credit[i] = u01(rng);
+    }
+    DeviceArray<QueryRecord> const dq(qr);
+    DeviceArray<float> const du(u), dc(credit);
+    DeviceArray<uint32_t> const dcount(std::vector<uint32_t>{live});
+    csk::Guide const cpu_guide = pairs_guide(dev);
+    csk::gpu::Guide gg(gd);
+    ASSERT_TRUE(gg.upload(cpu_guide, CSK_GPU_GUIDE_FEEDBACK));
+    uint32_t const cells = gg.feedback().n;
+    ASSERT_GE(cells, n);
+    csk::gpu::Picks picks(gd);
+    for (bool timed : {false, true}) {
+        Kernel const k = timed ? Kernel::Cone : Kernel::Uniform;
+        csk::PhotonMap const m = cpu_map(dev, w, csk::Radius::knn(8, 0.1f), timed);
+        PhotonMapView<RgbPhoton> const v = m.view<RgbPhoton>();
+        std::vector<Query> qs(nq);
+        for (uint32_t i = 0; i < nq; ++i)
+            qs[i] = {qr[i].x, u[i], qr[i].r, timed ? qr[i].time : -1.0f};
+        CpuPicks const want = cpu_picks(m, qs, credit, live, k, cells);
+        std::size_t picked = 0;
+        for (Picked const& p : want.picks)
+            picked += bool(p);
+        EXPECT_GE(picked, 100u); // a clipped query holds 0.3 deposits on average
+        csk::gpu::PickDesc d;
+        d.kernel = timed ? CSK_KERNEL_CONE : CSK_KERNEL_UNIFORM;
+        d.energy = kFluxEnergy;
+        d.u = du.get();
+        d.credit = dc.get();
+        d.guide_offset = offsetof(RgbPhoton, guide);
+        d.count = dcount.get();
+        PickOut const untouched{0xDEADBEEFu, -1.0f};
+        for (CSKGpuAccel accel : kAccels) {
+            SCOPED_TRACE(testing::Message() << "timed " << timed << " accel " << accel);
+            csk::gpu::PhotonMap g(gd, with(accel));
+            ASSERT_TRUE(g.upload(m));
+            DeviceArray<PickOut> const out(std::vector<PickOut>(nq, untouched));
+            d.index = &out.get()->index;
+            d.scale = &out.get()->scale;
+            d.index_stride = d.scale_stride = sizeof(PickOut);
+            ASSERT_TRUE(g.pick(strided(dq.get(), nq, timed), d, picks, &gg));
+            std::vector<PickOut> const got = download(out.get(), nq);
+            for (uint32_t i = 0; i < nq; ++i) {
+                if (i >= live) {
+                    EXPECT_EQ(got[i], untouched) << i;
+                    continue;
+                }
+                Picked const& p = want.picks[i];
+                if (accel == CSK_GPU_ACCEL_NONE || !p) {
+                    EXPECT_EQ(got[i], (PickOut{p.index, p.scale})) << i;
+                    continue;
+                }
+                std::vector<uint32_t> const& could = want.could[i];
+                ASSERT_NE(std::find(could.begin(), could.end(), got[i].index), could.end()) << i;
+                float const sum = p.scale * flux_energy(v[p.index]);
+                EXPECT_NEAR(got[i].scale * flux_energy(v[got[i].index]), sum, 1e-5f * sum) << i;
+            }
+            EXPECT_EQ(download(gg.feedback().surface, cells), want.credits);
+            ASSERT_TRUE(gg.discard());
+        }
+    }
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Refused, changing nothing: null picks, queries or desc; picks or a guide of another device; a
+// short desc, an unknown kernel, energy channels not 1 to 4, null or misaligned arrays; energy or
+// a credited guide cell beyond the record or between its floats; and an OptiX map whose geometry
+// flags skip its any-hit or may call it twice. An empty map picks none, under every accel; no
+// queries, nothing.
+TEST(GpuPicks, RefuseWhatTheyCannotPick) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::gpu::Device const gd = gpu_device(optix.context), other = gpu_device(optix.context);
+    csk::PhotonMap const m = cpu_map(dev, deposits(500), csk::Radius::deposited());
+    uint32_t const nq = 100;
+    DeviceArray<QueryRecord> const dq(query_records(nq));
+    csk::gpu::Queries const q = strided(dq.get(), nq, false);
+    DeviceArray<float> const du(std::vector<float>(nq, 0.5f));
+    PickOut const untouched{0xDEADBEEFu, -1.0f};
+    DeviceArray<PickOut> const out(std::vector<PickOut>(nq, untouched));
+    csk::gpu::PickDesc d;
+    d.energy = kFluxEnergy;
+    d.u = du.get();
+    d.index = &out.get()->index;
+    d.scale = &out.get()->scale;
+    d.index_stride = d.scale_stride = sizeof(PickOut);
+    d.credit = du.get();
+    d.guide_offset = offsetof(RgbPhoton, guide);
+    csk::Guide const cpu_guide = pairs_guide(dev);
+    csk::gpu::Guide gg(gd), elsewhere_guide(other);
+    ASSERT_TRUE(gg.upload(cpu_guide, CSK_GPU_GUIDE_FEEDBACK));
+    ASSERT_TRUE(elsewhere_guide.upload(cpu_guide, CSK_GPU_GUIDE_FEEDBACK));
+    csk::gpu::PhotonMap g(gd, with(CSK_GPU_ACCEL_GAS));
+    ASSERT_TRUE(g.upload(m));
+    csk::gpu::Picks picks(gd), elsewhere(other);
+    auto const refused = [&](csk::gpu::PhotonMap const& map, CSKGpuQueries const* qs,
+                             CSKGpuPickDesc const* desc, CSKGpuGuide guide, CSKGpuPicks p,
+                             CSKError code) {
+        EXPECT_FALSE(cskGpuPhotonMapPick(map.get(), qs, desc, guide, p));
+        EXPECT_EQ(gd.error(), code);
+        EXPECT_EQ(download(out.get(), nq), std::vector<PickOut>(nq, untouched));
+    };
+    refused(g, &q, &d, gg.get(), nullptr, CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, nullptr, &d, gg.get(), picks.get(), CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, &q, nullptr, gg.get(), picks.get(), CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, &q, &d, gg.get(), elsewhere.get(), CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, &q, &d, elsewhere_guide.get(), picks.get(), CSK_ERROR_INVALID_ARGUMENT);
+    for (int k = 0; k < 11; ++k) {
+        csk::gpu::PickDesc bad = d;
+        if (k == 0)
+            bad.size = sizeof(CSKGpuPickDesc) - 1;
+        else if (k == 1)
+            std::memset(&bad.kernel, 7, 1); // as a C host may pass it
+        else if (k == 2)
+            bad.energy.channels = 0;
+        else if (k == 3)
+            bad.energy.channels = 5;
+        else if (k == 4)
+            bad.u = nullptr;
+        else if (k == 5)
+            bad.index = nullptr;
+        else if (k == 6)
+            bad.scale = reinterpret_cast<float*>(reinterpret_cast<char*>(bad.scale) + 2);
+        else if (k == 7)
+            bad.u_stride = 6;
+        else if (k == 8)
+            bad.energy.offset = sizeof(RgbPhoton) - 8; // its last two floats and one past
+        else if (k == 9)
+            bad.energy.offset = 2;
+        else
+            bad.guide_offset = sizeof(RgbPhoton);
+        SCOPED_TRACE(testing::Message() << "desc " << k);
+        refused(g, &q, &bad, gg.get(), picks.get(), CSK_ERROR_INVALID_ARGUMENT);
+    }
+    for (unsigned flags : {unsigned{OPTIX_GEOMETRY_FLAG_NONE},
+                           unsigned{OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT |
+                                    OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL}}) {
+        csk::gpu::MapDesc md = with(CSK_GPU_ACCEL_IAS);
+        md.geometry_flags = flags;
+        csk::gpu::PhotonMap f(gd, md);
+        ASSERT_TRUE(f.upload(m));
+        refused(f, &q, &d, gg.get(), picks.get(), CSK_ERROR_UNSUPPORTED);
+    }
+
+    csk::gpu::Queries none = q;
+    none.count = 0;
+    EXPECT_TRUE(g.pick(none, d, picks, &gg));
+    EXPECT_EQ(download(out.get(), nq), std::vector<PickOut>(nq, untouched));
+    for (CSKGpuAccel accel : kAccels) {
+        SCOPED_TRACE(testing::Message() << "accel " << accel);
+        csk::gpu::PhotonMap empty(gd, with(accel));
+        EXPECT_TRUE(empty.pick(q, d, picks, &gg));
+        EXPECT_EQ(download(out.get(), nq), std::vector<PickOut>(nq, PickOut{kNone, 0.0f}));
+    }
+    std::vector<uint64_t> const credits = download(gg.feedback().surface, gg.feedback().n);
+    EXPECT_EQ(credits, std::vector<uint64_t>(credits.size(), 0));
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+namespace {
+
 // What plan-m5 GH3d's work gives where it is documented in order: each store
 // (causticskit_gpu.h:271-272), each download, as the CPU map it builds, and the credits' sums.
 struct Work {

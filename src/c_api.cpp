@@ -77,6 +77,21 @@ void check_cpu(CSKDevice d, char const* message) {
     check(!d->gpu, message);
 }
 
+#if CSK_ENABLE_GPU
+// Device arrays of floats and words.
+bool aligned(void const* a, uint32_t stride) {
+    return reinterpret_cast<std::uintptr_t>(a) % 4 == 0 && stride % 4 == 0;
+}
+
+void check_queries(CSKGpuQueries const* q) {
+    check_desc(q, "CSKGpuQueries: size < sizeof(CSKGpuQueries)");
+    check(!q->count || q->x, "CSKGpuQueries: null positions");
+    check(aligned(q->x, q->x_stride) && aligned(q->r, q->r_stride) &&
+              aligned(q->time, q->time_stride),
+          "CSKGpuQueries: a pointer or stride not a multiple of 4");
+}
+#endif
+
 #if CSK_ENABLE_BEAMS
 // A beam map's: a finite eye and angle >= 0.
 void check_footprint(CSKPixelFootprint const& f, char const* desc) {
@@ -475,8 +490,7 @@ CSK_API bool cskGpuBeamMapFindPairs(CSKGpuBeamMap m, CSKGpuBeamQueries const* q,
         check_desc(q, "CSKGpuBeamQueries: size < sizeof(CSKGpuBeamQueries)");
         check(use != nullptr, "cskGpuBeamMapFindPairs: null function");
         check(!q->count || q->queries, "CSKGpuBeamQueries: null queries");
-        check(reinterpret_cast<std::uintptr_t>(q->queries) % 4 == 0 && q->stride % 4 == 0 &&
-                  (!q->stride || q->stride >= sizeof(CSKBeamQuery)),
+        check(aligned(q->queries, q->stride) && (!q->stride || q->stride >= sizeof(CSKBeamQuery)),
               "CSKGpuBeamQueries: a pointer or stride not a multiple of 4, or a stride below "
               "sizeof(CSKBeamQuery)");
         p->find(*m, *q, use, user);
@@ -801,16 +815,62 @@ CSK_API bool cskGpuPhotonMapFindPairs(CSKGpuPhotonMap m, CSKGpuQueries const* q,
         csk::detail::Scope const s(*m->device->gpu);
         check(p != nullptr, "cskGpuPhotonMapFindPairs: null pairs");
         check_device(m, p);
-        check_desc(q, "CSKGpuQueries: size < sizeof(CSKGpuQueries)");
+        check_queries(q);
         check(use != nullptr, "cskGpuPhotonMapFindPairs: null function");
-        check(!q->count || q->x, "CSKGpuQueries: null positions");
-        auto const aligned = [](void const* a, uint32_t stride) {
-            return reinterpret_cast<std::uintptr_t>(a) % 4 == 0 && stride % 4 == 0;
-        };
-        check(aligned(q->x, q->x_stride) && aligned(q->r, q->r_stride) &&
-                  aligned(q->time, q->time_stride),
-              "CSKGpuQueries: a pointer or stride not a multiple of 4");
         p->find(*m, *q, use, user);
+        return true;
+    });
+}
+
+CSK_API CSKGpuPicks cskNewGpuPicks(CSKDevice d) CSK_NOEXCEPT {
+    if (!d)
+        return nullptr;
+    return guarded(d, CSKGpuPicks{}, [&] {
+        check(d->gpu != nullptr, "cskNewGpuPicks: not a GPU device");
+        return new CSKGpuPicksImpl(d);
+    });
+}
+
+CSK_API void cskRetainGpuPicks(CSKGpuPicks p) CSK_NOEXCEPT {
+    retain(p);
+}
+CSK_API void cskReleaseGpuPicks(CSKGpuPicks p) CSK_NOEXCEPT {
+    csk::detail::release_object(p);
+}
+
+CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap m, CSKGpuQueries const* q, CSKGpuPickDesc const* d,
+                                 CSKGpuGuide g, CSKGpuPicks p) CSK_NOEXCEPT {
+    if (!m)
+        return false;
+    return guarded(m->device, false, [&] {
+        csk::detail::Scope const s(*m->device->gpu);
+        check(p != nullptr, "cskGpuPhotonMapPick: null picks");
+        check_device(m, p);
+        if (g)
+            check_device(m, g);
+        check_queries(q);
+        check_desc(d, "CSKGpuPickDesc: size < sizeof(CSKGpuPickDesc)");
+        check(d->kernel == CSK_KERNEL_CONE || d->kernel == CSK_KERNEL_UNIFORM,
+              "CSKGpuPickDesc: an unknown kernel");
+        check(d->energy.channels >= 1 && d->energy.channels <= 4,
+              "CSKGpuPickDesc: energy channels not 1 to 4");
+        check(!q->count || (d->u && d->index && d->scale),
+              "CSKGpuPickDesc: null u, index or scale");
+        check(aligned(d->u, d->u_stride) && aligned(d->index, d->index_stride) &&
+                  aligned(d->scale, d->scale_stride) && aligned(d->credit, d->credit_stride) &&
+                  aligned(d->count, 0),
+              "CSKGpuPickDesc: a pointer or stride not a multiple of 4");
+        CSKGpuPhotonMapData const md = m->data();
+        uint32_t const rb = md.record_bytes;
+        auto const within = [&](uint64_t offset, uint64_t bytes) {
+            return offset % 4 == 0 && offset + bytes <= rb;
+        };
+        // An empty map's record, which may have no size, is not read.
+        check(!md.count ||
+                  (rb % 4 == 0 && within(d->energy.offset, 4 * uint64_t{d->energy.channels}) &&
+                   (!d->credit || !g || within(d->guide_offset, 4))),
+              "CSKGpuPickDesc: energy or guide cell beyond the record, or not at a multiple of 4");
+        p->pick(*m, *q, *d, g);
         return true;
     });
 }
@@ -827,6 +887,17 @@ CSK_API bool cskGpuPairsGetData(CSKGpuPairs, CSKGpuPairsData*) CSK_NOEXCEPT {
 }
 CSK_API bool cskGpuPhotonMapFindPairs(CSKGpuPhotonMap, CSKGpuQueries const*, CSKGpuPairs,
                                       CSKPhotonRangeFunction, void*) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API CSKGpuPicks cskNewGpuPicks(CSKDevice d) CSK_NOEXCEPT {
+    if (d)
+        d->record(CSK_ERROR_UNSUPPORTED, "this build has no GPU runtime (CAUSTICSKIT_ENABLE_GPU)");
+    return nullptr;
+}
+CSK_API void cskRetainGpuPicks(CSKGpuPicks) CSK_NOEXCEPT {}
+CSK_API void cskReleaseGpuPicks(CSKGpuPicks) CSK_NOEXCEPT {}
+CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap, CSKGpuQueries const*, CSKGpuPickDesc const*,
+                                 CSKGpuGuide, CSKGpuPicks) CSK_NOEXCEPT {
     return false;
 }
 #endif

@@ -42,7 +42,7 @@ extern "C" __global__ void __anyhit__pairs() {
     csk::optix::gather_anyhit<Append>();
 }
 
-extern "C" __global__ void __miss__pairs() {}
+extern "C" __global__ void __miss__() {}
 
 // A beam's pair is appended by its any-hit, the one program OptiX calls once a primitive
 // (OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL), from the beam the intersection program

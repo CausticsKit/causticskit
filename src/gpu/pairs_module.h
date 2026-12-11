@@ -1,18 +1,19 @@
-// The launch params of the library's OptiX module (optix_pairs.cu), filled by pairs.cpp: a
-// photon map's find or a beam map's.
+// The launch params of the library's OptiX modules, filled by pairs.cpp: a photon map's find or a
+// beam map's (optix_pairs.cu), and a photon map's pick (optix_picks.cu), whose NONE route shares
+// them.
 #pragma once
+
+#include <causticskit/guide.h>
 
 #include "kernels.h"
 
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// An IAS or GAS map's photons (optix::Photon) for csk::optix's gather programs, as optix::Photons
-// but for records of any size, which a find does not read. No member initializers: CUDA allows a
+// An IAS or GAS map's photons (optix::Photon) for csk::optix's programs, as optix::Photons but for
+// records of any size, [i] a record's first byte. No member initializers: CUDA allows a
 // __constant__ variable no constructor that does anything.
 struct NodeMap {
-    struct NoRecord {};
-
     unsigned char const* photons;
     PhotonTime const* times;
     uint64_t handle; // the map's GAS
@@ -21,7 +22,9 @@ struct NodeMap {
     CSK_HD PhotonNode const& node(uint32_t i) const {
         return *reinterpret_cast<PhotonNode const*>(photons + std::size_t{i} * pitch + node_offset);
     }
-    CSK_HD NoRecord operator[](uint32_t) const { return {}; }
+    CSK_HD unsigned char const* operator[](uint32_t i) const {
+        return photons + std::size_t{i} * pitch;
+    }
 };
 
 // An IAS or GAS beam map's pieces and its windows (cskGpuBeamMapFindPairs), plain fields as
@@ -56,8 +59,69 @@ struct PairParams {
     uint32_t first; // the batch's first query, at launch index 0
 };
 
+// A deposit's energy (CSKRecordEnergy) from its record's first byte.
+struct Energy {
+    uint32_t offset, channels;
+    float coeffs[4];
+
+    CSK_HD float operator()(unsigned char const* record) const {
+        float const* const f = reinterpret_cast<float const*>(record + offset);
+        float e = 0.0f;
+        for (uint32_t c = 0; c < channels; ++c)
+            e += coeffs[c] * f[c];
+        return e;
+    }
+};
+
+// A pick's arrays beside its queries (CSKGpuPickDesc), strided, and the Surface feedback it
+// credits.
+struct PickArrays {
+    unsigned char const* u;
+    unsigned char const* credit; // null, or no feedback: no credits
+    unsigned char* index;
+    unsigned char* scale;
+    uint32_t const* count; // null: every query
+    uint64_t* feedback;
+    uint32_t cells, guide_offset, u_stride, credit_stride, index_stride, scale_stride;
+
+    CSK_HD bool sees() const { return credit && feedback; }
+    CSK_HD bool live(uint32_t i) const { return !count || i < *count; }
+    CSK_HD float u_at(uint32_t i) const { return load(u, u_stride, i); }
+    CSK_HD float credit_at(uint32_t i) const { return load(credit, credit_stride, i); }
+    CSK_HD void write(uint32_t i, Picked const& p) const {
+        *reinterpret_cast<uint32_t*>(index + std::size_t{i} * index_stride) = p.index;
+        *reinterpret_cast<float*>(scale + std::size_t{i} * scale_stride) = p.scale;
+    }
+    // A deposit's credit, w times its query's, to the cell its record names.
+    CSK_HD void see(unsigned char const* record, float w) const {
+        guide::credit({feedback, nullptr, cells}, guide::Channel::Surface,
+                      *reinterpret_cast<uint32_t const*>(record + guide_offset), w);
+    }
+
+  private:
+    CSK_HD static float load(unsigned char const* a, uint32_t stride, uint32_t i) {
+        return *reinterpret_cast<float const*>(a + std::size_t{i} * stride);
+    }
+};
+
+struct PickParams {
+    NodeMap map;
+    QueryArrays queries;
+    PickArrays pick;
+    Energy energy;
+    Kernel kernel;
+    uint32_t first;
+};
+
 // Stores the params where a launch reads them, in a kernel queued on `stream`. A cudaError_t.
 int store_params(PairParams* to, PairParams const& p, void* stream) noexcept;
+int store_params(PickParams* to, PickParams const& p, void* stream) noexcept;
+
+// Queues on `stream` the picks of queries [first, first + n), n > 0, over a NONE map's kd walk
+// (csk::pick) of records `record_bytes` apart. A cudaError_t.
+int pick_kd(PhotonMapView<unsigned char> const& m, uint32_t record_bytes, QueryArrays const& q,
+            PickArrays const& a, Energy const& e, Kernel k, uint32_t first, uint32_t n,
+            void* stream) noexcept;
 
 } // namespace detail
 CSK_NAMESPACE_END

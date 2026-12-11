@@ -49,6 +49,8 @@ struct MapDesc : CSKGpuMapDesc {
 template <class R> struct DepositArrays;
 template <class R> class Deposits;
 class Pairs;
+class Picks;
+class Guide;
 
 // The points of a find (CSKGpuQueries), filled by the host, or a store's deposits, each clipped
 // at its radius (0: unclipped).
@@ -64,6 +66,10 @@ struct Queries : CSKGpuQueries {
 // The camera windows of a beam find (CSKGpuBeamQueries), filled by the host.
 struct BeamQueries : CSKGpuBeamQueries {
     BeamQueries() { cskGpuBeamQueriesInit(this); }
+};
+// A pick's energy and arrays (CSKGpuPickDesc), filled by the host.
+struct PickDesc : CSKGpuPickDesc {
+    PickDesc() { cskGpuPickDescInit(this); }
 };
 template <class R> struct BeamArrays;
 template <class R> class Beams;
@@ -113,6 +119,9 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
     // use(first, last) reads each batch's pairs (Pairs::view), if it has any, in its device work
     // (cskGpuPhotonMapFindPairs).
     template <class U> bool find_pairs(Queries const& q, Pairs& p, U&& use) const;
+    // One deposit a query, as csk::pick, crediting the guide's feedback where the desc asks,
+    // queued without waiting (cskGpuPhotonMapPick).
+    bool pick(Queries const& q, PickDesc const& d, Picks& p, Guide const* g = nullptr) const;
     void clear() { cskGpuPhotonMapClear(get()); }
     // A pair's deposit, its record and host bits, under any accel; empty if R is not the map's
     // record.
@@ -179,6 +188,13 @@ class Pairs : public Handle<CSKGpuPairs, cskRetainGpuPairs, cskReleaseGpuPairs> 
         cskGpuPairsGetData(get(), &d);
         return {d.pairs, d.count};
     }
+};
+
+// What a thread's picks need (cskNewGpuPicks).
+class Picks : public Handle<CSKGpuPicks, cskRetainGpuPicks, cskReleaseGpuPicks> {
+  public:
+    Picks() = default;
+    explicit Picks(Device const& d) : Handle(cskNewGpuPicks(d.get())) {}
 };
 
 template <class U> bool PhotonMap::find_pairs(Queries const& q, Pairs& p, U&& use) const {
@@ -271,6 +287,10 @@ class Guide : public Handle<CSKGpuGuide, cskRetainGpuGuide, cskReleaseGpuGuide> 
     }
     bool discard() { return cskGpuGuideDiscard(get()); }
 };
+
+inline bool PhotonMap::pick(Queries const& q, PickDesc const& d, Picks& p, Guide const* g) const {
+    return cskGpuPhotonMapPick(get(), &q, &d, g ? g->get() : nullptr, p.get());
+}
 
 // A gpu::Deposits<R>'s store: count deposits in compaction order. Device pointers.
 template <class R> struct DepositArrays {

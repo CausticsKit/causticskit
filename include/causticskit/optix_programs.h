@@ -85,6 +85,26 @@ __forceinline__ __device__ void report(M const& m, Kernel k, float qr, float qt,
         optixReportIntersection(optixGetRayTmax(), 0, __float_as_uint(w));
 }
 
+// report's for a pick with seen (csk::pick): photon i within its own radius reports, accept
+// taking it, its weight at the clipped radius as attribute 0, 0 beyond it, and at its own
+// radius as attribute 1. The any-hit program tests what it adds, as csk::pick does.
+template <class M, class W, class A>
+__forceinline__ __device__ void report_seen(M const& m, Kernel k, float qr, float qt,
+                                            W const& weight, A const& accept) {
+    uint32_t const i = optixGetPrimitiveIndex();
+    float3 const o = optixGetObjectRayOrigin();
+    auto const record = m[i];
+    float const own = m.node(i).radius, r = kernel_radius(own, qr);
+    float const d2 = length_squared(m.node(i).pos - Vec3f{o.x, o.y, o.z});
+    if (!(d2 < own * own) || !accept(i))
+        return;
+    float const hw = weight(record);
+    float const t = time_kernel(m.times ? m.times + i : nullptr, qt);
+    float const w = d2 < r * r ? kernel(k, hw, d2, r) * t : 0.0f;
+    optixReportIntersection(optixGetRayTmax(), 0, __float_as_uint(w),
+                            __float_as_uint(kernel(k, hw, d2, own) * t));
+}
+
 // What a gather's payload points to. The query comes first, so its intersection program
 // reads it without knowing V.
 template <class V> struct Gathering {
@@ -104,9 +124,9 @@ static_assert(std::is_standard_layout_v<Query>, "pointer-interconvertible with a
 // deduced, so an int hero converts to the word. Any other H, e.g. a hero channel and a query
 // normal for a face-normal test (Kern et al. 2023 sec. 3.6), is named (pick<Shading>), stays
 // on the caller's stack and words 5-6 hold its address, for 7. A map with n = 0 traces
-// nothing.
-template <class H = uint32_t, class R, class W>
-__forceinline__ __device__ Picked pick(Photons<R> const& m, Query const& q,
+// nothing. M as report's.
+template <class H = uint32_t, class M, class W>
+__forceinline__ __device__ Picked pick(M const& m, Query const& q,
                                        csk::detail::identity_t<H> const& host, W const& weight,
                                        Trace t = {}) {
     if (m.n == 0)
@@ -125,24 +145,42 @@ __forceinline__ __device__ Picked pick(Photons<R> const& m, Query const& q,
     return csk::detail::is_finite(s) ? Picked{k, s} : Picked{};
 }
 
-// pick's intersection program, for its H: weight(R const&, H const&) and
-// accept(uint32_t, H const&) (mr-sanders __intersection__photon, shade.cu:370-380).
-template <class H = uint32_t, class R, class W, class A = AcceptAll>
-__forceinline__ __device__ void photon_intersection(Photons<R> const& m, Kernel k, W const& weight,
+// pick's intersection program, for its H: weight(m[i], H const&) and accept(uint32_t, H const&)
+// (mr-sanders __intersection__photon, shade.cu:370-380). M as report's.
+template <class H = uint32_t, class M, class W, class A = AcceptAll>
+__forceinline__ __device__ void photon_intersection(M const& m, Kernel k, W const& weight,
                                                     A const& accept = {}) {
     decltype(auto) h = detail::host<H>();
     detail::report(
         m, k, __uint_as_float(optixGetPayload_3()), __uint_as_float(optixGetPayload_4()),
-        [&](R const& record) { return weight(record, h); },
+        [&](auto const& record) { return weight(record, h); },
         [&](uint32_t i) { return accept(i, h); });
 }
 
-// pick's any-hit program (mr-sanders __anyhit__photon, shade.cu:384-391).
-__forceinline__ __device__ void photon_anyhit() {
+// The intersection program of a pick with seen (csk::pick), which reaches each photon's own
+// radius; the pipeline takes two attribute words, OptiX's minimum.
+template <class H = uint32_t, class M, class W, class A = AcceptAll>
+__forceinline__ __device__ void photon_intersection_seen(M const& m, Kernel k, W const& weight,
+                                                         A const& accept = {}) {
+    decltype(auto) h = detail::host<H>();
+    detail::report_seen(
+        m, k, __uint_as_float(optixGetPayload_3()), __uint_as_float(optixGetPayload_4()),
+        [&](auto const& record) { return weight(record, h); },
+        [&](uint32_t i) { return accept(i, h); });
+}
+
+// pick's any-hit program (mr-sanders __anyhit__photon, shade.cu:384-391); with seen, that of a
+// pick with seen, which calls seen(i, weight at the own radius, host data) first.
+template <class H = uint32_t, class S = SeeNone>
+__forceinline__ __device__ void photon_anyhit(S const& seen = {}) {
+    uint32_t const i = optixGetPrimitiveIndex();
+    float const w = __uint_as_float(optixGetAttribute_0());
+    if constexpr (!std::is_same_v<S, SeeNone>)
+        seen(i, __uint_as_float(optixGetAttribute_1()), detail::host<H>());
     csk::detail::StreamPick pick{__uint_as_float(optixGetPayload_0()),
                                  __uint_as_float(optixGetPayload_1())};
-    if (pick.add(__uint_as_float(optixGetAttribute_0())))
-        optixSetPayload_2(optixGetPrimitiveIndex());
+    if (csk::detail::is_finite(w) && pick.add(w))
+        optixSetPayload_2(i);
     optixSetPayload_0(__float_as_uint(pick.sum));
     optixSetPayload_1(__float_as_uint(pick.u));
     optixIgnoreIntersection();
