@@ -44,9 +44,8 @@ int64_t automatic_budget() {
 
 } // namespace
 
-TEST(Device, Version) {
-    EXPECT_EQ(cskGetVersion(), uint32_t(CSK_VERSION));
-    EXPECT_STREQ(cskGetVersionString(), CSK_VERSION_STRING);
+TEST(Runtime, Version) {
+    EXPECT_EQ(cskRuntimeGetVersion(), uint32_t(CSK_VERSION));
     EXPECT_TRUE(CSK_VERSION_GREATER_EQUAL(CSK_VERSION_MAJOR, CSK_VERSION_MINOR, 0));
     EXPECT_FALSE(CSK_VERSION_GREATER_EQUAL(CSK_VERSION_MAJOR, CSK_VERSION_MINOR + 1, 0));
 }
@@ -86,9 +85,9 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     cskGpuDeviceDescInit(&gd);
     EXPECT_EQ(cskNewGpuDevice(d.get(), &gd), nullptr);
     EXPECT_EQ(seen.code, CSK_ERROR_UNSUPPORTED);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_UNSUPPORTED);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_UNSUPPORTED);
     EXPECT_EQ(cskNewGpuDevice(nullptr, &gd), nullptr);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_UNSUPPORTED);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_UNSUPPORTED);
     CSKGpuMapDesc md;
     cskGpuMapDescInit(&md);
     seen.code = CSK_ERROR_NONE;
@@ -151,7 +150,7 @@ TEST(Device, RefusesAnotherViewVersion) {
 TEST(Device, RefusesUninitializedDesc) {
     CSKDeviceDesc dd{};
     EXPECT_EQ(cskNewDevice(&dd), nullptr);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(cskNewDevice(nullptr), nullptr);
 }
 
@@ -169,7 +168,7 @@ TEST(Device, CreationErrorWithoutCallback) {
     csk::DeviceDesc neg;
     neg.memory_budget = -2;
     EXPECT_FALSE(csk::Device(neg));
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
 }
 
 TEST(Device, RetainRelease) {

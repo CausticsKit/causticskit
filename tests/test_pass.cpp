@@ -124,7 +124,7 @@ TEST(Pass, DropsNonFinitePositionsAndTimes) {
         EXPECT_TRUE(cskPassAppend(p.get(), 0, h, nullptr, t, 4));
         EXPECT_EQ(cskPassCount(p.get()), 2);
     }
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_NONE);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_NONE);
 }
 
 TEST(Pass, NullArrays) {
@@ -136,11 +136,11 @@ TEST(Pass, NullArrays) {
 
     Pass timed = new_pass(d.get(), CSK_PASS_PHOTONS, sizeof(uint32_t), true);
     EXPECT_FALSE(cskPassAppend(timed.get(), 0, nullptr, r, t, 2));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(cskPassAppend(timed.get(), 0, h, nullptr, t, 2));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(cskPassAppend(timed.get(), 0, h, r, nullptr, 2));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_TRUE(cskPassAppend(timed.get(), 0, nullptr, nullptr, nullptr, 0));
     EXPECT_FALSE(cskPassFailed(timed.get())); // a refused call does not fail the pass
     EXPECT_EQ(cskPassCount(timed.get()), 0);
@@ -149,7 +149,7 @@ TEST(Pass, NullArrays) {
     Pass bare = new_pass(d.get(), CSK_PASS_PHOTONS, 0, false);
     EXPECT_TRUE(cskPassAppend(bare.get(), 0, h, nullptr, nullptr, 2));
     EXPECT_EQ(cskPassCount(bare.get()), 2);
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_NONE);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_NONE);
 }
 
 TEST(Pass, CapacityFailsThePass) {
@@ -168,7 +168,7 @@ TEST(Pass, CapacityFailsThePass) {
 
     EXPECT_FALSE(cskPassAppend(p.get(), 2, h.data(), r.data(), nullptr, 1));
     char const* m = nullptr;
-    EXPECT_EQ(cskGetDeviceError(d.get(), &m), CSK_ERROR_CAPACITY);
+    EXPECT_EQ(cskDeviceGetError(d.get(), &m), CSK_ERROR_CAPACITY);
     EXPECT_NE(std::string(m).find("capacity"), std::string::npos);
     EXPECT_TRUE(cskPassFailed(p.get()));
     EXPECT_EQ(cskPassCount(p.get()), 10); // the failing append's are not held
@@ -176,7 +176,7 @@ TEST(Pass, CapacityFailsThePass) {
     // Every later append does nothing but return false: no error.
     EXPECT_FALSE(cskPassAppend(p.get(), 4, h.data(), r.data(), nullptr, 1));
     EXPECT_FALSE(cskPassAppend(p.get(), 4, nullptr, nullptr, nullptr, 0));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_NONE);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_NONE);
     EXPECT_EQ(e.n.load(), 1);
     EXPECT_EQ(cskPassCount(p.get()), 10);
 }
@@ -194,7 +194,7 @@ TEST(Pass, BudgetFailsThePass) {
         while (ok < 1000 && cskPassAppend(p.get(), 7, h.data(), r.data(), t.data(), 100))
             ++ok;
         ASSERT_LT(ok, 1000);
-        EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_OUT_OF_MEMORY);
+        EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_OUT_OF_MEMORY);
         EXPECT_TRUE(cskPassFailed(p.get()));
         EXPECT_EQ(cskPassCount(p.get()), ok * 100);
         double const held = memory_bytes(d.get());
@@ -202,7 +202,7 @@ TEST(Pass, BudgetFailsThePass) {
         EXPECT_LE(held, double(budget));
 
         EXPECT_FALSE(cskPassAppend(p.get(), 8, h.data(), r.data(), t.data(), 1));
-        EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_NONE);
+        EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_NONE);
         EXPECT_EQ(e.n.load(), 1);
         EXPECT_EQ(e.last.load(), CSK_ERROR_OUT_OF_MEMORY);
     }
@@ -304,7 +304,7 @@ TEST(Pass, ConcurrentFailureReportedOnce) {
             int c = 0;
             while (c < 100 && cskPassAppend(p.get(), i, h.data(), nullptr, nullptr, 50))
                 ++c;
-            errors += cskGetDeviceError(d.get(), nullptr) != CSK_ERROR_NONE;
+            errors += cskDeviceGetError(d.get(), nullptr) != CSK_ERROR_NONE;
         });
     for (auto& th : ts)
         th.join();
@@ -507,7 +507,7 @@ TEST(PassJoin, FailedPassThrowsAfterEmptying) {
             ok = cskPassAppend(p.get(), b, h.data(), nullptr, nullptr, 60);
         ASSERT_FALSE(ok);
         char const* m = nullptr;
-        CSKError const code = cskGetDeviceError(d.get(), &m);
+        CSKError const code = cskDeviceGetError(d.get(), &m);
         std::string const message = m;
         EXPECT_EQ(code, budget ? CSK_ERROR_OUT_OF_MEMORY : CSK_ERROR_CAPACITY);
         EXPECT_GT(memory_bytes(d.get()), 0.0); // held until take()

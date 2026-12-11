@@ -119,7 +119,7 @@ auto trial(Make make, Call call, Check check, Release release) {
         auto o = make(d);
         bool ok = false;
         bool const hit = failing(k, persistent, [&] { ok = call(o); });
-        EXPECT_EQ(cskGetDeviceError(d, nullptr), ok ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY);
+        EXPECT_EQ(cskDeviceGetError(d, nullptr), ok ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY);
         bool const ours = check(o, ok);
         release(o);
         EXPECT_EQ(stat_of(d, "memory.bytes"), 0.0);
@@ -202,7 +202,7 @@ TEST(Pass, RefusedChunkFailsThePass) {
     bool const ok = cskPassAppend(p, 0, h.data(), nullptr, nullptr, 3000);
     t_fail_new = false;
     EXPECT_FALSE(ok);
-    EXPECT_EQ(cskGetDeviceError(d, nullptr), CSK_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(cskDeviceGetError(d, nullptr), CSK_ERROR_OUT_OF_MEMORY);
     EXPECT_TRUE(cskPassFailed(p));
     EXPECT_EQ(cskPassCount(p), 100);
     double bytes = 0.0;
@@ -260,7 +260,7 @@ TEST(Pass, RefusedRunTableReturnsItsBytes) {
 // Each bound counts the library's own allocations, which happen under every STL; a comment
 // names those an STL may add.
 
-// cskNewDevice: null, its error kept for cskGetDeviceError(NULL) (causticskit.h), the
+// cskNewDevice: null, its error kept for cskDeviceGetError(NULL) (causticskit.h), the
 // default backend's arena included.
 TEST(EveryNew, NewDevice) {
     CSKDeviceDesc desc;
@@ -270,7 +270,7 @@ TEST(EveryNew, NewDevice) {
         CSKDevice d = nullptr;
         bool const hit = failing(k, persistent, [&] { d = cskNewDevice(&desc); });
         EXPECT_EQ(d == nullptr, hit);
-        EXPECT_EQ(cskGetDeviceError(nullptr, nullptr),
+        EXPECT_EQ(cskDeviceGetError(nullptr, nullptr),
                   d ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY);
         cskReleaseDevice(d);
         EXPECT_EQ(t_live, live);
@@ -343,7 +343,7 @@ TEST(EveryNew, PassAppend) {
                 EXPECT_EQ(cskPassCount(o.second), ok ? 3100 : 100);
                 if (!ok) {
                     EXPECT_FALSE(cskPassAppend(o.second, 0, h.data(), nullptr, nullptr, 1));
-                    EXPECT_EQ(cskGetDeviceError(o.first, nullptr), CSK_ERROR_NONE);
+                    EXPECT_EQ(cskDeviceGetError(o.first, nullptr), CSK_ERROR_NONE);
                     EXPECT_THROW(o.second->take(), csk::detail::Failure);
                 }
                 return true;

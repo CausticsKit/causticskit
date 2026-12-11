@@ -60,11 +60,11 @@ int main(void) {
     const char* message = NULL;
     cskDeviceDescInit(&desc);
     d = cskNewDevice(&desc);
-    if (!d || cskGetVersion() != CSK_VERSION)
+    if (!d || cskRuntimeGetVersion() != CSK_VERSION)
         return 1;
     cskRetainDevice(d);
     cskReleaseDevice(d);
-    if (cskGetDeviceError(d, &message) != CSK_ERROR_NONE || !message)
+    if (cskDeviceGetError(d, &message) != CSK_ERROR_NONE || !message)
         return 1;
     if (cskDeviceSupports(d, "no such feature") || !cskDeviceGetStat(d, "memory.bytes", &bytes) ||
         bytes != 0.0)
@@ -123,7 +123,7 @@ int main(void) {
     if (gpu && !getenv("CSK_CONSUMER_NO_CUDA_DEVICE")
             ? !g
             : g ||
-                  cskGetDeviceError(NULL, NULL) != (gpu ? CSK_ERROR_DEVICE : CSK_ERROR_UNSUPPORTED))
+                  cskDeviceGetError(NULL, NULL) != (gpu ? CSK_ERROR_DEVICE : CSK_ERROR_UNSUPPORTED))
         return 1;
     /* Arrays only: a device without OptiX makes no acceleration structure. */
     cskGpuMapDescInit(&map_desc);
@@ -195,8 +195,8 @@ int main(void) {
     cskReleaseDevice(g);
     cskReleaseDevice(d);
     desc.view_version = CSK_VIEW_VERSION + 1;
-    if (cskNewDevice(&desc) || cskGetDeviceError(NULL, NULL) != CSK_ERROR_VERSION_MISMATCH)
+    if (cskNewDevice(&desc) || cskDeviceGetError(NULL, NULL) != CSK_ERROR_VERSION_MISMATCH)
         return 1;
-    printf("CausticsKit %s from C\n", cskGetVersionString());
+    printf("CausticsKit %s from C\n", CSK_VERSION_STRING);
     return 0;
 }

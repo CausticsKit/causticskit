@@ -51,7 +51,7 @@ class Device : public Handle<CSKDevice, cskRetainDevice, cskReleaseDevice> {
     // The first error since the last call; clears it.
     CSKError error(std::string* message = nullptr) const {
         char const* m = nullptr;
-        CSKError const e = cskGetDeviceError(get(), &m);
+        CSKError const e = cskDeviceGetError(get(), &m);
         if (message)
             *message = m ? m : "";
         return e;

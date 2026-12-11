@@ -74,12 +74,12 @@ static inline void cskGpuDeviceDescInit(CSKGpuDeviceDesc* d) {
 }
 
 /* A device for GPU objects on one CUDA device. It is a CSKDevice: cskRetainDevice,
-   cskReleaseDevice, cskGetDeviceError, cskDeviceSupports, cskDeviceSetMemoryBudget and
+   cskReleaseDevice, cskDeviceGetError, cskDeviceSupports, cskDeviceSetMemoryBudget and
    cskDeviceGetStat take it, and the CPU's entry points refuse it (CSK_ERROR_INVALID_ARGUMENT)
    but cskPhotonMapBuildWith. The parent, a CPU device or null, is kept alive by it. The desc's
    cuda_context, stream, optix_context, optix_function_table and alloc_user stay the host's, and
    must outlive the device and every object made on it. Null on failure, with the error passed
-   to the callback (the desc's, else the parent's) and kept for cskGetDeviceError(NULL). */
+   to the callback (the desc's, else the parent's) and kept for cskDeviceGetError(NULL). */
 CSK_API CSKDevice cskNewGpuDevice(CSKDevice parent, const CSKGpuDeviceDesc* desc) CSK_NOEXCEPT;
 
 /* ---------------------------------------------------------------- GPU maps */

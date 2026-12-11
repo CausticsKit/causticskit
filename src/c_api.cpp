@@ -177,7 +177,7 @@ void check_build(char const* what, CSKGpuPhotonMap m, uint32_t n, bool timed,
 }
 #endif
 
-// The calling thread's last failed device creation, for cskGetDeviceError(NULL), and the one it
+// The calling thread's last failed device creation, for cskDeviceGetError(NULL), and the one it
 // returned; a GPU device's messages are made at the failure, so they are copied. Trivially
 // destructible, as device.cpp's thread state.
 struct CreationError {
@@ -200,11 +200,8 @@ CSKDevice creation_failed(CSKDeviceDesc const* desc, CSKError code, char const* 
 extern "C" {
 #endif
 
-CSK_API uint32_t cskGetVersion(void) CSK_NOEXCEPT {
+CSK_API uint32_t cskRuntimeGetVersion(void) CSK_NOEXCEPT {
     return CSK_VERSION;
-}
-CSK_API char const* cskGetVersionString(void) CSK_NOEXCEPT {
-    return CSK_VERSION_STRING;
 }
 
 CSK_API CSKDevice cskNewDevice(CSKDeviceDesc const* desc) CSK_NOEXCEPT {
@@ -240,7 +237,7 @@ CSK_API void cskReleaseDevice(CSKDevice d) CSK_NOEXCEPT {
         csk::detail::release(d);
 }
 
-CSK_API CSKError cskGetDeviceError(CSKDevice d, char const** message) CSK_NOEXCEPT {
+CSK_API CSKError cskDeviceGetError(CSKDevice d, char const** message) CSK_NOEXCEPT {
     if (!d) {
         t_taken = std::exchange(t_creation, CreationError{});
         if (message)

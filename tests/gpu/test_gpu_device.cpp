@@ -107,13 +107,13 @@ TEST(GpuDevice, CreatesOnEveryCudaDevice) {
             EXPECT_EQ(bytes, 0.0);
             cskRetainDevice(g);
             cskReleaseDevice(g);
-            EXPECT_EQ(cskGetDeviceError(g, nullptr), CSK_ERROR_NONE);
+            EXPECT_EQ(cskDeviceGetError(g, nullptr), CSK_ERROR_NONE);
             EXPECT_EQ(seen.calls, 0);
             // Its errors go to the parent's callback, if any, and are kept on it, not the parent.
             EXPECT_FALSE(cskDeviceSetMemoryBudget(g, -2));
             EXPECT_EQ(seen.calls, p ? 1 : 0);
             EXPECT_EQ(seen.code, p ? CSK_ERROR_INVALID_ARGUMENT : CSK_ERROR_NONE);
-            EXPECT_EQ(cskGetDeviceError(g, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+            EXPECT_EQ(cskDeviceGetError(g, nullptr), CSK_ERROR_INVALID_ARGUMENT);
             cskReleaseDevice(g);
         }
     }
@@ -144,36 +144,36 @@ TEST(GpuDevice, RefusesWhatNamesNoCudaDevice) {
         EXPECT_EQ(cskNewGpuDevice(parent.get(), &gd), nullptr) << bad;
         EXPECT_EQ(seen.code, CSK_ERROR_INVALID_ARGUMENT);
         char const* m = nullptr;
-        EXPECT_EQ(cskGetDeviceError(nullptr, &m), CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(cskDeviceGetError(nullptr, &m), CSK_ERROR_INVALID_ARGUMENT);
         EXPECT_STRNE(m, "");
         EXPECT_EQ(cskNewGpuDevice(nullptr, &gd), nullptr);
-        EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
     }
     EXPECT_EQ(seen.calls, 2);
-    EXPECT_EQ(parent.error(), CSK_ERROR_NONE); // kept for cskGetDeviceError(NULL), not the parent
+    EXPECT_EQ(parent.error(), CSK_ERROR_NONE); // kept for cskDeviceGetError(NULL), not the parent
 
     gd.cuda_device = 0;
     gd.view_version = CSK_VIEW_VERSION + 1;
     EXPECT_EQ(cskNewGpuDevice(parent.get(), &gd), nullptr);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_VERSION_MISMATCH);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_VERSION_MISMATCH);
     EXPECT_EQ(seen.code, CSK_ERROR_VERSION_MISMATCH);
     gd.view_version = CSK_VIEW_VERSION;
     gd.size = 0;
     EXPECT_EQ(cskNewGpuDevice(parent.get(), &gd), nullptr);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(cskNewGpuDevice(parent.get(), nullptr), nullptr);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(seen.calls, 5);
 
     // A budget below -1, and one allocator hook without the other.
     cskGpuDeviceDescInit(&gd);
     gd.memory_budget = -2;
     EXPECT_EQ(cskNewGpuDevice(parent.get(), &gd), nullptr);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
     cskGpuDeviceDescInit(&gd);
     gd.alloc = [](void*, void*, size_t, size_t) -> void* { return nullptr; };
     EXPECT_EQ(cskNewGpuDevice(parent.get(), &gd), nullptr);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(seen.calls, 7);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

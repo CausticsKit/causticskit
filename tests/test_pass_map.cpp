@@ -516,7 +516,7 @@ TEST(PhotonMap, BuildWithTakesAGpuDeviceOrNone) {
     Pass p = fill(d.get(), random_input(3000, 16, false));
     EXPECT_FALSE(cskPhotonMapBuildWith(a.get(), p.get(), &r, d.get()));
     char const* m = nullptr;
-    EXPECT_EQ(cskGetDeviceError(d.get(), &m), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(d.get(), &m), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_NE(std::string(m).find("not a GPU device"), std::string::npos) << m;
     EXPECT_EQ(data(a.get()).count, 0u);
     EXPECT_EQ(cskPassCount(p.get()), 3000);
@@ -1119,7 +1119,7 @@ TEST(PhotonMapFailure, BudgetRefusesTheNodes) {
     EXPECT_TRUE(newer(data(map.get()).generation, generation));
     Pass p = fill(d.get(), in, in.size()); // a derived capacity would leave room for the build
     EXPECT_FALSE(cskPhotonMapBuild(map.get(), p.get(), &r));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_OUT_OF_MEMORY);
     EXPECT_TRUE(newer(data(map.get()).generation, generation));
     expect_empty(map.get());
     EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
@@ -1198,7 +1198,7 @@ TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
                     std::vector<uint8_t> const record(rb + 1);
                     EXPECT_FALSE(cskPassAppend(p.get(), n, in.headers.data(), record.data(),
                                                in.times.data(), 1));
-                    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_CAPACITY);
+                    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_CAPACITY);
                 }
 }
 
@@ -1237,9 +1237,9 @@ TEST(PhotonMapFailure, FailedPass) {
     EXPECT_TRUE(newer(data(map.get()).generation, generation));
     p = fill(d.get(), Input{}, 10);
     EXPECT_FALSE(cskPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 11));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_CAPACITY);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_CAPACITY);
     EXPECT_FALSE(cskPhotonMapBuild(map.get(), p.get(), &r));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_CAPACITY);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_CAPACITY);
     EXPECT_TRUE(newer(data(map.get()).generation, generation));
     expect_empty(map.get());
     EXPECT_FALSE(cskPassFailed(p.get()));
@@ -1267,7 +1267,7 @@ TEST(PhotonMapFailure, RefusedArgumentsLeaveTheMapEmpty) {
         ASSERT_EQ(data(map.get()).count, 100u);
         EXPECT_TRUE(newer(data(map.get()).generation, generation));
         EXPECT_FALSE(cskPhotonMapBuild(map.get(), pass, r));
-        EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
         expect_empty(map.get());
         EXPECT_TRUE(newer(data(map.get()).generation, generation));
         EXPECT_EQ(cskPassCount(p.get()), 100);
@@ -1306,7 +1306,7 @@ TEST(PhotonMapFailure, TimedNeedsKnn) {
     for (CSKRadiusPolicy pol : {CSK_RADIUS_GLOBAL, CSK_RADIUS_PER_QUERY, CSK_RADIUS_DEPOSITED}) {
         CSKRadiusDesc const r = policy(pol);
         EXPECT_FALSE(cskPhotonMapBuild(map.get(), p.get(), &r));
-        EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_UNSUPPORTED);
+        EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_UNSUPPORTED);
         EXPECT_TRUE(newer(data(map.get()).generation, generation));
         expect_empty(map.get());
         EXPECT_EQ(cskPassCount(p.get()), 100);
@@ -1332,7 +1332,7 @@ TEST(PhotonMapFailure, DepositedRadii) {
         if (ok) {
             expect_reach(Built(map.get()).nodes, 0, in.size());
         } else {
-            EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
+            EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
             expect_empty(map.get());
         }
     }

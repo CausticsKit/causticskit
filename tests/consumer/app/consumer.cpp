@@ -8,7 +8,7 @@ CSK_NAMESPACE_USE
 
 int main() {
     csk::Device d(csk::DeviceDesc::defaults());
-    if (!d || d.error() != CSK_ERROR_NONE || cskGetVersion() != CSK_VERSION)
+    if (!d || d.error() != CSK_ERROR_NONE || cskRuntimeGetVersion() != CSK_VERSION)
         return 1;
     csk::Device copy = d; // cskRetainDevice
     if (copy.supports("no such feature") || copy.stat("memory.bytes") != 0.0)
@@ -28,6 +28,6 @@ int main() {
     if (gpu && !std::getenv("CSK_CONSUMER_NO_CUDA_DEVICE") ? !g || !g.supports("gpu")
                                                            : g || csk::Device().error() != refusal)
         return 1;
-    std::printf("CausticsKit %s%s\n", cskGetVersionString(), gpu ? " with its GPU runtime" : "");
+    std::printf("CausticsKit %s%s\n", CSK_VERSION_STRING, gpu ? " with its GPU runtime" : "");
     return 0;
 }

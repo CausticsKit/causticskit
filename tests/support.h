@@ -208,7 +208,7 @@ int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused
         bool const ok = op();
         r.refuse = 0;
         char const* m = nullptr;
-        CSKError const e = cskGetDeviceError(d, &m);
+        CSKError const e = cskDeviceGetError(d, &m);
         if (r.calls < k) {
             EXPECT_TRUE(ok) << "with no reservation refused";
             EXPECT_EQ(e, CSK_ERROR_NONE) << m;
@@ -219,7 +219,7 @@ int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused
         EXPECT_EQ(e, ok ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY) << m;
         if (!ok)
             r.why.emplace_back(m);
-        EXPECT_EQ(cskGetDeviceError(d, nullptr), CSK_ERROR_NONE);
+        EXPECT_EQ(cskDeviceGetError(d, nullptr), CSK_ERROR_NONE);
         refused(ok);
         double bytes = -1.0;
         EXPECT_TRUE(cskDeviceGetStat(d, "memory.bytes", &bytes));

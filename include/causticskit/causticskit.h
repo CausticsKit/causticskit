@@ -94,11 +94,10 @@ static inline void cskDeviceDescInit(CSKDeviceDesc* d) {
     d->memory_budget = CSK_MEMORY_BUDGET_AUTO;
 }
 
-CSK_API uint32_t cskGetVersion(void) CSK_NOEXCEPT; /* CSK_VERSION of the library */
-CSK_API const char* cskGetVersionString(void) CSK_NOEXCEPT;
+CSK_API uint32_t cskRuntimeGetVersion(void) CSK_NOEXCEPT; /* CSK_VERSION of the library */
 
 /* Null on failure, with the error passed to desc->error if there is one and kept for
-   cskGetDeviceError(NULL). */
+   cskDeviceGetError(NULL). */
 CSK_API CSKDevice cskNewDevice(const CSKDeviceDesc* desc) CSK_NOEXCEPT;
 CSK_API void cskRetainDevice(CSKDevice device) CSK_NOEXCEPT;
 CSK_API void cskReleaseDevice(CSKDevice device) CSK_NOEXCEPT;
@@ -106,9 +105,9 @@ CSK_API void cskReleaseDevice(CSKDevice device) CSK_NOEXCEPT;
 /* The calling thread's first error on the device since its last call, and the message,
    valid until the thread's next call on the device or the device's destruction; clears
    it. With a null device, the thread's last failed cskNewDevice or cskNewGpuDevice (Embree's
-   and OIDN's model), its message valid until the thread's next cskGetDeviceError(NULL). Out of
+   and OIDN's model), its message valid until the thread's next cskDeviceGetError(NULL). Out of
    memory, an error may have reached only desc->error. */
-CSK_API CSKError cskGetDeviceError(CSKDevice device, const char** message) CSK_NOEXCEPT;
+CSK_API CSKError cskDeviceGetError(CSKDevice device, const char** message) CSK_NOEXCEPT;
 
 /* Whether this build has a feature: "beams", "gpu", "tbb". */
 CSK_API bool cskDeviceSupports(CSKDevice device, const char* feature) CSK_NOEXCEPT;
