@@ -60,13 +60,13 @@ typedef void (*CSKDispatchFunction)(void* user, uint32_t count, CSKTaskFunction 
 
 typedef struct CSKDeviceImpl* CSKDevice;
 
-/* OIDN's maxMemoryMB -1: the library picks the budget. On the CPU that is max(physical RAM / 4,
-   1 GiB), mr-sanders' rule (lens_effects.cpp), and 1 GiB where RAM cannot be read (this
-   version reads it on Linux only). A GPU device takes its CUDA device's free memory
-   (cudaMemGetInfo) less 256 MiB (mr-sanders gpu/device.h kMemoryReserve), plus what it holds,
-   so that its room is the free memory less 256 MiB; it refuses with CSK_ERROR_OUT_OF_MEMORY
-   where no more than 256 MiB is free, as mr-sanders' guiding fit does (path_pool.cpp
-   fit_add). */
+/* OIDN's maxMemoryMB -1: the library picks the budget. On the CPU that is the physical RAM,
+   or 1 GiB where it cannot be read; it sets nothing aside for the host, so a host that wants
+   passes split before the machine runs short sets a budget. A GPU device takes its CUDA
+   device's free memory (cudaMemGetInfo) less 256 MiB (mr-sanders gpu/device.h
+   kMemoryReserve), plus what it holds, so that its room is the free memory less 256 MiB; it
+   refuses with CSK_ERROR_OUT_OF_MEMORY where no more than 256 MiB is free, as mr-sanders'
+   guiding fit does (path_pool.cpp fit_add). */
 #define CSK_MEMORY_BUDGET_AUTO INT64_C(-1)
 
 typedef struct CSKDeviceDesc {

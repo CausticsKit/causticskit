@@ -261,9 +261,7 @@ TEST(Pass, RefusedRunTableReturnsItsBytes) {
 // names those an STL may add.
 
 // cskNewDevice: null, its error kept for cskGetDeviceError(NULL) (causticskit.h), the
-// default backend's arena included. AUTO's read of the RAM, on Linux only, may fail with it,
-// which is RAM that cannot be read: 1 GiB (CSK_MEMORY_BUDGET_AUTO). Elsewhere AUTO is 1 GiB
-// without a read, so no failure may leave a device.
+// default backend's arena included.
 TEST(EveryNew, NewDevice) {
     CSKDeviceDesc desc;
     cskDeviceDescInit(&desc);
@@ -271,22 +269,17 @@ TEST(EveryNew, NewDevice) {
         long const live = t_live;
         CSKDevice d = nullptr;
         bool const hit = failing(k, persistent, [&] { d = cskNewDevice(&desc); });
-#if defined(__linux__)
-        bool const fell_back = hit && d && stat_of(d, "memory.budget") == 0x1p30;
-#else
-        bool const fell_back = false;
-#endif
-        EXPECT_EQ(d == nullptr, hit && !fell_back);
+        EXPECT_EQ(d == nullptr, hit);
         EXPECT_EQ(cskGetDeviceError(nullptr, nullptr),
                   d ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY);
         cskReleaseDevice(d);
         EXPECT_EQ(t_live, live);
         return hit;
     });
-    // The device, a node for each of the 14 summed stats, and the TBB arena. An STL may add
-    // more: each name longer than its short-string buffer, MSVC's map its sentinel and its hash
-    // table a sentinel and buckets, and on Linux the stream that reads the RAM.
-    EXPECT_GE(sites, 15 + CSK_TASKING_TBB);
+    // The device, a node for each of the 15 summed stats, and the TBB arena. An STL may add
+    // more: each name longer than its short-string buffer, and MSVC's map its sentinel and its
+    // hash table a sentinel and buckets.
+    EXPECT_GE(sites, 16 + CSK_TASKING_TBB);
 }
 
 // Each object's creation: null with the error set. MSVC's map adds a pass's sentinel.

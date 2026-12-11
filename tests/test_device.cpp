@@ -11,7 +11,11 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-#if defined(__linux__)
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
 #include <unistd.h>
 #endif
 
@@ -19,14 +23,23 @@ CSK_NAMESPACE_USE
 
 namespace {
 
-// mr-sanders' max(RAM / 4, 1 GiB), RAM read by sysconf here; 1 GiB where the library does not
-// read it.
+// The physical RAM, read as the library reads it; 1 GiB where it does not.
 int64_t automatic_budget() {
-    int64_t mb = 0;
-#if defined(__linux__)
-    mb = int64_t(sysconf(_SC_PHYS_PAGES)) * int64_t(sysconf(_SC_PAGESIZE)) / (1 << 20);
+#if defined(_WIN32)
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof(m);
+    GlobalMemoryStatusEx(&m);
+    return int64_t(m.ullTotalPhys);
+#elif defined(__APPLE__)
+    int64_t ram = 0;
+    size_t len = sizeof(ram);
+    sysctlbyname("hw.memsize", &ram, &len, nullptr, 0);
+    return ram;
+#elif defined(__linux__)
+    return int64_t(sysconf(_SC_PHYS_PAGES)) * sysconf(_SC_PAGESIZE);
+#else
+    return int64_t{1} << 30;
 #endif
-    return std::max((mb / 4) << 20, int64_t{1} << 30);
 }
 
 } // namespace

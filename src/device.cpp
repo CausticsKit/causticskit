@@ -1,13 +1,21 @@
 #include "device.h"
 
-#include <algorithm>
 #include <exception>
 #include <limits>
 #include <string>
 #include <utility>
-#if defined(__linux__)
-#include <cstdio>
-#include <fstream>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 #include "fp_env.h"
@@ -32,34 +40,25 @@ uint64_t thread_key() noexcept {
     return t_thread;
 }
 
-// mr-sanders core/sys_info.cpp, which reads Linux only; 0 where RAM cannot be read.
-#if defined(__linux__)
-size_t total_ram_mb() {
-    std::ifstream f("/proc/meminfo");
-    if (!f.is_open())
-        return 0;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.rfind("MemTotal:", 0) == 0) {
-            size_t kb = 0;
-            if (std::sscanf(line.c_str(), "MemTotal: %zu", &kb) == 1)
-                return kb / 1024;
-            return 0;
-        }
-    }
-    return 0;
-}
-#else
-size_t total_ram_mb() {
-    return 0;
-}
-#endif
-
-// mr-sanders post/lens_effects.cpp transform_budget_bytes: a quarter of RAM, at least 1 GiB.
+// The physical RAM, read as Cycles' system_physical_ram (intern/cycles/util/system.cpp);
+// 1 GiB where it cannot be read.
 int64_t automatic_budget() {
-    int64_t const total_mb = static_cast<int64_t>(total_ram_mb());
-    int64_t const quarter = (total_mb / 4) * 1024 * 1024;
-    return std::max<int64_t>(quarter, int64_t{1} << 30);
+    int64_t ram = 0;
+#if defined(_WIN32)
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof(m);
+    if (GlobalMemoryStatusEx(&m))
+        ram = static_cast<int64_t>(m.ullTotalPhys);
+#elif defined(__APPLE__)
+    uint64_t bytes = 0;
+    size_t len = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &len, nullptr, 0) == 0)
+        ram = static_cast<int64_t>(bytes);
+#elif defined(__linux__)
+    if (long pages = sysconf(_SC_PHYS_PAGES); pages > 0)
+        ram = int64_t{pages} * sysconf(_SC_PAGESIZE);
+#endif
+    return ram > 0 ? ram : int64_t{1} << 30;
 }
 
 } // namespace
