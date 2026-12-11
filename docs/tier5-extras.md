@@ -70,7 +70,8 @@ map.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
 ## Motion blur
 
 A timed pass keeps a path time and a kernel half width per deposit [CJ02], and a lookup at
-camera time u weighs each deposit by its time kernel. `tests/cskref/motion.cpp`
+camera time u weighs each deposit by its time kernel. `examples/motion.cpp` is the short
+host: the examples' light and mirror moving, the camera following. `tests/cskref/motion.cpp`
 (`cskref motion`) is C5: C3's light and caster moving under a sensor that tracks them.
 
 ```cpp
