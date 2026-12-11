@@ -50,7 +50,8 @@ if(CAUSTICSKIT_ENABLE_GPU)
     target_sources(causticskit PRIVATE gpu/accel.cpp gpu/beam_map.cpp gpu/beams.cpp
                                        gpu/cull_mask.cpp gpu/deposits.cpp gpu/deposits.cu gpu/device.cpp
                                        gpu/device.cu gpu/guide.cpp gpu/kd.cu gpu/knn.cu
-                                       gpu/pairs.cpp gpu/pairs.cu gpu/photon_map.cpp gpu/store.cpp)
+                                       gpu/module.cpp gpu/pairs.cpp gpu/pairs.cu gpu/photon_map.cpp
+                                       gpu/store.cpp)
     # No fused multiply-add: knn.cu's radii, device.cu's beam refusals and pieces, and the pairs a
     # find finds are the CPU's bit for bit (CausticsKitOptions.cmake).
     set(_csk_no_fma "$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-fmad=false,-ffp-contract=off>")

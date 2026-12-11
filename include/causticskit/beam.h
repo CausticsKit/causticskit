@@ -157,6 +157,13 @@ template <class R> struct BeamMapView {
             return beam::hit(headers[p], q, h, footprint);
         return beam::hit(pieces[p].header, q, h, footprint, &pieces[p].piece);
     }
+    // What cskBeamMapGather's visit of beam b gets, e.g. for a beam find's pair: h, and the time
+    // weight returned, 0 where q misses b.
+    CSK_HD float visit(uint32_t b, beam::Query const& q, beam::Hit& h) const {
+        return beam::hit(headers[b], q, h, footprint)
+                   ? time_kernel(times ? times + b : nullptr, q.time)
+                   : 0.0f;
+    }
 };
 
 // N channels summed in 32.32 fixed point, so a sum does not depend on the order the

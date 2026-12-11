@@ -242,11 +242,11 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 |---|---|---|
 | `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `csk::optix::pick`, `gather`; empty for a NONE map |
 | `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded, copied or built on the device |
-| `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()`: primitive p is a piece of beam `beam(p)`, which `hit(p, q, h)` tests |
+| `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()`: primitive p is a piece of beam `beam(p)`, which `hit(p, q, h)` tests; or a beam find's pairs, whose beam b `visit(b, q, h)` tests whole, returning the visit's time weight |
 | `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
 | `gpu::BeamSlots<R>` | `gpu::Beams<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
-| `gpu::PairsView` | `gpu::Pairs::view()` | a find's batch, in `use`'s kernels: pair k is `query(k)` and `deposit(k)` |
+| `gpu::PairsView` | `gpu::Pairs::view()` | a find's batch, in `use`'s kernels: pair k is `query(k)` and `deposit(k)`, a beam after a beam find |
 | `gpu::Records<R>` | `gpu::PhotonMap::records<R>()`, `gpu::records(DepositArrays)` | a pair's deposit, `[deposit(k)]` and `host_bits(deposit(k))`, under any accel; or a store's deposit, a query, `[query(k)]` and `host_bits(query(k))`: a kd-order build reorders the map's, so never `[deposit(k)]` |
 | `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
@@ -320,7 +320,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - The GAS's flags (`CSKGpuMapDesc::geometry_flags`): by default
   `REQUIRE_SINGLE_ANYHIT_CALL`, without which OptiX may call a primitive's any-hit more
   than once; a host whose intersection programs sum and report nothing may set
-  `DISABLE_ANYHIT`.
+  `DISABLE_ANYHIT`, and the library's finds then refuse the map, as they do one without
+  `REQUIRE_SINGLE_ANYHIT_CALL`.
 - `numPayloadValues` at least the lookup's words, or, with payload types
   (`OptixModuleCompileOptions::payloadTypes`, `numPayloadValues` 0), a type whose
   semantics let the lookup's programs read and write those words; `numAttributeValues`

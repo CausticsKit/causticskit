@@ -56,5 +56,8 @@ struct PairParams {
     uint32_t first; // the batch's first query, at launch index 0
 };
 
+// Stores the params where a launch reads them, in a kernel queued on `stream`. A cudaError_t.
+int store_params(PairParams* to, PairParams const& p, void* stream) noexcept;
+
 } // namespace detail
 CSK_NAMESPACE_END

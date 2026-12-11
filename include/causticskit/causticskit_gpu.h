@@ -433,9 +433,9 @@ typedef struct CSKGpuPairsData {
 
 /* A buffer for the pairs cskGpuPhotonMapFindPairs and cskGpuBeamMapFindPairs find, of
    `capacity` pairs at first, which finds grow, 8 B a pair and 8 B for their count against the
-   device's budget; and, made at its first find in a map with an IAS or GAS, the library's OptiX
-   pipeline that finds them there, whose SBT records and launch params, about 330 B, the budget
-   counts too. */
+   device's budget; and, made at its first find in a photon or beam map with an IAS or GAS, the
+   library's OptiX pipeline that finds them in that kind of map, whose SBT records and launch
+   params, about 260 B, the budget counts too. */
 CSK_API CSKGpuPairs cskNewGpuPairs(CSKDevice gpu, uint32_t capacity) CSK_NOEXCEPT;
 CSK_API void cskRetainGpuPairs(CSKGpuPairs pairs) CSK_NOEXCEPT;
 CSK_API void cskReleaseGpuPairs(CSKGpuPairs pairs) CSK_NOEXCEPT;
@@ -576,8 +576,8 @@ static inline void cskGpuBeamQueriesInit(CSKGpuBeamQueries* q) {
 
 /* As cskGpuPhotonMapFindPairs, for every (query, beam) pair cskBeamMapGather would visit: each
    beam the query's window meets (csk::beam::hit) whose time kernel is > 0, once, a pair's second
-   word the beam's index in CSKGpuBeamMapData's order; a host's kernel takes the hit's geometry
-   from csk::BeamMapView::hit or csk::beam::hit. A query cskBeamMapGather refuses finds none.
+   word the beam's index in CSKGpuBeamMapData's order; a host's kernel takes the visit's hit and
+   time weight from csk::BeamMapView::visit. A query cskBeamMapGather refuses finds none.
    The library's OptiX module finds them over the map's GAS, which needs an IAS or GAS map and
    the device's OptiX context. Refused before use runs, changing nothing: as
    cskGpuPhotonMapFindPairs' refusals, for queries whose pointer is null where count > 0 or

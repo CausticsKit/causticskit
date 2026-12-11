@@ -1,5 +1,5 @@
 // The buffer of cskGpuPhotonMapFindPairs and cskGpuBeamMapFindPairs, and the library's OptiX
-// pipeline that finds pairs in a map with an IAS or GAS (optix_pairs.cu).
+// pipelines that find pairs in a map with an IAS or GAS (module.h).
 #pragma once
 
 #include <causticskit/causticskit_gpu.h>
@@ -8,11 +8,18 @@
 #include <memory>
 
 #include "../object.h"
-#include "beam_map.h"
 #include "device.h"
 #include "photon_map.h"
 
+CSK_NAMESPACE_BEGIN
+namespace detail {
+class Module;
+}
+CSK_NAMESPACE_END
+
 CSK_API_NAMESPACE_BEGIN
+
+struct CSKGpuBeamMapImpl;
 
 struct CSKGpuPairsImpl : csk::detail::Object {
     // Throws a Failure.
@@ -28,11 +35,9 @@ struct CSKGpuPairsImpl : csk::detail::Object {
     CSKGpuPairsData data() const { return {static_cast<uint32_t const*>(pairs_.get()), count_}; }
 
   private:
-    struct Pipeline;
-
     // Either find's batches over `count` queries, in a map of `items` deposits or beams, by
-    // run_passes: launch(first, n, sink) queues the search of queries [first, first + n), by the
-    // OptiX pipeline where `optix`. `what` names the entry point in failures.
+    // run_passes: launch(first, n, sink) queues the search of queries [first, first + n), at most
+    // 2^30 where `optix`. `what` names the entry point in failures.
     template <class Launch>
     void batches(char const* what, uint64_t count, uint32_t items, bool optix,
                  CSKPhotonRangeFunction use, void* user, Launch&& launch);
@@ -45,7 +50,7 @@ struct CSKGpuPairsImpl : csk::detail::Object {
     uint32_t count_ = 0;        // the last batch's
     uint64_t run_ = UINT64_MAX; // queries a batch: 2^30 once an OptiX find caps it, halved by
                                 // refusals (run_passes)
-    std::unique_ptr<Pipeline> pipeline_;
+    std::unique_ptr<csk::detail::Module> photons_, beams_; // each made at its first find
 };
 
 CSK_API_NAMESPACE_END

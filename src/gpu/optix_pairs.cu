@@ -45,7 +45,8 @@ extern "C" __global__ void __anyhit__pairs() {
 extern "C" __global__ void __miss__pairs() {}
 
 // A beam's pair is appended by its any-hit, the one program OptiX calls once a primitive
-// (OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL); the hit group is the ray's SBT offset 1.
+// (OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL), from the beam the intersection program
+// reports as attribute 0. A pipeline of its own (module.cpp).
 extern "C" __global__ void __raygen__beam_pairs() {
     csk::beam::Query const q = params.beams.query(params.first + optixGetLaunchIndex().x);
     float const t_max = fminf(q.t_far, FLT_MAX); // OptiX's tmax, finite
@@ -53,18 +54,17 @@ extern "C" __global__ void __raygen__beam_pairs() {
         return;
     optixTrace(params.beams.handle, {q.origin.x, q.origin.y, q.origin.z},
                {q.dir.x, q.dir.y, q.dir.z}, q.t_near, t_max, 0.0f, OptixVisibilityMask(0xFF),
-               OPTIX_RAY_FLAG_NONE, 1, 1, 0);
+               OPTIX_RAY_FLAG_NONE, 0, 1, 0);
 }
 
 extern "C" __global__ void __intersection__beam_pairs() {
+    uint32_t const p = optixGetPrimitiveIndex();
     csk::beam::Hit h;
-    if (params.beams.hit(optixGetPrimitiveIndex(),
-                         params.beams.query(params.first + optixGetLaunchIndex().x), h))
-        optixReportIntersection(h.tc, 0);
+    if (params.beams.hit(p, params.beams.query(params.first + optixGetLaunchIndex().x), h))
+        optixReportIntersection(h.tc, 0, params.beams.pieces[p].piece.beam);
 }
 
 extern "C" __global__ void __anyhit__beam_pairs() {
-    params.sink.add(params.first + optixGetLaunchIndex().x,
-                    params.beams.pieces[optixGetPrimitiveIndex()].piece.beam);
+    params.sink.add(params.first + optixGetLaunchIndex().x, optixGetAttribute_0());
     optixIgnoreIntersection();
 }

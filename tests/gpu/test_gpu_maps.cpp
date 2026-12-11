@@ -2788,8 +2788,10 @@ csk::gpu::BeamQueries beam_queries(void const* q, uint32_t stride, uint32_t n) {
 
 // A beam find's pairs are those the CPU's gather visits, each once, under the IAS and the GAS:
 // untimed beams at packed windows; timed beams, and beams under a pixel footprint, at strided
-// ones. Windows the gather refuses find none. A buffer of one pair grows and the batch is
-// searched again, and a second find fills it as it is.
+// ones. BeamMapView::visit gives each pair the CPU visit's hit and time weight. Windows the gather
+// refuses find none, one of them through beams with a NaN end, and so does one that ends before
+// it starts. A buffer of one pair grows and the batch is searched again, and a second find fills
+// it as it is; where the device refuses the buffer, the batch's halves are searched.
 TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2797,14 +2799,22 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
     csk::Device const dev(csk::DeviceDesc::defaults());
     if (!dev.supports("beams"))
         GTEST_SKIP() << "no beams";
-    csk::gpu::Device const gd = gpu_device(optix.context);
+    Hook h;
+    csk::gpu::Device const gd = gpu_device(optix.context, &h);
     uint32_t const n = 2000, nq = 400;
     std::vector<BeamQueryRecord> qr = beam_query_records(nq);
     float const nan = std::numeric_limits<float>::quiet_NaN();
+    beam::Query through; // the cube's axis, every width whole
+    through.origin = {0.5f, 0.5f, -0.5f};
+    through.dir = {0.0f, 0.0f, 1.0f};
+    through.t_far = std::numeric_limits<float>::infinity();
+    through.u_width = 1.0f;
+    qr[1].q = qr[2].q = through;
     qr[1].q.t_near = -1.0f;
     qr[2].q.t_far = nan;
     qr[3].q.origin.x = 2e18f;
     qr[4].q.dir.y = nan;
+    qr[5].q.t_near = qr[5].q.t_far + 1.0f;
     std::vector<beam::Query> packed;
     for (BeamQueryRecord const& r : qr)
         packed.push_back(r.q);
@@ -2814,11 +2824,29 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
         bool timed;
         CSKPixelFootprint f;
     };
+    struct Visit {
+        beam::Hit h;
+        float kt;
+    };
     PairList plain;
     for (Case const& c :
          {Case{false, {}}, Case{true, {}}, Case{false, {{0.5f, 0.5f, -2.0f}, 0.01f}}}) {
         csk::BeamMap const m = cpu_beams(dev, n, c.timed, c.f);
-        PairList const want = gathered_beam_pairs(m, qr);
+        BeamMapView<RgbBeam> const v = m.view<RgbBeam>();
+        PairList want;
+        std::vector<Visit> visits;
+        for (uint32_t i = 0; i < nq; ++i)
+            m.gather(qr[i].q, [&](uint32_t b, beam::Hit const& hit, float kt) {
+                want.emplace_back(i, b);
+                visits.push_back({hit, kt});
+            });
+        for (std::size_t k = 0; k < want.size(); ++k) {
+            beam::Hit hit;
+            float const kt = v.visit(want[k].second, qr[want[k].first].q, hit);
+            ASSERT_EQ(std::memcmp(&hit, &visits[k].h, sizeof(hit)), 0) << k;
+            ASSERT_EQ(kt, visits[k].kt) << k;
+        }
+        std::sort(want.begin(), want.end());
         EXPECT_GT(want.size(), nq);
         bool const packed_queries = !c.timed && c.f.angle == 0.0f;
         if (packed_queries)
@@ -2827,6 +2855,7 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
             EXPECT_NE(want, plain); // the times and the footprint matter
         for (uint32_t i = 1; i <= 4; ++i)
             EXPECT_FALSE(m.gather(qr[i].q, [](uint32_t, beam::Hit const&, float) {})) << i;
+        EXPECT_FALSE(gathered_beam_pairs(m, {{through, 0}}).empty());
         csk::gpu::BeamQueries const q =
             packed_queries ? beam_queries(dp.get(), 0, nq)
                            : beam_queries(&dq.get()->q, sizeof(BeamQueryRecord), nq);
@@ -2842,6 +2871,17 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
                 EXPECT_EQ(f.batches, (Batches{{0, nq}}));
                 EXPECT_EQ(f.pairs, want);
             }
+            csk::gpu::Pairs halved(gd, 1);
+            csk::gpu::BeamQueries none = q;
+            none.count = 0;
+            ASSERT_TRUE(find(g, none, halved).ok); // the pipeline, before the refusal
+            int const warnings = h.warnings;
+            h.refuse = 1;
+            Found const f = find(g, q, halved);
+            EXPECT_EQ(h.refuse, 0);
+            EXPECT_EQ(h.warnings, warnings + 1);
+            EXPECT_EQ(f.batches, (Batches{{0, nq / 2}, {nq / 2, nq}}));
+            EXPECT_EQ(f.pairs, want);
         }
     }
     EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
