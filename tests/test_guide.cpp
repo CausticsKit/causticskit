@@ -1,5 +1,5 @@
-// The emission guide (src/guiding.cpp): parity with mr-sanders, the core's sampling
-// against the table, learning, store and load, and the failure contract.
+// The emission guide (src/guiding.cpp): the core's sampling against the table, learning, store
+// and load, and the failure contract.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -8,14 +8,12 @@
 #include <limits>
 #include <numeric>
 #include <random>
-#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
-#include "mrs/guide_ref.h"
 #include "support.h"
 
 CSK_NAMESPACE_USE
@@ -72,9 +70,10 @@ template <class T> bool same(T const* a, T const* b, size_t n) {
     return n == 0 || std::memcmp(a, b, n * sizeof(T)) == 0;
 }
 
-// Tables and learned state, bit for bit.
+// Pairs, tables and learned state, bit for bit.
 void expect_same_state(CSKGuideData const& a, CSKGuideData const& b) {
     ASSERT_EQ(a.n_pairs, b.n_pairs);
+    EXPECT_TRUE(same(a.pairs, b.pairs, a.n_pairs));
     ASSERT_EQ(a.table_nu, b.table_nu);
     ASSERT_EQ(a.table_nv, b.table_nv);
     auto const nu = static_cast<size_t>(a.table_nu), nv = static_cast<size_t>(a.table_nv);
@@ -96,57 +95,13 @@ void expect_empty(csk::Guide const& g) {
 }
 
 // Credits peaked on a few cells, some over the clamp or not positive, on both channels.
-void credit_some(Rng& rng, csk::guide::FeedbackView const& f, mrs::CausticGuiding* ref = nullptr,
-                 int n = 3000) {
+void credit_some(Rng& rng, csk::guide::FeedbackView const& f, int n = 3000) {
     for (int i = 0; i < n; ++i) {
         auto const id = static_cast<uint32_t>(std::pow(rng.u(), 3.0f) * static_cast<float>(f.n));
         float const r = rng.u();
         float const w = r < 0.01f ? 2e6f : r < 0.02f ? -1.0f : r < 0.03f ? 0.0f : 3.0f * rng.u();
         bool const beam = rng.u() < 0.3f;
         csk::guide::credit(f, beam ? Channel::Beam : Channel::Surface, id, w);
-        if (ref)
-            ref->record_visibility(id / mrs::kGuideCells, id % mrs::kGuideCells, w, beam);
-    }
-}
-
-std::vector<mrs::Emitter> mrs_emitters(std::vector<CSKEmitter> const& em) {
-    std::vector<mrs::Emitter> r;
-    for (auto const& e : em)
-        r.push_back({e.light, e.infinite != 0});
-    return r;
-}
-
-std::vector<mrs::Caster> mrs_casters(std::vector<CSKCaster> const& ca) {
-    std::vector<mrs::Caster> r;
-    for (auto const& c : ca)
-        r.push_back({c.id, {c.center[0], c.center[1], c.center[2]}, c.radius});
-    return r;
-}
-
-// The pairs, the table and the pending credits are mr-sanders', bit for bit.
-void expect_mrs(CSKGuideData const& d, mrs::CausticGuiding const& ref) {
-    ASSERT_EQ(d.n_pairs, ref.pairs_.size());
-    EXPECT_EQ(d.cells, uint32_t(mrs::kGuideCells));
-    for (uint32_t i = 0; i < d.n_pairs; ++i) {
-        mrs::CausticPair const& p = ref.pairs_[i];
-        EXPECT_TRUE(same(&d.pairs[i].prior, &p.prior, 1));
-        EXPECT_EQ(d.pairs[i].light, p.light_id);
-        EXPECT_EQ(d.pairs[i].target, p.target_object);
-        EXPECT_EQ(d.pairs[i].infinite != 0, p.infinite_light);
-        EXPECT_EQ(d.pairs[i].radius, p.target_radius);
-    }
-    mrs::Distribution2D const& t = ref.table_;
-    ASSERT_EQ(d.table_nu, t.nu);
-    ASSERT_EQ(d.table_nv, t.nv);
-    EXPECT_TRUE(same(d.table_func, t.func.data(), t.func.size()));
-    EXPECT_TRUE(same(d.table_cdf, t.cdf.data(), t.cdf.size()));
-    EXPECT_TRUE(same(d.table_row_int, t.row_int.data(), t.row_int.size()));
-    EXPECT_TRUE(same(d.table_marg_cdf, t.marg_cdf.data(), t.marg_cdf.size()));
-    EXPECT_TRUE(same(&d.table_marg_int, &t.marg_int, 1));
-    ASSERT_EQ(d.n_feedback, ref.vis_.size());
-    for (uint32_t i = 0; i < d.n_feedback; ++i) {
-        EXPECT_EQ(d.feedback_surface[i], ref.vis_[i].load());
-        EXPECT_EQ(d.feedback_beam[i], ref.vis_beam_[i].load());
     }
 }
 
@@ -161,40 +116,6 @@ std::vector<double> cell_probabilities(CSKGuideData const& d) {
 }
 
 } // namespace
-
-// The pairs and the table after the build, after updates with the same credits (a
-// thread's and a device's) and after a reset are mr-sanders' bit for bit.
-TEST(Guide, MatchesMrsBitForBit) {
-    Rng rng(1);
-    Scene const sc = scene(rng, 3, 4);
-    csk::Device dev(csk::DeviceDesc::defaults());
-    csk::Guide g(dev);
-    ASSERT_TRUE(g.build(sc.desc(0))); // 0: mr-sanders' 16
-
-    mrs::CausticGuiding ref;
-    ref.build(mrs_emitters(sc.emitters), mrs_casters(sc.casters), sc.weights);
-    expect_mrs(get(g), ref);
-
-    for (uint32_t k = 1; k <= 6; ++k) {
-        csk::guide::FeedbackView const f = g.feedback();
-        credit_some(rng, f, &ref);
-        std::vector<uint64_t> fixed(f.n);
-        for (int i = 0; i < 200; ++i)
-            fixed[rng.below(f.n)] += csk::guide::quantize(5.0f * rng.u());
-        std::vector<unsigned long long> const ull(fixed.begin(), fixed.end());
-        bool const beam = k % 2 == 0;
-        ASSERT_TRUE(g.add_feedback(beam ? Channel::Beam : Channel::Surface, fixed.data(), f.n));
-        ref.add_visibility(std::span<unsigned long long const>(ull), beam);
-        expect_mrs(get(g), ref);
-
-        ASSERT_TRUE(g.update(k));
-        ref.update_from_feedback(static_cast<int>(k) - 1);
-        expect_mrs(get(g), ref);
-    }
-    ASSERT_TRUE(g.reset());
-    ref.reset();
-    expect_mrs(get(g), ref);
-}
 
 // Sampled cells against the table's shares; each sample's pair, target and point.
 TEST(Guide, SampledCellsFollowTheTable) {
@@ -471,10 +392,9 @@ TEST(Guide, FeedbackFromAnyThread) {
 }
 
 // One credit saturates at 1e6 in 2^24 fixed point. A cell's sum stops at 2^64 - 1, about
-// 1.1e6 maximal credits, where mr-sanders' wraps (PLAN.md 6), so this test has no mr-sanders
-// reference; MatchesMrsBitForBit holds the parity below it. A thread's credits and a device's
-// commute even there. A device's table adds the same as uint64_t or as CUDA's unsigned long
-// long, another type on LP64, through a const guide.
+// 1.1e6 maximal credits (PLAN.md 6). A thread's credits and a device's commute even there. A
+// device's table adds the same as uint64_t or as CUDA's unsigned long long, another type on
+// LP64, through a const guide.
 TEST(Guide, CreditsAndSumsSaturate) {
     uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
     uint64_t constexpr one = 16777216, max_credit = 1000000 * one;
@@ -497,7 +417,7 @@ TEST(Guide, CreditsAndSumsSaturate) {
     csk::Guide a(dev), b(dev);
     ASSERT_TRUE(a.build(csk::GuideDesc::pairs(em.data(), 2, ca.data(), 1, w.data(), 0)));
     ASSERT_TRUE(b.build(csk::GuideDesc::pairs(em.data(), 2, ca.data(), 1, w.data(), 0)));
-    uint32_t const n = 2 * mrs::kGuideCells;
+    uint32_t const cells = 16 * 16, n = 2 * cells;
     ASSERT_EQ(a.feedback().n, n);
     std::vector<uint64_t> f(n);
     f[0] = top - 5;
@@ -534,7 +454,7 @@ TEST(Guide, CreditsAndSumsSaturate) {
     CSKGuideData const u = get(a);
     for (uint32_t i = 0; i < n; ++i) {
         if (i != 0 && i != 300) {
-            EXPECT_LT(u.table_func[i], u.table_func[i < mrs::kGuideCells ? 0 : 300]) << i;
+            EXPECT_LT(u.table_func[i], u.table_func[i < cells ? 0 : 300]) << i;
         }
     }
 }
@@ -887,9 +807,9 @@ TEST(Guide, PairsWithoutMassAreLeftOut) {
     csk::guide::credit(g.feedback(), Channel::Surface, 21, 1.0f);
     ASSERT_TRUE(g.update(1));
     expect_mass(g);
-    // GH6-F3, found by fuzz_guide: a late update flushes t u, the tiny pair's prior per cell
-    // under FTZ, so its unseen cells lose their mass, and its first row is one without mass;
-    // sample() takes the first with mass at u = 0, and the state loads.
+    // GH6-F3: a late update flushes t u, the tiny pair's prior per cell under FTZ, so its
+    // unseen cells lose their mass, and its first row is one without mass; sample() takes the
+    // first with mass at u = 0, and the state loads.
     ASSERT_TRUE(g.update(1u << 24));
     CSKGuideData const late = get(g);
     EXPECT_EQ(late.table_func[0], 0.0f);
@@ -906,7 +826,7 @@ TEST(Guide, PairsWithoutMassAreLeftOut) {
     expect_mass(g);
     EXPECT_TRUE(g.load(g.store()));
 
-    // A light whose weights are all 0 gives mr-sanders' pairs and table without it.
+    // A light whose weights are all 0 gives the pairs and table without it.
     Rng rng(11);
     Scene sc = scene(rng, 3, 4);
     std::fill(sc.weights.begin() + 4, sc.weights.begin() + 8, 0.0f);
@@ -914,9 +834,10 @@ TEST(Guide, PairsWithoutMassAreLeftOut) {
     std::vector<CSKEmitter> const drawn{sc.emitters[0], sc.emitters[2]};
     std::vector<float> w(sc.weights.begin(), sc.weights.begin() + 4);
     w.insert(w.end(), sc.weights.begin() + 8, sc.weights.end());
-    mrs::CausticGuiding ref;
-    ref.build(mrs_emitters(drawn), mrs_casters(sc.casters), w);
-    expect_mrs(get(g), ref);
+    csk::Guide without(dev);
+    ASSERT_TRUE(
+        without.build(csk::GuideDesc::pairs(drawn.data(), 2, sc.casters.data(), 4, w.data(), 0)));
+    expect_same_state(get(g), get(without));
 
     // Power picks no light without power either.
     std::vector<float> const power{0.0f, 1.0f};

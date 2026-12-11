@@ -1,6 +1,5 @@
-// Photon maps built from passes: parity with mr-sanders' build (tests/mrs/photon_map_ref.h),
-// the same map whatever the threads, brute force, mr-sanders' map tests
-// (tests/render/test_photon_map.cpp) repaired against the library, and the failure contract.
+// Photon maps built from passes: the same map whatever the threads, brute force, and the failure
+// contract.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -26,7 +25,6 @@
 
 #include <gtest/gtest.h>
 
-#include "mrs/photon_map_ref.h"
 #include "support.h"
 
 CSK_NAMESPACE_USE
@@ -40,7 +38,7 @@ using Map = std::unique_ptr<CSKPhotonMapImpl, decltype(&cskReleasePhotonMap)>;
 float const kInf = std::numeric_limits<float>::infinity();
 float const kNan = std::numeric_limits<float>::quiet_NaN();
 float const kMax = std::numeric_limits<float>::max();
-csk::Luminance const kLum{{0.2722f, 0.6741f, 0.0537f}}; // the reference's
+csk::Luminance const kLum{{0.2722f, 0.6741f, 0.0537f}}; // ACEScg's
 
 // A deposit's payload: its index in the input, which shows the order, and its flux.
 struct Payload {
@@ -75,11 +73,9 @@ csk::Vec3f pos(CSKPhotonHeader const& h) {
     return {h.pos[0], h.pos[1], h.pos[2]};
 }
 
-// Uniform, planar (a caustic's receiver), clustered, duplicated and gridded positions, but
-// without `ties` none duplicated or gridded: timed neighbours tied in distance there keep
-// knn.h's time_width rules, not mr-sanders' std heaps. Timed, a third of the paths meet
-// nothing that moves.
-Input random_input(uint32_t n, uint32_t seed, bool timed, bool ties = true) {
+// Uniform, planar (a caustic's receiver), clustered, duplicated and gridded positions. Timed, a
+// third of the paths meet nothing that moves.
+Input random_input(uint32_t n, uint32_t seed, bool timed) {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(0.f, 1.f);
     std::normal_distribution<float> g(0.f, 0.02f);
@@ -95,8 +91,6 @@ Input random_input(uint32_t n, uint32_t seed, bool timed, bool ties = true) {
         } else if (i % 5 == 2) {
             csk::Vec3f const c = centres[rng() % 3];
             x = {c.x + g(rng), c.y + g(rng), c.z + g(rng)};
-        } else if (!ties) {
-            x = {u(rng), u(rng), 0.25f};
         } else if (i % 5 == 3 && i > 5) {
             x = pos(in.headers[rng() % i]);
         } else {
@@ -230,64 +224,6 @@ uint32_t bits(float f) {
     return std::bit_cast<uint32_t>(f);
 }
 
-mrs::PhotonMap reference(Input const& in, float max_radius) {
-    std::vector<mrs::SurfacePhoton> ps(in.size());
-    for (uint32_t i = 0; i < in.size(); ++i) {
-        ps[i].pos = pos(in.headers[i]);
-        csk::Vec3f const f = in.records[i].flux;
-        ps[i].flux = {f.x, f.y, f.z};
-        ps[i].guide_pair = in.records[i].index;
-    }
-    std::vector<csk::PhotonTime> ts;
-    for (CSKPhotonTime const& t : in.times)
-        ts.push_back({t.t, t.h});
-    mrs::PhotonMap m;
-    m.build(std::move(ps), std::move(ts), max_radius);
-    return m;
-}
-
-// Node order, radii, reach, split axes and time widths are mr-sanders' bits.
-void expect_parity(Built const& b, mrs::PhotonMap const& ref) {
-    mrs::PhotonMapView const m = ref.view();
-    ASSERT_EQ(b.nodes.size(), m.n_photons);
-    ASSERT_EQ(b.times.size(), m.times ? m.n_photons : 0u);
-    for (uint32_t k = 0; k < m.n_photons; ++k) {
-        mrs::SurfacePhoton const& r = m.photons[k];
-        CSKPhotonHeader const& h = b.nodes[k];
-        ASSERT_EQ(b.records[k].index, r.guide_pair) << k;
-        ASSERT_EQ(bits(h.radius), bits(r.radius)) << k;
-        ASSERT_EQ(bits(h.csk_reserved), bits(r.reach)) << k;
-        ASSERT_EQ(h.csk_reserved2, uint16_t(r.axis)) << k;
-        ASSERT_EQ(h.host_bits, uint16_t(r.guide_pair)) << k;
-        if (m.times) {
-            ASSERT_EQ(bits(b.times[k].t), bits(m.times[k].t)) << k;
-            ASSERT_EQ(bits(b.times[k].h), bits(m.times[k].h)) << k;
-        }
-    }
-}
-
-// The library's pick over its map chooses mr-sanders' photon_query's photon, with its bits.
-void expect_pick_parity(CSKPhotonMap map, mrs::PhotonMap const& ref, uint32_t seed) {
-    csk::PhotonMapView<Payload> const v = view(data(map));
-    std::mt19937 rng(seed);
-    std::uniform_real_distribution<float> u(0.f, 1.f);
-    for (int q = 0; q < 200; ++q) {
-        csk::Query x;
-        x.x = q % 2 && v.n ? v.nodes[rng() % v.n].pos : csk::Vec3f{u(rng), u(rng), 0.25f};
-        x.u = u(rng);
-        x.r = q % 3 ? 0.0f : 0.01f;
-        x.time = q % 4 ? -1.0f : u(rng);
-        mrs::PhotonQuery const want = mrs::photon_query(ref.view(), x.x, x.u, x.r, x.time, -1);
-        csk::Picked const got =
-            csk::pick(v, x, csk::Kernel::Cone, [&](uint32_t i) { return kLum(v[i].flux); });
-        ASSERT_EQ(bool(got), want.found) << q;
-        if (got) {
-            ASSERT_EQ(v[got.index].index, want.guide_pair) << q;
-            ASSERT_EQ(bits(v[got.index].flux.x * got.scale), bits(want.flux.r)) << q;
-        }
-    }
-}
-
 // Every range's node holds the widest radius in the range, the leaves' others 0.
 float expect_reach(std::vector<CSKPhotonHeader> const& nodes, uint32_t lo, uint32_t hi) {
     if (lo >= hi)
@@ -309,29 +245,11 @@ float expect_reach(std::vector<CSKPhotonHeader> const& nodes, uint32_t lo, uint3
 
 } // namespace
 
-TEST(PhotonMapParity, MatchesMrSanders) {
+// Non-finite deposits are dropped at append; the map is the one over the rest.
+TEST(PhotonMap, DroppedDeposits) {
     Device d = new_device();
     Map map = new_map(d.get());
-    for (bool timed : {false, true})
-        for (uint32_t n : {0u, 1u, 8u, 9u, 17u, 300u, 5000u, 70000u})
-            for (float cap : {kMax, 0.02f}) {
-                SCOPED_TRACE(testing::Message()
-                             << "timed " << timed << " n " << n << " cap " << cap);
-                Input const in = random_input(n, n + timed, timed, !timed);
-                Pass p = fill(d.get(), in);
-                CSKRadiusDesc const r = knn(16, cap);
-                ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
-                mrs::PhotonMap const ref = reference(in, cap);
-                expect_parity(Built(map.get()), ref);
-                expect_pick_parity(map.get(), ref, n);
-            }
-}
-
-// Non-finite deposits are dropped at append; the map is the reference's over the rest.
-TEST(PhotonMapParity, DroppedDeposits) {
-    Device d = new_device();
-    Map map = new_map(d.get());
-    Input in = random_input(3000, 4, true, false), kept;
+    Input in = random_input(3000, 4, true), kept;
     for (uint32_t i = 0; i < in.size(); ++i) {
         if (i % 13 == 4)
             in.headers[i].pos[i % 3] = i % 2 ? kNan : -kInf;
@@ -347,7 +265,10 @@ TEST(PhotonMapParity, DroppedDeposits) {
     EXPECT_EQ(cskPassCount(p.get()), int64_t(kept.size()));
     CSKRadiusDesc const r = knn();
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
-    expect_parity(Built(map.get()), reference(kept, kMax));
+    Built const dropped(map.get());
+    Pass q = fill(d.get(), kept);
+    ASSERT_TRUE(cskPhotonMapBuild(map.get(), q.get(), &r));
+    EXPECT_TRUE(dropped == Built(map.get()));
 }
 
 // The arena at one thread and at all, and host dispatchers in any order (causticskit.h,
@@ -1146,7 +1067,12 @@ std::pair<int, Built> each_build_refusal(Input const& in, CSKRadiusDesc const& r
 } // namespace
 
 TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
-    Input const in = random_input(5000, 9, true, false);
+    Input const in = random_input(5000, 9, true);
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Pass p = fill(d.get(), in);
+    CSKRadiusDesc const r = knn();
+    ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     for (bool const persistent : {false, true}) {
         SCOPED_TRACE(persistent ? "persistent" : "transient");
         csktest::Reservations res(persistent);
@@ -1155,7 +1081,7 @@ TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
         // each of the 5 chunks of 1024 deposits (photon_map.cpp kChunk) a neighbour heap and two
         // time-neighbour buffers.
         EXPECT_GE(sites, 21);
-        expect_parity(built, reference(in, kMax));
+        EXPECT_TRUE(built == Built(map.get()));
     }
 }
 
@@ -1440,7 +1366,7 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
 // A deposit whose weight is not finite is not visited, and pick picks nothing where its scale
 // would not be finite (PLAN.md 7: non-finite values become 0). Each case first checks that
 // what the guard drops overflows: (a) without FTZ, a radius whose r^2 is subnormal overflows
-// 1 / (pi r^2) (fuzz_photon_map's GH6-F1); (b) in either mode, a Knn time width near 0
+// 1 / (pi r^2) (GH6-F1); (b) in either mode, a Knn time width near 0
 // overflows the time kernel n / 2h; (c) without FTZ, two finite weights overflow pick's sum.
 // (d) (a)'s deposit beside an ordinary one: each lookup, the pick included, takes the latter.
 TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
@@ -1557,7 +1483,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
 
 namespace {
 
-// The walk at 0.1 (include/causticskit/photon.h at abdd854), mr-sanders' walk_photons.
+// The walk at 0.1 (include/causticskit/photon.h at abdd854).
 template <class Reach2, class Visit>
 void walk_v0_1(csk::PhotonNode const* nodes, uint32_t n, csk::Vec3f x, Reach2&& reach2,
                Visit&& visit) {
@@ -1905,14 +1831,14 @@ TEST(PhotonMap, StaticTimedIsUntimed) {
     EXPECT_GT(visits, 10000u);
 }
 
-// What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
-// the same accepted nodes in the same order, of raw visits that are a subsequence of its,
-// for pick and gather_knn from the root box, and from a node with no box, as mr-sanders'
-// build walked. gather's are its own scan's: kLeaf's accepted nodes in another order
+// What each lookup visits against the walk at 0.1: the same accepted nodes in the same order,
+// of raw visits that are a subsequence of its, for pick and gather_knn from the root box, and
+// from a node with no box. gather's are its own scan's: kLeaf's accepted nodes in another order
 // (WalkFindsTheSameAtAnyScan). The build's searches (knn.h's knn_radius2 and time_width) scan
 // ranges of kKnnScan, fill their heaps in another order and keep the same nearest but at a tie
-// at the N-th: pinned by PhotonMapParity, KnnRadiusIsTheKnnthNeighbour and
-// GpuPhotonMap.BuildsTimeWidthsOnTheDevice.
+// at the N-th: pinned by KnnRadiusIsTheKnnthNeighbour and, on GPU machines only, by
+// GpuPhotonMap.BuildsTimeWidthsOnTheDevice, whose device runs knn.h too: no test checks
+// time_width's values.
 TEST(PhotonMap, WalkVisitsTheSameInOrder) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -1924,11 +1850,6 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
             CSKRadiusDesc const r = policy(pol);
             ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
             csk::PhotonMapView<Payload> const v = bounded_view(map.get());
-            mrs::PhotonMap const ref =
-                pol == CSK_RADIUS_KNN ? reference(in, kMax) : mrs::PhotonMap{};
-            mrs::PhotonMapView const mv = ref.view();
-            if (pol == CSK_RADIUS_KNN)
-                expect_parity(Built(map.get()), ref);
             uint32_t q = 0;
             std::size_t raw_new = 0, raw_old = 0;
             for (csk::Vec3f const& x : queries(in, n + 7)) {
@@ -1953,20 +1874,12 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
                     auto const old = [&](auto&& reach2, auto&& visit) {
                         walk_v0_1(v.nodes, n, at, reach2, visit);
                     };
-                    auto const mrs_walk = [&](auto&& reach2, auto&& visit) {
-                        mrs::walk_photons(mv, at, reach2, visit);
-                    };
                     Visits const a = visits(now, v.nodes, qr, k, r_max);
                     Visits const b = visits(old, v.nodes, qr, k, r_max);
                     ASSERT_EQ(a.accepted, b.accepted);
                     ASSERT_TRUE(is_subsequence(a.raw, b.raw));
                     raw_new += a.raw.size();
                     raw_old += b.raw.size();
-                    if (pol == CSK_RADIUS_KNN) {
-                        Visits const c = visits(mrs_walk, v.nodes, qr, k, r_max);
-                        ASSERT_EQ(c.raw, b.raw);
-                        ASSERT_EQ(c.accepted, b.accepted);
-                    }
                     if (build)
                         continue;
                     // The lookups' accept tests see the walk's accepted nodes, in its order.

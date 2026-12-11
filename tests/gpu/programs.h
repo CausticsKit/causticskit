@@ -9,7 +9,6 @@
 
 #include <cstdint>
 
-#include "../mrs/core_ref.h"
 #include "kd_walk.h"
 
 CSK_NAMESPACE_USE
@@ -74,8 +73,7 @@ struct CanaryParams {
     float* out; // 4 a lookup
 };
 
-// test_optix_guide.cpp's photons (guide.cu): photon i's guide::sample and aim, and mr-sanders'
-// sample_guided_emission of the same uniforms and light where the guide has pairs.
+// test_optix_guide.cpp's photons (guide.cu): photon i's guide::sample and aim.
 struct GuideInput {
     csk::Vec2f u_point, u_dir;
     csk::Vec3f light_point, light_dir;
@@ -83,67 +81,29 @@ struct GuideInput {
 struct GuideOutput {
     csk::guide::Sample s;
     csk::guide::Aim a;
-    uint32_t mrs_found;
-    mrs::GuidedEmission mrs;
 };
 struct GuideParams {
     csk::guide::GuideView view;
-    mrs::CausticGuidingView mrs; // the same arrays but the pairs, mr-sanders' copy of them
-    mrs::SceneSphere sphere;
+    csk::Vec3f center; // the scene's sphere, which aim_infinite takes
+    float radius;
     GuideInput const* in;
     GuideOutput* out;
 };
 
-// The parity kernel (parity.cu): input i to each core_ref.h function a device runs beside its
-// library counterpart; check c's results, as bits, at out[i * kChecks + c].
-struct ParityInput {
-    float pb, pl; // mis
-    uint32_t delta;
-    csk::PhotonTime time;
-    float u;                     // the time kernel's
-    float w;                     // quantize's, and FixedSum's weight
-    csk::Vec3f before, after, f; // roulette's throughputs, the adjoint's f_over_pdf
-    float eta;
-    csk::beam::Header beam;
-    csk::beam::Query q;
-    csk::RgbBeam rec;
-    csk::HgMedium med;
-    float sigma, u_cull; // the cull's
-    uint64_t sum;        // FixedSum's before its add, as a payload's
-};
-enum ParityCheck : uint32_t {
-    kLightWeight,
-    kPhotonWeight,
-    kPl,
-    kTimeKernel,
-    kQuantize, // 2 words
-    kRoulette = kQuantize + 2,
-    kAdjoint, // 3
-    kBeamHit = kAdjoint + 3,
-    kBeamSeen, // 3
-    kCullEnd = kBeamSeen + 3,
-    kBeamSum, // 6
-    kChecks = kBeamSum + 6
-};
-struct ParityPair {
-    uint32_t lib, mrs;
-};
-struct ParityParams {
-    ParityInput const* in;
-    ParityPair* out;
-};
-
-// The pick test (pick.cu): query i's photon by mr-sanders' photon_lookup (shade.cu) at SBT
-// offset 0, by csk::optix::pick with the hero channel in its host word at 1, and with Shading
-// through a pointer and a face-normal test at 2.
+// The pick test (pick.cu): query i's photon by csk::optix::pick with the hero channel in its
+// host word at SBT offset 0, and with Shading through a pointer and a face-normal test at 1.
 struct Shading {
-    uint32_t hero; // mr-sanders' int32_t: -1 for none
+    uint32_t hero; // as int32_t, -1 for none
     csk::Vec3f n;  // the query's face normal
 };
-// mr-sanders' pick weight: the luminance a camera path's hero channel sees.
+// The pick weight: the luminance a camera path's hero channel sees, every channel's for -1.
 struct HeroLuminance {
     CSK_HD float operator()(csk::RgbPhoton const& r, uint32_t hero) const {
-        return mrs::seen_luminance({r.flux.x, r.flux.y, r.flux.z}, static_cast<int32_t>(hero));
+        csk::Vec3f const f = r.flux;
+        auto const h = static_cast<int32_t>(hero);
+        csk::Luminance const lum{{0.2722f, 0.6741f, 0.0537f}}; // ACEScg's
+        return lum(
+            h < 0 ? f : csk::Vec3f{h == 0 ? f.x : 0.0f, h == 1 ? f.y : 0.0f, h == 2 ? f.z : 0.0f});
     }
     CSK_HD float operator()(csk::RgbPhoton const& r, Shading const& s) const {
         return (*this)(r, s.hero);
@@ -162,15 +122,10 @@ struct PickInput {
 };
 struct PickOutput {
     csk::Picked hero, shaded;
-    csk::Vec3f flux; // the hero pick's photon's flux x scale
-    mrs::PhotonQuery mrs;
 };
 struct PickParams {
     csk::optix::Photons<csk::RgbPhoton> map;
     csk::Vec3f const* normals;
-    uint64_t photon_accel; // mr-sanders' names: the same map's handle, a copy of it
-    mrs::PhotonMapView photons;
-    mrs::RenderSpace render_space;
     PickInput const* in;
     PickOutput* out;
 };

@@ -1,8 +1,6 @@
-// The CPU photon map, a balanced kd-tree [Jen01c 2.2.2] over the split layout (Q17). Its nodes,
-// radii, widths and reach are mr-sanders' bits (tests/mrs/photon_map_ref.h) but where neighbours
-// tie in distance at the time widths' M + 1-th or images in time at their Np + 1-th (knn.h
-// time_width). The recursion runs level by level through parallel_for; disjoint ranges are
-// independent, so every schedule gives the same tree.
+// The CPU photon map, a balanced kd-tree [Jen01c 2.2.2] over the split layout (Q17). The recursion
+// runs level by level through parallel_for; disjoint ranges are independent, so every schedule
+// gives the same tree.
 #include "photon_map.h"
 
 #include <causticskit/radius.h>
@@ -415,7 +413,8 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
         uint32_t levels = 0;
         while (n >> levels >= kTreeTask)
             ++levels;
-        // Knn takes split alone, for mr-sanders' bits. The pass's headers, copied, are the scratch.
+        // Knn takes split alone, keeping its maps as at 0.5.0: split_wide orders the leaves
+        // otherwise, and so timed radii at ties. The pass's headers, copied, are the scratch.
         bool const knn = policy == CSK_RADIUS_KNN;
         for (uint32_t l = 0; l < levels; ++l) {
             csk::detail::Bounds3f const* const b = l ? nullptr : &box;

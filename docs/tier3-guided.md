@@ -95,4 +95,4 @@ shows what it learned (CK20 Fig. 8).
 - `cskref c1 pairs` passes C1's gate under guided emission: guiding changes the emission
   pdf only, so the exact irradiance still holds. A wrong flux scale fails it.
 - The library's own tests check `aim` against the cone (`Guide.AimFollowsTheConeAndKeepsThePower`)
-  and the priors against mr-sanders (`Guide.Ck20PriorMatchesMrs`).
+  and the sphere's solid angle (`Guide.SphereSolidAngleFromInsideIsAHemisphere`).

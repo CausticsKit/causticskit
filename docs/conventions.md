@@ -134,9 +134,9 @@ does, and then:
   are bitwise the same for any thread count and with a host dispatcher, whatever order it
   runs the tasks in, given the same deposits in the same blocks, each in the same order:
   a build takes blocks in increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
-  `Beams.TimeWidthsMatchMrSandersOnAnyThreads`, whose dispatchers include one that runs
-  the tasks last first and one that shuffles them; `fuzz_photon_map` builds each input's
-  map again on four threads). So a host assigns photons to blocks by index, not by thread.
+  `Beams.TimeWidthsAreTheSameOnAnyThreads`, whose dispatchers include one that runs
+  the tasks last first and one that shuffles them). So a host assigns photons to blocks by
+  index, not by thread.
 - Credits add in fixed point, stopping at 2^64 - 1, so the guide's update does not depend
   on their order or threads (`Guide.CreditOrderDoesNotMatter`; `cskGuideAddFeedback` from
   eight threads, `Guide.FeedbackFromAnyThread`; at 2^64 - 1,

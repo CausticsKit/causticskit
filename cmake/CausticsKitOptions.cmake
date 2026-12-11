@@ -35,23 +35,3 @@ if(CAUSTICSKIT_ENABLE_TSAN)
     target_compile_options(csk_options INTERFACE $<$<COMPILE_LANGUAGE:C,CXX>:${_csk_tsan}>)
     target_link_options(csk_options INTERFACE -fsanitize=thread)
 endif()
-if(CAUSTICSKIT_BUILD_FUZZERS)
-    # libFuzzer's split (llvm.org/docs/LibFuzzer.html): coverage in everything built here,
-    # the fuzzer's main in fuzz/'s targets alone. Configure fails where it does not link.
-    include(CheckCXXSourceCompiles)
-    include(CMakePushCheckState)
-    cmake_push_check_state(RESET)
-    set(CMAKE_REQUIRED_FLAGS -fsanitize=fuzzer)
-    set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=fuzzer)
-    check_cxx_source_compiles([[
-#include <fuzzer/FuzzedDataProvider.h>
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-    return FuzzedDataProvider(data, size).ConsumeBool();
-}]] CSK_LIBFUZZER_LINKS)
-    cmake_pop_check_state()
-    if(NOT CSK_LIBFUZZER_LINKS)
-        message(FATAL_ERROR "CAUSTICSKIT_BUILD_FUZZERS: ${CMAKE_CXX_COMPILER} does not link "
-                            "-fsanitize=fuzzer with <fuzzer/FuzzedDataProvider.h> (clang's libFuzzer)")
-    endif()
-    target_compile_options(csk_options INTERFACE $<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize=fuzzer-no-link>)
-endif()

@@ -1,7 +1,6 @@
 // gpu::Guide's emission in an OptiX raygen (guide.cu): guide::sample and aim without fast math as
-// the CPU's, with and without mr-sanders' fast math as its sample_guided_emission, and at OptiX's
-// level 0 as at its default (plan-m3 GL7: Distribution2DView's binary searches have the
-// miscompile's loop shape, critic G12).
+// the CPU's, and with and without fast math at OptiX's level 0 as at its default (plan-m3 GL7:
+// Distribution2DView's binary searches have the miscompile's loop shape, critic G12).
 #include "optix_harness.h"
 #include "programs.h"
 
@@ -26,9 +25,6 @@ bool same(float a, float b) {
 bool same(csk::Vec3f a, csk::Vec3f b) {
     return same(a.x, b.x) && same(a.y, b.y) && same(a.z, b.z);
 }
-bool same(csk::Vec3f a, mrs::Vec3f b) {
-    return same(a, csk::Vec3f{b.x, b.y, b.z});
-}
 bool same(csk::guide::Sample const& a, csk::guide::Sample const& b) {
     return a.light == b.light && a.id == b.id && a.target == b.target && a.infinite == b.infinite &&
            same(a.u_point.x, b.u_point.x) && same(a.u_point.y, b.u_point.y) &&
@@ -43,38 +39,17 @@ bool same(csk::guide::Aim const& a, csk::guide::Aim const& b) {
     return same_ieee(a, b) && same(a.origin, b.origin) && same(a.dir, b.dir);
 }
 bool same(GuideOutput const& a, GuideOutput const& b) {
-    mrs::GuidedEmission const& x = a.mrs;
-    mrs::GuidedEmission const& y = b.mrs;
-    return same(a.s, b.s) && same(a.a, b.a) && a.mrs_found == b.mrs_found &&
-           (!a.mrs_found ||
-            (x.light_id == y.light_id && x.pair_index == y.pair_index && x.cell == y.cell &&
-             x.target_object == y.target_object &&
-             same(csk::Vec3f{x.origin.x, x.origin.y, x.origin.z}, y.origin) &&
-             same(csk::Vec3f{x.dir.x, x.dir.y, x.dir.z}, y.dir) &&
-             same(x.power_scale, y.power_scale) && same(x.cone_radius, y.cone_radius) &&
-             same(x.cone_spread, y.cone_spread)));
+    return same(a.s, b.s) && same(a.a, b.a);
 }
 // The same light, pair cell and target chosen.
 bool same_choice(GuideOutput const& a, GuideOutput const& b) {
     return a.s.light == b.s.light && a.s.id == b.s.id && a.s.target == b.s.target &&
-           a.s.infinite == b.s.infinite && a.mrs_found == b.mrs_found &&
-           (!a.mrs_found ||
-            (a.mrs.light_id == b.mrs.light_id && a.mrs.pair_index == b.mrs.pair_index &&
-             a.mrs.cell == b.mrs.cell && a.mrs.target_object == b.mrs.target_object));
-}
-// The library's emission as mr-sanders' (tests/test_core.cpp Guide.PairsMatchMrs).
-bool same_as_mrs(GuideOutput const& o, uint32_t cells) {
-    mrs::GuidedEmission const& e = o.mrs;
-    return bool(o.s) == (o.mrs_found != 0) &&
-           (!o.s || (o.s.light == e.light_id && o.s.id == e.pair_index * cells + e.cell &&
-                     o.s.target == e.target_object && same(o.a.origin, e.origin) &&
-                     same(o.a.dir, e.dir) && same(o.a.power_scale, e.power_scale) &&
-                     same(o.a.cone_radius, e.cone_radius) && same(o.a.cone_spread, e.cone_spread)));
+           a.s.infinite == b.s.infinite;
 }
 
 } // namespace
 
-TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
+TEST_F(OptixTest, GuideEmissionMatchesTheCpu) {
     if (csktest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
         GTEST_SKIP() << "the test builds both levels itself";
     // Three casters, one of them holding light points, and three lights, one infinite: 9 pairs
@@ -135,41 +110,24 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
     auto const n = static_cast<unsigned>(in.size());
 
     // The CPU's, on the CPU guides' own arrays.
-    mrs::SceneSphere const sphere{{0.5f, -0.25f, 1.0f}, 9.0f};
-    csk::Vec3f const center{sphere.center.x, sphere.center.y, sphere.center.z};
+    csk::Vec3f const center{0.5f, -0.25f, 1.0f};
+    float const radius = 9.0f;
     csk::guide::GuideView const hp = pairs.view(), hw = power.view();
     std::vector<GuideOutput> cpu_pairs(n), cpu_power(n);
     for (uint32_t i = 0; i < n; ++i) {
         GuideOutput& o = cpu_pairs[i];
         o.s = csk::guide::sample(hp, i, in[i].u_point, in[i].u_dir);
         if (o.s)
-            o.a = o.s.infinite
-                      ? csk::guide::aim_infinite(hp, o.s, in[i].light_dir, center, sphere.radius)
-                      : csk::guide::aim(hp, o.s, in[i].light_point);
+            o.a = o.s.infinite ? csk::guide::aim_infinite(hp, o.s, in[i].light_dir, center, radius)
+                               : csk::guide::aim(hp, o.s, in[i].light_point);
         cpu_power[i].s = csk::guide::sample(hw, i, in[i].u_point, in[i].u_dir);
     }
 
-    // mr-sanders' view: its copy of the pairs, the same table.
-    CSKGuideData const d = [&] {
-        CSKGuideData x{};
-        EXPECT_TRUE(cskGpuGuideGetData(gpairs.get(), &x));
-        return x;
-    }();
-    std::vector<mrs::CausticPair> mp;
-    for (uint32_t p = 0; p < hp.n_pairs; ++p) {
-        csk::guide::Pair const& q = hp.pairs[p];
-        mp.push_back({q.light,
-                      q.target,
-                      {q.center.x, q.center.y, q.center.z},
-                      q.radius,
-                      q.prior,
-                      q.infinite != 0});
-    }
-    DeviceArray<mrs::CausticPair> const mrs_pairs(mp);
     DeviceArray<GuideInput> const inputs(in);
     DeviceArray<GuideOutput> out(n);
     GuideParams gp{};
-    gp.sphere = sphere;
+    gp.center = center;
+    gp.radius = radius;
     gp.in = inputs.get();
     gp.out = out.get();
 
@@ -187,19 +145,12 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
             ASSERT_TRUE(pipe);
             for (int g = 0; g < 2; ++g) {
                 gp.view = g == 0 ? gpairs.view() : gpower.view();
-                gp.mrs = {};
-                if (g == 0)
-                    gp.mrs = {mrs_pairs.get(),
-                              d.n_pairs,
-                              {d.table_func, d.table_cdf, d.table_row_int, d.table_marg_cdf,
-                               d.table_marg_int, d.table_nu, d.table_nv}};
                 pipe.launch(gp, n);
                 got[m][l][g] = out.download();
             }
             // The flushed guide at u_dir (0, 0) and (top, 0): the CPU's sample, its choice under
             // fast math, with density > 0.
             gp.view = gflushed.view();
-            gp.mrs = {};
             pipe.launch(gp, 3);
             std::vector<GuideOutput> const f = out.download();
             for (uint32_t i : {0u, 2u}) {
@@ -211,10 +162,10 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
             }
         }
 
-    // Level 0 as the default, the library as mr-sanders, the IEEE module as the CPU. Fast math
-    // implies -fmad=true, and OptiX contracts the fast module's arithmetic differently at each
-    // level (with -fmad=false its levels agree), so there only the choices are compared.
-    int levels_differ = 0, not_mrs = 0, sampled = 0, not_cpu = 0;
+    // Level 0 as the default and the IEEE module as the CPU. Fast math implies -fmad=true, and
+    // OptiX contracts the fast module's arithmetic differently at each level (with -fmad=false its
+    // levels agree), so there only the choices are compared.
+    int levels_differ = 0, sampled = 0, not_cpu = 0;
     float trig = 0.0f; // the largest difference over its bound, below
     // Component j's difference over its bound, bound(j) u.
     auto const within = [&](csk::Vec3f a, csk::Vec3f b, auto const& bound) {
@@ -225,10 +176,6 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
         for (int g = 0; g < 2; ++g)
             levels_differ += !same(got[0][0][g][i], got[0][1][g][i]) +
                              !same_choice(got[1][0][g][i], got[1][1][g][i]);
-        for (int m = 0; m < 2; ++m)
-            for (int l = 0; l < 2; ++l)
-                not_mrs +=
-                    !same_as_mrs(got[m][l][0][i], hp.cells) + (got[m][l][1][i].mrs_found != 0);
         GuideOutput const& o = got[0][0][0][i];
         GuideOutput const& c = cpu_pairs[i];
         sampled += bool(c.s);
@@ -253,7 +200,7 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
             not_cpu += !same(o.a.dir, c.a.dir);
             csk::guide::Pair const& pr = hp.pairs[c.s.id / hp.cells];
             csk::Vec3f const dir = in[i].light_dir;
-            float sum = sphere.radius;
+            float sum = radius;
             for (int j = 0; j < 3; ++j)
                 sum +=
                     std::abs(dir[j]) * (std::abs(pr.center[j]) + pr.radius + std::abs(center[j]));
@@ -271,7 +218,6 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
     RecordProperty("trig_of_bound", std::to_string(trig));
     EXPECT_EQ(sampled, static_cast<int>(n));
     EXPECT_EQ(levels_differ, 0);
-    EXPECT_EQ(not_mrs, 0);
     EXPECT_EQ(not_cpu, 0);
     EXPECT_LE(trig, 1.0f);
 }

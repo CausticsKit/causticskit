@@ -18,7 +18,7 @@ add_executable(csk_tests
     test_windows.cpp)
 if(CAUSTICSKIT_ENABLE_BEAMS)
     target_sources(csk_tests PRIVATE test_beams.cpp)
-    target_link_libraries(csk_tests PRIVATE embree) # a host RTCDevice and the MRS reference
+    target_link_libraries(csk_tests PRIVATE embree) # a host RTCDevice
     if(TARGET TBB::tbb)
         target_link_libraries(csk_tests PRIVATE TBB::tbb) # Embree's thread cap
     endif()
@@ -27,8 +27,6 @@ endif()
 # __STDCPP_DEFAULT_NEW_ALIGNMENT__ undefined (test_windows.cpp).
 set_source_files_properties(test_windows.cpp PROPERTIES
     COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-aligned-new>)
-# Verbatim mr-sanders code the parity tests compare against (tests/mrs/).
-target_include_directories(csk_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(csk_tests PRIVATE cxx_std_20)
 target_link_libraries(csk_tests PRIVATE CausticsKit::runtime GTest::gtest_main csk_options)
 gtest_discover_tests(csk_tests DISCOVERY_MODE PRE_TEST)

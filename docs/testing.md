@@ -47,7 +47,3 @@ for t in csk_gpu_tests csk_gpu_internal_tests; do
   done
 done
 ```
-
-## Fuzzing
-
-`fuzz/README.md` builds the libFuzzer targets, replays their inputs and fuzzes.

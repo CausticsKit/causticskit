@@ -22,8 +22,8 @@ using Clock = std::chrono::steady_clock;
 constexpr uint32_t kBlock = 4096; // beams a host task pushes
 constexpr uint32_t kQueries = 1u << 12;
 
-// mr-sanders' query medium, isotropic, albedo 1 and culled at half density, and its beams'
-// record (the beam tests').
+// The query medium, isotropic, albedo 1 and culled at half density, and the beams' record
+// (the beam tests').
 csk::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
 RgbBeam const kRecord{Vec3f(1.f), Vec3f(0.5f), csk::kNone, std::numeric_limits<float>::infinity()};
 

@@ -2,7 +2,8 @@
 
 The first measurement of the CPU runtime and core (PLAN.md 9 and 11), and the data for
 Q17 (PLAN.md 12). Measured on 2026-12-02 at m1-bench d9e86c2: m1 at 1748eb7 plus the
-microbench at 329b9a0.
+microbench at 329b9a0. M8 removed the `build/mrs`, `lookup/pick/mrs` and `q17`
+benchmarks.
 
 **Every section but the last measured M1's code and has not been rerun at 0.2.** 0.2
 changed the walk (the root box and walk cuts) and the build (the build grain, and all

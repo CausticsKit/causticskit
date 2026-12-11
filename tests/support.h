@@ -1,5 +1,5 @@
-// What the CPU and GPU tests and the fuzz targets share: random inputs, bitwise equality, host
-// dispatchers, brute-force gathers, chi-square and mean tests, and reservation refusal sweeps.
+// What the CPU and GPU tests share: random inputs, bitwise equality, host dispatchers,
+// brute-force gathers, chi-square and mean tests, and reservation refusal sweeps.
 #pragma once
 
 #include <causticskit/beam.h>

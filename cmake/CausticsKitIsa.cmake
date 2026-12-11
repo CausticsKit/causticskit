@@ -55,9 +55,9 @@ int main() {}" CSK_HAVE_LIBSTDCXX_13)
         endif()
     elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_NM AND CMAKE_OBJDUMP)
         set(check ON)
-        # The address and thread sanitizers and the fuzzer give an object a constructor.
-        if(CAUSTICSKIT_ENABLE_SANITIZERS OR CAUSTICSKIT_ENABLE_TSAN OR CAUSTICSKIT_BUILD_FUZZERS)
-            set(why "not with a sanitizer or a fuzzer")
+        # The address and thread sanitizers give an object a constructor.
+        if(CAUSTICSKIT_ENABLE_SANITIZERS OR CAUSTICSKIT_ENABLE_TSAN)
+            set(why "not with a sanitizer")
         endif()
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
            AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64") # not -A ARM64 on an x64 host

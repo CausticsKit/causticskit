@@ -1,7 +1,5 @@
 // Photon beams: the geometry against the closest approach, gathers against brute force, time
-// widths against mr-sanders' (tests/mrs/beams_ref.h), the failure contract and the budget,
-// a host RTCDevice, and mr-sanders' tests/render/test_photon_beams.cpp (disabled there and
-// stale) on the library.
+// widths on any threads, the failure contract and the budget, and a host RTCDevice.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -33,9 +31,7 @@
 #include <xmmintrin.h>
 #endif
 
-RTC_NAMESPACE_USE // before the verbatim reference, which names Embree's types unqualified
-
-#include "mrs/beams_ref.h"
+RTC_NAMESPACE_USE
 #endif
 #include "support.h"
 
@@ -317,8 +313,7 @@ TEST(PhotonBeams, CutsPiecesKWidthsLong) {
 }
 
 // A cut beam's piece boxes hold the kernel over their parts of it at the points beam::hit
-// tests, cone slopes and a footprint widening it. A beam of one piece has beam::bounds
-// (BoundsAreMrSanders).
+// tests, cone slopes and a footprint widening it. A beam of one piece has beam::bounds.
 TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
     std::mt19937 rng(4);
     std::uniform_real_distribution<float> u(0.f, 1.f);
@@ -691,58 +686,25 @@ TEST(Beams, HitIsTheClosestApproach) {
     EXPECT_GT(hits, 100);
 }
 
-// beam::bounds is mr-sanders' beam_bounds bit for bit, a zero radius too.
-TEST(Beams, BoundsAreMrSanders) {
-    Beams b = random_beams(2000, 0.1f, 15);
-    b.h.push_back({{0.25f, -1.f, 3.f}, {-0.5f, 2.f, 3.f}, 0.f});
-    for (size_t i = 0; i < b.h.size(); ++i) {
-        Header const& h = b.h[i];
-        csk::detail::Bounds3f const got = csk::beam::bounds(h);
-        mrs::Bounds3f const want = mrs::beam_bounds({h.p0, h.p1, h.radius});
-        ASSERT_EQ(std::memcmp(&got.lo, &want.lo, sizeof(Vec3f)), 0) << i;
-        ASSERT_EQ(std::memcmp(&got.hi, &want.hi, sizeof(Vec3f)), 0) << i;
-    }
-}
-
 // ---------------------------------------------------------------------- time widths
 
-// mr-sanders' set_time_radii_ bit for bit, with M past 2 Np (the cube root of the timed
-// count) and isolated beams that see too few, on the library's arena at any width and on
-// host dispatchers, in any order (causticskit.h, CSKDispatchFunction).
-TEST(Beams, TimeWidthsMatchMrSandersOnAnyThreads) {
+// Time widths, bit for bit alike, with M past 2 Np (the cube root of the timed count) and
+// isolated beams that see too few, on the library's arena at any width and on host dispatchers,
+// in any order (causticskit.h, CSKDispatchFunction). Their values are checked only against the
+// device's, which runs beam_widths.h too (GpuBeamMap.BuildsTimeWidthsOnTheDevice).
+TEST(Beams, TimeWidthsAreTheSameOnAnyThreads) {
     Beams b = random_beams(24000, 0.02f, 5);
     for (int i = 0; i < 200; ++i) {
         b.h.push_back({{10.f + float(i), 0.f, 0.f}, {10.5f + float(i), 0.f, 0.f}, 0.01f});
         b.t.push_back({0.5f, 0.5f});
     }
     float const max_radius = 0.08f;
-
-    std::vector<mrs::PhotonBeam> beams;
-    std::vector<mrs::PhotonTime> times;
     uint32_t n_timed = 0;
-    for (std::size_t i = 0; i < b.h.size(); ++i) {
-        beams.push_back({b.h[i].p0, b.h[i].p1, b.h[i].radius});
-        times.push_back({b.t[i].t, b.t[i].h});
-        n_timed += b.t[i].h < 1.f;
-    }
-    ASSERT_GT(std::cbrt(double(n_timed)), 2.0 * mrs::kCausticNp + 1.0);
-    RTCDevice rtc = rtcNewDevice(nullptr);
-    std::vector<mrs::PhotonTime> want;
-    {
-        mrs::PhotonBeamBvh ref; // its scene goes before the device
-        ref.build(rtc, beams, times, max_radius);
-        want = ref.times();
-    }
-    rtcReleaseDevice(rtc);
+    for (csk::PhotonTime const& t : b.t)
+        n_timed += t.h < 1.f;
+    ASSERT_GT(std::cbrt(double(n_timed)), 2.0 * csk::BeamMapDesc().np + 1.0);
 
-    int narrowed = 0, too_few = 0;
-    for (std::size_t i = 0; i < want.size(); ++i) {
-        narrowed += want[i].h < 1.f;
-        too_few += b.t[i].h < 1.f && want[i].h == 1.f;
-    }
-    EXPECT_GT(narrowed, 10000);
-    EXPECT_GE(too_few, 200);
-
+    std::vector<csk::PhotonTime> want;
     CSKDispatchFunction const dispatch[] = {nullptr, nullptr, csktest::threads_dispatch,
                                             csktest::reverse_dispatch, csktest::shuffle_dispatch};
     for (int config = 0; config < 5; ++config) {
@@ -753,11 +715,20 @@ TEST(Beams, TimeWidthsMatchMrSandersOnAnyThreads) {
         csk::BeamMap m(d);
         ASSERT_TRUE(m.build(fill(d, b.h, &b.t, 7), max_radius));
         auto const v = m.view<RgbBeam>();
-        ASSERT_EQ(v.n, want.size());
+        ASSERT_EQ(v.n, b.t.size());
         ASSERT_NE(v.times, nullptr);
+        if (config == 0)
+            want.assign(v.times, v.times + v.n);
         EXPECT_EQ(std::memcmp(v.times, want.data(), want.size() * sizeof(csk::PhotonTime)), 0)
             << "config " << config;
     }
+    int narrowed = 0, too_few = 0;
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        narrowed += want[i].h < 1.f;
+        too_few += b.t[i].h < 1.f && want[i].h == 1.f;
+    }
+    EXPECT_GT(narrowed, 10000);
+    EXPECT_GE(too_few, 200);
 }
 
 // A timed pass whose every h is 1 is static: its map and gathers are the untimed pass's bits

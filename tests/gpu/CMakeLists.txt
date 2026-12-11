@@ -33,24 +33,22 @@ foreach(t IN LISTS _csk_tests)
 endforeach()
 
 # OptiX pipelines over modules of OptiX-IR (optix_harness.h), where tests/cuda can compile them
-# (csk_optix_ir). The link test's two modules, the guide's, the pick test's and the kd walk's under
-# mr-sanders' fast math and under IEEE arithmetic as the CPU's (-fmad=false), the canary and the
-# parity kernel under mr-sanders' flags, the beam and KList tests' under IEEE arithmetic. Each
-# test runs at OptiX's default optimization level, at level 0 (.O0) and in validation mode
-# (.validation); GuideEmissionMatchesTheCpuAndMrs, IeeePicksAgreeAcrossLevelsAndFollowTheGather
-# and KdWalkOnTheDeviceMatchesTheCpuAndTheGas build both levels themselves, and skip .O0.
+# (csk_optix_ir). The link test's two modules, the guide's and the kd walk's under
+# --use_fast_math and under IEEE arithmetic as the CPU's (-fmad=false), the canary under
+# --use_fast_math, the pick, beam and KList tests' under IEEE arithmetic. Each test runs at
+# OptiX's default optimization level, at level 0 (.O0) and in validation mode (.validation);
+# GuideEmissionMatchesTheCpu, IeeePicksAgreeAcrossLevelsAndFollowTheGather and
+# KdWalkOnTheDeviceMatchesTheCpuAndTheGas build both levels themselves, and skip .O0.
 if(COMMAND csk_optix_ir)
     add_executable(csk_optix_tests optix_harness.cpp test_optix.cpp test_optix_guide.cpp
-                                   test_optix_mrs.cpp kd_walk_kernel.cu deposit.cu)
+                                   test_optix_pick.cpp kd_walk_kernel.cu deposit.cu)
     set_target_properties(csk_optix_tests PROPERTIES
         CUDA_ARCHITECTURES "${CAUSTICSKIT_CUDA_ARCHITECTURES}")
+    target_compile_features(csk_optix_tests PRIVATE cxx_std_20)
     # The kd walk's plain kernel, under the CPU's arithmetic.
     set_source_files_properties(kd_walk_kernel.cu PROPERTIES COMPILE_OPTIONS -fmad=false)
-    # mr-sanders' code (programs.h's core_ref.h) is C++20, as for csk_tests.
-    target_compile_features(csk_optix_tests PRIVATE cxx_std_20)
     foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee canary_fast
-               beam_ieee klist_ieee guide_fast guide_ieee parity_fast pick_fast pick_ieee
-               kd_walk_fast kd_walk_ieee)
+               beam_ieee klist_ieee guide_fast guide_ieee pick_ieee kd_walk_fast kd_walk_ieee)
         string(REGEX REPLACE "_(fast|ieee)$" "" source ${ir})
         set(math)
         if(ir MATCHES "_ieee$")

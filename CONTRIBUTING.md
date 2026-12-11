@@ -32,4 +32,4 @@ ctest --test-dir build -L consistency               # cskref's statistical gates
 ctest --test-dir build -L consumer                  # install and link tests (slow)
 ```
 
-`docs/testing.md` says how to run the sanitizer, GPU and fuzzing lanes.
+`docs/testing.md` says how to run the sanitizer and GPU lanes.

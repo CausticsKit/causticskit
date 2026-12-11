@@ -17,10 +17,7 @@ build-bench/bin/csk_bench --benchmark_filter='^lookup/pick/' --benchmark_min_tim
 | `build/sppm/<deposited\|per_query>/n:<N>/threads:<1\|all>[/pbrt_pool]` | SPPM's visible points (Deposited, an 8 B record) or deposits (PerQuery, 28 B), N = 16384, 32768 or 262144, on the default backend or the pbrt-like pool |
 | `build/sppm/<deposited\|per_query>/n:<M>/threads:1` | the same builds of M = 512, 1024, ..., 8192, with new data every build, for the tree's task grain (`kTreeTask`) |
 | `push/lib/knn/caustic/n:<N>/threads:all`, `push/sppm/<deposited\|per_query>/n:<N>/threads:all` | the same builds' deposits pushed by the host's tasks, a block each on every CPU through the pbrt-like pool, then built: the pass's appends, its take and the build, timed together (`push_ms` is the push's part). Blocks of 4096 deposits, or for SPPM a pbrt-v4 `ParallelFor` range, max(1, N / 8T) |
-| `build/mrs/<knn\|timed_knn>/...` | mr-sanders' build (`tests/mrs/photon_map_ref.h`) of the same deposits |
 | `lookup/<pick\|gather\|gather_knn>/lib/<dist>/n:<N>/density:<K>` | one lookup; `found` is the mean number of photons in a query's kernel |
-| `lookup/pick/mrs/...` | mr-sanders' `photon_query` on the same tree |
-| `q17/<pick\|gather>/<split\|interleaved>/...[/threads:<T>]` | Q17's two layouts, on one thread or every CPU the process may use |
 | `lookup/point/deposited/vps:<V>/photons:<P>` | SPPM's classic style: one deposit's point query over the V visible points |
 | `lookup/ball/per_query/vps:<V>/photons:<P>` | SPPM's photon-storing style: one visible point's ball query over the P deposits |
 | `sppm/<dump>/<point/deposited\|ball/per_query\|build/...>` | the same lookups and builds on an iteration pbrt-v4 dumped, with `CSK_BENCH_SPPM_DIR` |
@@ -30,24 +27,10 @@ build-bench/bin/csk_bench --benchmark_filter='^lookup/pick/' --benchmark_min_tim
 | `gather_ray/<lib\|boxes>/<fog\|shaft>/<straight\|cone\|unclipped>` | a camera's rays' `gather_ray`s, through `csk::HgMedium`'s volume functor (`ray`: the time a ray): the library's (`lib`, arm A), or over Jar08's per-node boxes (`boxes`, arm B) |
 | `gather_ray/build/boxes/<fog\|shaft>` | arm B's boxes, built on one thread (`bytes`: 24 B a range) |
 
-The deposits lie on a plane. `caustic` is mr-sanders' map test input: two thirds in a
-Gaussian focus and a third uniform over the square. `uniform` covers the square. A lookup
-map's radii are `Knn(K)`, so a query finds about K photons. The queries are drawn like
-the deposits and taken in random order. Before timing, each lookup map checks that the
-library's pick, mr-sanders' `photon_query` and both Q17 layouts return the same bits, and
-that both layouts' gathers do (`csk::gather` visits them in its own scan's order, so its
-sum is not compared); otherwise its benchmarks are skipped with an error.
-
-**Q17** (PLAN.md 12) is answered by `q17/*/split/*` against `q17/*/interleaved/*`. The
-split layout is the library's: 24 B nodes, with the payload in a second array in the same
-order. The interleaved layout is mr-sanders' 56 B `SurfacePhoton`, with the tree's fields
-inside the record. Both layouts hold the same tree, run the same queries, and share one
-pick and one gather, which read the payload only for photons inside the kernel. Each layout
-walks the tree with its own copy of the walk, which up to 0.1 was the same walk, so the
-layout was the only difference. Since 0.2 the library's walk pushes fewer ranges (the walk
-cuts, `include/causticskit/photon.h`), so `split` measures the library's layout and its
-walk at `kLeaf`; `lookup/gather/lib` measures `csk::gather`, which scans ranges of
-`kGatherScan`.
+The deposits lie on a plane. `caustic` is two thirds in a Gaussian focus and a third
+uniform over the square. `uniform` covers the square. A lookup map's radii are `Knn(K)`, so
+a query finds about K photons. The queries are drawn like the deposits and taken in random
+order.
 
 A build's counters are its phases in ms, `<phase>_ms` for take, copy, top, bottom,
 payload, radius and reach (the `photon_map.<phase>_seconds` stats, `causticskit.h`), and
@@ -123,12 +106,6 @@ angle; `unclipped` the straight rays at the photons' own radii (r0 = 0), as Jar0
 estimate and `cskref fog --progressive` query. Counters, per ray: `found` (photons),
 `pops` (box tests; arm A's calls to its reach) and `visits` (nodes distance-tested).
 
-**Library against mr-sanders:** `build/lib/<knn|timed_knn>/*/threads:1` against
-`build/mrs/*`, and `lookup/pick/lib/*` against `lookup/pick/mrs/*`. The reference build
-runs serially, so the builds are compared on one thread. Both builds' times include
-taking the host's blocks and freeing them: the reference joins them, as mr-sanders'
-`photon_tracer.cpp` does, and the library reads them in place.
-
 ## Baseline
 
 Measure with nothing else running on the machine, on AC power, and record the power
@@ -162,14 +139,8 @@ abba() {  # pinning, filter A, filter B, output, [min_time, warm-up]
   run "$1" "$2" "$4-A1" "$5" "$6"; run "$1" "$3" "$4-B1" "$5" "$6"
   run "$1" "$3" "$4-B2" "$5" "$6"; run "$1" "$2" "$4-A2" "$5" "$6"
 }
-SPLIT12='^q17/[a-z]+/split/.*/threads:'
 
-abba "$ONE" '^build/lib/(knn|timed_knn)/.*/threads:1/' '^build/mrs/' build
-abba "$ONE" '^lookup/pick/lib/' '^lookup/pick/mrs/' pick
-abba "$ONE" '^q17/[a-z]+/split/' '^q17/[a-z]+/interleaved/' q17
-run "$ALL" "$SPLIT12" q17-all-soak 6s 2.4  # discarded
-abba "$ALL" "$SPLIT12" '^q17/[a-z]+/interleaved/.*/threads:' q17-all 6s 2.4
-run "$ONE" '^build/lib/(global|deposited)/.*/threads:1/' build-1
+run "$ONE" '^build/lib/.*/threads:1/' build-1
 run "$ALL" '^build/.*/threads:all/' build-all
 run "$ONE" '^lookup/gather' gather
 run "$ONE" '^guide/(build|update|sample)/' guide
@@ -190,15 +161,14 @@ run "$ONE" '^gather_ray/build/' gather-ray-build
 `build-all` includes `build/sppm/*`, on both backends, and `sppm-build-1` the task-grain
 builds.
 
-Under `$ONE` the Q17 benchmarks have no threaded variant. A lookup map is built once and
-reused for every benchmark that reads it, which relies on the benchmarks running in
-registration order, so do not pass `--benchmark_enable_random_interleaving`.
-google-benchmark holds a threaded benchmark's minimum time against its threads' times
-summed and aims at 1.4 times it (1.10 `benchmark_runner.cc`), so a repetition lasts at
-least min_time / T, about 1.4 min_time / T. `q17-all` therefore scales both times by
-T = 12, for at least 0.5 s a repetition, and `credit` by T = 20, a thread a CPU. The
-discarded `q17-all-soak` and `credit-soak` runs heat the package first. An A1 that starts
-cooler than the runs after it (44-65 °C at M1, against 100 °C) runs its first minute at a
-higher clock, a step that ABBA does not cancel.
+A lookup map is built once and reused for every benchmark that reads it, which relies on
+the benchmarks running in registration order, so do not pass
+`--benchmark_enable_random_interleaving`. google-benchmark holds a threaded benchmark's
+minimum time against its threads' times summed and aims at 1.4 times it (1.10
+`benchmark_runner.cc`), so a repetition lasts at least min_time / T, about 1.4 min_time
+/ T. `credit` therefore scales both times by T = 20, a thread a CPU. The discarded
+`credit-soak` run heats the package first. An A1 that starts cooler than the runs after
+it (44-65 °C at M1, against 100 °C) runs its first minute at a higher clock, a step that
+ABBA does not cancel.
 
 M1's results, and the SPPM cases' at 0.2, are in [BASELINE.md](BASELINE.md).
