@@ -86,10 +86,9 @@ extern "C" __global__ void __raygen__parity() {
     put(o, kCullEnd, in.q.t_near + csk::beam::cull_distance(in.sigma, in.u_cull),
         mrs::beam_cull_end(in.q.t_near, in.sigma, in.u_cull));
     csk::FixedSum<3> s;
-    for (int c = 0; c < 3; ++c)
+    for (int c = 0; c < 3; ++c) {
+        s.fx[c] = in.sum;
         s.add(c, in.rec.flux[c] * in.w);
-    mrs::BeamSum m;
-    m.add(mb.flux, in.w);
-    for (int c = 0; c < 3; ++c)
-        put(o, kBeamSum + 2 * c, s.fx[c], m.fx[c]);
+        put(o, kBeamSum + 2 * c, s.fx[c], uint64_t{0});
+    }
 }

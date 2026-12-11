@@ -43,6 +43,9 @@ endif()
 get_target_property(_csk_type causticskit TYPE)
 if(_csk_type STREQUAL "STATIC_LIBRARY")
     set(_csk_internal internal pass)
+    if(CAUSTICSKIT_ENABLE_BEAMS)
+        list(APPEND _csk_internal beams)
+    endif()
     if(NOT CAUSTICSKIT_ENABLE_SANITIZERS AND NOT CAUSTICSKIT_ENABLE_TSAN)
         list(APPEND _csk_internal fault) # replaces operator new, as the sanitizers do
     endif()
@@ -57,6 +60,9 @@ if(_csk_type STREQUAL "STATIC_LIBRARY")
         endif()
         gtest_discover_tests(csk_${t}_tests DISCOVERY_MODE PRE_TEST)
     endforeach()
+    if(TARGET csk_fault_tests AND CAUSTICSKIT_ENABLE_BEAMS)
+        target_link_libraries(csk_fault_tests PRIVATE embree) # a host RTCDevice
+    endif()
 endif()
 
 # Install the library in several configurations and build hosts against each
@@ -94,6 +100,7 @@ add_test(NAME consumer
         "-DCSK_CUDA_MAJOR=${CUDAToolkit_VERSION_MAJOR}"
         "-DCSK_OPTIX_INCLUDE=${CSK_OPTIX_INCLUDE}"
         "-DCSK_NM=${CMAKE_NM}"
+        "-DCSK_READELF=${CMAKE_READELF}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/consumer/run.cmake")
 set(_csk_labels consumer)
 if(CAUSTICSKIT_ENABLE_GPU)

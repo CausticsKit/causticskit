@@ -192,7 +192,7 @@ CSKPassImpl::Taken::Taken(CSKPassImpl& pass)
     n = static_cast<uint32_t>(count);
 }
 
-// f(p, m) for each segment's m deposits at p, in join order (MRS photon_tracer.cpp join()).
+// f(p, m) for each segment's m deposits at p, in join()'s order.
 template <class F> void CSKPassImpl::Taken::segments(F const& f) const {
     for (Segment* s = head_; s; s = s->next)
         f(reinterpret_cast<uint8_t*>(s + 1), s->n);

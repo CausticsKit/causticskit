@@ -213,8 +213,8 @@ void build_mrs(benchmark::State& state, Dist dist, uint32_t n, Policy policy) {
 }
 
 // Q17: the library's layout, 24 B nodes and the payload beside them, and mr-sanders', the
-// tree's fields inside its 56 B record. Each walks with its own walk (csk::detail::walk,
-// mrs::walk_photons; the same walk up to 0.1, since 0.2 the library's pushes fewer
+// tree's fields inside its 56 B record. Each walks with its own walk (csk::detail::walk at
+// kLeaf, mrs::walk_photons; the same walk up to 0.1, since 0.2 the library's pushes fewer
 // ranges), and pick and gather below are written once.
 struct Split {
     csk::PhotonMapView<RgbPhoton> m;
@@ -239,8 +239,8 @@ struct Interleaved {
     }
 };
 
-// csk::pick's and csk::gather's bodies with a luminance weight and no times: the payload is
-// read only for photons in the kernel.
+// csk::pick's body, and csk::gather's at kLeaf (its own scans kGatherScan), with a luminance
+// weight and no times: the payload is read only for photons in the kernel.
 template <class L> Vec3f q17_pick(L const& l, csk::Query const& q) {
     csk::detail::StreamPick sp{0.0f, q.u};
     uint32_t chosen = csk::kNone;
@@ -319,19 +319,17 @@ struct LookupMap {
         }
         found = static_cast<double>(total) / kQueries;
 
-        // The same photons, picked and summed alike in every layout and implementation.
+        // The same photons, picked alike in every layout and implementation and summed alike
+        // in both layouts (csk::gather visits them in its own scan's order).
         csk::FluxLuminance<RgbPhoton> const w{view, kLum};
         for (uint32_t j = 0; j < kChecked && error.empty(); ++j) {
             csk::Picked const p = csk::pick(view, q[j], csk::Kernel::Cone, w);
             Vec3f const lib = p ? view[p.index].flux * p.scale : Vec3f{};
             mrs::PhotonQuery const ref =
                 mrs::photon_query(interleaved.m, q[j].x, q[j].u, q[j].r, q[j].time, -1);
-            Vec3f sum;
-            csk::gather(view, q[j], csk::Kernel::Cone,
-                        [&](uint32_t i, float wi) { sum = sum + view[i].flux * wi; });
             if (lib != Vec3f{ref.flux.r, ref.flux.g, ref.flux.b} || lib != q17_pick(split, q[j]) ||
-                lib != q17_pick(interleaved, q[j]) || sum != q17_gather(split, q[j]) ||
-                sum != q17_gather(interleaved, q[j]))
+                lib != q17_pick(interleaved, q[j]) ||
+                q17_gather(split, q[j]) != q17_gather(interleaved, q[j]))
                 error = "the layouts' lookups differ";
         }
     }
@@ -634,8 +632,8 @@ void push(benchmark::State& state, D const& d, uint32_t n, uint32_t size, bool t
         static_cast<double>(std::max<benchmark::IterationCount>(state.iterations(), 1));
 }
 
-// Per query, the pairs found and, as csk::gather walks (detail::walk with counting
-// lambdas), the ranges popped (calls to reach2) and the nodes visited.
+// Per query, the pairs found and, as csk::gather walks (detail::walk<kGatherScan> with
+// counting lambdas), the ranges popped (calls to reach2) and the nodes visited.
 struct WalkCounts {
     double found = 0.0, pops = 0.0, visits = 0.0;
     uint64_t pairs = 0;
@@ -645,7 +643,7 @@ WalkCounts walk_counts(csk::PhotonMapView<R> const& m, std::vector<csk::Query> c
     WalkCounts c;
     uint64_t pops = 0, visits = 0;
     for (csk::Query const& q : qs) {
-        csk::detail::walk(
+        csk::detail::walk<csk::detail::kGatherScan>(
             m.nodes, m.n, q.x,
             [&](uint32_t i) {
                 ++pops;

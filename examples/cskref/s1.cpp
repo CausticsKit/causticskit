@@ -12,10 +12,9 @@
 namespace cskref {
 namespace {
 
-// The caustic as photons see it: a map with the library's default radius, clipped to the
-// pixel's footprint as a hybrid's lookup is (CK20 6.1; MRS integrator.cpp:836), so a kernel
-// stays within a pixel of its photon; looked up at one uniform point a pixel; empty if a
-// build failed.
+// The caustic as photons see it: a map with the library's default radius, clipped to the pixel's
+// footprint as a hybrid's lookup is (CK20 6.1), so a kernel stays within a pixel of its photon;
+// looked up at one uniform point a pixel; empty if a build failed.
 Image photon_image(csk::Device const& dev, S1 const& s, uint32_t photons, uint32_t seed) {
     csk::PhotonMap const map = photon_map(dev, s, photons, seed);
     if (!map)

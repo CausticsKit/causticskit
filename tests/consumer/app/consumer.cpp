@@ -13,6 +13,8 @@ int main() {
     csk::Device copy = d; // cskRetainDevice
     if (copy.supports("no such feature") || copy.stat("memory.bytes") != 0.0)
         return 1;
+    if (d.supports("gpu") != GPU_FOUND || d.supports("beams") != BEAMS_FOUND) // the components
+        return 1;
     csk::DeviceDesc bad;
     bad.view_version = CSK_VIEW_VERSION + 1;
     std::string m;

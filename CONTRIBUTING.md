@@ -31,3 +31,5 @@ ctest --test-dir build -LE 'consumer|consistency'   # unit tests
 ctest --test-dir build -L consistency               # cskref's statistical gates (slow; CI runs them in Release)
 ctest --test-dir build -L consumer                  # install and link tests (slow)
 ```
+
+`docs/testing.md` says how to run the sanitizer, GPU and fuzzing lanes.

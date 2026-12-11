@@ -54,8 +54,8 @@ template <class R> struct FluxLuminance {
     CSK_HD float operator()(uint32_t i) const { return RecordLuminance<R>{lum}(m[i]); }
 };
 
-// Henyey-Greenstein's phase (pbrt-v4 HenyeyGreenstein, in mr-sanders' cancellation-free
-// form); wi and wo both point away from the scatter, g is clamped to (-1, 1).
+// Henyey-Greenstein's phase (pbrt-v4 HenyeyGreenstein, g clamped as Cycles'), its denominator
+// summing non-negative terms, never cancelling (unsourced); wi and wo point away from the scatter.
 CSK_HD inline float hg_phase(float g, Vec3f wi, Vec3f wo) {
     g = std::abs(g) < 1e-3f ? 0.f : std::copysign((detail::min)(std::abs(g), 1.f - 1e-3f), g);
     float const a = std::abs(g);
@@ -79,7 +79,7 @@ struct HgMedium {
         };
         Vec3f const Tr{leg(b.sigma_t.x, sigma_t.x), leg(b.sigma_t.y, sigma_t.y),
                        leg(b.sigma_t.z, sigma_t.z)};
-        // mr-sanders' order: flux x (beam_estimate's scale).
+        // flux x (the rest), the order that keeps mr-sanders' bits.
         return b.flux * (sigma_s * Tr * (p * h.k / h.sin_theta));
     }
 

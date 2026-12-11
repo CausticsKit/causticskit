@@ -24,13 +24,14 @@ extern "C" __global__ void __raygen__beam() {
 }
 
 extern "C" __global__ void __intersection__beam() {
-    uint32_t const i = optixGetPrimitiveIndex(), q = optixGetLaunchIndex().x;
+    uint32_t const p = optixGetPrimitiveIndex(), q = optixGetLaunchIndex().x;
     csk::beam::Hit h;
-    if (!csk::beam::hit(params.headers[i], params.queries[q], h))
+    if (!params.map.hit(p, params.queries[q], h))
         return;
+    uint32_t const i = params.map.beam(p);
     params.sets[q * params.words + i / 32] |= 1u << i % 32;
     csk::FixedSum<3> s = csk::optix::fixed_sum_payload();
     for (int c = 0; c < 3; ++c)
-        s.add(c, params.records[i].flux[c] * h.k);
+        s.add(c, params.map[i].flux[c] * h.k);
     csk::optix::set_fixed_sum_payload(s);
 }

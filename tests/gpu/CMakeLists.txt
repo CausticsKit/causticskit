@@ -7,12 +7,14 @@ if(CAUSTICSKIT_ENABLE_SANITIZERS)
     set(_csk_env ENVIRONMENT_MODIFICATION "ASAN_OPTIONS=string_append::protect_shadow_gap=0")
 endif()
 set(_csk_tests csk_gpu_tests csk_gpu_fault_tests)
-add_executable(csk_gpu_tests test_gpu_device.cpp test_gpu_deposits.cpp test_gpu_guide.cpp
-                             test_gpu_maps.cpp credit.cu deposit.cu)
+add_executable(csk_gpu_tests test_gpu_beams.cpp test_gpu_cull.cpp test_gpu_device.cpp
+                             test_gpu_deposits.cpp test_gpu_guide.cpp test_gpu_maps.cpp credit.cu
+                             cull.cu deposit.cu)
 # A sticky fault ends CUDA in its process (test_gpu_fault.cpp).
 add_executable(csk_gpu_fault_tests test_gpu_fault.cpp fault.cu)
+# C++ at the public headers' standard, whatever the compiler's default.
 set_target_properties(csk_gpu_tests csk_gpu_fault_tests PROPERTIES
-    CUDA_ARCHITECTURES "${CAUSTICSKIT_CUDA_ARCHITECTURES}")
+    CUDA_ARCHITECTURES "${CAUSTICSKIT_CUDA_ARCHITECTURES}" CXX_STANDARD 17 CXX_EXTENSIONS OFF)
 # The device's internals, reachable only when the runtime is linked statically.
 get_target_property(_csk_type causticskit TYPE)
 if(_csk_type STREQUAL "STATIC_LIBRARY")
@@ -31,9 +33,9 @@ foreach(t IN LISTS _csk_tests)
 endforeach()
 
 # OptiX pipelines over modules of OptiX-IR (optix_harness.h), where tests/cuda can compile them
-# (csk_optix_ir). The link test's two modules, the guide's and the pick test's under mr-sanders'
-# fast math and under IEEE arithmetic as the CPU's (-fmad=false), the canary and the parity
-# kernel under mr-sanders' flags, the beam, KList and kd-walk tests' under IEEE arithmetic. Each
+# (csk_optix_ir). The link test's two modules, the guide's, the pick test's and the kd walk's under
+# mr-sanders' fast math and under IEEE arithmetic as the CPU's (-fmad=false), the canary and the
+# parity kernel under mr-sanders' flags, the beam and KList tests' under IEEE arithmetic. Each
 # test runs at OptiX's default optimization level, at level 0 (.O0) and in validation mode
 # (.validation); GuideEmissionMatchesTheCpuAndMrs, IeeePicksAgreeAcrossLevelsAndFollowTheGather
 # and KdWalkOnTheDeviceMatchesTheCpuAndTheGas build both levels themselves, and skip .O0.
@@ -48,7 +50,7 @@ if(COMMAND csk_optix_ir)
     target_compile_features(csk_optix_tests PRIVATE cxx_std_20)
     foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee canary_fast
                beam_ieee klist_ieee guide_fast guide_ieee parity_fast pick_fast pick_ieee
-               kd_walk_ieee)
+               kd_walk_fast kd_walk_ieee)
         string(REGEX REPLACE "_(fast|ieee)$" "" source ${ir})
         set(math)
         if(ir MATCHES "_ieee$")

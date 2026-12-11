@@ -1,5 +1,5 @@
-// mr-sanders' OptiX acceleration structures (gpu/accel.h at e081502), built through the host's
-// OptiX table on the device's context and stream, in memory charged to the device.
+// OptiX acceleration structures (OptiX Programming Guide 5), built through the host's OptiX
+// table on the device's context and stream, in memory charged to the device.
 #pragma once
 
 #include <cstdint>
@@ -15,11 +15,12 @@ namespace detail {
 void check_optix(OptixFunctionTable const& t, OptixResult r, char const* call);
 
 // One GAS, or one IAS over instance inputs, compacted into a second allocation where that is
-// smaller (mr-sanders gpu/accel.h:51-66).
+// smaller (OptiX Programming Guide 5.9).
 class Accel {
   public:
-    // Frees the old structure first. Waits for the build; throws a Failure.
-    void build(CSKDeviceImpl* d, OptixBuildInput const& input, bool compact);
+    // Frees the old structure first; compacts where `flags` allow it. Waits for the build;
+    // throws a Failure.
+    void build(CSKDeviceImpl* d, OptixBuildInput const& input, unsigned flags);
     OptixTraversableHandle handle() const { return handle_; }
     void reset() noexcept {
         storage_.reset();
@@ -31,13 +32,14 @@ class Accel {
     OptixTraversableHandle handle_ = 0;
 };
 
-// Custom primitives' boxes in a GAS under one identity instance, or the bare GAS (mr-sanders
-// gpu/accel.h:68-80, the instance's offset and mask and the GAS's flags the desc's).
+// Custom primitives' boxes in a GAS under one identity instance, or the bare GAS (the
+// instance's offset and mask and the GAS's flags the desc's).
 class BoxAccel {
   public:
     // Takes n boxes (OptixAabbs) in device memory, freed once the GAS is built.
     void build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMapDesc const& desc);
     OptixTraversableHandle handle() const { return ias_.handle() ? ias_.handle() : gas_.handle(); }
+    OptixTraversableHandle gas() const { return gas_.handle(); }
     void reset() noexcept {
         ias_.reset();
         gas_.reset();
@@ -50,7 +52,7 @@ class BoxAccel {
 // What a GPU photon or beam map holds (plan-m3 2.3-2.5): a CPU map's arrays on the device and,
 // unless the desc's accel is NONE, the BoxAccel over their items' boxes.
 struct GpuMap {
-    // photon_boxes or beam_boxes (kernels.h)
+    // photon_boxes (kernels.h); null where the desc's accel is NONE
     using Boxes = int (*)(void const* items, uint32_t n, Box* boxes, void* stream);
 
     // Refuses, with an accel, more items than OptiX's GAS holds (critic G15): CSK_ERROR_CAPACITY,

@@ -19,7 +19,7 @@ Status: pre-release (0.x). The design is in `PLAN.md`.
 Link the runtime:
 
 ```cmake
-find_package(CausticsKit 0.4 REQUIRED CONFIG)
+find_package(CausticsKit 0.5 REQUIRED CONFIG)
 target_link_libraries(my_renderer PRIVATE CausticsKit::runtime)
 ```
 
@@ -86,7 +86,7 @@ S1's modes (`s1`, `c3`, `c2`, `motion`, `fog`) take `aa`, which calibrates their
 The integration pages walk through what each tier adds:
 [tier 3, guided emission](docs/tier3-guided.md); [tier 4, the hybrid with path
 tracing](docs/tier4-hybrid.md); [SPPM](docs/sppm.md); [tier 5, volumes, motion blur and the
-GPU](docs/tier5-extras.md). They cite sources as PLAN.md 1 does, mr-sanders at 230e2ac.
+GPU](docs/tier5-extras.md). They cite sources as PLAN.md 1 does.
 
 `docs/conventions.md` says what a deposit's flux, the kernel weights and `Picked::scale`
 mean, which side the cosine is on, what the walk owes adjoint scattering, what a volume
@@ -113,17 +113,21 @@ cmake --install build --prefix <dir>
 | Option | Default | |
 |---|---|---|
 | `BUILD_SHARED_LIBS` | `OFF` | a shared runtime instead of a static one |
-| `CAUSTICSKIT_TASKING` | `TBB` | `HOST`: no oneTBB; the runtime's tasks run on the host's dispatcher (`CSKDeviceDesc.dispatch`), or serially without one, and Embree's BVH builds on Embree's own |
-| `CAUSTICSKIT_ENABLE_BEAMS` | `ON` | photon beams on the CPU (Embree 4) |
-| `CAUSTICSKIT_ENABLE_GPU` | `OFF` | the GPU runtime (`causticskit_gpu.h`; CUDA 12 or later, its shared runtime, whose major version an installed package requires of its host) and the target `CausticsKit::gpu`: the runtime, CUDA's runtime and, in a build tree, the OptiX headers; without it, the GPU entry points fail with `CSK_ERROR_UNSUPPORTED` |
+| `CAUSTICSKIT_TASKING` | `TBB` | `HOST`: the runtime's tasks run on the host's dispatcher (`CSKDeviceDesc.dispatch`), or serially without one, and Embree's BVH builds on Embree's own. It needs no oneTBB; with photon beams and a TBB Embree (`EMBREE_TASKING_SYSTEM`, which Embree's package sets) it links oneTBB where CMake finds it, to hand Embree's builder the runtime's FTZ/DAZ (`CSKBeamMapDesc.rtc_device`), and the configure says whether it does |
+| `CAUSTICSKIT_ENABLE_BEAMS` | `ON` | photon beams on the CPU (Embree 4); an installed package's component `beams` |
+| `CAUSTICSKIT_ISA_DISPATCH` | `ON` | a second object of the SIMD kernels for x86-64-v3 (AVX2), which a device picks on a CPU of that level. On 64-bit ELF x86-64 with GCC or Clang, libstdc++ 13 or later and `readelf` and `objcopy` (binutils' or LLVM's): one build step calls the compiler as CMake names it, so where that is a launcher (`CXX="ccache g++"`) or needs Clang's `--target`, set the option `OFF`. On macOS for x86-64 with Clang, in every configuration but `Debug` and none: each build checks with `nm` and `objdump` that the object keeps no inline function another object could share and no constructor, and one that does not optimise fails there, saying so; not in a universal build, nor with the library's sanitizers or fuzzers, and a host's own flags for the address or thread sanitizer, a fuzzer, coverage or a profile stop the build at that check, whose message names this option. With MSVC where LLVM's `llvm-readobj` and `llvm-objcopy` are found, which rename the object's shared functions as on ELF: in Visual Studio's Clang tools (`VC/Tools/Llvm`) or on the `PATH`, or as `CAUSTICSKIT_LLVM_READOBJ` and `CAUSTICSKIT_LLVM_OBJCOPY` name them. Nowhere else, clang-cl among them: on x86-64 the configure says why not |
+| `CAUSTICSKIT_ENABLE_GPU` | `OFF` | the GPU runtime (`causticskit_gpu.h`; CUDA 12 or later, its shared runtime, whose major version an installed package requires of its host) and the target `CausticsKit::gpu`: the runtime, CUDA's runtime and, in a build tree, the OptiX headers; an installed package's component `gpu` (`find_package(CausticsKit 0.5 REQUIRED CONFIG COMPONENTS gpu)`); without it, the GPU entry points fail with `CSK_ERROR_UNSUPPORTED` |
 | `CAUSTICSKIT_CUDA_ARCHITECTURES` | `75-virtual` | the GPU runtime's `CUDA_ARCHITECTURES` |
 | `CAUSTICSKIT_OPTIX_INCLUDE` | empty: NVIDIA/optix-dev v9.1.0, fetched | the host's OptiX headers (7.1 or later, each release to 9.1 checked), never installed: the runtime compiles against them and takes the host's function table of their ABI only |
 | `CAUSTICSKIT_API_NAMESPACE` | empty | puts every exported symbol in this namespace, so two builds can share a process; C++ hosts only, which write `CSK_NAMESPACE_USE` once |
 | `CAUSTICSKIT_LIBRARY_NAME` | `causticskit`, or `causticskit_<namespace>` | the runtime's file name |
 | `CAUSTICSKIT_BUILD_TESTS`, `_BUILD_EXAMPLES`, `_INSTALL` | `ON` at top level, else `OFF` | tests, `cskref`, install rules |
 | `CAUSTICSKIT_BUILD_BENCHMARKS` | `OFF` | `csk_bench` (`bench/README.md`) |
+| `CAUSTICSKIT_BUILD_FUZZERS` | `OFF` | the libFuzzer targets, with the tests; clang only (`fuzz/README.md`) |
 | `CAUSTICSKIT_ENABLE_SANITIZERS`, `_ENABLE_TSAN`, `_WARNINGS_AS_ERRORS` | `OFF` | ASan and UBSan, TSan, warnings as errors |
 
 ## License
 
 Apache-2.0 OR MIT, at your option (`LICENSE-APACHE`, `LICENSE-MIT`).
+With beams enabled the runtime also compiles in Embree's SIMD headers, which are Apache-2.0
+(`third-party/embree`, `NOTICE`).

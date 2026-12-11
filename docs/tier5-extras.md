@@ -38,14 +38,15 @@ L *= camera_transmittance_to_t0;                                     // the host
 
 ## Beams
 
-Beams are the other route, mr-sanders' [Jar11 §7.3, CK20 §6.2]. The walk pushes each
-straight segment through the medium as a beam, and the lookup gathers the beams a camera
-segment crosses.
+Beams are the other route [Jar11 §7.3, CK20 §6.2]. The walk pushes each straight segment
+through the medium as a beam, and the lookup gathers the beams a camera segment crosses.
 
 ```cpp
 csk::BeamPass<csk::RgbBeam> beams(dev);
-beam_block.push({p0, p1, radius}, {flux_at_p0, sigma_t});          // beams.block(b), as photons'
-csk::BeamMap map(dev);
+beam_block.push({p0, p1, radius, 0, 0, cone_slope}, {flux_at_p0, sigma_t}); // beams.block(b)
+csk::BeamMapDesc desc;
+desc.pixel_footprint = {{eye.x, eye.y, eye.z}, pixel_angle};        // optional
+csk::BeamMap map(dev, desc);
 map.build(beams, max_radius);
 auto const view = map.view<csk::RgbBeam>();
 csk::beam::Query const q{o, d, t_near, t_far, u_width, pixel_width};
@@ -56,13 +57,15 @@ map.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
 });
 ```
 
+- A beam is whole: its width is `radius` at p0, growing by `cone_slope` along it [CK20 eq. 5],
+  and never narrower than the pixel's footprint where the camera sees it [CK20 §6.2.1]. The
+  map cuts it into pieces for its structure; a hit counts in one of them.
 - `u_width` is one uniform number for every beam of the query [CK20 §6.2.1]; 1 keeps each
-  beam's own radius.
+  beam's own width.
 - A beam's progressive radius is the host's: `csk::radius::global(r0, alpha, pass, 1)`
   [PPB11 eqs. 16-17].
-- `FixedSum` truncates each term to 2⁻³², about −0.5 in its last place per add. A term
-  far below 1 loses relative precision, so `fog.cpp` sums n times each term (n photons)
-  and divides the total by n.
+- `FixedSum` rounds each term to the nearest 2⁻³², ties to even, so small terms sum without
+  bias; a term of at most 2⁻³³ adds nothing.
 
 ## Motion blur
 
@@ -85,8 +88,10 @@ csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Cone, weight);
 ## The GPU
 
 The GPU runtime copies a CPU-built map to a device, or builds one there over the deposits
-the host's device code stores in a `csk::gpu::Deposits` (`gmap.build(deposits, radius)`),
-and builds an OptiX acceleration structure over it; the host's own OptiX programs call
+the host's device code stores in a `csk::gpu::Deposits` (`gmap.build(deposits, radius)`) or
+the beams it appends to a `csk::gpu::Beams`, each with a key that orders them as the CPU
+tracer would (`gbeams.build(beams, max_radius)`; a wave that outgrows its slots is appended
+anew), and builds an OptiX acceleration structure over it; the host's own OptiX programs call
 `csk::optix`'s bodies, one line each. `cskref` is CPU only, so the examples are the library's
 GPU tests in `tests/gpu/` (PLAN.md 18). `docs/conventions.md`'s GPU section gives the
 runtime's rules: devices and calls, views, the rays' payload words and hit groups, what the
@@ -101,9 +106,16 @@ csk::gpu::DeviceDesc desc;
 desc.optix_context = optix_context;                   // the host's, on the same CUDA context
 csk::gpu::Device gpu(cpu_dev, desc);
 csk::gpu::PhotonMap gmap(gpu);                        // csk::gpu::MapDesc: GAS or IAS, SBT offset, mask
-// after each CPU build:
+// each pass, the deposits device code stored (csk::gpu::Deposits), built where they are:
+gmap.build(deposits, csk::Radius::knn(16, scene_radius));
+// or a CPU pass's, its Knn radii found on the device (the same map; sooner at the sizes
+// measured, 10^5 deposits and more):
+map.build(pass, csk::Radius::knn(16, scene_radius), gpu);
 gmap.upload(map);
 params.photons = gmap.photons<csk::RgbPhoton>();      // in the launch params
+// xpu: after gmap.build(deposits, ...) on one GPU, its map copied to the others and the CPU
+other_gmap.copy_from(gmap);                           // another GPU device's map
+gmap.download(map);                                   // as a CPU build of it
 ```
 
 **Device side** (`tests/gpu/link_raygen.cu`, `link_hit.cu`, `klist.cu`):
@@ -129,9 +141,13 @@ extern "C" __global__ void __anyhit__gather() { csk::optix::gather_anyhit<Sum>()
 - A gather's visitor is a named type, since `gather_anyhit<V>` instantiates it in another
   program. It sums in fixed point (`tests/gpu/kd_walk.h`'s `LinkVisit`, a `FixedSum<1>`),
   or is `csk::KList<K>`, unbiased in any order (`klist.cu`).
-- Beam programs keep their own traversal. The intersection program sums through
-  `csk::optix::fixed_sum_payload` and `set_fixed_sum_payload`; the raygen packs the six
-  payload words itself (`tests/gpu/beam.cu`).
-- Without a ray-tracing pipeline, a map uploaded with `MapDesc::accel = CSK_GPU_ACCEL_NONE`
-  gives a `PhotonMapView` over device memory through `view<R>()`, and `csk::pick` and
-  `csk::gather` run in a plain CUDA kernel (`tests/gpu/kd_walk_kernel.cu`).
+- Beam programs keep their own traversal. A beam map's primitive is a piece: the
+  intersection program tests `view.hit(p, q, h)` and only then reads beam `view.beam(p)`'s
+  record, a load after the piece's (read first, it cost mr-sanders 3-7 % on the RTX 3090,
+  PLAN.md §41), credits the beam and sums through `csk::optix::fixed_sum_payload` and
+  `set_fixed_sum_payload`; the raygen packs the six payload words itself
+  (`tests/gpu/beam.cu`).
+- Without a ray-tracing pipeline, a map uploaded or built with
+  `MapDesc::accel = CSK_GPU_ACCEL_NONE` gives a `PhotonMapView` over device memory through
+  `view<R>()`, and `csk::pick` and `csk::gather` run in a plain CUDA kernel
+  (`tests/gpu/kd_walk_kernel.cu`).

@@ -8,25 +8,17 @@
 #include <gtest/gtest.h>
 
 #include "device.h"
+#include "support.h"
 
 CSK_NAMESPACE_USE
 
 namespace {
 
-// A host job system of plain threads (the PxCpuDispatcher pattern).
-void threads_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
-    std::vector<std::thread> ts;
-    for (uint32_t i = 0; i < count; ++i)
-        ts.emplace_back(task, task_user, i);
-    for (auto& t : ts)
-        t.join();
-}
-
 CSKDeviceDesc desc(bool dispatcher) {
     CSKDeviceDesc d;
     cskDeviceDescInit(&d);
     if (dispatcher)
-        d.dispatch = threads_dispatch;
+        d.dispatch = csktest::threads_dispatch;
     return d;
 }
 

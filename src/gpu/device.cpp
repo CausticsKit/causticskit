@@ -118,7 +118,7 @@ int64_t automatic_gpu_budget(Gpu const& g) {
     Scope const s(g);
     std::size_t free_b = 0, total_b = 0;
     check_cuda(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-    std::size_t const reserve = std::size_t{256} << 20; // mr-sanders gpu/device.h kMemoryReserve
+    std::size_t const reserve = std::size_t{256} << 20; // unsourced (causticskit.h)
     if (free_b <= reserve)
         throw Failure(CSK_ERROR_OUT_OF_MEMORY,
                       "the automatic budget: " + std::to_string(free_b >> 20) +
@@ -224,6 +224,17 @@ void DeviceMemory::upload(CSKDeviceImpl* d, void const* from, std::size_t bytes,
         check_cuda(cudaMemcpyAsync(p_, from, bytes, cudaMemcpyDefault,
                                    static_cast<cudaStream_t>(d->gpu->desc.stream)),
                    "cudaMemcpyAsync");
+}
+
+void read_back(CSKDeviceImpl* d, void* to, void const* from, std::size_t bytes) {
+    auto const stream = static_cast<cudaStream_t>(d->gpu->desc.stream);
+    check_cuda(cudaMemcpyAsync(to, from, bytes, cudaMemcpyDeviceToHost, stream), "cudaMemcpyAsync");
+    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
+}
+
+void drain(CSKDeviceImpl* d) noexcept {
+    (void)cudaStreamSynchronize(static_cast<cudaStream_t>(d->gpu->desc.stream));
+    (void)cudaGetLastError();
 }
 
 void DeviceMemory::reset() noexcept {

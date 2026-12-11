@@ -1,5 +1,6 @@
 // cskref: CausticsKit's minimal CPU host (PLAN.md 4.5, 4.6, 9).
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "common.h"
@@ -53,15 +54,40 @@ int main(int argc, char** argv) {
          "[seeds | smoke]]",
          "tier 5: volume points, beams and path tracing"},
     };
+    // common.h's Faults, anywhere after the mode, taken out of its arguments.
+    int n = 1;
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--refuse-passes") && i + 1 < argc)
+            faults.every = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (!std::strcmp(argv[i], "--capacity") && i + 1 < argc)
+            faults.capacity = std::strtoll(argv[++i], nullptr, 10);
+        else if (!std::strcmp(argv[i], "--refuse-guide"))
+            faults.guide = true;
+        else
+            argv[n++] = argv[i];
+    }
+    argc = n;
     for (Mode const& m : modes) {
         int const words = m.variant ? 2 : 1;
         if (argc > words && !std::strcmp(argv[1], m.name) &&
-            (!m.variant || !std::strcmp(argv[2], m.variant)))
-            return m.run({argc - 1 - words, argv + 1 + words});
+            (!m.variant || !std::strcmp(argv[2], m.variant)) && faults.every != 1 &&
+            faults.capacity >= 0) {
+            int const r = m.run({argc - 1 - words, argv + 1 + words});
+            if (!faults.any())
+                return r;
+            // A run that met no failure tested no response.
+            std::printf("%u passes failed or guides refused%s\n", faults.failed.load(),
+                        faults.failed ? "" : ": FAILED");
+            return faults.failed ? r : 1;
+        }
     }
     std::fprintf(stderr, "usage:\n");
     for (Mode const& m : modes)
         std::fprintf(stderr, "  cskref %s%s%s%s%s\n      %s\n", m.name, m.variant ? " " : "",
                      m.variant ? m.variant : "", *m.args ? " " : "", m.args, m.what);
+    std::fprintf(stderr,
+                 "after the mode, PLAN.md 7's failures: --refuse-passes m (m >= 2) refuses the "
+                 "memory of passes p, p mod m = m - 1; --capacity n gives S0's passes n deposits; "
+                 "--refuse-guide refuses the Pairs guide's memory\n");
     return 2;
 }

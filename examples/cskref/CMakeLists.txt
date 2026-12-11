@@ -54,6 +54,19 @@ if(CAUSTICSKIT_BUILD_TESTS)
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(cskref_sppm PROPERTIES LABELS consistency)
 
+    # PLAN.md 7's failure contract, as each flavour's host meets it (plan-m5 GH8): every third
+    # pass refused memory (in S1, c3's and the fog's, the reservation refused is the pass's own
+    # guide's, so the pass never starts), passes of 4352 deposits (C1's hold about 4370), or the
+    # Pairs guide refused. Each check must still pass, and a run that met no failure fails.
+    add_test(NAME cskref_c1_refused COMMAND cskref c1 --refuse-passes 3 ${_csk_seeds})
+    add_test(NAME cskref_c1_capacity COMMAND cskref c1 --capacity 4352 ${_csk_seeds})
+    add_test(NAME cskref_c1_pairs_refused COMMAND cskref c1 pairs --refuse-guide ${_csk_seeds})
+    add_test(NAME cskref_c3_refused COMMAND cskref c3 --refuse-passes 3 ${_csk_smoke})
+    add_test(NAME cskref_sppm_refused COMMAND cskref sppm sppm_refused.pfm ${_csk_seeds}
+             --refuse-passes 3 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(cskref_c1_refused cskref_c1_capacity cskref_c1_pairs_refused
+                         cskref_c3_refused cskref_sppm_refused PROPERTIES LABELS consistency)
+
     add_test(NAME cskref_tier1_knn COMMAND cskref tier1 knn tier1_knn.pfm
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(cskref_tier1_knn PROPERTIES LABELS examples)
@@ -64,7 +77,9 @@ if(CAUSTICSKIT_BUILD_TESTS)
         add_test(NAME cskref_fog COMMAND cskref fog ${_csk_smoke})
         add_test(NAME cskref_fog_collision COMMAND cskref fog --collision ${_csk_smoke})
         add_test(NAME cskref_fog_progressive COMMAND cskref fog --progressive ${_csk_smoke})
-        set_tests_properties(cskref_fog cskref_fog_collision cskref_fog_progressive
+        add_test(NAME cskref_fog_refused COMMAND cskref fog --progressive --refuse-passes 3
+                                                 ${_csk_smoke})
+        set_tests_properties(cskref_fog cskref_fog_collision cskref_fog_progressive cskref_fog_refused
                              PROPERTIES LABELS consistency)
     endif()
 endif()

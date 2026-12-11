@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(CausticsKit VERSION 0.4.0 LANGUAGES C CXX)
+project(CausticsKit VERSION 0.5.0 LANGUAGES C CXX)
 
 set(_csk_top OFF)
 if(PROJECT_IS_TOP_LEVEL)
@@ -9,9 +9,11 @@ endif()
 option(CAUSTICSKIT_BUILD_TESTS      "Build the tests"                       ${_csk_top})
 option(CAUSTICSKIT_BUILD_BENCHMARKS "Build the microbenchmarks"             OFF)
 option(CAUSTICSKIT_BUILD_EXAMPLES   "Build cskref, the reference host"      ${_csk_top})
+option(CAUSTICSKIT_BUILD_FUZZERS    "Build the libFuzzer targets (clang, with the tests)" OFF)
 option(CAUSTICSKIT_INSTALL          "Generate the install rules"            ${_csk_top})
 option(CAUSTICSKIT_ENABLE_BEAMS     "Photon beams on the CPU (Embree 4)"    ON)
 option(CAUSTICSKIT_ENABLE_GPU       "The GPU runtime (CUDA 12+, OptiX 7.1+)" OFF)
+option(CAUSTICSKIT_ISA_DISPATCH     "An x86-64-v3 object of the SIMD kernels, picked by CPU" ON)
 option(CAUSTICSKIT_ENABLE_SANITIZERS "ASan and UBSan"                       OFF)
 option(CAUSTICSKIT_ENABLE_TSAN      "ThreadSanitizer"                       OFF)
 option(CAUSTICSKIT_WARNINGS_AS_ERRORS "Warnings are errors"                 OFF)
@@ -31,10 +33,10 @@ if(NOT CSK_LIBRARY_NAME)
     endif()
 endif()
 
-# mr-sanders' (cmake/Gpu.cmake): PTX only, which the driver compiles for the GPU it runs on.
+# PTX only, which the driver compiles for the GPU it runs on.
 set(CAUSTICSKIT_CUDA_ARCHITECTURES "75-virtual" CACHE STRING "CUDA_ARCHITECTURES of the GPU runtime")
 set(CAUSTICSKIT_OPTIX_INCLUDE "" CACHE PATH
-    "A host's OptiX headers (empty: the GPU runtime fetches NVIDIA/optix-dev v9.1.0, as mr-sanders does)")
+    "A host's OptiX headers (empty: the GPU runtime fetches NVIDIA/optix-dev v9.1.0)")
 
 if(NOT CAUSTICSKIT_TASKING MATCHES "^(TBB|HOST)$")
     message(FATAL_ERROR "CAUSTICSKIT_TASKING is TBB or HOST, got '${CAUSTICSKIT_TASKING}'")
@@ -51,6 +53,7 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(GNUInstallDirs)
 include(CausticsKitOptions)
+include(CausticsKitIsa)
 
 # ---- dependencies: an embedding host's own targets where it has defined them by now
 # (mr-sanders' static Embree at instance level 4, say, not the system's), their versions
@@ -61,16 +64,33 @@ endif()
 if(CAUSTICSKIT_ENABLE_BEAMS AND NOT TARGET embree)
     find_package(embree 4 REQUIRED)
 endif()
+# A TBB Embree's BVH builder takes the runtime's FP mode through oneTBB (src/beam_map.cpp), so
+# a HOST runtime links it too where it is found. EMBREE_TASKING_SYSTEM is Embree's package's
+# variable, or an in-tree Embree's cache entry: a host whose `embree` target comes from
+# elsewhere sets it for this scope.
+set(CSK_EMBREE_TBB OFF)
+if(CAUSTICSKIT_TASKING STREQUAL "HOST" AND CAUSTICSKIT_ENABLE_BEAMS)
+    if(EMBREE_TASKING_SYSTEM STREQUAL "TBB")
+        if(NOT TARGET TBB::tbb)
+            find_package(TBB QUIET COMPONENTS tbb)
+        endif()
+        if(TARGET TBB::tbb)
+            set(CSK_EMBREE_TBB ON)
+        endif()
+    endif()
+    message(STATUS "CausticsKit: EMBREE_TASKING_SYSTEM \"${EMBREE_TASKING_SYSTEM}\", "
+                   "oneTBB for its BVH builder's FP mode: ${CSK_EMBREE_TBB}")
+endif()
 set(CSK_OPTIX_INCLUDE "${CAUSTICSKIT_OPTIX_INCLUDE}")
 if(CAUSTICSKIT_ENABLE_GPU)
     enable_language(CUDA)
     find_package(CUDAToolkit 12 REQUIRED)
-    # Every target here links the shared CUDA runtime, not CMake's static default, as
-    # mr-sanders' optix target does (cmake/Gpu.cmake): one runtime, and so one last-error state,
-    # for the library and its host. CUDA::cudart carries it to the host (src/CMakeLists.txt).
+    # Every target here links the shared CUDA runtime, not CMake's static default: one runtime,
+    # and so one last-error state (cudaGetLastError's), for the library and its host.
+    # CUDA::cudart carries it to the host (src/CMakeLists.txt).
     set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
     if(NOT CSK_OPTIX_INCLUDE)
-        # Headers only, never installed (PLAN.md 8): the commit mr-sanders' v9.1.0 tag names.
+        # Headers only, never installed (PLAN.md 8): the commit optix-dev's tag v9.1.0 names.
         include(FetchContent)
         FetchContent_Declare(csk_optix
             URL https://github.com/NVIDIA/optix-dev/archive/f1f6dd803f3159992d248178f6e09421c6eb8b6d.tar.gz
@@ -139,6 +159,9 @@ endif()
 if(CAUSTICSKIT_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    if(CAUSTICSKIT_BUILD_FUZZERS)
+        add_subdirectory(fuzz)
+    endif()
 endif()
 if(CAUSTICSKIT_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
     add_subdirectory(bench)

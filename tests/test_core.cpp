@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -334,25 +335,30 @@ TEST(Mis, ChainMatchesMrs) {
 // ---- fixed point
 
 TEST(FixedSum, ExactWhateverTheOrder) {
-    // Each term truncated to 2^-32 and summed in integers [MRS BeamSum].
+    // Each term rounded to the nearest 2^-32, ties to even, and summed in integers.
     Rng rng{5};
     std::vector<float> terms(4000);
     for (float& t : terms)
         t = rng.next() % 16 ? rng.log_in(-40.0f, 21.0f) : -rng.u();
     uint64_t expect = 0;
-    FixedSum<2> a, b;
+    FixedSum<2> a;
     for (float const t : terms) {
         a.add(1, t);
         if (t > 0.0f)
-            expect += static_cast<uint64_t>(std::ldexp(std::min(ld(t), 1e6L), 32));
+            expect += static_cast<uint64_t>(std::nearbyint(std::ldexp(std::min(ld(t), 1e6L), 32)));
     }
-    std::reverse(terms.begin(), terms.end());
-    std::rotate(terms.begin(), terms.begin() + 1234, terms.end());
-    for (float const t : terms)
-        b.add(1, t);
     EXPECT_EQ(a.fx[0], 0u);
     EXPECT_EQ(a.fx[1], expect);
-    EXPECT_EQ(b.fx[1], expect);
+    std::reverse(terms.begin(), terms.end());
+    std::rotate(terms.begin(), terms.begin() + 1234, terms.end());
+    for (int const mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) { // beam.h
+        FixedSum<2> b;
+        std::fesetround(mode);
+        for (float const t : terms)
+            b.add(1, t);
+        std::fesetround(FE_TONEAREST);
+        EXPECT_EQ(b.fx[1], expect) << mode;
+    }
 }
 
 TEST(FixedSum, ClampsATermAtAMillion) {
@@ -377,21 +383,32 @@ TEST(FixedSum, ClampsATermAtAMillion) {
     EXPECT_EQ(s.value(0), 4294e6f);
 }
 
-TEST(FixedSum, MatchesMrsBeamSum) {
+// Terms k / 2^34, k = 1..2^16, sum to exactly 2^13 (2^16 + 1) units of 2^-32: their roundings
+// cancel over every 8 k, where truncation loses 1.5 units every 4, 3 2^13 in all.
+TEST(FixedSum, SmallTermsSumWithoutBias) {
+    constexpr uint64_t n = 1u << 16;
+    FixedSum<1> s;
+    for (uint64_t k = 1; k <= n; ++k)
+        s.add(0, std::ldexp(static_cast<float>(k), -34));
+    EXPECT_EQ(s.fx[0], n * (n + 1) / 8);
+}
+
+// mr-sanders' BeamSum truncates each term where FixedSum rounds it: MRS's or one unit more.
+TEST(FixedSum, RoundsWhereMrsBeamSumTruncates) {
     Rng rng{6};
-    FixedSum<3> s;
-    mrs::BeamSum m;
     for (int i = 0; i < 1000; ++i) {
         mrs::Color3f const flux{rng.log_in(-20.0f, 10.0f), rng.u() - 0.1f,
                                 rng.log_in(-20.0f, 20.0f)};
         float const w = rng.log_in(-10.0f, 10.0f);
+        FixedSum<3> s;
         s.add(0, flux.r * w);
         s.add(1, flux.g * w);
         s.add(2, flux.b * w);
+        mrs::BeamSum m;
         m.add(flux, w);
+        for (int c = 0; c < 3; ++c)
+            ASSERT_LE(s.fx[c] - m.fx[c], 1u) << i; // unsigned: below MRS's fails too
     }
-    EXPECT_EQ(std::memcmp(s.fx, m.fx, sizeof s.fx), 0);
-    EXPECT_TRUE(same(Vec3f{s.value(0), s.value(1), s.value(2)}, m.value()));
 }
 
 TEST(Credit, QuantizeMatchesMrsAndSaturates) {
@@ -405,8 +422,8 @@ TEST(Credit, QuantizeMatchesMrsAndSaturates) {
             w > 0.0f ? static_cast<uint64_t>(std::ldexp(std::min(ld(w), 1e6L), 24)) : 0;
         ASSERT_EQ(q, expect) << w;
     }
-    // A credit saturates at 1e6, +Inf too as in mr-sanders, so a cell wraps only after
-    // about 10^6 such credits in one pass (PLAN.md 6).
+    // A credit saturates at 1e6, +Inf too as in mr-sanders, so a cell stops at 2^64 - 1 only
+    // after about 10^6 such credits in one pass (PLAN.md 6).
     uint64_t const max = guide::quantize(kInf);
     EXPECT_EQ(max, 1000000ull << 24);
     EXPECT_EQ(std::numeric_limits<uint64_t>::max() / max, 1099511u);
@@ -432,18 +449,36 @@ TEST(Credit, SumsDoNotDependOnOrderOrThreads) {
     guide::FeedbackView const f2{s2.data(), b2.data(), n}, f3{s3.data(), b3.data(), n};
     for (auto it = credits.rbegin(); it != credits.rend(); ++it)
         guide::credit(f2, it->c, it->id, it->w);
-    std::vector<std::thread> threads;
-    for (size_t t = 0; t < 4; ++t)
-        threads.emplace_back([&, t] {
-            for (size_t i = t; i < credits.size(); i += 4)
-                guide::credit(f3, credits[i].c, credits[i].id, credits[i].w);
-        });
-    for (std::thread& t : threads)
-        t.join();
+    auto const on_4_threads = [&](guide::FeedbackView const& f) {
+        std::vector<std::thread> threads;
+        for (size_t t = 0; t < 4; ++t)
+            threads.emplace_back([&, t] {
+                for (size_t i = t; i < credits.size(); i += 4)
+                    guide::credit(f, credits[i].c, credits[i].id, credits[i].w);
+            });
+        for (std::thread& t : threads)
+            t.join();
+    };
+    on_4_threads(f3);
     EXPECT_EQ(s1, s2);
     EXPECT_EQ(b1, b2);
     EXPECT_EQ(s1, s3);
     EXPECT_EQ(b1, b3);
+
+    // Started near 2^64 - 1, a cell ends at min(start + sum, 2^64 - 1) while the threads' adds
+    // cross it: a third of the cells end below it, a third at it, a third past it.
+    uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
+    std::vector<uint64_t> s4(n), b4(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        s4[i] = top - (i % 3 == 0 ? s1[i] + 1 : i % 3 == 1 ? s1[i] : s1[i] / 2);
+        b4[i] = top - (i % 3 == 0 ? b1[i] + 1 : i % 3 == 1 ? b1[i] : b1[i] / 2);
+    }
+    std::vector<uint64_t> const s0 = s4, b0 = b4;
+    on_4_threads({s4.data(), b4.data(), n});
+    for (uint32_t i = 0; i < n; ++i) {
+        EXPECT_EQ(s4[i], s0[i] > top - s1[i] ? top : s0[i] + s1[i]) << i;
+        EXPECT_EQ(b4[i], b0[i] > top - b1[i] ? top : b0[i] + b1[i]) << i;
+    }
 }
 
 // ---- radius
@@ -1100,12 +1135,44 @@ TEST(Guide, PairsMatchMrs) {
     }
 }
 
+// A table's sample may round up to 1 in a heavy last cell; the guide's u_dir stays below it.
+TEST(Guide, UDirStaysBelowOne) {
+    int const res = 16;
+    std::vector<float> func(res * res, 0.0f), cdf(res * (res + 1)), row_int(res), marg(res + 1);
+    func.back() = 1.0f;
+    for (size_t v = 0; v < res; ++v)
+        detail::build_cdf_1d(&func[v * res], res, &cdf[v * (res + 1)], row_int[v]);
+    float marg_int;
+    detail::build_cdf_1d(row_int.data(), res, marg.data(), marg_int);
+    guide::Pair p{};
+    p.light = 1;
+    p.target = kNone;
+    p.radius = 1.0f;
+    guide::GuideView g;
+    g.kind = guide::Kind::Pairs;
+    g.pairs = &p;
+    g.n_pairs = 1;
+    g.cells = res * res;
+    g.table = {func.data(), cdf.data(), row_int.data(), marg.data(), marg_int, res, res};
+    Vec2f const top{detail::one_minus_epsilon, detail::one_minus_epsilon};
+    float pdf;
+    int cell;
+    Vec2f const raw = g.table.sample(top, pdf, cell);
+    ASSERT_EQ(raw.x, 1.0f); // rounded up
+    ASSERT_EQ(raw.y, 1.0f);
+    guide::Sample const s = guide::sample(g, 0, {0.5f, 0.5f}, top);
+    EXPECT_EQ(s.u_dir.x, detail::one_minus_epsilon);
+    EXPECT_EQ(s.u_dir.y, detail::one_minus_epsilon);
+}
+
 TEST(Guide, Ck20PriorMatchesMrs) {
     Rng rng{18};
     for (int i = 0; i < 100000; ++i) {
         Vec3f const center = rng.box(-3.0f, 3.0f), eye = rng.box(-3.0f, 3.0f);
         float const radius = rng.in(0.05f, 2.0f), power = rng.log_in(-5.0f, 10.0f);
         float const p_avg = rng.log_in(-12.0f, 12.0f);
+        if (radius * radius < 0.00068523f * length_squared(center - eye))
+            continue; // below sin^2(1.5 deg), mr-sanders' 1 - cos cancels
         float const omega = guide::sphere_solid_angle(eye, center, radius);
         ASSERT_TRUE(same(guide::ck20_prior(omega, p_avg, power / p_avg),
                          mrs::pair_importance(M(center), radius, M(eye), power, p_avg)));
@@ -1114,6 +1181,18 @@ TEST(Guide, Ck20PriorMatchesMrs) {
     for (float const z : {0.0f, 0.5f, 1.0f})
         EXPECT_EQ(guide::sphere_solid_angle({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, z}, 1.0f),
                   two_pi<float>);
+}
+
+// Far away, 2 pi sin^2 / (1 + cos) in double, the exact form, to the series' 1.7e-4 and float's
+// rounding, where float's 1 - cos would lose all of it past about 5800 radii.
+TEST(Guide, AFarSpheresSolidAngleKeepsItsPrecision) {
+    for (float const d : {40.0f, 1000.0f, 4000.0f, 1e4f, 1e6f}) {
+        double const sin2 = 1.0 / (double{d} * double{d});
+        double const exact = 2.0 * 3.141592653589793 * sin2 / (1.0 + std::sqrt(1.0 - sin2));
+        EXPECT_NEAR(guide::sphere_solid_angle({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, d}, 1.0f), exact,
+                    2e-4 * exact)
+            << d;
+    }
 }
 
 // ---- math substrate
@@ -1146,10 +1225,11 @@ TEST(Math, FrameAndDisksMatchMrs) {
     }
 }
 
+// Up to kCdfBlock values, the most build_cdf_1d sums serially.
 TEST(Math, Cdf1dMatchesMrs) {
     Rng rng{20};
     for (int set = 0; set < 2000; ++set) {
-        int const n = 1 + set % 40;
+        int const n = set % 100 == 99 ? detail::kCdfBlock : 1 + set % 40;
         auto const size = static_cast<size_t>(n);
         std::vector<float> f(size), c1(size + 1), c2(size + 1);
         for (float& x : f)
@@ -1166,12 +1246,48 @@ TEST(Math, Cdf1dMatchesMrs) {
             int o1, o2;
             float const x1 = detail::sample_cdf_1d(f.data(), c1.data(), n, i1, u, p1, o1);
             float const x2 = mrs::sample_cdf_1d(f.data(), c2.data(), n, i2, u, p2, o2);
+            // GH6-F3: at u = 0 mr-sanders returns bucket 0 with or without mass; the first
+            // with mass is taken instead, where the table has any.
+            int const first = static_cast<int>(
+                std::find_if(f.begin(), f.end(), [](float x) { return x > 0.0f; }) - f.begin());
+            if (u == 0.0f && first > 0 && first < n) {
+                ASSERT_EQ(o1, first);
+                ASSERT_TRUE(same(x1, static_cast<float>(first) / static_cast<float>(n)) &&
+                            same(p1, f[size_t(first)] / i1));
+                continue;
+            }
             ASSERT_TRUE(same(x1, x2) && same(p1, p2) && o1 == o2);
             ASSERT_EQ(detail::lower_bound_index(c1.data(), n + 1, u),
                       mrs::lower_bound_index(c2.data(), n + 1, u));
             ASSERT_EQ(detail::upper_bound_index(c1.data(), n + 1, u),
                       mrs::upper_bound_index(c2.data(), n + 1, u));
         }
+    }
+}
+
+// Past kCdfBlock values, FABsum's order [Blanchard, Higham and Mary 2020]: the integral within
+// (kCdfBlock + 1) u of the exact sum, and each value about twice that, where a serial float
+// sum's error grows with n.
+TEST(Math, Cdf1dSumsInBlocks) {
+    Rng rng{21};
+    int const n = 1 << 18;
+    auto const size = static_cast<size_t>(n);
+    double const u = std::ldexp(1.0, -24), bound = (detail::kCdfBlock + 1) * u;
+    // Equal values: a serial float sum's error is largest there, 50 to 170 times the bound.
+    for (bool const equal : {false, true}) {
+        std::vector<float> f(size), cdf(size + 1);
+        for (float& x : f)
+            x = equal ? 0.1f : rng.log_in(-3.0f, 3.0f);
+        float integral;
+        detail::build_cdf_1d(f.data(), n, cdf.data(), integral);
+        std::vector<double> exact(size + 1, 0.0);
+        for (size_t i = 0; i < size; ++i)
+            exact[i + 1] = exact[i] + static_cast<double>(f[i] / static_cast<float>(n));
+        EXPECT_LE(std::abs(static_cast<double>(integral) - exact[size]) / exact[size], bound);
+        for (size_t i = 0; i <= size; ++i)
+            ASSERT_LE(std::abs(static_cast<double>(cdf[i]) - exact[i] / exact[size]),
+                      2.0 * bound + 2.0 * u)
+                << i << " equal " << equal;
     }
 }
 

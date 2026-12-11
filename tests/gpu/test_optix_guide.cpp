@@ -101,11 +101,22 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
     ASSERT_TRUE(pairs.add_feedback(csk::guide::Channel::Surface, credits.data(), fb.n));
     ASSERT_TRUE(pairs.update(1));
 
+    // GH6-F3: a Pairs guide whose first rows have no mass, their integrals flushed at build
+    // (test_guide PairsWithoutMassAreLeftOut). mr-sanders' sample would take one at u = 0.
+    std::vector<CSKEmitter> const em2{{1, 0}, {2, 1}};
+    std::vector<CSKCaster> const ca2{{5, {0.0f, 0.0f, 1.0f}, 1.0f}};
+    std::vector<float> const w2{3e-37f, 1.0f};
+    csk::Guide flushed(cpu);
+    ASSERT_TRUE(flushed.build(csk::GuideDesc::pairs(em2.data(), 2, ca2.data(), 1, w2.data(), 4)));
+    float const* const row_int = flushed.view().table.row_int;
+    ASSERT_TRUE(row_int && row_int[0] == 0.0f);
+
     csk::gpu::Device gdev{csk::gpu::DeviceDesc{}};
     ASSERT_TRUE(gdev);
-    csk::gpu::Guide gpairs(gdev), gpower(gdev);
+    csk::gpu::Guide gpairs(gdev), gpower(gdev), gflushed(gdev);
     ASSERT_TRUE(gpairs.upload(pairs, CSK_GPU_GUIDE_EMISSION));
     ASSERT_TRUE(gpower.upload(power, CSK_GPU_GUIDE_EMISSION));
+    ASSERT_TRUE(gflushed.upload(flushed, CSK_GPU_GUIDE_EMISSION));
 
     // Fixed uniforms: their ends, then random ones; light points about the casters.
     float const top = csk::detail::one_minus_epsilon;
@@ -184,6 +195,19 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpuAndMrs) {
                                d.table_marg_int, d.table_nu, d.table_nv}};
                 pipe.launch(gp, n);
                 got[m][l][g] = out.download();
+            }
+            // The flushed guide at u_dir (0, 0) and (top, 0): the CPU's sample, its choice under
+            // fast math, with density > 0.
+            gp.view = gflushed.view();
+            gp.mrs = {};
+            pipe.launch(gp, 3);
+            std::vector<GuideOutput> const f = out.download();
+            for (uint32_t i : {0u, 2u}) {
+                csk::guide::Sample const c =
+                    csk::guide::sample(flushed.view(), i, in[i].u_point, in[i].u_dir);
+                EXPECT_GT(f[i].s.density, 0.0f) << "module " << m << " level " << l << " in " << i;
+                EXPECT_TRUE(m ? f[i].s.light == c.light && f[i].s.id == c.id : same(f[i].s, c))
+                    << "module " << m << " level " << l << " in " << i;
             }
         }
 

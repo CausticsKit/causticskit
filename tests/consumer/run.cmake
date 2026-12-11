@@ -84,7 +84,13 @@ endfunction()
 # its host links, so the two share one last-error state. A static runtime would be linked into
 # the file, its symbols defined there or hidden from nm -D. Critic G6 and G8: it calls the
 # driver through cudart's entry points and OptiX through the host's table, so it names neither.
+# M5 critic G14: the file loads the shared runtime itself (readelf -d NEEDED).
 function(csk_check_cudart file)
+    execute_process(COMMAND "${CSK_READELF}" -d "${file}" RESULT_VARIABLE r OUTPUT_VARIABLE out)
+    if(NOT r EQUAL 0 OR NOT out MATCHES "\\(NEEDED\\)[^\n]*\\[libcudart\\.so\\.${CSK_CUDA_MAJOR}\\]")
+        message(FATAL_ERROR
+            "${file} does not load libcudart.so.${CSK_CUDA_MAJOR} (readelf -d, ${r}):\n${out}")
+    endif()
     execute_process(COMMAND "${CSK_NM}" -D "${file}" RESULT_VARIABLE r OUTPUT_VARIABLE out)
     if(NOT r EQUAL 0)
         message(FATAL_ERROR "nm -D ${file} failed (${r})")

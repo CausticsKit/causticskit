@@ -1,14 +1,21 @@
-// What the CPU and GPU tests share: random inputs, bitwise equality, chi-square and mean tests.
+// What the CPU and GPU tests and the fuzz targets share: random inputs, bitwise equality, host
+// dispatchers, brute-force gathers, chi-square and mean tests, and reservation refusal sweeps.
 #pragma once
 
 #include <causticskit/beam.h>
+#include <causticskit/causticskit.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <random>
+#include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -53,6 +60,48 @@ inline void beam_case(Rng& rng, bool aimed, csk::beam::Header& b, csk::beam::Que
     q.t_far = q.t_near + rng.in(0.0f, 4.0f);
     q.u_width = rng.u();
     q.w_pixel = rng.next() % 3 ? rng.in(0.0f, 0.2f) : 0.0f;
+}
+
+// A host job system: four std::threads drawing task indices.
+inline void pool_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
+    std::atomic<uint32_t> next{0};
+    std::vector<std::thread> ts;
+    for (uint32_t t = 0; t < std::min(count, 4u); ++t)
+        ts.emplace_back([&] {
+            for (uint32_t i; (i = next++) < count;)
+                task(task_user, i);
+        });
+    for (auto& t : ts)
+        t.join();
+}
+
+// A host job system of plain threads, one a task (the PxCpuDispatcher pattern).
+inline void threads_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
+    std::vector<std::thread> ts;
+    for (uint32_t i = 0; i < count; ++i)
+        ts.emplace_back(task, task_user, i);
+    for (auto& t : ts)
+        t.join();
+}
+
+// csk::gather by brute force: every node within its kernel radius of q.x, with its weight,
+// in index order.
+inline std::vector<std::pair<uint32_t, float>> brute_gather(csk::PhotonNode const* nodes,
+                                                            csk::PhotonTime const* times,
+                                                            uint32_t n, csk::Query const& q,
+                                                            csk::Kernel k) {
+    std::vector<std::pair<uint32_t, float>> found;
+    for (uint32_t i = 0; i < n; ++i) {
+        float const r = csk::kernel_radius(nodes[i].radius, q.r);
+        float const d2 = length_squared(nodes[i].pos - q.x);
+        if (!(d2 < r * r))
+            continue;
+        float const w =
+            csk::kernel(k, 1.0f, d2, r) * csk::time_kernel(times ? times + i : nullptr, q.time);
+        if (w > 0.0f && std::isfinite(w))
+            found.push_back({i, w});
+    }
+    return found;
 }
 
 // Mitsuba's chi-square test (mitsuba 0.5, src/libcore/chisquare.cpp): cells expected
@@ -109,6 +158,92 @@ inline ::testing::AssertionResult mean_test(double sum, double sum2, double coun
         return ::testing::AssertionSuccess();
     return ::testing::AssertionFailure()
            << "mean " << mean << ", truth " << truth << ", " << (mean - truth) / se << " se";
+}
+
+// The CPU twin of GL11's Refuser (gpu/devices.h): a device's memory callback that refuses the
+// refuse-th reservation since calls was 0 (0: none) and, if persistent, every later one, as
+// SQLite's OOM tests do in their two modes (testing.html 3.1). net: the bytes granted less
+// those released, as Embree's verify.cpp counts them (5364-5376); a refusal is not granted.
+struct Reservations {
+    explicit Reservations(bool mode) : persistent(mode) {}
+    bool const persistent;
+    int refuse = 0;
+    std::atomic<int> calls{0};
+    std::atomic<int64_t> net{0};
+    std::vector<std::string> why; // each failed op's error message
+
+    static bool monitor(void* u, int64_t bytes, bool) {
+        auto& r = *static_cast<Reservations*>(u);
+        if (bytes > 0) {
+            int const i = ++r.calls;
+            if (r.refuse && (r.persistent ? i >= r.refuse : i == r.refuse))
+                return false;
+        }
+        r.net += bytes;
+        return true;
+    }
+    template <class Desc> Desc& on(Desc& d) {
+        d.memory = monitor;
+        d.memory_user = this;
+        return d;
+    }
+    // Whether some refusal failed op at the reservation named `site`.
+    bool reached(char const* site) const {
+        return std::any_of(why.begin(), why.end(),
+                           [&](std::string const& m) { return m.find(site) == 0; });
+    }
+};
+
+// Plan-m5 D3: op with its k-th reservation refused (r.persistent: and every later one), for
+// k = 1, 2, ... until it makes fewer than k, when it must succeed (SQLite testing.html 3.1).
+// After each refusal the device's error is CSK_ERROR_OUT_OF_MEMORY once if op failed and none
+// if it recovered; refused(ok) checks what op left and releases it; then the device and the
+// callback hold no bytes (Embree verify.cpp:5403-5432). The reservations refused.
+template <class Op, class Refused>
+int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused const& refused) {
+    r.why.clear();
+    for (int k = 1;; ++k) {
+        r.calls = 0;
+        r.refuse = k;
+        bool const ok = op();
+        r.refuse = 0;
+        char const* m = nullptr;
+        CSKError const e = cskGetDeviceError(d, &m);
+        if (r.calls < k) {
+            EXPECT_TRUE(ok) << "with no reservation refused";
+            EXPECT_EQ(e, CSK_ERROR_NONE) << m;
+            return k - 1;
+        }
+        SCOPED_TRACE(::testing::Message()
+                     << (r.persistent ? "from reservation " : "reservation ") << k);
+        EXPECT_EQ(e, ok ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY) << m;
+        if (!ok)
+            r.why.emplace_back(m);
+        EXPECT_EQ(cskGetDeviceError(d, nullptr), CSK_ERROR_NONE);
+        refused(ok);
+        double bytes = -1.0;
+        EXPECT_TRUE(cskDeviceGetStat(d, "memory.bytes", &bytes));
+        EXPECT_EQ(bytes, 0.0);
+        EXPECT_EQ(r.net.load(), 0);
+    }
+}
+
+// Host dispatchers that run every task on the calling thread, in index order, in reverse or in a
+// seeded shuffle: "The runtime never depends on the order" (causticskit.h, CSKDispatchFunction).
+inline void serial_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
+    for (uint32_t i = 0; i < count; ++i)
+        task(task_user, i);
+}
+inline void reverse_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
+    for (uint32_t i = count; i-- > 0;)
+        task(task_user, i);
+}
+inline void shuffle_dispatch(void*, uint32_t count, CSKTaskFunction task, void* task_user) {
+    std::vector<uint32_t> order(count);
+    std::iota(order.begin(), order.end(), 0u);
+    std::shuffle(order.begin(), order.end(), std::mt19937(count));
+    for (uint32_t i : order)
+        task(task_user, i);
 }
 
 } // namespace csktest

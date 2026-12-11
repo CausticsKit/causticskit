@@ -42,7 +42,7 @@ Vec3f sample_ld(S1 const& s, Bsdf const& bsdf, Vec3f p, Vec3f n, Vec3f wo, S1::P
 }
 
 // The hybrid's photons: a map of the caustic component, each lookup clipped to the pixel's
-// footprint r (MRS integrator.cpp:836).
+// footprint r (CK20 6.1).
 struct Photons {
     MapView view;
     float r;

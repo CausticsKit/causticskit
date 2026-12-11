@@ -2,7 +2,8 @@
 // headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
 // through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), uploaded or built on the device (GL9),
 // beams through gpu::BeamMap's, both on two GPUs (GL12), KList as a gather's visitor (plan-m4
-// GM14), the kd walk on the device (GL10) and the miscompile canary (critic G12).
+// GM14), the kd walk on the device (GL10), the miscompile canary (critic G12) and one GPU's bits
+// run to run (plan-m5 GH5b).
 #include "kd_walk.h"
 #include "optix_harness.h"
 #include "programs.h"
@@ -11,6 +12,8 @@
 #include <causticskit/causticskit_gpu.hpp>
 
 #include <algorithm>
+#include <bit>
+#include <bitset>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -19,6 +22,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "../support.h"
@@ -240,13 +244,13 @@ TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
 }
 
 // Plan-m3 GL9 and critic G17: a map built on the device over deposits that device code stored
-// (DepositSlots::store, deposit.cu) and Compact kept, taking the store or copying its arrays,
+// (DepositSlots::store, deposit.cu) and Compact kept, over the store or its arrays alone,
 // as an IAS and a bare GAS, against the same deposits downloaded into a CPU pass and built
-// there with the same policy: Global, and Deposited with 8 radii of +inf (a clamped box, found
-// within a clipped query's radius). Link's IEEE modules trace it: each query finds the CPU
-// gather's deposits, named by their records (the maps' orders differ), their kernel values'
-// FixedSum bitwise, and picks one of them; at 16 points, 2^12 picks each follow the gather's
-// weights x the pick weight (chi-squared).
+// there with the same policy: Global, Deposited with 8 radii of +inf (a clamped box, found
+// within a clipped query's radius), and Knn, whose radii the device finds in kd order. Link's IEEE
+// modules trace it: each query finds the CPU gather's deposits, named by their records (the maps'
+// orders differ), their kernel values' FixedSum bitwise, and picks one of them; at 16 points, 2^12
+// picks each follow the gather's weights x the pick weight (chi-squared).
 TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
     std::mt19937 rng(17);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
@@ -274,8 +278,8 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
         queue_stores(dep.slots(), stored.get(), slots, nullptr);
         return dep.compact(slots);
     };
-    for (csk::Radius const& r :
-         {csk::Radius::global(0.05f, 2.0f / 3.0f, 3), csk::Radius::deposited()}) {
+    for (csk::Radius const& r : {csk::Radius::global(0.05f, 2.0f / 3.0f, 3),
+                                 csk::Radius::deposited(), csk::Radius::knn(16, 0.1f)}) {
         bool const deposited = r.desc.policy == CSK_RADIUS_DEPOSITED;
         SCOPED_TRACE(testing::Message() << "deposited " << deposited);
         csk::PhotonPass<RgbPhoton> pass(cpu);
@@ -314,19 +318,19 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
         }
         ASSERT_EQ(at.size(), points);
         for (int i = 0; i < 4; ++i) {
-            bool const take = i % 2;
+            bool const from_store = i % 2;
             csk::gpu::MapDesc md;
             md.accel = i < 2 ? CSK_GPU_ACCEL_IAS : CSK_GPU_ACCEL_GAS;
-            SCOPED_TRACE(testing::Message() << "accel " << md.accel << " take " << take);
+            SCOPED_TRACE(testing::Message() << "accel " << md.accel << " store " << from_store);
             ASSERT_TRUE(dep.clear());
             ASSERT_TRUE(compact());
             csk::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
             csk::gpu::PhotonMap gmap(gdev, md);
-            ASSERT_TRUE(take ? gmap.build(dep, r) : gmap.build(a, r));
+            ASSERT_TRUE(from_store ? gmap.build(dep, r) : gmap.build(a, r));
             optix::Photons<RgbPhoton> const ph = gmap.photons<RgbPhoton>();
             ASSERT_EQ(ph.n, v.n);
-            EXPECT_EQ(dep.arrays().count, take ? 0u : v.n);
-            EXPECT_EQ(gmap.view<RgbPhoton>().n, 0u); // no kd order
+            EXPECT_EQ(dep.arrays().count, from_store ? 0u : v.n);
+            EXPECT_EQ(gmap.view<RgbPhoton>().n, 0u); // NONE's alone
             std::vector<optix::Photon<RgbPhoton>> records(ph.n);
             ASSERT_EQ(cudaMemcpy(records.data(), ph.photons, ph.n * sizeof(records[0]),
                                  cudaMemcpyDeviceToHost),
@@ -449,9 +453,11 @@ TEST_F(OptixLink, KListReplaysTheGatherUpTo3AndIsUnbiased) {
 // marking what beam::hit meets (IEEE arithmetic): each window's beams are the CPU map's
 // gather's, so no beam's box is missed, the box kernel's partial last block's included. Plan-m3
 // GL6(c): its sum of flux x k, added through the payload to a random seed, is the CPU's bitwise;
-// the fluxes differ per channel, so that channels mixed up in the payload show. Traced on CUDA
-// devices 0 to devices - 1, each with its own copy of the one CPU map (GL12).
-static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
+// the fluxes differ per channel, so that channels mixed up in the payload show. Half the beams
+// widen along them and the map has a pixel footprint, so the device's pieces (8 widths) are not
+// the CPU's (16). Traced on CUDA devices 0 to devices - 1, each with its own copy of the one CPU
+// map (GL12), or a map built there over its beams under the same footprint.
+static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1, bool built = false) {
     csk::Device dev(csk::DeviceDesc::defaults());
     if (!dev.supports("beams"))
         GTEST_SKIP() << "no beams";
@@ -466,10 +472,13 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
             h.p0 = {u(), u(), u()};
             h.p1 = {u(), u(), u()};
             h.radius = 0.02f + 0.05f * u();
+            h.cone_slope = i % 2 ? 0.0f : 0.05f * u();
             block.push(h, {{u(), u(), u()}, {0.5f, 0.5f, 0.5f}});
         }
     }
-    csk::BeamMap map(dev);
+    csk::BeamMapDesc bd;
+    bd.pixel_footprint = {{0.5f, 0.5f, -1.0f}, 0.02f};
+    csk::BeamMap map(dev, bd);
     ASSERT_TRUE(map.build(pass, 0.1f));
     BeamMapView<RgbBeam> const v = map.view<RgbBeam>();
     std::vector<beam::Query> queries(1024);
@@ -480,6 +489,8 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
         q.t_far = 0.5f + 1.5f * u();
         q.u_width = u();
     }
+    for (std::size_t i = 7; i < queries.size(); i += 8) // no width: no visit, as the CPU's
+        queries[i].u_width = std::numeric_limits<float>::quiet_NaN();
     std::vector<uint64_t> seeds(3 * queries.size());
     for (uint64_t& s : seeds)
         s = uint64_t{rng()} << 32 | rng();
@@ -492,8 +503,16 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
         csk::gpu::Device const gdev(gd);
         csk::gpu::MapDesc md;
         md.accel = accel;
+        if (built) // an upload takes the CPU map's
+            md.pixel_footprint = bd.pixel_footprint;
         csk::gpu::BeamMap gmap(gdev, md);
-        ASSERT_TRUE(gmap.upload(map));
+        DeviceArray<beam::Header> const headers(
+            std::vector<beam::Header>(v.headers, v.headers + v.n));
+        DeviceArray<RgbBeam> const records(std::vector<RgbBeam>(v.records, v.records + v.n));
+        ASSERT_TRUE(built ? gmap.build(csk::gpu::BeamArrays<RgbBeam>{headers.get(), records.get(),
+                                                                     nullptr, v.n},
+                                       0.1f)
+                          : gmap.upload(map));
         uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
         DeviceArray<beam::Query> const q(queries);
         DeviceArray<uint32_t> sets(std::size_t{n} * words);
@@ -505,8 +524,10 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
         csktest::Pipeline const pipe(context, p);
         ASSERT_TRUE(pipe);
         BeamMapView<RgbBeam> const g = gmap.view<RgbBeam>();
-        BeamParams const bp{g.headers,  g.records,     q.get(), sets.get(),
-                            sums.get(), gmap.handle(), words};
+        EXPECT_NE(g.pieces, nullptr);
+        EXPECT_EQ(g.footprint.eye.z, -1.0f);
+        EXPECT_EQ(g.footprint.angle, 0.02f);
+        BeamParams const bp{g, q.get(), sets.get(), sums.get(), gmap.handle(), words};
         pipe.launch(bp, n);
         std::vector<uint32_t> const gpu_sets = sets.download();
         std::vector<uint64_t> const gpu_sums = sums.download();
@@ -523,6 +544,7 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1) {
             }));
             ASSERT_TRUE(std::equal(set.begin(), set.end(), gpu_sets.begin() + i * words))
                 << "query " << i;
+            ASSERT_TRUE(i % 8 != 7 || set == std::vector<uint32_t>(words)) << "query " << i;
             ASSERT_TRUE(std::equal(sum.fx, sum.fx + 3, gpu_sums.begin() + 3 * i)) << "query " << i;
         }
         EXPECT_GT(found, n);
@@ -535,6 +557,10 @@ TEST_F(OptixTest, BeamsThroughAnUploadedIas) {
 
 TEST_F(OptixTest, BeamsThroughAnUploadedGas) {
     beams(*this, CSK_GPU_ACCEL_GAS);
+}
+
+TEST_F(OptixTest, BeamsThroughADeviceBuiltGas) {
+    beams(*this, CSK_GPU_ACCEL_GAS, 1, true);
 }
 
 // Plan-m3 GL12: one CPU photon map and one beam map, each uploaded to both GPUs, find alike on
@@ -550,9 +576,11 @@ TEST_F(OptixLink, TwoGpusTraceOneMap) {
 // (kd_walk.h), in a plain CUDA kernel and in an OptiX raygen, find what the CPU finds, bitwise
 // under its arithmetic (-fmad=false); the raygen at OptiX's level 0 as at its default, since the
 // walk's leaf loop has a data-dependent trip count, as the loops driver 615.78 miscompiled
-// (mr-sanders 6585c76, 5dd3702). Through an IAS map, the GAS bodies (link_raygen.cu,
-// link_hit.cu) find the same. Every route's picks follow the gather's weights x luminance
-// (chi-squared).
+// (mr-sanders 6585c76, 5dd3702). Under fast math, whose contractions and approximate sqrtf and
+// division move pairs near the boundary, the raygen finds the CPU's photons at both levels but
+// pairs whose d^2 is within 24 * 2^-24 r^2 of r^2 (plan-m6 GI7). Through an IAS map, the GAS
+// bodies (link_raygen.cu, link_hit.cu) find the same. Every route's picks follow the gather's
+// weights x luminance (chi-squared).
 TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
     if (csktest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
         GTEST_SKIP() << "the test builds both levels itself";
@@ -617,6 +645,15 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
     std::printf("%u of %u queries found a photon\n", found, n);
     EXPECT_GT(found, n / 2);
 
+    // Whether the drawn queries' picks follow the gather's weights x luminance.
+    auto const follows = [&](std::vector<Picked> const& gp) {
+        std::vector<double> obs(points * v.n);
+        for (uint32_t i = drawn; i < n; ++i)
+            if (gp[i].index < v.n)
+                ++obs[(i - drawn) / draws * v.n + gp[i].index];
+        return csktest::chi2_test(obs, expected, points);
+    };
+
     // A route's lookups: the CPU's bitwise or, through the GAS, its candidates and sums and a
     // pick among them whose scale x luminance is the CPU's sum of weight x luminance (to 1e-4,
     // as OptixLink).
@@ -634,7 +671,6 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
         std::vector<Picked> const gp = o.picked.download();
         std::vector<uint32_t> const gs = o.sets.download();
         std::vector<uint64_t> const gsum = o.sums.download();
-        std::vector<double> obs(points * v.n);
         auto const total = [&](Picked p) { return p.scale * lum(v.records[p.index].flux); };
         uint32_t differ = 0;
         for (uint32_t i = 0; i < n; ++i) {
@@ -652,11 +688,9 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
                 ADD_FAILURE() << "query " << i << ": pick " << p.index << " " << p.scale << ", sum "
                               << gsum[i] << "; the CPU's " << picked[i].index << " "
                               << picked[i].scale << ", " << sums[i];
-            if (i >= drawn && p.index < v.n)
-                ++obs[(i - drawn) / draws * v.n + p.index];
         }
         EXPECT_EQ(differ, 0u);
-        EXPECT_TRUE(csktest::chi2_test(obs, expected, points));
+        EXPECT_TRUE(follows(gp));
     };
 
     csktest::Programs walk;
@@ -665,7 +699,10 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
     csktest::Pipeline const raygen(context, walk),
         raygen0(context, walk, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0),
         gas(context, link_programs(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee));
-    ASSERT_TRUE(raygen && raygen0 && gas);
+    walk.modules = {CSK_IR_kd_walk_fast};
+    csktest::Pipeline const fast(context, walk),
+        fast0(context, walk, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0);
+    ASSERT_TRUE(raygen && raygen0 && gas && fast && fast0);
     DeviceArray<Query> const dq(queries);
     csk::gpu::DeviceDesc gd;
     gd.optix_context = context;
@@ -702,7 +739,123 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
             p->launch(walks(o), n);
             expect(p == &raygen ? "raygen" : "raygen at level 0", o, false);
         }
+        // Fast math, at each level, finds the CPU's photons but pairs with |d^2 - r^2| <= 24u r^2
+        // (u = 2^-24), the most its arithmetic can move a decision (23u to first order): 6u from
+        // d^2, within 3u of exact on either side, fused or not (Higham 2002 3.1); 16u from the
+        // cone's weight > 0, i.e. sqrt(d^2) / r < 1, as sqrtf and x / y are within 1 and 2 ulp of
+        // the correctly rounded result (CUDA Programming Guide 13.5, 5.6.6 and 5.6.7), so 3u and
+        // 5u of exact; u from r^2's rounding. So the levels also agree but there.
+        for (csktest::Pipeline const* p : {&fast, &fast0}) {
+            SCOPED_TRACE(p == &fast ? "fast math" : "fast math at level 0");
+            Out const o = fresh();
+            p->launch(walks(o), n);
+            std::vector<uint32_t> const s = o.sets.download();
+            float const u = 0x1p-24f;
+            uint32_t boundary = 0, other = 0;
+            for (uint32_t i = 0; i < n; ++i)
+                for (uint32_t w = 0; w < words; ++w) {
+                    std::size_t const k = std::size_t{i} * words + w;
+                    for (uint32_t x = s[k] ^ sets[k]; x; x &= x - 1) {
+                        uint32_t const j = w * 32 + static_cast<uint32_t>(std::countr_zero(x));
+                        float const r = kernel_radius(v.nodes[j].radius, queries[i].r), r2 = r * r;
+                        float const e = length_squared(v.nodes[j].pos - queries[i].x) - r2;
+                        bool const near = std::abs(e) <= 24 * u * r2;
+                        boundary += near;
+                        if (!near && other++ == 0)
+                            ADD_FAILURE() << "query " << i << " photon " << j << " only "
+                                          << (s[k] >> j % 32 & 1 ? "on the device" : "on the CPU")
+                                          << ", d^2 - r^2 = " << e / (u * r2) << "u r^2";
+                    }
+                }
+            std::printf("fast math: %u pairs within 24u r^2 of r^2 differ from the CPU's\n",
+                        boundary);
+            EXPECT_EQ(other, 0u);
+            EXPECT_TRUE(follows(o.picked.download()));
+        }
     }
+}
+
+// GH6-F1 on the device: PhotonMap.NonFiniteWeightIsNotVisited's maps, uploaded and traced
+// through link's modules. A deposit whose weight is not finite is not reported, so neither
+// gathered nor picked, and a pick whose scale would not be finite picks nothing. The IEEE
+// modules see (a) a radius whose r^2 is subnormal, (c) two finite weights whose sum
+// overflows, gathering both, and (d) (a)'s deposit beside an ordinary one, which the pick
+// takes as the CPU's does; the fast-math ones (mr-sanders' FTZ), which flush those radii,
+// see (b) Knn time widths near 0, whose deposits each lookup finds without a camera time.
+TEST_F(OptixTest, NonFiniteWeightIsNotVisited) {
+    csk::Device const cpu(csk::DeviceDesc::defaults());
+    RgbPhoton const rec{{0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}};
+    auto const built = [&](std::vector<Deposit> const& d, std::vector<PhotonTime> const& t,
+                           csk::Radius const& r) {
+        csk::PhotonMap m(cpu);
+        csk::PhotonPass<RgbPhoton> pass(cpu, 0, !t.empty());
+        {
+            auto block = pass.block(0);
+            for (std::size_t i = 0; i < d.size(); ++i)
+                block.push(d[i], rec, t.empty() ? PhotonTime{} : t[i]);
+        }
+        EXPECT_TRUE(m.build(pass, r));
+        return m;
+    };
+    csk::PhotonMap const a =
+        built({{{0.0f, 0.0f, 0.0f}, 0x1.3c3c3cp-67f}}, {}, Radius::deposited());
+    csk::PhotonMap const c = built({{{0.0f, 0.0f, 0.0f}, 6e-20f}, {{0.0f, 0.0f, 0.0f}, 6e-20f}}, {},
+                                   Radius::deposited());
+    csk::PhotonMap const dm =
+        built({{{0.0f, 0.0f, 0.0f}, 0x1.3c3c3cp-67f}, {{0.0f, 0.0f, 0.0f}, 1e-2f}}, {},
+              Radius::deposited());
+    std::vector<Deposit> d;
+    std::vector<PhotonTime> t;
+    for (int i = 0; i < 33; ++i) {
+        d.push_back({{2e-4f * float(i % 3), 2e-4f * float(i / 3 % 3), 2e-4f * float(i / 9)}, 1.0f});
+        t.push_back({float(i) * 1e-37f, 0.0f});
+    }
+    csk::PhotonMap const b = built(d, t, Radius::knn());
+
+    csk::gpu::DeviceDesc gd;
+    gd.optix_context = context;
+    csk::gpu::Device const gdev(gd);
+    csktest::Pipeline const ieee(context,
+                                 link_programs(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee)),
+        fast(context, link_programs(CSK_IR_link_raygen_fast, CSK_IR_link_hit_fast));
+    ASSERT_TRUE(gdev && ieee && fast);
+    Query origin;
+    origin.u = 0.5f;
+    Query timed = origin;
+    timed.x = {2e-4f, 2e-4f, 2e-4f};
+    timed.time = 1e-37f;
+    Query untimed = timed;
+    untimed.time = -1.0f;
+    struct Case {
+        char const* name;
+        csk::PhotonMap const& map;
+        csktest::Pipeline const& pipe;
+        Query q;
+        uint32_t found; // the gather's deposits; 1: at least one, and a pick
+    };
+    for (Case const& k :
+         {Case{"(a) ieee", a, ieee, origin, 0}, Case{"(c) ieee", c, ieee, origin, 2},
+          Case{"(d) ieee", dm, ieee, origin, 1}, Case{"(b) fast", b, fast, timed, 0},
+          Case{"(b) ieee", b, ieee, timed, 0}, Case{"(b) fast, untimed", b, fast, untimed, 1}}) {
+        SCOPED_TRACE(k.name);
+        csk::gpu::PhotonMap g(gdev);
+        ASSERT_TRUE(g.upload(k.map));
+        Linked const l = link_launch(k.pipe, g.photons<RgbPhoton>(),
+                                     LinkWeight{{{0.2126f, 0.7152f, 0.0722f}}}, {k.q});
+        uint32_t found = 0;
+        for (uint32_t w : l.sets)
+            found += static_cast<uint32_t>(std::bitset<32>(w).count());
+        if (k.found == 1)
+            EXPECT_GT(found, 0u);
+        else
+            EXPECT_EQ(found, k.found);
+        EXPECT_EQ(bool(l.picked[0]), k.found == 1);
+        if (l.picked[0]) {
+            EXPECT_TRUE(std::isfinite(l.picked[0].scale));
+        }
+    }
+    EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 // Critic G12: mr-sanders' texture_lookup loop before 6585c76 (canary.cu) over a constant
@@ -765,4 +918,136 @@ TEST_F(OptixTest, MiscompileCanary) {
     for (int probe : {0, 1})
         EXPECT_EQ(cudaDestroyTextureObject(cp.tex[probe][0]), cudaSuccess);
     EXPECT_EQ(cudaFreeArray(array), cudaSuccess);
+}
+
+// Plan-m5 GH5b (PLAN.md 7: one GPU's bits run to run are "a *tested* property, not a
+// guarantee"). Twice in one process, every object and buffer made afresh: device code stores a
+// wave that Compact keeps, the device builds Global, Deposited and Knn maps over the store's
+// arrays and over the store, and a CPU Knn map of the wave is uploaded; link's IEEE modules and
+// its fast-math ones (csk_optix_ir's default flags) trace each map's IAS, and the kd walk runs over
+// a NONE upload in a plain kernel and in a raygen. The second run's stores, maps' photons, and each
+// lookup's pick, candidates and sum are the first's, bitwise. The structures' bytes are not
+// compared: OptiX documents no build determinism.
+TEST_F(OptixTest, OneGpuRepeatsItsBits) {
+    csktest::Rng rng{37};
+    uint32_t const slots = 4104;
+    std::vector<Stored> wave(slots);
+    csk::Device const cpu(csk::DeviceDesc::defaults());
+    csk::PhotonPass<RgbPhoton> pass(cpu);
+    {
+        auto block = pass.block(0);
+        for (uint32_t i = 0; i < slots; ++i) {
+            Stored& s = wave[i];
+            s.d = {rng.box(0.0f, 1.0f), i < 8 ? csktest::kInf : rng.in(0.02f, 0.07f)};
+            s.record = {rng.unit(), rng.box(0.0f, 1.0f), i};
+            s.store = i < 8 || rng.next() % 8 != 0;
+            if (s.store)
+                block.push(s.d, s.record);
+        }
+    }
+    csk::PhotonMap map(cpu);
+    ASSERT_TRUE(map.build(pass, csk::Radius::knn(16, 0.3f)));
+    std::vector<Query> queries(4096);
+    for (Query& q : queries) {
+        q.x = rng.box(-0.1f, 1.1f);
+        q.u = rng.u();
+        q.r = rng.next() % 2 ? 0.0f : rng.in(0.01f, 0.1f);
+    }
+    auto const n = static_cast<uint32_t>(queries.size());
+    Luminance const lum{{0.2126f, 0.7152f, 0.0722f}};
+
+    using Bits = std::map<std::string, std::vector<unsigned char>>;
+    auto const run = [&](Bits& bits) {
+        auto const host = [&](std::string const& key, auto const& v) {
+            auto const* p = reinterpret_cast<unsigned char const*>(v.data());
+            bits[key].assign(p, p + v.size() * sizeof v[0]);
+        };
+        auto const device = [&](std::string const& key, void const* p, std::size_t bytes) {
+            std::vector<unsigned char>& b = bits[key];
+            b.resize(bytes);
+            EXPECT_EQ(cudaMemcpy(b.data(), p, bytes, cudaMemcpyDeviceToHost), cudaSuccess);
+        };
+        csk::gpu::DeviceDesc gd;
+        gd.optix_context = context;
+        csk::gpu::Device const gdev(gd);
+        csktest::Programs walk;
+        walk.modules = {CSK_IR_kd_walk_ieee};
+        walk.raygen = {0, "__raygen__walk"};
+        csktest::Pipeline const raygen(context, walk),
+            ieee(context, link_programs(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee)),
+            fast(context, link_programs(CSK_IR_link_raygen_fast, CSK_IR_link_hit_fast));
+        ASSERT_TRUE(gdev && raygen && ieee && fast);
+        auto const traced = [&](std::string const& key, csk::gpu::PhotonMap const& g) {
+            optix::Photons<RgbPhoton> const ph = g.photons<RgbPhoton>();
+            device(key + " photons", ph.photons, ph.n * sizeof(optix::Photon<RgbPhoton>));
+            for (csktest::Pipeline const* p : {&ieee, &fast}) {
+                std::string const k = key + (p == &ieee ? " ieee" : " fast");
+                Linked const l = link_launch(*p, ph, LinkWeight{lum}, queries);
+                host(k + " picks", l.picked);
+                host(k + " sets", l.sets);
+                host(k + " sums", l.sums);
+                EXPECT_GT(std::count_if(l.picked.begin(), l.picked.end(),
+                                        [](Picked pk) { return bool(pk); }),
+                          n / 4)
+                    << k;
+            }
+        };
+        DeviceArray<Stored> const stored(wave);
+        csk::gpu::Deposits<RgbPhoton> dep(gdev, slots);
+        for (csk::Radius const& r : {csk::Radius::global(0.05f, 2.0f / 3.0f, 3),
+                                     csk::Radius::deposited(), csk::Radius::knn(16, 0.1f)}) {
+            std::string const key = r.desc.policy == CSK_RADIUS_DEPOSITED ? "deposited"
+                                    : r.desc.policy == CSK_RADIUS_KNN     ? "knn"
+                                                                          : "global";
+            queue_stores(dep.slots(), stored.get(), slots, nullptr);
+            ASSERT_TRUE(dep.compact(slots)); // refills the store the build below emptied
+            csk::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
+            device(key + " store nodes", a.nodes, a.count * sizeof(PhotonNode));
+            device(key + " store records", a.records, a.count * sizeof(RgbPhoton));
+            csk::gpu::PhotonMap copied(gdev), from_store(gdev);
+            ASSERT_TRUE(copied.build(a, r));
+            ASSERT_TRUE(from_store.build(dep, r));
+            traced(key + " copied", copied);
+            traced(key + " from store", from_store);
+        }
+        csk::gpu::PhotonMap up(gdev);
+        ASSERT_TRUE(up.upload(map));
+        traced("upload", up);
+        csk::gpu::MapDesc md;
+        md.accel = CSK_GPU_ACCEL_NONE;
+        csk::gpu::PhotonMap walked(gdev, md);
+        ASSERT_TRUE(walked.upload(map));
+        PhotonMapView<RgbPhoton> const v = walked.view<RgbPhoton>();
+        ASSERT_EQ(v.n, map.size());
+        device("walked nodes", v.nodes, v.n * sizeof(PhotonNode));
+        device("walked records", v.records, v.n * sizeof(RgbPhoton));
+        uint32_t const words = (v.n + 31) / 32;
+        DeviceArray<Query> const dq(queries);
+        for (bool const kernel : {true, false}) {
+            DeviceArray<Picked> picked(n);
+            DeviceArray<uint32_t> sets(std::size_t{n} * words);
+            DeviceArray<uint64_t> sums(n);
+            Walks const w{v, lum, dq.get(), picked.get(), sets.get(), sums.get(), words};
+            if (kernel) {
+                queue_walks(w, n, nullptr);
+                EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            } else {
+                raygen.launch(w, n);
+            }
+            std::string const k = kernel ? "walk kernel" : "walk raygen";
+            host(k + " picks", picked.download());
+            host(k + " sets", sets.download());
+            host(k + " sums", sums.download());
+        }
+        EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
+        EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+    };
+    Bits first, second;
+    ASSERT_NO_FATAL_FAILURE(run(first));
+    // Held through the second run, so its buffers do not land where the first's did.
+    DeviceArray<unsigned char> const shift(std::size_t{1} << 16);
+    ASSERT_NO_FATAL_FAILURE(run(second));
+    ASSERT_EQ(first.size(), second.size());
+    for (auto const& [key, b] : first)
+        EXPECT_TRUE(b == second[key]) << key;
 }

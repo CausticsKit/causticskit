@@ -1,5 +1,6 @@
-// The core's math, copied from mr-sanders (math/vec.h, frame.h, bounds.h,
-// sampling.h, lights/reservoir.h) so results match it bit for bit.
+// The core's math: vectors, frames, bounds, disk samples, piecewise-constant distributions and
+// a stream pick, whose results are mr-sanders' bit for bit but a CDF past kCdfBlock values
+// (tests/test_core.cpp).
 #pragma once
 
 #include <causticskit/common.h>
@@ -160,12 +161,14 @@ CSK_HD inline Bounds3f expand(Bounds3f b, Vec3f p) {
     return {(csk::min)(b.lo, p), (csk::max)(b.hi, p)};
 }
 
+// pbrt-v4 SampleUniformDiskPolar.
 CSK_HD inline Vec2f uniform_disk_sample(Vec2f u) {
     float r = std::sqrt(u.x);
     float phi = two_pi<float> * u.y;
     return {r * std::cos(phi), r * std::sin(phi)};
 }
 
+// Shirley and Chiu 1997's concentric map (pbrt-v4 SampleUniformDiskConcentric).
 CSK_HD inline Vec2f concentric_disk_sample(Vec2f u) {
     float a = 2.0f * u.x - 1.0f;
     float b = 2.0f * u.y - 1.0f;
@@ -182,18 +185,43 @@ CSK_HD inline Vec2f concentric_disk_sample(Vec2f u) {
     return {r * std::cos(phi), r * std::sin(phi)};
 }
 
-// One piecewise-constant row over caller storage; `cdf` has n + 1 entries.
-inline void build_cdf_1d(float const* f, int n, float* cdf, float& func_int) {
+// build_cdf_1d sums blocks of kCdfBlock values in float and the blocks' totals in double:
+// FABsum [Blanchard, Higham and Mary 2020], whose error does not grow with n, and whose blocks a
+// device sums in parallel (cskGpuGuideUpdate). Up to kCdfBlock values it is the serial sum.
+constexpr int kCdfBlock = 256;
+
+// The block from lo: cdf[i + 1] = f[lo] / n + ... + f[i] / n, added in order.
+CSK_HD inline void cdf_block(float const* f, int n, float* cdf, int lo) {
+    int const hi = (min)(lo + kCdfBlock, n);
+    float s = 0.0f;
+    for (int i = lo; i < hi; ++i)
+        cdf[i + 1] = s = s + f[i] / static_cast<float>(n);
+}
+
+// cdf[i] from its block's sum and the blocks' before it.
+CSK_HD inline float cdf_value(float sum, double before, float func_int, int i, int n) {
+    return func_int > 0.0f ? static_cast<float>(before + static_cast<double>(sum)) / func_int
+                           : static_cast<float>(i) / static_cast<float>(n);
+}
+
+// One piecewise-constant row (pbrt-v4 PiecewiseConstant1D) over caller storage; `cdf` has
+// n + 1 entries.
+CSK_HD inline void build_cdf_1d(float const* f, int n, float* cdf, float& func_int) {
     cdf[0] = 0.0f;
-    for (int i = 0; i < n; ++i)
-        cdf[i + 1] = cdf[i] + f[i] / static_cast<float>(n);
-    func_int = cdf[n];
-    if (func_int > 0.0f)
-        for (int i = 1; i <= n; ++i)
-            cdf[i] /= func_int;
-    else
-        for (int i = 1; i <= n; ++i)
-            cdf[i] = static_cast<float>(i) / static_cast<float>(n);
+    double total = 0.0;
+    for (int lo = 0; lo < n; lo += kCdfBlock) {
+        cdf_block(f, n, cdf, lo);
+        total += static_cast<double>(cdf[(min)(lo + kCdfBlock, n)]);
+    }
+    func_int = static_cast<float>(total);
+    double before = 0.0;
+    for (int lo = 0; lo < n; lo += kCdfBlock) {
+        int const hi = (min)(lo + kCdfBlock, n);
+        float const block = cdf[hi];
+        for (int i = lo + 1; i <= hi; ++i)
+            cdf[i] = cdf_value(cdf[i], before, func_int, i, n);
+        before += static_cast<double>(block);
+    }
 }
 
 // The first of n sorted values not less than x; std::lower_bound misbehaves in device code.
@@ -222,18 +250,21 @@ CSK_HD inline int upper_bound_index(float const* v, int n, float x) {
     return lo;
 }
 
-// Continuous offset in [0,1), its pdf and the bucket it landed in.
+// Continuous offset in [0,1] (1 in a heavy last bucket), its pdf and the bucket it landed in.
 CSK_HD inline float sample_cdf_1d(float const* f, float const* cdf, int n, float func_int, float u,
                                   float& pdf_out, int& off) {
-    off = lower_bound_index(cdf, n + 1, u) - 1;
+    // u > 0 lands only in a bucket with mass; u = 0 (or NaN) takes the first with mass, as
+    // Mitsuba 3's DiscreteDistribution::sample searches from its first nonzero bin (mitsuba3
+    // include/mitsuba/core/distr_1d.h:116-134 at 6ef5ef7).
+    off = (u > 0.0f ? lower_bound_index(cdf, n + 1, u) : upper_bound_index(cdf, n + 1, 0.0f)) - 1;
     off = clamp(off, 0, n - 1);
     float const dv = (u - cdf[off]) / (cdf[off + 1] - cdf[off] + 1e-30f);
     pdf_out = (func_int > 0.0f) ? (f[off] / func_int) : (1.0f / static_cast<float>(n));
     return (static_cast<float>(off) + dv) / static_cast<float>(n);
 }
 
-// A piecewise-constant 2D distribution over storage someone else owns: nv rows of nu,
-// then the marginal over the rows' integrals.
+// A piecewise-constant 2D distribution (pbrt-v4 PiecewiseConstant2D) over storage someone else
+// owns: nv rows of nu, then the marginal over the rows' integrals.
 struct Distribution2DView {
     float const* func = nullptr;
     float const* cdf = nullptr;
@@ -248,7 +279,8 @@ struct Distribution2DView {
     CSK_HD float const* row_cdf(int v) const {
         return cdf + static_cast<size_t>(v) * static_cast<size_t>(nu + 1);
     }
-    // UV in [0,1)^2, the joint pdf over [0,1]^2 and its cell row * nu + col.
+    // UV in [0,1]^2 (1 in a heavy last cell), the joint pdf over [0,1]^2 and its cell
+    // row * nu + col.
     CSK_HD Vec2f sample(Vec2f u, float& pdf_out, int& cell) const {
         float pdf_v, pdf_u;
         int r, col;
@@ -260,8 +292,8 @@ struct Distribution2DView {
     }
 };
 
-// Single-sample reservoir over a stream: keeps each item with probability w / sum,
-// reusing the uniform.
+// Single-sample reservoir over a stream (Chao 1982): keeps each item with probability w / sum,
+// reusing the uniform as pbrt-v4's BVHLightSampler::Sample remaps it.
 struct StreamPick {
     float sum = 0.0f;
     float u = 0.0f;

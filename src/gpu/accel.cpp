@@ -13,19 +13,20 @@ CUdeviceptr ptr(DeviceMemory const& m) {
 
 } // namespace
 
-// mr-sanders Accel::build (gpu/accel.cpp:8-50), but for two things. Compaction is the desc's
-// (always on in mr-sanders), and the temp buffer is freed before the compacted one is allocated
-// (Cycles; plan-m3 graft 9), so the peak is max(temp + output, output + compacted).
-void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, bool compact) {
+// A build, then a compaction where that is smaller (OptiX Programming Guide 5.9). The build
+// preference and compaction are the desc's, and the temp buffer is freed before the compacted
+// one is allocated (Cycles; plan-m3 graft 9), so the peak is max(temp + output, output +
+// compacted).
+void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, unsigned flags) {
     reset();
     Gpu const& g = *d->gpu;
     auto const& t = *static_cast<OptixFunctionTable const*>(g.desc.optix_function_table);
     auto const optix = static_cast<OptixDeviceContext>(g.desc.optix_context);
     auto const stream = static_cast<CUstream>(g.desc.stream);
 
+    bool const compact = flags & OPTIX_BUILD_FLAG_ALLOW_COMPACTION;
     OptixAccelBuildOptions opts{};
-    opts.buildFlags = OPTIX_BUILD_FLAG_PREFER_FAST_BUILD |
-                      (compact ? unsigned{OPTIX_BUILD_FLAG_ALLOW_COMPACTION} : 0u);
+    opts.buildFlags = flags;
     opts.operation = OPTIX_BUILD_OPERATION_BUILD;
 
     OptixAccelBufferSizes sizes{};
@@ -55,10 +56,7 @@ void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, bool compact) 
     if (!compact)
         return;
     std::size_t compacted = 0;
-    // Into pageable memory, so it has completed on return (CUDA's API synchronization behavior).
-    check_cuda(cudaMemcpyAsync(&compacted, compacted_size.get(), sizeof(compacted),
-                               cudaMemcpyDeviceToHost, stream),
-               "cudaMemcpyAsync");
+    read_back(d, &compacted, compacted_size.get(), sizeof(compacted));
     temp.reset();
     compacted_size.reset();
     if (compacted >= storage_.bytes())
@@ -67,7 +65,7 @@ void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, bool compact) 
     try {
         small.allocate(d, compacted, OPTIX_ACCEL_BUFFER_BYTE_ALIGNMENT,
                        "a compacted acceleration structure");
-    } catch (Failure const& f) { // mr-sanders keeps the structure uncompacted
+    } catch (Failure const& f) { // compaction is optional: the structure stays uncompacted
         if (f.code != CSK_ERROR_OUT_OF_MEMORY)
             throw;
         d->warn(f.code, f.what());
@@ -79,11 +77,15 @@ void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, bool compact) 
     storage_ = std::move(small);
 }
 
-// mr-sanders BoxAccel::build (gpu/accel.cpp:52-77) and the inputs of custom_input and
-// instance_input (gpu/accel.h:22-44). The boxes are freed once the GAS is built: a build keeps
-// no reference to its inputs (OptiX Programming Guide, "Acceleration structures").
+// The boxes are freed once the GAS is built: a build keeps no reference to its inputs (OptiX
+// Programming Guide, "Acceleration structures").
 void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMapDesc const& desc) {
     reset();
+    // The desc's quality, LOW to HIGH.
+    constexpr unsigned prefer[] = {OPTIX_BUILD_FLAG_PREFER_FAST_BUILD, OPTIX_BUILD_FLAG_NONE,
+                                   OPTIX_BUILD_FLAG_PREFER_FAST_TRACE};
+    unsigned const flags = prefer[desc.build_quality] |
+                           (desc.compact ? unsigned{OPTIX_BUILD_FLAG_ALLOW_COMPACTION} : 0u);
     CUdeviceptr const aptr = ptr(boxes);
     unsigned const geometry_flags = desc.geometry_flags;
     OptixBuildInput gi{};
@@ -92,7 +94,7 @@ void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMap
     gi.customPrimitiveArray.numPrimitives = n;
     gi.customPrimitiveArray.flags = &geometry_flags;
     gi.customPrimitiveArray.numSbtRecords = 1;
-    gas_.build(d, gi, desc.compact);
+    gas_.build(d, gi, flags);
     boxes.reset();
     if (desc.accel != CSK_GPU_ACCEL_IAS)
         return;
@@ -104,14 +106,17 @@ void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMap
     rec.traversableHandle = gas_.handle();
     DeviceMemory d_rec;
     d_rec.allocate(d, sizeof(rec), OPTIX_INSTANCE_BYTE_ALIGNMENT, "an instance");
-    check_cuda(cudaMemcpyAsync(d_rec.get(), &rec, sizeof(rec), cudaMemcpyHostToDevice,
-                               static_cast<cudaStream_t>(d->gpu->desc.stream)),
+    auto const stream = static_cast<cudaStream_t>(d->gpu->desc.stream);
+    check_cuda(cudaMemcpyAsync(d_rec.get(), &rec, sizeof(rec), cudaMemcpyHostToDevice, stream),
                "cudaMemcpyAsync");
+    // A copy from pageable memory may read `rec` after it returns (CUDA's API synchronization
+    // behavior), and the structure's build may throw before any wait.
+    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
     OptixBuildInput ii{};
     ii.type = OPTIX_BUILD_INPUT_TYPE_INSTANCES;
     ii.instanceArray.instances = ptr(d_rec);
     ii.instanceArray.numInstances = 1;
-    ias_.build(d, ii, desc.compact);
+    ias_.build(d, ii, flags);
 }
 
 void GpuMap::check_capacity(Gpu const& g, CSKGpuMapDesc const& desc, char const* what,
@@ -122,9 +127,8 @@ void GpuMap::check_capacity(Gpu const& g, CSKGpuMapDesc const& desc, char const*
                                               std::to_string(g.max_primitives_per_gas) + ")");
 }
 
-// mr-sanders AoPool::upload_caustics and upload_beams (path_pool.cpp:670-693, 903-925) after
-// their generation checks, less their interleave (the device reads the library's arrays) and
-// their host-side boxes.
+// A map's arrays copied as the library holds them, after the caller's generation check, and its
+// structure built over boxes made on the device.
 void GpuMap::upload(CSKDeviceImpl* d, CSKGpuMapDesc const& desc, char const* what, char const* item,
                     void const* from, std::size_t item_bytes, void const* records_from,
                     uint32_t record_bytes, void const* times_from, uint32_t n, Boxes boxes) {
@@ -136,6 +140,7 @@ void GpuMap::upload(CSKDeviceImpl* d, CSKGpuMapDesc const& desc, char const* wha
         times.upload(d, times_from, times_from ? n * sizeof(PhotonTime) : 0, (w + "times").c_str());
         build(d, desc, what, n, boxes);
     } catch (...) {
+        drain(d);
         reset();
         throw;
     }

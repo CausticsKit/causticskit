@@ -49,11 +49,10 @@ struct KListParams {
 };
 
 // The beam test (beam.cu): each query's window traced through a gpu::BeamMap's handle, its
-// intersection program marking the beams beam::hit meets and adding flux x k to the FixedSum<3>
-// in its payload, which the raygen seeds from sums and writes back there.
+// intersection program marking the beams the map's hit meets and adding flux x k to the
+// FixedSum<3> in its payload, which the raygen seeds from sums and writes back there.
 struct BeamParams {
-    csk::beam::Header const* headers;
-    csk::RgbBeam const* records;
+    csk::BeamMapView<csk::RgbBeam> map;
     csk::beam::Query const* queries;
     uint32_t* sets; // `words` a query
     uint64_t* sums; // 3 a query
@@ -110,6 +109,7 @@ struct ParityInput {
     csk::RgbBeam rec;
     csk::HgMedium med;
     float sigma, u_cull; // the cull's
+    uint64_t sum;        // FixedSum's before its add, as a payload's
 };
 enum ParityCheck : uint32_t {
     kLightWeight,

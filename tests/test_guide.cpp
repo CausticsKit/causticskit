@@ -296,6 +296,45 @@ TEST(Guide, AimFollowsTheConeAndKeepsThePower) {
     }
 }
 
+// A caster of infinite radius and no id, each light's power its weight: a pair a light, whose
+// first pass is Power's. Lights are picked by power, u_dir is uniform for the host's own emission
+// sampling, and the density is the light's power share, which the host divides by.
+TEST(Guide, AnInfiniteCasterSamplesAsPower) {
+    Rng rng(5);
+    std::vector<CSKEmitter> const em{{1, 0}, {2, 1}, {3, 0}};
+    CSKCaster const sphere{csk::kNone, {0.0f, 0.0f, 0.0f}, std::numeric_limits<float>::infinity()};
+    std::vector<float> const power{1.0f, 2.0f, 5.0f};
+    csk::Device dev(csk::DeviceDesc::defaults());
+    csk::Guide g(dev);
+    ASSERT_TRUE(g.build(csk::GuideDesc::pairs(em.data(), 3, &sphere, 1, power.data(), 8)));
+    CSKGuideData const d = get(g);
+    ASSERT_EQ(d.n_pairs, 3u);
+    for (uint32_t p = 0; p < 3; ++p) {
+        EXPECT_EQ(d.pairs[p].light, em[p].light);
+        EXPECT_EQ(d.pairs[p].target, csk::kNone);
+        EXPECT_EQ(d.pairs[p].radius, std::numeric_limits<float>::infinity());
+        EXPECT_EQ(d.pairs[p].prior, power[p] / 8.0f);
+    }
+    csk::guide::GuideView const v = g.view();
+    std::vector<double> lights(3);
+    std::vector<std::vector<double>> quads(3, std::vector<double>(16));
+    constexpr int n = 200000;
+    for (int i = 0; i < n; ++i) {
+        csk::guide::Sample const s = csk::guide::sample(v, 0, rng.u2(), rng.u2());
+        ASSERT_TRUE(s);
+        uint32_t const l = s.light - 1;
+        lights[l] += 1.0;
+        ASSERT_EQ(s.infinite, em[l].infinite != 0);
+        float const share = power[l] / 8.0f;
+        ASSERT_NEAR(s.density, share, 1e-5f * share);
+        quads[l][static_cast<size_t>(s.u_dir.x * 4.0f) * 4 +
+                 static_cast<size_t>(s.u_dir.y * 4.0f)] += 1.0;
+    }
+    EXPECT_TRUE(chi2_test(lights, {n * 1.0 / 8.0, n * 2.0 / 8.0, n * 5.0 / 8.0}));
+    for (uint32_t l = 0; l < 3; ++l)
+        EXPECT_TRUE(chi2_test(quads[l], std::vector<double>(16, lights[l] / 16.0))) << l;
+}
+
 // Power [Jen96]: lights in proportion to their powers, u_point.x remapped within the
 // chosen light.
 TEST(Guide, PowerPicksLightsByPower) {
@@ -313,6 +352,8 @@ TEST(Guide, PowerPicksLightsByPower) {
     csk::detail::build_cdf_1d(power.data(), 5, cdf.data(), integral);
     EXPECT_TRUE(same(d.power_cdf, cdf.data(), 6));
     EXPECT_TRUE(same(&d.power_int, &integral, 1));
+    ASSERT_TRUE(g.update(1)); // learns nothing, so its views stay current
+    EXPECT_EQ(get(g).generation, d.generation);
 
     Rng rng(4);
     csk::guide::GuideView const v = g.view();
@@ -393,12 +434,48 @@ TEST(Guide, CreditOrderDoesNotMatter) {
     expect_same_state(get(a), get(b));
 }
 
-// One credit saturates at 1e6 in 2^24 fixed point. A cell's sum wraps at 2^64, about
-// 1.1e6 maximal credits, as mr-sanders' does (PLAN.md 6), so a thread's credits and a
-// device's commute even there and the table stays mr-sanders'. A device's table adds the
-// same as uint64_t or as CUDA's unsigned long long, another type on LP64, through a const
-// guide.
-TEST(Guide, CreditsSaturateAndSumsWrap) {
+// A device's credits may be added from any thread (causticskit.h:471-476): eight threads adding to
+// one guide at once leave the serial adds' table, bit for bit.
+TEST(Guide, FeedbackFromAnyThread) {
+    Rng rng(13);
+    Scene const sc = scene(rng, 2, 3);
+    csk::Device dev(csk::DeviceDesc::defaults());
+    csk::Guide a(dev), b(dev);
+    ASSERT_TRUE(a.build(sc.desc()));
+    ASSERT_TRUE(b.build(sc.desc()));
+    uint32_t const n = a.feedback().n;
+    int const rounds = 50;
+    std::vector<std::vector<uint64_t>> fixed(8, std::vector<uint64_t>(n));
+    for (auto& f : fixed)
+        for (auto& x : f)
+            x = csk::guide::quantize(100.0f * rng.u() * rng.u());
+
+    for (int k = 0; k < rounds; ++k)
+        for (auto const& f : fixed)
+            for (Channel c : {Channel::Surface, Channel::Beam})
+                ASSERT_TRUE(a.add_feedback(c, f.data(), n));
+    std::vector<std::thread> threads;
+    for (size_t t = 0; t < fixed.size(); ++t)
+        threads.emplace_back([&, t] {
+            for (int k = 0; k < rounds; ++k)
+                for (Channel c : {Channel::Beam, Channel::Surface})
+                    EXPECT_TRUE(b.add_feedback(c, fixed[t].data(), n));
+        });
+    for (auto& t : threads)
+        t.join();
+
+    expect_same_state(get(a), get(b));
+    ASSERT_TRUE(a.update(1));
+    ASSERT_TRUE(b.update(1));
+    expect_same_state(get(a), get(b));
+}
+
+// One credit saturates at 1e6 in 2^24 fixed point. A cell's sum stops at 2^64 - 1, about
+// 1.1e6 maximal credits, where mr-sanders' wraps (PLAN.md 6), so this test has no mr-sanders
+// reference; MatchesMrsBitForBit holds the parity below it. A thread's credits and a device's
+// commute even there. A device's table adds the same as uint64_t or as CUDA's unsigned long
+// long, another type on LP64, through a const guide.
+TEST(Guide, CreditsAndSumsSaturate) {
     uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
     uint64_t constexpr one = 16777216, max_credit = 1000000 * one;
     float constexpr inf = std::numeric_limits<float>::infinity();
@@ -418,10 +495,8 @@ TEST(Guide, CreditsSaturateAndSumsWrap) {
     std::vector<float> const w{1.0f, 2.0f};
     csk::Device dev(csk::DeviceDesc::defaults());
     csk::Guide a(dev), b(dev);
-    mrs::CausticGuiding ref;
     ASSERT_TRUE(a.build(csk::GuideDesc::pairs(em.data(), 2, ca.data(), 1, w.data(), 0)));
     ASSERT_TRUE(b.build(csk::GuideDesc::pairs(em.data(), 2, ca.data(), 1, w.data(), 0)));
-    ref.build(mrs_emitters(em), mrs_casters(ca), w);
     uint32_t const n = 2 * mrs::kGuideCells;
     ASSERT_EQ(a.feedback().n, n);
     std::vector<uint64_t> f(n);
@@ -437,30 +512,31 @@ TEST(Guide, CreditsSaturateAndSumsWrap) {
 
     // a: the device's credits first, as uint64_t; b: the threads', then unsigned long long.
     for (Channel c : {Channel::Surface, Channel::Beam}) {
-        bool const beam = c == Channel::Beam;
         ASSERT_TRUE(a.add_feedback(c, f.data(), n));
         for (Credit const& k : credits) {
             csk::guide::credit(a.feedback(), c, k.id, k.w);
             csk::guide::credit(b.feedback(), c, k.id, k.w);
-            ref.record_visibility(k.id / mrs::kGuideCells, k.id % mrs::kGuideCells, k.w, beam);
         }
         ASSERT_TRUE(std::as_const(b).add_feedback(c, ull.data(), n));
-        ref.add_visibility(std::span<unsigned long long const>(ull), beam);
     }
     CSKGuideData const d = get(a);
     for (uint64_t const* fb : {d.feedback_surface, d.feedback_beam}) {
-        EXPECT_EQ(fb[0], one - 6);
+        EXPECT_EQ(fb[0], top);
         EXPECT_EQ(fb[1], (uint64_t{1} << 40) + max_credit);
-        EXPECT_EQ(fb[300], max_credit + one / 2 - 1);
+        EXPECT_EQ(fb[300], top);
         EXPECT_EQ(fb[7], 3 * one);
     }
     expect_same_state(get(a), get(b));
-    expect_mrs(get(a), ref);
     ASSERT_TRUE(a.update(1));
     ASSERT_TRUE(b.update(1));
-    ref.update_from_feedback(0);
     expect_same_state(get(a), get(b));
-    expect_mrs(get(a), ref);
+    // The stopped cells stay the brightest of their pairs.
+    CSKGuideData const u = get(a);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (i != 0 && i != 300) {
+            EXPECT_LT(u.table_func[i], u.table_func[i < mrs::kGuideCells ? 0 : 300]) << i;
+        }
+    }
 }
 
 // The table after a build is the priors, which a reset returns to; update and reset
@@ -587,7 +663,11 @@ TEST(Guide, StoreAndLoad) {
     refused(changed(at_cells + 4 * 7, std::numeric_limits<float>::quiet_NaN()),
             CSK_ERROR_INVALID_ARGUMENT);
     refused(changed(at_cells + 4 * 384 + 8 * 3, -1.0), CSK_ERROR_INVALID_ARGUMENT);
-    refused(changed(at_cells, 0.0f), CSK_ERROR_INVALID_ARGUMENT); // a cell without mass
+    // A cell without mass loads, as a late update can leave one (PairsWithoutMassAreLeftOut);
+    // a table without any does not.
+    csk::Guide c(dev);
+    ASSERT_TRUE(c.build(sc.desc(8)));
+    EXPECT_TRUE(c.load(changed(at_cells, 0.0f)));
     std::vector<uint8_t> zero = blob;
     std::fill(zero.begin() + at_cells, zero.begin() + at_cells + 4 * 384, uint8_t{0});
     refused(zero, CSK_ERROR_INVALID_ARGUMENT);
@@ -624,37 +704,37 @@ TEST(Guide, StoreAndLoad) {
     EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_OPERATION);
 }
 
-// A refusal at any of the build's reservations, or by the budget, leaves the guide
-// empty and its bytes returned; the host then falls back to Power.
+// A refusal at any of the build's reservations, and at every later one when persistent, or by
+// the budget, leaves the guide empty and its bytes returned, Pairs' and Power's; the host then
+// falls back to Power (causticskit.h:462-465).
 TEST(Guide, RefusedMemoryLeavesItEmpty) {
-    struct Monitor {
-        int calls = 0, refuse = -1;
-    } mon;
-    csk::DeviceDesc dd;
-    dd.memory = [](void* u, int64_t, bool post) {
-        auto& m = *static_cast<Monitor*>(u);
-        return post || m.calls++ != m.refuse;
-    };
-    dd.memory_user = &mon;
-    csk::Device dev(dd);
-    csk::Guide g(dev);
     Rng rng(8);
     Scene const sc = scene(rng, 3, 3);
-    ASSERT_TRUE(g.build(sc.desc()));
-    int const sites = mon.calls;
-    double const bytes = dev.stat("memory.bytes");
-    EXPECT_GE(sites, 9);
+    std::vector<float> const powers{1.0f, 2.0f, 3.0f};
+    double bytes = 0.0;
+    for (bool const persistent : {false, true})
+        for (bool const pairs : {true, false}) {
+            SCOPED_TRACE(testing::Message()
+                         << (pairs ? "Pairs" : "Power") << (persistent ? " persistent" : ""));
+            csktest::Reservations res(persistent);
+            csk::DeviceDesc dd;
+            csk::Device dev(res.on(dd));
+            csk::Guide g(dev);
+            csk::GuideDesc const desc =
+                pairs ? sc.desc() : csk::GuideDesc::power(sc.emitters.data(), 3, powers.data());
+            ASSERT_TRUE(g.build(desc)); // every build first empties the guide
+            int const sites = csktest::each_reservation_refusal(
+                dev.get(), res, [&] { return g.build(desc); },
+                [&](bool ok) {
+                    EXPECT_FALSE(ok);
+                    expect_empty(g);
+                });
+            EXPECT_GE(sites, pairs ? 9 : 4);
+            EXPECT_TRUE(res.reached(pairs ? "guide feedback" : "guide powers"));
+            if (pairs)
+                bytes = dev.stat("memory.bytes");
+        }
     EXPECT_GE(bytes, 9 * 256 * 40.0);
-    for (int k = 0; k < sites; ++k) {
-        ASSERT_TRUE(g.build(sc.desc()));
-        mon.calls = 0;
-        mon.refuse = k;
-        EXPECT_FALSE(g.build(sc.desc()));
-        EXPECT_EQ(dev.error(), CSK_ERROR_OUT_OF_MEMORY);
-        expect_empty(g);
-        EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
-        mon.refuse = -1;
-    }
 
     csk::DeviceDesc small;
     small.memory_budget = static_cast<int64_t>(bytes) - 1;
@@ -664,7 +744,6 @@ TEST(Guide, RefusedMemoryLeavesItEmpty) {
     EXPECT_EQ(tight.error(), CSK_ERROR_OUT_OF_MEMORY);
     expect_empty(t);
     EXPECT_EQ(tight.stat("memory.bytes"), 0.0);
-    std::vector<float> const powers{1.0f, 2.0f, 3.0f};
     ASSERT_TRUE(t.build(csk::GuideDesc::power(sc.emitters.data(), 3, powers.data())));
     EXPECT_TRUE(csk::guide::sample(t.view(), 0, {0.5f, 0.5f}, {0.5f, 0.5f}));
 }
@@ -741,9 +820,11 @@ TEST(Guide, RefusesInvalidDescs) {
     refused([](Scene& s, D&) { std::fill(s.weights.begin(), s.weights.end(), 0.0f); });
     refused([](Scene& s, D&) { std::fill(s.weights.begin(), s.weights.end(), 3e38f); });
     refused([](Scene& s, D&) { s.emitters[1].light = csk::kNone; });
-    refused([](Scene& s, D&) { s.casters[0].id = csk::kNone; });
     refused([](Scene& s, D&) { s.casters[1].radius = -1.0f; });
+    refused([nan](Scene& s, D&) { s.casters[1].radius = nan; });
     refused([nan](Scene& s, D&) { s.casters[1].center[2] = nan; });
+    refused([](Scene& s, D&) { s.casters[1].id = csk::kNone; }); // not the only caster
+    refused([inf](Scene& s, D&) { s.casters[1].radius = inf; });
     refused([](Scene&, D& d) { d.tile_res = 1u << 16; }, CSK_ERROR_OUT_OF_MEMORY);
     refused([](Scene&, D& d) { d.tile_res = 32768; }, CSK_ERROR_OUT_OF_MEMORY);
     refused([](Scene&, D& d) {
@@ -761,8 +842,8 @@ TEST(Guide, RefusesInvalidDescs) {
     });
 }
 
-// A pair without mass is left out, as mr-sanders leaves out the lights NEE never draws,
-// so no sample, even at the ends of [0, 1), has density 0.
+// A pair without mass is left out, as is a light NEE never draws [CK20 eq. 8], so no
+// sample, even at the ends of [0, 1), has density 0.
 TEST(Guide, PairsWithoutMassAreLeftOut) {
     float constexpr top = csk::detail::one_minus_epsilon;
     csk::Device dev(csk::DeviceDesc::defaults());
@@ -806,6 +887,24 @@ TEST(Guide, PairsWithoutMassAreLeftOut) {
     csk::guide::credit(g.feedback(), Channel::Surface, 21, 1.0f);
     ASSERT_TRUE(g.update(1));
     expect_mass(g);
+    // GH6-F3, found by fuzz_guide: a late update flushes t u, the tiny pair's prior per cell
+    // under FTZ, so its unseen cells lose their mass, and its first row is one without mass;
+    // sample() takes the first with mass at u = 0, and the state loads.
+    ASSERT_TRUE(g.update(1u << 24));
+    CSKGuideData const late = get(g);
+    EXPECT_EQ(late.table_func[0], 0.0f);
+    expect_mass(g);
+    EXPECT_TRUE(g.load(g.store()));
+    // The build alone: every cell of the 3e-37 pair is > 0, but its rows' integrals (u / 4)
+    // flush, so the marginal's first rows have no mass.
+    std::vector<float> const flushed{3e-37f, 1.0f};
+    ASSERT_TRUE(g.build(csk::GuideDesc::pairs(em.data(), 2, ca.data(), 1, flushed.data(), 4)));
+    CSKGuideData const built = get(g);
+    EXPECT_EQ(built.n_pairs, 2u);
+    EXPECT_GT(built.table_func[0], 0.0f);
+    EXPECT_EQ(built.table_row_int[0], 0.0f);
+    expect_mass(g);
+    EXPECT_TRUE(g.load(g.store()));
 
     // A light whose weights are all 0 gives mr-sanders' pairs and table without it.
     Rng rng(11);

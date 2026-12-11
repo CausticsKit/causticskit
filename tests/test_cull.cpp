@@ -14,6 +14,8 @@
 
 #include <gtest/gtest.h>
 
+#include "support.h"
+
 CSK_NAMESPACE_USE
 
 namespace {
@@ -287,4 +289,25 @@ TEST(CullMask, CApiAndBudget) {
     csk::Device const small(dd);
     EXPECT_FALSE(csk::CullMask(small, kR0));
     EXPECT_EQ(small.error(), CSK_ERROR_OUT_OF_MEMORY);
+}
+
+// The bits are against the budget (causticskit.h:356), and the host's memory callback refusing
+// them fails the mask's creation too.
+TEST(CullMask, RefusedReservation) {
+    for (bool const persistent : {false, true}) {
+        SCOPED_TRACE(persistent ? "persistent" : "transient");
+        csktest::Reservations res(persistent);
+        csk::DeviceDesc dd;
+        csk::Device const dev(res.on(dd));
+        csk::CullMask mask;
+        int const sites = csktest::each_reservation_refusal(
+            dev.get(), res,
+            [&] {
+                mask = csk::CullMask(dev, kR0);
+                return bool(mask);
+            },
+            [](bool ok) { EXPECT_FALSE(ok); });
+        EXPECT_EQ(sites, 1);
+        EXPECT_TRUE(res.reached("cull mask"));
+    }
 }

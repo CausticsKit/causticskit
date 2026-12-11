@@ -2,7 +2,7 @@
 // points where photons will be collected, so a photon pass stores only the photons some
 // lookup can find. Valid only where those points are known before the photons are stored:
 // SPPM's visible points, or Kern's first diffuse camera hits. Not where they are found after,
-// as a path tracer's caustic lookups at the vertices its paths reach (mr-sanders' order).
+// as a path tracer's caustic lookups at the vertices its paths reach (CK20 Fig. 2's order).
 // The estimate is unchanged only for radii the stored set does not set (PerQuery, Global,
 // Deposited); never with Knn, timed or not, whose kept photons' radii grow as their culled
 // neighbours go.

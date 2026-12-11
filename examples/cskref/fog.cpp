@@ -94,21 +94,18 @@ Image points(csk::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
     return img;
 }
 
-// Ray q's beams [Jar11 7.3; CK20 6.2], of n photons, with HgMedium's beam functor, summed in
-// fixed point as Embree's order is unspecified (conventions.md, Determinism); false if the
-// gather failed. A term, about 7 / n at half a pixel's radius, is summed times n, as FixedSum
-// truncates each to 2^-32.
+// Ray q's beams [Jar11 7.3; CK20 6.2] with HgMedium's beam functor, summed in fixed point as
+// the BVH's order is unspecified (conventions.md, Determinism); false if the gather failed.
 bool beams_on(csk::BeamMap const& map, csk::BeamMapView<csk::RgbBeam> const& view, S1 const& s,
-              csk::beam::Query const& q, uint32_t n, Windows& L) {
-    float const nf = static_cast<float>(n);
+              csk::beam::Query const& q, Windows& L) {
     csk::FixedSum<6> sum;
     bool const ok = map.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
-        Vec3f const v = s.medium(view[i], h, q) * (kt * nf);
+        Vec3f const v = s.medium(view[i], h, q) * kt;
         for (int c = 0; c < 3; ++c)
             sum.add(3 * static_cast<int>(window(s, h.tc)) + c, v[c]);
     });
-    L = {Vec3f{sum.value(0), sum.value(1), sum.value(2)} / nf,
-         Vec3f{sum.value(3), sum.value(4), sum.value(5)} / nf};
+    L = {Vec3f{sum.value(0), sum.value(1), sum.value(2)},
+         Vec3f{sum.value(3), sum.value(4), sum.value(5)}};
     return ok;
 }
 
@@ -125,8 +122,7 @@ Image beams(csk::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
         Rng rng(seed, 2, p);
         Vec3f const o = s.pixel(p, {rng.uniform(), rng.uniform()});
         Windows L;
-        if (!beams_on(map, view, s, {o, kUp, s.lo.z, s.hi.z, rng.uniform(), s.pixel_radius()}, n,
-                      L))
+        if (!beams_on(map, view, s, {o, kUp, s.lo.z, s.hi.z, rng.uniform(), s.pixel_radius()}, L))
             ok = false;
         img[p] = L[0];
         img[kPixels + p] = L[1];
@@ -214,7 +210,8 @@ int dump(S1 const& s, char const* path) {
 // inset r0 from the box's sides (KZ11 5's edges), less the path-traced reference's variance.
 // The bias is negligible here (at fixed radii the RMSE falls as N^-1/2 to 256 passes), so each
 // RMSE slope follows the radii's variance ratio [PPB11 eq. 13]: -0.350 over 4..256 passes
-// (eq. 15 summed, our computation). `smoke` runs one seed and gates nothing.
+// (eq. 15 summed, our computation). A pass refused memory is not counted (not_counted).
+// `smoke` runs one seed and gates nothing.
 int progressive(S1 s, Args args) {
     constexpr uint32_t passes = 256, n = 1u << 16, grid = 12;
     constexpr float alpha = 2.0f / 3.0f, r0 = 0.15f;
@@ -252,26 +249,34 @@ int progressive(S1 s, Args args) {
         std::vector<Vec3f> sum[2] = {std::vector<Vec3f>(m), std::vector<Vec3f>(m)};
         csk::PhotonMap points(dev);
         csk::BeamMap beams(dev);
-        for (uint32_t k = 0; k < passes; ++k) {
+        for (uint32_t k = 0, a = 0; k < passes; ++a) { // a: passes run, failed ones included
             s.beam_radius = csk::radius::global(r0, alpha, k, 1); // [PPB11 eqs. 16-17]
             Beams const pass(dev);
-            if (!points.build(trace(dev, s, n, seed, &pass, k * n),
-                              csk::Radius::global(r0, alpha, k)) || // [PPB11 4]
-                !beams.build(pass, s.beam_radius))
+            bool const built = [&] {
+                Refusal const refusal(refused(a));
+                Pass const photons = trace(dev, s, n, seed, &pass, k * n);
+                return photons &&
+                       points.build(photons, csk::Radius::global(r0, alpha, k)) && // [PPB11 4]
+                       beams.build(pass, s.beam_radius);
+            }();
+            if (!built && !not_counted(dev))
                 return 1;
+            if (!built)
+                continue;
             MapView const pv = points.view<csk::RgbPhoton>();
             csk::BeamMapView<csk::RgbBeam> const bv = beams.view<csk::RgbBeam>();
             for (uint32_t j = 0; j < m; ++j) {
                 Windows const P = points_on(pv, s, {o[j], kUp, s.lo.z, s.hi.z});
                 Windows B;
                 // u_width 1: each beam's own radius [CK20 6.2.1]
-                if (!beams_on(beams, bv, s, {o[j], kUp, s.lo.z, s.hi.z, 1.0f}, n, B))
+                if (!beams_on(beams, bv, s, {o[j], kUp, s.lo.z, s.hi.z, 1.0f}, B))
                     return 1;
                 sum[0][j] = sum[0][j] + P[0] + P[1];
                 sum[1][j] = sum[1][j] + B[0] + B[1];
             }
             for (int e = 0; e < 2; ++e)
                 stats::checkpoint(mse[e], seeds, k + 1, sum[e], ref);
+            ++k;
         }
     }
 

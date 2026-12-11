@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
 CSK_NAMESPACE_BEGIN
 
@@ -22,7 +23,8 @@ struct PhotonNode {
 };
 static_assert(sizeof(PhotonNode) == 24, "a kd-tree node, shared with the device");
 
-// A deposit's header as the host gives it: radius only for the Deposited policy.
+// A deposit's header as the host gives it. radius: the Deposited policy's, and the
+// deposit's clip where its store serves as queries (gpu::Queries); else 0.
 struct Deposit {
     Vec3f pos;
     float radius = 0.0f;
@@ -110,11 +112,38 @@ struct AcceptAll {
     template <class... H> CSK_HD bool operator()(uint32_t, H const&...) const { return true; }
 };
 
+// pick without visibility credits.
+struct SeeNone {
+    template <class... H> CSK_HD void operator()(uint32_t, float, H const&...) const {}
+};
+
 namespace detail {
 
 // Nodes in implicit kd order [Jen01c 2.2]: [lo, hi)'s node is its middle, and ranges of
-// kLeaf or fewer are leaves (8: unsourced, mr-sanders).
+// kLeaf or fewer are leaves (8: unsourced).
 inline constexpr uint32_t kLeaf = 8;
+
+// [lo, hi), the range numbered `code` at `depth` of that tree over n nodes, its first split in
+// the code's top bit; false where a leaf ends the path sooner.
+CSK_HD inline bool level_range(uint32_t n, uint32_t depth, uint32_t code, uint32_t& lo,
+                               uint32_t& hi) {
+    lo = 0;
+    hi = n;
+    for (uint32_t d = depth; d-- > 0;) {
+        if (hi - lo <= kLeaf)
+            return false;
+        uint32_t const mid = lo + (hi - lo) / 2;
+        if (code >> d & 1u)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return true;
+}
+// gather's Scan (walk; 16: unsourced). Against kLeaf's, pbrt-v4's SPPM renders took 0.988-1.004
+// of the time in twelve configurations from 128^2 to 512^2, none measurably more (0.988-1.000
+// at 512^2), and the kd walk's queries on an RTX 3090 took 0.83-0.84 (PLAN.md 23).
+inline constexpr uint32_t kGatherScan = 16;
 
 // x's per-axis distance to the box [lo, hi], 0 inside it (ANN 1.1.2 kd_search.cpp
 // annBoxDistance; nanoflann computeInitialDistances).
@@ -128,11 +157,14 @@ CSK_HD inline Vec3f box_offset(Vec3f x, Vec3f lo, Vec3f hi) {
 // the range (Arya & Mount 1993), from the root's off0. A node and its further side are
 // pushed only if its plane is within its range's reach (nanoflann searchLevel), and the
 // nearer side is walked next without a push (pbrt-v4 aggregates.cpp:558-567). No tree is
-// deeper than 32, so two a level fit.
-template <class Reach2, class Visit>
+// deeper than 32, so two a level fit. A range of Scan nodes or fewer is tested node by node
+// in place of being descended (unsourced): its middle bounds it whether the build split it
+// or not, so every Scan from kLeaf up finds the same nodes within reach, in another order.
+template <uint32_t Scan = kLeaf, class Reach2, class Visit>
 CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& reach2,
                         Visit&& visit, Vec3f off0 = Vec3f(0.0f)) {
     static_assert(kLeaf >= 2, "a node's sides are never empty");
+    static_assert(Scan >= kLeaf, "the build leaves a smaller range unsplit");
     struct Range {
         uint32_t lo, hi;
         Vec3f off;
@@ -147,7 +179,7 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
             auto const reach = reach2(mid);
             if (!(length_squared(r.off) < reach))
                 break;
-            if (r.hi - r.lo <= kLeaf) {
+            if (r.hi - r.lo <= Scan) {
                 for (uint32_t i = r.lo; i < r.hi; ++i)
                     visit(i, length_squared(nodes[i].pos - x));
                 break;
@@ -167,42 +199,55 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
 
 } // namespace detail
 
-// One photon chosen in proportion to kernel x weight(i) x time kernel, among those within
-// gather's open ball, and the scale that turns its flux into the gather's estimate: flux *
-// scale (Conty & Kulla 2020 sec. 6.1; weight per mr-sanders 2bdc5f3, e.g. the luminance a
-// camera path sees).
+// One photon chosen in proportion to kernel x weight(i) x time kernel, among those gather would
+// visit, the product finite, and the scale that turns its flux into the gather's estimate: flux *
+// scale (Conty & Kulla 2020 sec. 6.1's energy / r^2 for the uniform kernel; kernel x weight in
+// general, derived; weight e.g. the luminance a camera path sees); no photon where the scale would
+// not be finite. With `seen`, the walk also reaches each photon's own radius, unclipped, and calls
+// seen(i, kernel x weight x time kernel there) for each photon within it that accept takes, for the
+// visibility a guide learns from (CK20 6.1: "we only use the large radius for accumulating the
+// visibility signal and clip the rendering radius to the pixel footprint").
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;
     CSK_HD explicit operator bool() const { return index != kNone; }
 };
 
-template <class R, class W, class A = AcceptAll>
+template <class R, class W, class A = AcceptAll, class S = SeeNone>
 CSK_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&& weight,
-                          A&& accept = {}) {
+                          A&& accept = {}, S&& seen = {}) {
+    constexpr bool sees = !std::is_same_v<std::decay_t<S>, SeeNone>;
     detail::StreamPick sp{0.0f, q.u};
     uint32_t chosen = kNone;
     float chosen_w = 0.0f;
     detail::walk(
         m.nodes, m.n, q.x,
         [&](uint32_t i) {
-            float const r = kernel_radius(m.nodes[i].csk_reach, q.r);
+            float const r = sees ? m.nodes[i].csk_reach : kernel_radius(m.nodes[i].csk_reach, q.r);
             return r * r;
         },
         [&](uint32_t i, float d2) {
-            float const r = kernel_radius(m.nodes[i].radius, q.r);
-            if (!(d2 < r * r) || !accept(i))
+            float const own = m.nodes[i].radius, r = kernel_radius(own, q.r);
+            bool const in = d2 < r * r;
+            if (!(sees ? d2 < own * own : in) || !accept(i))
                 return;
             float const hw = weight(i);
-            float const w =
-                kernel(k, hw, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
-            if (sp.add(w)) {
+            float const t = time_kernel(m.times ? m.times + i : nullptr, q.time);
+            if constexpr (sees)
+                seen(i, kernel(k, hw, d2, own) * t);
+            if (!in)
+                return;
+            float const w = kernel(k, hw, d2, r) * t;
+            if (detail::is_finite(w) && sp.add(w)) {
                 chosen = i;
                 chosen_w = hw;
             }
         },
         detail::box_offset(q.x, m.lo, m.hi));
-    return chosen == kNone ? Picked{} : Picked{chosen, sp.sum / chosen_w};
+    if (chosen == kNone)
+        return {};
+    float const scale = sp.sum / chosen_w;
+    return detail::is_finite(scale) ? Picked{chosen, scale} : Picked{};
 }
 
 // Every photon within its kernel radius of q.x: visit(i, kernel x time kernel), the
@@ -211,11 +256,13 @@ CSK_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W
 // query (q.r = 0) over a Deposited map finds every deposit whose own ball holds q.x: with
 // SPPM's visible points deposited at their pixels' radii, the pixels a photon at q.x
 // credits, the classic style's lookup [HJ09; pbrt-v3 16.2]. There a deposited radius of 0
-// holds nothing and one of +inf weighs 0, so neither is visited.
+// holds nothing and one of +inf weighs 0, so neither is visited. Nor is a photon whose weight
+// is not finite, e.g. from a radius below about 5e-20 without FTZ or a time width near 0:
+// non-finite values become 0 (PLAN.md 7).
 template <class R, class V, class A = AcceptAll>
 CSK_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
                           A&& accept = {}) {
-    detail::walk(
+    detail::walk<detail::kGatherScan>(
         m.nodes, m.n, q.x,
         [&](uint32_t i) {
             float const r = kernel_radius(m.nodes[i].csk_reach, q.r);
@@ -227,7 +274,7 @@ CSK_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V
                 return;
             float const w =
                 kernel(k, 1.0f, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
-            if (w > 0.0f)
+            if (w > 0.0f && detail::is_finite(w))
                 visit(i, w);
         },
         detail::box_offset(q.x, m.lo, m.hi));
@@ -366,8 +413,8 @@ CSK_HD inline void walk_ray(PhotonNode const* nodes, uint32_t n, Vec3f lo, Vec3f
 // projection t_i = (x_i - o).d in [t0, t1), Jar08 eq. 18's cylinder, so segments tiling a
 // ray count it once, and its distance to the ray below r_i = kernel_radius(radius_i,
 // q.r(t_i)). visit(i, t_i, w), w the 2D kernel there [Jar08 eqs. 21-22] times the time
-// kernel; accept(i) runs first, as in gather. The estimate is the sum of w times the host's
-// functor, e.g. HgMedium's.
+// kernel, finite and > 0 as gather's; accept(i) runs first, as in gather. The estimate is the
+// sum of w times the host's functor, e.g. HgMedium's.
 template <class R, class V, class A = AcceptAll>
 CSK_HD inline void gather_ray(PhotonMapView<R> const& m, RayQuery const& q, Kernel k, V&& visit,
                               A&& accept = {}) {
@@ -385,7 +432,7 @@ CSK_HD inline void gather_ray(PhotonMapView<R> const& m, RayQuery const& q, Kern
                 return;
             float const w =
                 kernel(k, 1.0f, d2, r) * time_kernel(m.times ? m.times + i : nullptr, q.time);
-            if (w > 0.0f)
+            if (w > 0.0f && detail::is_finite(w))
                 visit(i, t, w);
         });
 }

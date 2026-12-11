@@ -73,7 +73,8 @@ static_assert(sizeof(CSKPhotonHeader) == sizeof(PhotonNode) &&
                   offsetof(CSKPhotonHeader, host_bits) == offsetof(PhotonNode, host_bits),
               "the C ABI's node");
 static_assert(sizeof(CSKBeamHeader) == sizeof(beam::Header) &&
-                  offsetof(CSKBeamHeader, host_bits) == offsetof(beam::Header, host_bits),
+                  offsetof(CSKBeamHeader, host_bits) == offsetof(beam::Header, host_bits) &&
+                  offsetof(CSKBeamHeader, cone_slope) == offsetof(beam::Header, cone_slope),
               "the C ABI's beam");
 static_assert(sizeof(CSKPhotonTime) == sizeof(PhotonTime), "the C ABI's time");
 static_assert(sizeof(CSKQuery) == sizeof(Query) &&
@@ -86,6 +87,10 @@ static_assert(sizeof(CSKBeamQuery) == sizeof(beam::Query) &&
 static_assert(sizeof(CSKBeamHit) == sizeof(beam::Hit), "the C ABI's beam hit");
 
 namespace detail {
+
+inline beam::PixelFootprint footprint(CSKPixelFootprint const& f) {
+    return {{f.eye[0], f.eye[1], f.eye[2]}, f.angle};
+}
 
 using PassHandle = Handle<CSKPass, cskRetainPass, cskReleasePass>;
 
@@ -238,9 +243,11 @@ class PhotonMap : public Handle<CSKPhotonMap, cskRetainPhotonMap, cskReleasePhot
 
     // Takes the pass's deposits, leaving it empty, but not those its blocks still buffer
     // (Pass); on failure the map is empty and the device's error set, and refused
-    // arguments leave the pass as it was (cskPhotonMapBuild).
-    template <class R> bool build(PhotonPass<R> const& pass, Radius const& r) {
-        return cskPhotonMapBuild(get(), pass.get(), &r.desc);
+    // arguments leave the pass as it was (cskPhotonMapBuild). With `gpu`, the same map, its
+    // Knn radii found on that GPU device where it takes them (cskPhotonMapBuildWith).
+    template <class R>
+    bool build(PhotonPass<R> const& pass, Radius const& r, Device const& gpu = {}) {
+        return cskPhotonMapBuildWith(get(), pass.get(), &r.desc, gpu.get());
     }
     // Photons [0, count) in as many builds as the device's memory allows, each over a range
     // of them in order: trace(first, last) deposits the range's photons in the pass's
@@ -408,8 +415,7 @@ class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
     // (CSKBeamMapDesc).
     explicit BeamMap(Device const& d, void* rtc_device = nullptr, uint32_t np = 16)
         : Handle(new_map(d, rtc_device, np)) {}
-    // With Embree's build quality and scene flags too: passes filled to their derived
-    // capacity that failed at HIGH built at LOW (PLAN.md 7).
+    // With Embree's build quality and scene flags too (CSKBeamMapDesc).
     explicit BeamMap(Device const& d, BeamMapDesc const& bd)
         : Handle(cskNewBeamMap(d.get(), &bd)) {}
     // A desc's address would pass for rtc_device: the desc goes by reference.
@@ -427,8 +433,12 @@ class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
         CSKBeamMapData const d = data();
         if (d.count && d.record_bytes != sizeof(R))
             return {};
-        return {reinterpret_cast<beam::Header const*>(d.headers), static_cast<R const*>(d.records),
-                reinterpret_cast<PhotonTime const*>(d.times), d.count};
+        return {reinterpret_cast<beam::Header const*>(d.headers),
+                static_cast<R const*>(d.records),
+                reinterpret_cast<PhotonTime const*>(d.times),
+                d.count,
+                nullptr,
+                detail::footprint(d.pixel_footprint)};
     }
     uint32_t size() const { return data().count; }
     uint32_t generation() const { return data().generation; }

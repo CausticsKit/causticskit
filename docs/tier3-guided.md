@@ -32,8 +32,8 @@ cone. This page covers them.
      Ω is the caster's solid angle seen from the camera (`sphere_solid_angle` gives 2π, a
      hemisphere, from inside the sphere). p is the light's average NEE pdf from the caster's
      centre, and w the mean of radiance / pdf over those samples [CK20 §4.2]. mr-sanders
-     averages p over the centre and six points on its sphere, and takes w as the light's
-     power over p (`caustic_guiding.cpp`:59-70).
+     departs from it, with no source: it averages p over the centre and six points on its
+     sphere, and takes w as the light's power over p.
    - The priors, normalised, are the first pass's table, and keep a share 1/(k + 1) of
      pass k's, the rest learned [CK20 eq. 7]. A pair with prior 0 is left out.
 
@@ -49,6 +49,10 @@ cone. This page covers them.
    host.walk_photon(a.origin, a.dir, flux, /*record.guide*/ l.id, /*first hit*/ l.target, out);
    ```
 
+   - **No casters.** With one caster of infinite radius, skip `aim` and `aim_infinite`: emit
+     as Power does, your own `SampleLe` taking `l.u_point` and `l.u_dir`, and divide by
+     `l.density` in place of Power's pmf. Each tile is then a histogram over the light's own
+     sampling [FG+ 4.1].
    - **Aim's cone.** From outside the caster's sphere, `aim` maps the cell's sample into
      the cone the sphere subtends, preserving solid angle; from inside the sphere, into
      the whole sphere of directions (S0's case). `power_scale` is that solid angle over the
@@ -56,16 +60,17 @@ cone. This page covers them.
    - **The first-hit test.** Pairs' cones overlap, so CK20 rejects rather than accounts for
      the overlap (§4.1, Fig. 5). The walk traces the photon's first ray, and if the first
      surface hit is not caster `l.target` (your id from `CSKCaster::id`), the photon stores
-     nothing and ends. Each light path is then counted by its own pair only. S0's walk
+     nothing and ends; `l.target` kNone, the only caster, takes any hit. Each light path is
+     then counted by its own pair only. S0's walk
      drops those photons without a test, because it stores only after a mirror bounce; a
      scene with several casters needs the test.
    - `l.id` goes into the record (`csk::RgbPhoton::guide`, or your own field) so that a
      lookup can credit it.
    - Optionally, `csk::Radius::deposited()` with each photon's footprint is CK20's own
      radius [CK20 eq. 5]. `Aim`'s cone is one photon's, so with n photons a pass the
-     footprint is `(a.cone_radius + a.cone_spread · distance) / sqrt(n)` (mr-sanders
-     `photon_tracer.cpp`:203, for its beams, whose n is the n_photons · p_beam photons that
-     keep them).
+     footprint is `(a.cone_radius + a.cone_spread · distance) / sqrt(n)`, a disk of 1/n of
+     the cone's area [CK20 §4.3]. For beams, n is the n_photons · p_beam photons that keep
+     them (unsourced).
 
 3. **Credits** at every lookup, from any thread: the luminance a photon adds, to its cell.
 

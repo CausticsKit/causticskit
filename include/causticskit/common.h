@@ -5,7 +5,7 @@
 
 /* Layout of the views the core reads from runtime-built data. The host's copy is
    compiled in through cskDeviceDescInit and checked at device creation. */
-#define CSK_VIEW_VERSION 3
+#define CSK_VIEW_VERSION 4
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 #define CSK_HD __host__ __device__

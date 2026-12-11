@@ -1,16 +1,25 @@
 #include "device.h"
 
-#include <algorithm>
 #include <exception>
 #include <limits>
 #include <string>
 #include <utility>
-#if defined(__linux__)
-#include <cstdio>
-#include <fstream>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 #include "fp_env.h"
+#include "isa.h"
 
 #if CSK_TASKING_TBB
 #include <tbb/parallel_for.h>
@@ -31,46 +40,38 @@ uint64_t thread_key() noexcept {
     return t_thread;
 }
 
-// mr-sanders core/sys_info.cpp, which reads Linux only; 0 where RAM cannot be read.
-#if defined(__linux__)
-size_t total_ram_mb() {
-    std::ifstream f("/proc/meminfo");
-    if (!f.is_open())
-        return 0;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (line.rfind("MemTotal:", 0) == 0) {
-            size_t kb = 0;
-            if (std::sscanf(line.c_str(), "MemTotal: %zu", &kb) == 1)
-                return kb / 1024;
-            return 0;
-        }
-    }
-    return 0;
-}
-#else
-size_t total_ram_mb() {
-    return 0;
-}
-#endif
-
-// mr-sanders post/lens_effects.cpp transform_budget_bytes: a quarter of RAM, at least 1 GiB.
+// The physical RAM, read as Cycles' system_physical_ram (intern/cycles/util/system.cpp);
+// 1 GiB where it cannot be read.
 int64_t automatic_budget() {
-    int64_t const total_mb = static_cast<int64_t>(total_ram_mb());
-    int64_t const quarter = (total_mb / 4) * 1024 * 1024;
-    return std::max<int64_t>(quarter, int64_t{1} << 30);
+    int64_t ram = 0;
+#if defined(_WIN32)
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof(m);
+    if (GlobalMemoryStatusEx(&m))
+        ram = static_cast<int64_t>(m.ullTotalPhys);
+#elif defined(__APPLE__)
+    uint64_t bytes = 0;
+    size_t len = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &len, nullptr, 0) == 0)
+        ram = static_cast<int64_t>(bytes);
+#elif defined(__linux__)
+    if (long pages = sysconf(_SC_PHYS_PAGES); pages > 0)
+        ram = int64_t{pages} * sysconf(_SC_PAGESIZE);
+#endif
+    return ram > 0 ? ram : int64_t{1} << 30;
 }
 
 } // namespace
 
 CSKDeviceImpl::CSKDeviceImpl(CSKDeviceDesc const& d)
-    : desc(d), serial(g_serial.fetch_add(1, std::memory_order_relaxed)) {
+    : desc(d), serial(g_serial.fetch_add(1, std::memory_order_relaxed)),
+      isa_level(csk::detail::isa_level()) {
     set_budget(desc.memory_budget);
     for (char const* name :
          {"device.dispatches", "pass.failed", "photon_map.deposits", "photon_map.build_seconds",
           "photon_map.take_seconds", "photon_map.copy_seconds", "photon_map.top_seconds",
           "photon_map.bottom_seconds", "photon_map.payload_seconds", "photon_map.radius_seconds",
-          "photon_map.reach_seconds", "beam_map.beams", "beam_map.build_seconds",
+          "photon_map.reach_seconds", "beam_map.beams", "beam_map.pieces", "beam_map.build_seconds",
           "guide.build_seconds"})
         stats_.emplace(name, 0.0);
 #if CSK_TASKING_TBB
@@ -81,7 +82,7 @@ CSKDeviceImpl::CSKDeviceImpl(CSKDeviceDesc const& d)
 #endif
 }
 
-void CSKDeviceImpl::record(CSKError code, char const* message) noexcept {
+void CSKDeviceImpl::record(CSKError code, char const* message, CSKSeverity severity) noexcept {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         uint64_t const key = thread_key();
@@ -100,7 +101,7 @@ void CSKDeviceImpl::record(CSKError code, char const* message) noexcept {
         }
     }
     if (desc.error)
-        desc.error(desc.error_user, code, CSK_SEVERITY_ERROR, message);
+        desc.error(desc.error_user, code, severity, message);
 }
 
 CSKError CSKDeviceImpl::take_error(char const** message) noexcept {
@@ -161,7 +162,7 @@ void CSKDeviceImpl::set_budget(int64_t b) {
     budget_.store(b == CSK_MEMORY_BUDGET_AUTO ? automatic_budget() : b, std::memory_order_relaxed);
 }
 
-void CSKDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const& fn) {
+void CSKDeviceImpl::parallel_for(uint32_t n, Call call, void const* fn) {
     if (n == 0)
         return;
     add_stat("device.dispatches", 1.0);
@@ -169,12 +170,14 @@ void CSKDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const
         // Nothing may unwind into the host's job system: keep the first exception and
         // skip the remaining tasks.
         struct Run {
-            std::function<void(uint32_t)> const* fn;
+            Call call;
+            void const* fn;
             std::atomic<bool> failed{false};
             std::mutex mutex;
             std::exception_ptr error;
         } run;
-        run.fn = &fn;
+        run.call = call;
+        run.fn = fn;
         desc.dispatch(
             desc.dispatch_user, n,
             [](void* u, uint32_t i) {
@@ -183,7 +186,7 @@ void CSKDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const
                     return;
                 try {
                     csk::detail::FtzScope const ftz;
-                    (*r.fn)(i);
+                    r.call(r.fn, i);
                 } catch (...) {
                     std::lock_guard<std::mutex> lock(r.mutex);
                     if (!r.failed.exchange(true))
@@ -195,9 +198,9 @@ void CSKDeviceImpl::parallel_for(uint32_t n, std::function<void(uint32_t)> const
             std::rethrow_exception(run.error);
         return;
     }
-    auto const task = [&fn](uint32_t i) {
+    auto const task = [call, fn](uint32_t i) {
         csk::detail::FtzScope const ftz;
-        fn(i);
+        call(fn, i);
     };
 #if CSK_TASKING_TBB
     // TBB cancels the rest and rethrows the first exception here.

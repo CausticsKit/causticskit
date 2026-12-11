@@ -56,6 +56,12 @@ for (i : pixels)                              // any threads
 The mask is Kern23 §3.7's: photons no visible point can reach are never stored. Size it
 for r0, since radii only shrink.
 
+On a GPU, `csk::gpu::CullMask mask(gpu, r0)` holds the same bits on the device, and
+`mask.view()` is the same view for the host's device code: the launch that finds the
+visible points marks, and the launch that fills the deposit slots stores only where the
+mask keeps. `mask.clear()` is queued on the device's stream and does not wait, so it goes
+before the iteration's marks there (a host that marks on another stream orders it itself).
+
 **Iterations larger than memory.** `run_passes` replaces the build when one iteration's
 photons may not fit. It traces, builds and gathers over consecutive ranges of the
 iteration's photons, and a build that runs out of room is retried over half its range. The
@@ -73,6 +79,11 @@ The sums then span the ranges, and `sppm_update` runs once after the call. Both 
 are called on the calling thread, may run parallel loops inside, and must not throw. A
 `Knn` radius depends on the whole set, so a `Knn` run is one build. `cskref` does not need
 `run_passes`: S0's iterations are small.
+
+A GPU host runs the same loop on the device: `gmap.run_passes(deposits, n, radius, trace,
+gather)` with a `csk::gpu::Deposits`; `trace` launches the range's waves into the store's
+slots and compacts each. A store that outgrows its capacity is retried as a build out of room
+is; while it may be, `compact(count)` returns false without an error, and `trace` may stop.
 
 ## Classic
 
@@ -95,6 +106,28 @@ csk::gather(view, csk::Query{x}, csk::Kernel::Uniform, [&](uint32_t j, float) {
 ```
 
 A point query (`Query::r` = 0) finds every visible point within its own radius.
+
+On a GPU the photon walk need not gather where it deposits. It can store its deposits in a
+`csk::gpu::Deposits` store, as the photon-storing style does, and let the visible points' map
+find every (deposit, visible point) pair, by the kd walk or, under an IAS or GAS, on the RT
+cores through the library's own OptiX module. The host's kernel then credits the pairs:
+
+```cpp
+csk::gpu::Pairs pairs(gpu);
+gmap.find_pairs(csk::gpu::Queries(store.arrays()), pairs, [&](uint64_t, uint64_t) {
+    credit<<<blocks, threads, 0, stream>>>(pairs.view(), csk::gpu::records(store.arrays()),
+                                           gmap.records<uint32_t>());
+});
+// credit, pair k: the deposit deposits[view.query(k)] with host_bits(view.query(k)), the
+// pixel pixels[view.deposit(k)]
+```
+
+The photons are stored at radius 0 (`{x, 0, bits}`), so each is a point query.
+
+The pairs are the visits `csk::gather` makes, so the credit is the walk's visit, moved into a
+kernel of its own. With pbrt-v4's BSDFs on an RTX 3090, finding the pairs on the RT cores and
+crediting them took 0.48 to 0.78 of the kd walk's time in five of six measured cases, and the
+same time in the sixth.
 
 ## Checks
 

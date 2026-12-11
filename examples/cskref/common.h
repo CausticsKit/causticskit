@@ -65,16 +65,51 @@ template <class F> void parallel_for(uint32_t n, F&& f) {
         t.join();
 }
 
+// PLAN.md 7's failures, made to happen so that the hosts' responses can be checked: main's
+// options, and the passes that failed or were retried and the guides refused. The devices'
+// memory callback refuses every reservation while `refusing` is set.
+struct Faults {
+    uint32_t every = 0;   // --refuse-passes m: passes p with p mod m = m - 1 are refused
+    int64_t capacity = 0; // --capacity n: S0's passes hold n deposits
+    bool guide = false;   // --refuse-guide: the Pairs guide's build is refused
+    std::atomic<bool> refusing{false};
+    std::atomic<uint32_t> failed{0};
+    bool any() const { return every || capacity || guide; }
+};
+inline Faults faults;
+
+// Whether pass p, counting failed ones, is refused.
+inline bool refused(uint32_t p) {
+    return faults.every && p % faults.every == faults.every - 1;
+}
+
+// Refuses every reservation while it lives, if `on`.
+struct Refusal {
+    explicit Refusal(bool on) { faults.refusing = on; }
+    ~Refusal() { faults.refusing = false; }
+};
+
+// After a failed build: whether it was refused memory, so that PLAN.md 7's standalone host
+// does not count the pass (its index, and SPPM's iteration, stay put) and runs it again.
+inline bool not_counted(csk::Device const& dev) {
+    if (dev.error() != CSK_ERROR_OUT_OF_MEMORY)
+        return false;
+    ++faults.failed;
+    return true;
+}
+
 inline csk::Device new_device() {
     csk::DeviceDesc d;
-    d.error = [](void*, CSKError, CSKSeverity, char const* m) {
-        std::fprintf(stderr, "causticskit: %s\n", m);
+    d.error = [](void*, CSKError e, CSKSeverity, char const* m) {
+        // Faults' failures are counted, not printed.
+        if (!faults.any() || (e != CSK_ERROR_OUT_OF_MEMORY && e != CSK_ERROR_CAPACITY))
+            std::fprintf(stderr, "causticskit: %s\n", m);
     };
+    d.memory = [](void*, int64_t, bool post) { return post || !faults.refusing; };
     return csk::Device(d);
 }
 
-// A photon walk's bounces, and S1's path tracer's after the floor (MRS bounce_kernel.h:148
-// kMaxCausticBounces).
+// A photon walk's bounces, and S1's path tracer's after the floor (16: unsourced).
 inline constexpr int kMaxBounces = 16;
 
 using Pass = csk::PhotonPass<csk::RgbPhoton>;

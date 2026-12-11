@@ -240,7 +240,7 @@ TEST(Pass, DerivedCapacity) {
         for (uint32_t rb : {0u, 4u, 100u})
             for (bool timed : {false, true}) {
                 int64_t const deposit =
-                    (kind == CSK_PASS_BEAMS ? 32 : 24) + int64_t{rb} + (timed ? 8 : 0);
+                    (kind == CSK_PASS_BEAMS ? 36 : 24) + int64_t{rb} + (timed ? 8 : 0);
                 EXPECT_EQ(cskPassCapacity(new_pass(d.get(), kind, rb, timed).get()),
                           budget / (3 * deposit));
             }
@@ -361,7 +361,7 @@ Deposits make_block(Spec const& s, uint32_t key, uint32_t n, Deposits& kept) {
             }
             std::memcpy(h, &p, sizeof(p));
         } else {
-            CSKBeamHeader b{{f, 1.0f, 2.0f}, {3.0f, f, 4.0f}, 0.1f * f, 0, uint16_t(i)};
+            CSKBeamHeader b{{f, 1.0f, 2.0f}, {3.0f, f, 4.0f}, 0.1f * f, 0, uint16_t(i), 0.01f * f};
             if (i % 7 == 3) {
                 (i % 2 ? b.p0 : b.p1)[i % 3] = i % 4 == 1 ? kNan : kInf;
                 drop = true;

@@ -1,6 +1,6 @@
-// The GPU photon map: a CPU map's deposits on the device, each record and node interleaved
-// (optix::Photon), and the acceleration structure over their balls (plan-m3 2.3-2.5); under
-// NONE, the kd walk's, the CPU map's arrays (PLAN.md Q17).
+// The GPU photon map: a CPU or GPU map's deposits copied, or a pass's built on the device, each
+// record and node interleaved (optix::Photon), and the acceleration structure over their balls
+// (plan-m3 2.3-2.5); under NONE, the kd walk's, two arrays as a CPU map's (PLAN.md Q17).
 #pragma once
 
 #include <causticskit/causticskit_gpu.h>
@@ -15,20 +15,46 @@ CSK_API_NAMESPACE_BEGIN
 struct CSKGpuPhotonMapImpl : csk::detail::Object {
     CSKGpuPhotonMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc);
 
-    // cskGpuPhotonMapUpload after its argument checks; a failure leaves the map empty.
+    // cskGpuPhotonMapUpload, Download and CopyFrom after their argument checks. A failure
+    // leaves the map copied into empty, but for a copy's on the other map's device, which
+    // leaves both maps as they were.
     void upload(CSKPhotonMapImpl const& cpu);
-    // cskGpuPhotonMapBuild (store null) and BuildDeposits after their argument checks, on the
-    // emptied map: over a's deposits, the store's taken or else a's copied; a failure leaves
-    // the map empty.
-    void build(CSKGpuDepositArrays const& a, CSKGpuDepositsImpl* store,
-               CSKRadiusDesc const& radius);
-    // Empties the map, keeping its photons' memory for the next upload or build.
+    void download(CSKPhotonMapImpl& cpu) const;
+    void copy_from(CSKGpuPhotonMapImpl const& from);
+    // cskGpuPhotonMapBuild and BuildDeposits (`what`) after their argument checks, on the
+    // emptied map, over a's deposits, which it copies; a failure leaves the map empty.
+    void build(CSKGpuDepositArrays const& a, CSKRadiusDesc const& radius, char const* what);
+    // Empties the map, keeping its photons' memory for the next upload, copy or build.
     void empty() noexcept;
     void clear() noexcept;
     CSKGpuPhotonMapData data() const { return data_; }
     CSKGpuMapDesc const& desc() const { return desc_; }
+    // Under an IAS or GAS: its GAS, and a photon's bytes.
+    uint64_t gas() const { return map_.accel.gas(); }
+    std::size_t pitch() const { return pitch_; }
 
   private:
+    // A map's photons as a CPU map holds them (PLAN.md Q17): nodes with their radii (and
+    // reach, for a kd walk), in kd order if `kd`, then records and times, in host or any
+    // device's memory (unified addressing), and what else a CPU map keeps.
+    struct Source {
+        void const *nodes, *records, *times;
+        uint32_t n, record_bytes;
+        float lo[3], hi[3];
+        CSKRadiusPolicy policy;
+        uint32_t generation;
+        bool kd;
+    };
+    // The map's Source on its device: under NONE its arrays, under an accel copies made apart
+    // from its photons, which for a kd walk (`walk`) are put in kd order as build() orders
+    // them, if they are in none, and given their reach; under an accel it waits for the stream.
+    struct Layout {
+        csk::detail::DeviceMemory nodes, records;
+        Source source;
+    };
+    Layout layout(char const* what, bool walk) const;
+    // upload's and copy_from's: copies `m` into the emptied map, then builds its structure.
+    void take(Source const& m, char const* what);
     // photons_ for n photons of record_bytes; throws a Failure.
     void reserve(uint32_t n, uint32_t record_bytes, char const* what);
     // Queues the copy of n packed rows of `bytes` from device memory into each photon at
@@ -42,6 +68,8 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     csk::detail::DeviceMemory photons_; // under an accel
     std::size_t pitch_ = 0;             // a photon's bytes
     CSKGpuPhotonMapData data_;
+    CSKRadiusPolicy policy_ = CSK_RADIUS_KNN; // as CSKPhotonMapImpl's
+    bool kd_ = false;                         // whether the photons are in kd order
 };
 
 CSK_API_NAMESPACE_END

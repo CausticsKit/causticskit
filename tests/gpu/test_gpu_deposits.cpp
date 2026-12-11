@@ -3,9 +3,12 @@
 // or none, downloaded into a CPU pass as the host's own pushes, the capacity's failure until
 // Clear, Clear after an abandoned wave, a Download whose copy fails keeping the store and one
 // the pass refuses dropping it (critic G16), the memory the device accounts for and the host
-// copy its parent does (critic G15), refusals, and two GPUs downloading into one pass (GL12).
+// copy its parent does (critic G15), refusals, two GPUs downloading into one pass (GL12), a
+// host's CUDA error pending (plan-m5 GH3a), and runs of builds over a store (PLAN.md 7).
 #include <causticskit/causticskit_gpu.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +18,8 @@
 #include <map>
 #include <random>
 #include <set>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -414,8 +419,8 @@ TEST(GpuDeposits, TwoGpusDownloadIntoOnePass) {
 }
 
 // Plan-m3 GL8: a compact past the capacity fails the store as a whole, its wave's flags zeroed;
-// Compact, Download and GetArrays fail until Clear, which empties it. A store filled to exactly
-// its capacity has not failed.
+// Compact (with the error once, as cskPassAppend), Download and GetArrays fail until Clear,
+// which empties it. A store filled to exactly its capacity has not failed.
 TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -441,7 +446,7 @@ TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
     EXPECT_TRUE(flags_clear(dep));
     csk::PhotonPass<RgbPhoton> pass(cpu);
     EXPECT_FALSE(dep.compact(0));
-    EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
+    EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
     EXPECT_FALSE(dep.download(pass, 0));
     EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
     CSKGpuDepositArrays a{};
@@ -551,7 +556,8 @@ TEST(GpuDeposits, FailedCopyKeepsTheStoreRefusedAppendDropsIt) {
 // time arrays, flags and index, CUB's scratch, and the store's arrays) fails it, holding nothing;
 // Compact allocates nothing (the creation's scratch serves any count up to the slots); a refused
 // host copy, the parent's, fails the Download and keeps the store, which the next Download
-// appends; a pass on the parent that refuses the append drops it (critic G16).
+// appends; a pass on the parent that refuses the append drops it (critic G16). Each with every
+// later allocation refused too (plan-m5 GH3e).
 TEST(GpuDeposits, EachRefusalCanBeRetried) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -559,7 +565,9 @@ TEST(GpuDeposits, EachRefusalCanBeRetried) {
     csk::Device const parent = r.parent(), cpu(csk::DeviceDesc::defaults());
     Stream s;
     csk::gpu::Device const gdev = on(s, &parent, &r);
-    for (bool const timed : {false, true}) {
+    for (int const mode : {0, 1, 2, 3}) {
+        bool const timed = mode & 1;
+        r.persistent = mode > 1;
         auto const make = [&] { return csk::gpu::Deposits<RgbPhoton>(gdev, 100, timed); };
         auto const none = [&] {
             EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
@@ -592,6 +600,7 @@ TEST(GpuDeposits, EachRefusalCanBeRetried) {
         EXPECT_EQ(dep.arrays().count, 0u);
         EXPECT_EQ(parent.stat("memory.bytes"), copy);
         EXPECT_EQ(refusing.count(), 0);
+        r.refuse = 0;
     }
     EXPECT_EQ(r.allocs, r.frees);
 }
@@ -699,4 +708,173 @@ TEST(GpuDeposits, RefusesWhatItCannotHold) {
     EXPECT_FALSE(cskGpuDepositsCompact(nullptr, 0));
     EXPECT_FALSE(cskGpuDepositsClear(nullptr));
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
+}
+
+// Plan-m5 GH3a (causticskit_gpu.h:9-11): with a CUDA error of the host's pending, a Compact of
+// stored slots and the Download of a non-empty store do nothing and fail with CSK_ERROR_DEVICE,
+// leaving it pending; Compact(0) and an empty store's Download make no CUDA call
+// (causticskit_gpu.h:276, 284), so they succeed.
+TEST(GpuDeposits, LeavesAnErrorNotItsOwn) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Stream s;
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    csk::gpu::Device gdev = on(s);
+    csk::gpu::Deposits<RgbPhoton> dep(gdev, 8);
+    csk::PhotonPass<RgbPhoton> pass(cpu);
+    OnDevice const stored(dep, wave(8, 10, true), 8, s);
+    auto const refused = [&](bool ok) {
+        EXPECT_FALSE(ok);
+        std::string m;
+        EXPECT_EQ(gdev.error(&m), CSK_ERROR_DEVICE);
+        EXPECT_NE(m.find("pending"), std::string::npos) << m;
+        EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+    };
+    ASSERT_TRUE(host_error());
+    EXPECT_TRUE(dep.compact(0));
+    EXPECT_TRUE(dep.download(pass, 0));
+    refused(dep.compact(8));
+    EXPECT_EQ(dep.arrays().count, 0u);
+    EXPECT_TRUE(read<uint8_t>(dep.slots().stored, 8) == std::vector<uint8_t>(8, 1));
+    ASSERT_TRUE(dep.compact(8));
+    ASSERT_TRUE(host_error());
+    refused(dep.download(pass, 0));
+    EXPECT_EQ(dep.arrays().count, 8u);
+    EXPECT_EQ(pass.count(), 0);
+    ASSERT_TRUE(dep.download(pass, 0));
+    EXPECT_EQ(pass.count(), 8);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// cskGpuPhotonMapRunPasses: a store of 1000 deposits takes 5000 photons, a deposit each in waves of
+// 256, in ranges halved until they fit (625), each retry a warning and no error, its Compact false
+// meanwhile, however often the host calls it; each range's map holds the range's deposits, the
+// store is emptied, and the next run starts at 625. A Knn run is one build, which the store's
+// capacity fails as a whole, with one error from Compact and the run's. A build out of the
+// device's memory is retried as the store; a CUDA error the host's trace, or its use before the
+// last range, leaves pending fails the run, which leaves the map empty, and stays the host's.
+// Refused: a timed store's Deposited radius; no photons calls nothing.
+TEST(GpuDeposits, RunPassesHalveToTheStore) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    struct Said {
+        std::atomic<int> warnings{0}, errors{0};
+    } said;
+    csk::DeviceDesc dd = csk::DeviceDesc::defaults();
+    dd.error = [](void* u, CSKError, CSKSeverity severity, char const*) {
+        auto& s = *static_cast<Said*>(u);
+        ++(severity == CSK_SEVERITY_WARNING ? s.warnings : s.errors);
+    };
+    dd.error_user = &said;
+    csk::Device cpu(dd);
+    Stream s;
+    csk::gpu::Device gdev = on(s, &cpu);
+    uint32_t const slots = 256, n = 5000;
+    csk::gpu::Deposits<RgbPhoton> dep(gdev, slots, false, 1000);
+    csk::gpu::MapDesc md;
+    md.accel = CSK_GPU_ACCEL_NONE;
+    csk::gpu::PhotonMap map(gdev, md);
+    std::vector<Stored> const w = wave(n, 3, true);
+    Stored* all = nullptr;
+    ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&all), n * sizeof(Stored)), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(all, w.data(), n * sizeof(Stored), cudaMemcpyHostToDevice), cudaSuccess);
+    std::vector<std::pair<uint64_t, uint64_t>> traced, used;
+    bool refused = false;
+    uint64_t pending_at = n, pending_use_at = n; // the range whose trace or use leaves a CUDA
+                                                 // error pending
+    auto const run = [&](csk::gpu::Deposits<RgbPhoton>& d, csk::Radius const& r) {
+        traced.clear();
+        used.clear();
+        refused = false;
+        return map.run_passes(
+            d, n, r,
+            [&](uint64_t first, uint64_t last) {
+                traced.emplace_back(first, last);
+                for (uint64_t at = first; at < last; at += slots) {
+                    auto const k = static_cast<uint32_t>(std::min<uint64_t>(slots, last - at));
+                    queue_stores(d.slots(), all + at, k, s.s);
+                    refused |= !d.compact(k); // and goes on
+                }
+                if (first == pending_at) {
+                    EXPECT_TRUE(host_error());
+                }
+            },
+            [&](uint64_t first, uint64_t last) {
+                used.emplace_back(first, last);
+                EXPECT_EQ(map.size(), last - first);
+                if (first == pending_use_at) {
+                    EXPECT_TRUE(host_error());
+                }
+            });
+    };
+    auto const covered = [&] {
+        ASSERT_FALSE(used.empty());
+        EXPECT_EQ(used.front().first, 0u);
+        EXPECT_EQ(used.back().second, n);
+        for (std::size_t i = 1; i < used.size(); ++i)
+            EXPECT_EQ(used[i].first, used[i - 1].second);
+    };
+    ASSERT_TRUE(run(dep, csk::Radius::deposited()));
+    EXPECT_TRUE(refused);
+    EXPECT_EQ(said.warnings.load(), 3); // 5000, 2500 and 1250 overflow
+    EXPECT_EQ(said.errors.load(), 0);
+    EXPECT_EQ(traced.size(), 11u);
+    ASSERT_EQ(used.size(), 8u);
+    for (uint64_t i = 0; i < 8; ++i)
+        EXPECT_EQ(used[i], std::make_pair(625 * i, 625 * (i + 1)));
+    EXPECT_EQ(map.size(), 625u); // the last range's
+    EXPECT_EQ(dep.arrays().count, 0u);
+    ASSERT_TRUE(run(dep, csk::Radius::deposited()));
+    EXPECT_FALSE(refused);
+    EXPECT_EQ(traced.size(), 8u);
+    EXPECT_EQ(said.warnings.load(), 3);
+
+    EXPECT_FALSE(run(dep, csk::Radius::knn(8, 1.0f)));
+    EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
+    EXPECT_EQ(said.errors.load(), 2); // the Compact's and the run's
+    EXPECT_EQ(traced.size(), 1u);
+    EXPECT_TRUE(used.empty());
+    EXPECT_EQ(map.size(), 0u);
+
+    // A store that holds the pass, and a budget the map's builds overflow until halved.
+    csk::gpu::Deposits<RgbPhoton> whole(gdev, slots, false, n);
+    ASSERT_TRUE(
+        gdev.set_memory_budget(static_cast<int64_t>(gdev.stat("memory.bytes")) + int64_t{24} * n));
+    ASSERT_TRUE(run(whole, csk::Radius::deposited()));
+    EXPECT_FALSE(refused);
+    EXPECT_GT(said.warnings.load(), 3);
+    EXPECT_EQ(said.errors.load(), 2);
+    covered();
+    EXPECT_LT(used.front().second, n);
+    ASSERT_TRUE(gdev.set_memory_budget(0));
+
+    pending_at = 625;
+    EXPECT_FALSE(run(dep, csk::Radius::deposited()));
+    std::string m;
+    EXPECT_EQ(gdev.error(&m), CSK_ERROR_DEVICE);
+    EXPECT_NE(m.find("pending"), std::string::npos) << m;
+    EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+    EXPECT_EQ(used.size(), 1u);
+    EXPECT_EQ(map.size(), 0u);
+    pending_at = n;
+    pending_use_at = 0; // found by the next range's Clear
+    EXPECT_FALSE(run(dep, csk::Radius::deposited()));
+    EXPECT_EQ(gdev.error(&m), CSK_ERROR_DEVICE);
+    EXPECT_NE(m.find("pending"), std::string::npos) << m;
+    EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+    EXPECT_EQ(used.size(), 1u);
+    EXPECT_EQ(map.size(), 0u);
+    pending_use_at = n;
+    ASSERT_TRUE(run(dep, csk::Radius::deposited()));
+    covered();
+
+    bool called = false;
+    auto const call = [&](uint64_t, uint64_t) { called = true; };
+    EXPECT_TRUE(map.run_passes(dep, 0, csk::Radius::deposited(), call, call));
+    csk::gpu::Deposits<RgbPhoton> timed(gdev, slots, true, 1000);
+    EXPECT_FALSE(map.run_passes(timed, n, csk::Radius::deposited(), call, call));
+    EXPECT_EQ(gdev.error(), CSK_ERROR_UNSUPPORTED);
+    EXPECT_FALSE(called);
+    EXPECT_EQ(cudaFree(all), cudaSuccess);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

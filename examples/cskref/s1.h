@@ -294,8 +294,7 @@ void walk_medium(S1 const& s, Vec3f o, Vec3f d, S1::Hit const& hit, Vec3f beta, 
 // at time u, stored into out (a Pass::Block or any sink with its push) at the first floor hit
 // after one or more casters, or in the medium (walk_medium), its beams into `beams`. Its
 // light_pdf is CK20 7.1's pl at the first caster, the camera path's last vertex: the light's
-// pdf there, or the camera's Phong pdf toward the light where smaller (eqs. 8-9; MRS
-// photon_kernel.h:303-340).
+// pdf there, or the camera's Phong pdf toward the light where smaller (eqs. 8-9).
 template <class Out>
 void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, Out& out,
                  Beams::Block* beams = nullptr) {
@@ -306,7 +305,7 @@ void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, O
         if (casters > 0 && s.has_medium)
             return walk_medium(s, o, d, h, beta, rng, out, beams);
         // h < 1, for the build to set, where the path met something moving: here the light
-        // (MRS photon_kernel.h:213-217).
+        // (CSKPhotonTime).
         if (h.part == S1::Part::Floor && casters > 0)
             out.push({o + d * h.t}, {-d, beta, csk::kNone, light_pdf},
                      {u, s.velocity == Vec3f(0.0f) ? 1.0f : 0.0f});

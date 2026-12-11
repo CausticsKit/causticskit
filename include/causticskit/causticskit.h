@@ -28,8 +28,11 @@ typedef enum CSKError {
     CSK_ERROR_INVALID_ARGUMENT,
     CSK_ERROR_INVALID_OPERATION,
     CSK_ERROR_OUT_OF_MEMORY,    /* the budget, the memory callback or the allocator refused */
-    CSK_ERROR_CAPACITY,         /* a pass outgrew its capacity and failed as a whole, or a GPU
-                                  map was given more deposits or beams than OptiX's GAS holds */
+    CSK_ERROR_CAPACITY,         /* a pass or a GPU photon store outgrew its capacity and failed
+                                  as a whole, a GPU map was given more deposits or beams than
+                                  OptiX's GAS holds or, in kd order, than INT_MAX, or a GPU beam
+                                  store's wave outgrew its slots, which grew: append it anew
+                                  (cskGpuBeamsCompact) */
     CSK_ERROR_UNSUPPORTED,      /* not in this build, or a combination v1 refuses */
     CSK_ERROR_VERSION_MISMATCH, /* the host was compiled against another view layout or OptiX ABI */
     CSK_ERROR_DEVICE /* a CUDA or OptiX call failed, or a CUDA error not the library's was pending
@@ -57,13 +60,12 @@ typedef void (*CSKDispatchFunction)(void* user, uint32_t count, CSKTaskFunction 
 
 typedef struct CSKDeviceImpl* CSKDevice;
 
-/* OIDN's maxMemoryMB -1: the library picks the budget. On the CPU that is max(physical RAM / 4,
-   1 GiB), mr-sanders' rule (lens_effects.cpp), and 1 GiB where RAM cannot be read (this
-   version reads it on Linux only). A GPU device takes its CUDA device's free memory
-   (cudaMemGetInfo) less 256 MiB (mr-sanders gpu/device.h kMemoryReserve), plus what it holds,
-   so that its room is the free memory less 256 MiB; it refuses with CSK_ERROR_OUT_OF_MEMORY
-   where no more than 256 MiB is free, as mr-sanders' guiding fit does (path_pool.cpp
-   fit_add). */
+/* OIDN's maxMemoryMB -1: the library picks the budget. On the CPU that is the physical RAM,
+   or 1 GiB where it cannot be read; it sets nothing aside for the host, so a host that wants
+   passes split before the machine runs short sets a budget. A GPU device takes its CUDA
+   device's free memory (cudaMemGetInfo) less a reserve of 256 MiB, plus what it holds, so that
+   its room is the free memory less 256 MiB; it refuses with CSK_ERROR_OUT_OF_MEMORY where no
+   more than 256 MiB is free (the reserve unsourced). */
 #define CSK_MEMORY_BUDGET_AUTO INT64_C(-1)
 
 typedef struct CSKDeviceDesc {
@@ -123,9 +125,9 @@ CSK_API bool cskDeviceSetMemoryBudget(CSKDevice device, int64_t bytes) CSK_NOEXC
    against the budget now, and "memory.budget", the budget in bytes (0: unlimited); summed
    over the device's life, "device.dispatches" (parallel loops run on the dispatcher or the
    default backend), "pass.failed" (passes that failed), and of the builds that succeeded,
-   "photon_map.deposits", "beam_map.beams", "beam_map.build_seconds",
-   "guide.build_seconds" and "photon_map.build_seconds", the sum of its phases'
-   "photon_map.<phase>_seconds": take (the pass's segments indexed, or copied where its run
+   "photon_map.deposits", "beam_map.beams", "beam_map.pieces" (cskBeamMapBuild's),
+   "beam_map.build_seconds", "guide.build_seconds" and "photon_map.build_seconds", the sum of its
+   phases' "photon_map.<phase>_seconds": take (the pass's segments indexed, or copied where its run
    table would not fit), copy (deposits into nodes, with a Global or PerQuery radius), top
    (the parallel split levels), bottom (the subtrees below them, with their records and
    times in node order and, but for Knn, their reach), payload (the top levels' records and
@@ -135,7 +137,8 @@ CSK_API bool cskDeviceGetStat(CSKDevice device, const char* name, double* value)
 /* ------------------------------------------------------------------ passes */
 
 /* A deposit as the library stores it (csk::PhotonNode): the host sets pos, host_bits
-   and, for the Deposited policy, radius; the build sets the rest. */
+   and radius, the Deposited policy's and the deposit's clip where its store serves as
+   queries (csk::gpu::Queries), else 0; the build sets the rest. */
 typedef struct CSKPhotonHeader {
     float pos[3];
     float radius;
@@ -144,16 +147,26 @@ typedef struct CSKPhotonHeader {
     uint16_t host_bits;
 } CSKPhotonHeader;
 
-/* A beam segment and its kernel radius (csk::beam::Header): the host sets p0, p1, radius
-   and host_bits; the build sets csk_reserved. The radius is >= 0 and each end +- radius
-   within +-1.844e18, Embree's range; a beam map refuses others. */
+/* A beam segment and its kernel's width (csk::beam::Header): the host sets p0, p1, radius,
+   host_bits and cone_slope; the build sets csk_reserved. Radius and cone_slope are >= 0, and
+   the box of the kernel's widest width under the map's pixel footprint (csk::beam::bounds, the
+   larger of csk::beam::width at p0 and at p1) within +-1.844e18, Embree's range; a beam map
+   refuses others. */
 typedef struct CSKBeamHeader {
     float p0[3];
     float p1[3];
-    float radius;
+    float radius; /* the kernel's width at p0 */
     uint16_t csk_reserved;
     uint16_t host_bits;
+    float cone_slope; /* its growth a unit of length along the beam (csk::beam::Header) */
 } CSKBeamHeader;
+
+/* csk::beam::PixelFootprint: where a camera sees them, no beam is narrower than angle times
+   its distance from eye; angle 0 for none. */
+typedef struct CSKPixelFootprint {
+    float eye[3];
+    float angle;
+} CSKPixelFootprint;
 
 /* A timed deposit's path time and kernel half width, fractions of the shutter
    (csk::PhotonTime). The host leaves h below 1 where the path met something that moves,
@@ -222,8 +235,8 @@ CSK_API int64_t cskPassCapacity(CSKPass pass) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------- photon maps */
 
-/* Knn: a deposit with fewer than knn others within max_radius gets max_radius, which at
-   its default (FLT_MAX) is infinite, as mr-sanders: hosts pass the scene's radius.
+/* Knn: a deposit with fewer than knn others within max_radius gets max_radius, infinite at its
+   default (FLT_MAX, unsourced): hosts pass one [Jen01c 2.3.4], e.g. the scene's radius.
    Deposited: a radius of 0 is never found; NaN or negative fails the build with
    CSK_ERROR_INVALID_ARGUMENT. An infinite radius (Knn's default, or a deposited +inf) is
    found by every query with r > 0, its kernel radius r (csk::kernel_radius); a query
@@ -284,6 +297,18 @@ CSK_API void cskReleasePhotonMap(CSKPhotonMap map) CSK_NOEXCEPT;
    deposits offered. Halving needs neither; cskPhotonMapRunPasses does it. */
 CSK_API bool cskPhotonMapBuild(CSKPhotonMap map, CSKPass pass,
                                const CSKRadiusDesc* radius) CSK_NOEXCEPT;
+
+/* cskPhotonMapBuild with the Knn policy's radii found on a GPU device (cskNewGpuDevice), which
+   holds 28 B a deposit meanwhile, as the map's device holds 4 B, and waits for its stream as
+   an upload does. From the first one, the CUDA context also keeps the kernel's stack, outside
+   the budget: 1584 B a thread the GPU can run, 68 MiB more than before on an RTX 3090. The
+   map is cskPhotonMapBuild's bit for bit, but where a squared coordinate difference is
+   subnormal: the CPU's build flushes it to zero (above) and the GPU keeps it. Where the GPU
+   does not take the radii (more than 64 neighbours) or fails at them (its memory refused, a
+   CUDA error pending or its own: a warning on the map's device), under every other policy
+   and with a null `gpu`, the CPU finds them. A `gpu` that is not a GPU device is refused. */
+CSK_API bool cskPhotonMapBuildWith(CSKPhotonMap map, CSKPass pass, const CSKRadiusDesc* radius,
+                                   CSKDevice gpu) CSK_NOEXCEPT;
 
 /* The host's work on photons [first, last) of a run. */
 typedef void (*CSKPhotonRangeFunction)(void* user, uint64_t first, uint64_t last);
@@ -373,10 +398,19 @@ typedef struct CSKEmitter {
     uint32_t infinite; /* nonzero for an infinite light */
 } CSKEmitter;
 
+/* A caster of infinite radius is the whole sphere around each light. The host samples its
+   pairs' photons as Power's, its own emission sampling taking the sample's u_dir, and divides by
+   the sample's density in place of Power's pmf: each tile is a histogram over the light's own
+   sampling domain [FG+ 4.1], so no photon leaves where the light does not emit. Its footprint
+   [CK20 eq. 5] is 1 / sqrt(pi x density x the host's pdf), per solid angle a cone_spread, per
+   area (an infinite light's point) a cone_radius. With id 0xFFFFFFFF (csk::kNone) as the only
+   caster and each light's power as its weight, the guide needs no casters and its first pass
+   is Power's. */
 typedef struct CSKCaster {
-    uint32_t id; /* the host's id, which a Pairs photon's first hit must be */
+    uint32_t id; /* the host's id, which a Pairs photon's first hit must be; 0xFFFFFFFF: any, for
+                    the only caster, as an infinite radius is */
     float center[3];
-    float radius;
+    float radius; /* >= 0, or INFINITY for the only caster */
 } CSKCaster;
 
 typedef struct CSKGuideDesc {
@@ -428,8 +462,9 @@ typedef struct CSKGuideData {
     const uint32_t* lights;
     const uint8_t* infinite;
     uint32_t n_lights;
-    /* n_feedback cells each, credited with relaxed atomic adds that wrap at 2^64, as
-       mr-sanders' (PLAN.md 6) */
+    /* n_feedback cells each, credited with relaxed atomic adds that stop at 2^64 - 1
+       (csk::guide::credit, cskGuideAddFeedback), so a sum does not depend on its order;
+       mr-sanders' wrap at 2^64 (PLAN.md 6) */
     uint64_t* feedback_surface;
     uint64_t* feedback_beam;
     uint32_t n_feedback;
@@ -451,15 +486,17 @@ CSK_API void cskReleaseGuide(CSKGuide guide) CSK_NOEXCEPT;
    refused, and the host falls back to Power (PLAN.md 7). */
 CSK_API bool cskGuideBuild(CSKGuide guide, const CSKGuideDesc* desc) CSK_NOEXCEPT;
 /* Before photon pass k >= 1: folds every credit so far into the table [CK20 eqs. 6-7],
-   blending in the prior by t = 1 / (k + 1). */
+   blending in the prior by t = 1 / (k + 1). Power learns nothing: no change, not even to the
+   generation. */
 CSK_API bool cskGuideUpdate(CSKGuide guide, uint32_t pass) CSK_NOEXCEPT;
 /* Forgets what was learned. */
 CSK_API bool cskGuideReset(CSKGuide guide) CSK_NOEXCEPT;
-/* Adds a device's credits, already in fixed point (csk::guide::quantize), one per cell:
-   fixed holds n unsigned 64-bit integers, uint64_t or the unsigned long long of CUDA's
-   atomics, read as bytes; n is CSKGuideData.n_feedback (else CSK_ERROR_INVALID_ARGUMENT),
-   and the guide Pairs (else CSK_ERROR_INVALID_OPERATION); a refusal adds nothing. Any
-   thread, as credits. */
+/* Adds, stopping at 2^64 - 1, a device's credits, already in fixed point
+   (csk::guide::quantize), one per cell: fixed holds n unsigned 64-bit integers, uint64_t or
+   the unsigned long long of CUDA's atomics, read as bytes; n is CSKGuideData.n_feedback
+   (else CSK_ERROR_INVALID_ARGUMENT), and the guide Pairs (else CSK_ERROR_INVALID_OPERATION); a
+   refusal adds nothing. Any thread, as credits. A host's own table should stop at 2^64 - 1
+   the same way: an add that wraps stores 2^64 - 1 after it. */
 CSK_API bool cskGuideAddFeedback(CSKGuide guide, CSKChannel channel, const void* fixed,
                                  uint32_t n) CSK_NOEXCEPT;
 CSK_API bool cskGuideGetData(CSKGuide guide, CSKGuideData* data) CSK_NOEXCEPT;
@@ -484,12 +521,20 @@ typedef struct CSKBeamMapDesc {
        that caps threads with "threads=N" passes its device, or the cap lapses while the map
        lives. The BVH build runs on Embree's tasking, not on CSKDeviceDesc.dispatch: within
        the default TBB backend's arena it keeps CSKDeviceDesc.threads, and otherwise only a
-       host device's "threads=N" confines it. */
+       host device's "threads=N" confines it. A runtime that links no oneTBB (README.md,
+       CAUSTICSKIT_TASKING) cannot hand a TBB Embree's workers its FTZ and DAZ, which Embree
+       asks for on every thread (its README, MXCSR): without them its SAH build measured
+       several times slower on 20 threads (PLAN.md 24). */
     void* rtc_device;
-    uint32_t np;              /* the time kernel's neighbours, 1 to (INT_MAX - 3) / 6 (16) */
-    uint32_t rtc_scene_flags; /* RTCSceneFlags for the BVH, e.g. RTC_SCENE_FLAG_COMPACT; 0 */
-    /* RTC_BUILD_QUALITY_LOW, MEDIUM or HIGH (0 to 2); HIGH, mr-sanders' */
+    uint32_t np; /* the time kernel's neighbours, 1 to (INT_MAX - 3) / 6 (16) */
+    /* RTCSceneFlags for a timed build's scene, which finds the time neighbours and is
+       released with the build; 0 */
+    uint32_t rtc_scene_flags;
+    /* RTC_BUILD_QUALITY_LOW, MEDIUM or HIGH (0 to 2) for that scene and for the BVH, which
+       rtcBuildBVH builds at HIGH as at MEDIUM. LOW's BVH builds sooner and keeps about half
+       as many bytes again (PLAN.md 7); HIGH, Embree's for final-frame rendering */
     uint32_t rtc_build_quality;
+    CSKPixelFootprint pixel_footprint; /* the beams' (csk::beam::width): none */
 } CSKBeamMapDesc;
 
 static inline void cskBeamMapDescInit(CSKBeamMapDesc* d) {
@@ -510,10 +555,11 @@ typedef struct CSKBeamMapData {
     /* 0 at first; every cskBeamMapBuild, refused or failed too, and cskBeamMapClear takes a
        larger one that no other map or guide has had, until their shared count wraps at 2^32 */
     uint32_t generation;
+    CSKPixelFootprint pixel_footprint; /* the desc's */
 } CSKBeamMapData;
 
-/* csk::beam::Query: a finite origin and dir, and t_near and t_far >= 0 (t_far may be +inf),
-   as an Embree ray's. */
+/* csk::beam::Query: a ray Embree takes, its origin and dir within +-1.844e18 and t_near and
+   t_far >= 0 (t_far may be +inf); cskBeamMapGather refuses others. */
 typedef struct CSKBeamQuery {
     float origin[3];
     float dir[3];
@@ -535,7 +581,7 @@ typedef struct CSKBeamHit {
 } CSKBeamHit;
 
 /* Called for every beam the query's window meets whose time kernel, time_weight, is > 0:
-   a timed beam whose weight is 0 is not visited, as mr-sanders. It must not throw: if it
+   a timed beam whose weight is 0, which adds nothing, is not visited. It must not throw: if it
    does, the gather visits no more and returns false with the error set. */
 typedef void (*CSKBeamVisitFunction)(void* user, uint32_t index, const CSKBeamHit* hit,
                                      float time_weight);
@@ -545,9 +591,11 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice device, const CSKBeamMapDesc* desc) C
 CSK_API void cskRetainBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 CSK_API void cskReleaseBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 /* Builds over a beam pass's deposits, taking them; a timed pass's widths come from the
-   beams of other photons within max_radius (> 0). Refusals and failures as
-   cskPhotonMapBuild's: every call first empties the map; a null pass, another device's or
-   a photon pass, or max_radius <= 0 leaves the pass unchanged, and a refused beam
+   beams of other photons within max_radius (> 0). The BVH is over the beams cut under the
+   desc's pixel footprint into pieces 16 widths long, a beam's last taking the rest of it, so it
+   grows with the beams' lengths over their widths; a beam of width 0 at p0 is one piece. Refusals
+   and failures as cskPhotonMapBuild's: every call first empties the map; a null pass, another
+   device's or a photon pass, or max_radius <= 0 leaves the pass unchanged, and a refused beam
    (CSKBeamHeader) fails the build after the deposits are taken. */
 CSK_API bool cskBeamMapBuild(CSKBeamMap map, CSKPass pass, float max_radius) CSK_NOEXCEPT;
 /* As cskPhotonMapClear; the BVH is freed too. */

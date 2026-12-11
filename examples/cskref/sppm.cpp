@@ -20,12 +20,6 @@ struct Pixel : csk::radius::PixelState<Vec3f> {
     uint32_t m = 0;
 };
 
-// A walk's output that is not a pass: walk_photon calls out.push(deposit, record).
-template <class F> struct Sink {
-    F push;
-};
-template <class F> Sink(F) -> Sink<F>;
-
 // A pixel's radiance after n passes: pbrt's tau / (Np pi r^2), with Np = n as each photon
 // already carries the power over a pass's count.
 Vec3f estimate(Pixel const& p, uint32_t n) {
@@ -33,7 +27,7 @@ Vec3f estimate(Pixel const& p, uint32_t n) {
 }
 
 // SPPM's passes from radius r0, pixel i's visible point uniform in the w x w square about
-// xs[i] each pass. Empty if a build failed.
+// xs[i] each pass. Empty if a build failed but as not_counted.
 std::vector<Pixel> sppm(csk::Device const& dev, Style style, Scene const& s,
                         std::vector<Vec3f> const& xs, float w, float r0, uint32_t passes,
                         uint32_t photons, uint32_t seed) {
@@ -50,11 +44,12 @@ std::vector<Pixel> sppm(csk::Device const& dev, Style style, Scene const& s,
     csk::CullMask mask(dev, r0);
     csk::CullMaskView const cull = mask.view();
     csk::PhotonMap map(dev);
-    for (uint32_t k = 0; k < passes; ++k) {
+    for (uint32_t k = 0, a = 0; k < passes; ++a) { // a: passes run, failed ones included
         for (uint32_t i = 0; i < n; ++i) {
             Rng rng(seed, k, photons + i); // after the photons' streams
             vp[i] = xs[i] + Vec3f{rng.uniform() - 0.5f, rng.uniform() - 0.5f, 0.0f} * w;
         }
+        Refusal const refusal(refused(a));
         if (style == Style::Storing) {
             for (uint32_t i = 0; i < n; ++i)
                 cull.mark(vp[i], px[i].r);
@@ -68,8 +63,11 @@ std::vector<Pixel> sppm(csk::Device const& dev, Style style, Scene const& s,
                 for (uint32_t i = 0; i < photons; ++i)
                     emit(g, s, photons, seed, k, i, out);
             }
-            if (!map.build(pass, csk::Radius::per_query()) || !mask.clear())
+            bool const built = map.build(pass, csk::Radius::per_query());
+            if (!mask.clear() || (!built && !not_counted(dev)))
                 return {};
+            if (!built)
+                continue;
             MapView const view = map.view<csk::RgbPhoton>();
             for (uint32_t i = 0; i < n; ++i)
                 csk::gather(view, csk::Query{vp[i], 0.0f, px[i].r}, csk::Kernel::Uniform,
@@ -84,8 +82,11 @@ std::vector<Pixel> sppm(csk::Device const& dev, Style style, Scene const& s,
                 for (uint32_t i = 0; i < n; ++i)
                     block.push({vp[i], px[i].r}, i);
             }
-            if (!map.build(points, csk::Radius::deposited()))
+            bool const built = map.build(points, csk::Radius::deposited());
+            if (!built && !not_counted(dev))
                 return {};
+            if (!built)
+                continue;
             csk::PhotonMapView<uint32_t> const view = map.view<uint32_t>();
             Sink out{[&](csk::Deposit const& d, csk::RgbPhoton const& r) {
                 csk::gather(view, csk::Query{d.pos}, csk::Kernel::Uniform, [&](uint32_t j, float) {
@@ -102,6 +103,7 @@ std::vector<Pixel> sppm(csk::Device const& dev, Style style, Scene const& s,
             p.phi = {};
             p.m = 0;
         }
+        ++k;
     }
     return px;
 }

@@ -1,5 +1,5 @@
-// Photon beams on the CPU: an Embree 4 user-geometry BVH over the segments (mr-sanders
-// photon_beams.cpp), time widths, and a gather that hands every hit to the host.
+// Photon beams [Jar11 7.3, CK20 6.2] on the CPU: a BVH over the segments, time
+// widths, and a gather that hands every hit to the host.
 #pragma once
 
 #include <cstdint>

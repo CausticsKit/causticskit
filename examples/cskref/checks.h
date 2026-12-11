@@ -33,8 +33,8 @@ struct Check {
 };
 
 // A pass of tier 4's hybrid (hybrid.cpp): a fresh photon map, then the path tracer with it,
-// each lookup clipped to the pixel's footprint; `part` gets the photons' part. Empty if a build
-// failed.
+// each lookup clipped to the pixel's footprint; `part` gets the photons' part. A pass refused
+// memory or capacity is rendered without photons (PLAN.md 7); empty if a build failed otherwise.
 Image hybrid_image(csk::Device const& dev, S1 const& s, Component c, Sizes z, uint32_t seed,
                    Image* part = nullptr);
 
