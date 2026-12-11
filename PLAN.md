@@ -1451,21 +1451,19 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
 
 **A guide without casters.**
 - **Why.** The fork's hybrid has no caster ids. The user (2026-12-10) accepted FG+'s structure, a light histogram then a direction histogram per light, ideally as CK20's pair table with each light's whole sphere of directions in place of a caster.
-- **How.** A `CSKCaster` of infinite radius, with no new kind or desc field:
-  - `aim` samples the whole sphere, as from inside a caster's bounds, a case CK20 4.3 does not treat. It does so in a fixed world frame, so that a cell is one set of directions from every point of an area light; the cone's frame turns with the point on the light.
-  - `aim_infinite` takes the scene's sphere as its disk. The disk turns with the direction, so a cell is one place in the scene only for a directional light.
-  - The build stores the infinite radius as -1, which the headers test: GCC's `-ffinite-math-only`, in a host's build of them, folds `is_finite` to true but keeps `< 0`.
+- **How.** A `CSKCaster` of infinite radius, with no new kind or desc field. Its pairs' `u_dir` goes to the host's own emission sampling, as Power's does, and the host divides by the sample's density in place of Power's pmf [FG+ 4.1]:
+  - Each tile is a histogram over the light's own sampling domain, so no photon leaves where the light does not emit (the back of a one-sided quad, outside a spot's cone); an infinite light's is over the host's disk point.
+  - The first pass, with each light's power as its weight, is Power's exactly: lights by power, `u_dir` uniform.
+  - The footprint [CK20 eq. 5] is the host's, from its own pdf: 1 / sqrt(π × density × pdf), as `aim`'s.
+  - `aim` and `aim_infinite` are for finite casters, unchanged.
   - A caster id of `0xFFFFFFFF` means no first-hit test, so it must be the only caster: else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1].
-  - The host passes the lights' powers as weights, so the first pass picks lights as Power does. Each light's directions are uniform over its sphere, so a one-sided or spot light sends some of its photons where it emits nothing until the guide learns. With one target, CK20's prior Ω·S(p)·w [eqs. 1-2] has one Ω for every pair, so the powers stand for S·w.
-  - The table's marginal over pairs is the light histogram, and each tile is a direction histogram over the sphere.
-- **Departures from CK20.** CK20 has casters; this replaces them, as the user decided. The whole sphere and its fixed frame are ours. Finite casters keep their frame, so mr-sanders' guide is unchanged.
-- **Open, for the user** (review GU1 M4): FG+ guides each light's own sampling domain instead (`PhotonGuiding.slang`). A whole-sphere pair could pass `u_dir` to the host's emission warp, as Power does, with the host dividing by `s.density`: its first pass is then exactly Power, and no photon leaves the back of a light; the host then computes the footprint [CK20 eq. 5] from its own pdf.
-- **Tested** (`Guide.AnInfiniteCasterIsEachLightsSphere`):
+  - With one target, CK20's prior Ω·S(p)·w [eqs. 1-2] has one Ω for every pair, so the powers stand for S·w.
+- **The user's decision** (2026-12-10, review GU1 M4): the pass-through, in place of 730220f's uniform sphere in a fixed world frame, which sent part of a one-sided light's photons out of its back.
+- **Departures from CK20.** CK20 has casters and samples their cones; this replaces them, as the user decided, with FG+'s histogram over the light's own sampling. Finite casters are unchanged, so mr-sanders' guide is.
+- **Tested** (`Guide.AnInfiniteCasterSamplesAsPower`):
   - A pair a light, each with no target and the light's power share as its prior.
-  - Lights picked by power (χ²).
-  - A local light's directions the same, bit for bit, from two points of the light.
-  - E[power_scale] 4π a local light, and the scene disk's area for an infinite one.
-  - The radius stored as -1; a kNone caster beside another refused (`Guide.RefusesInvalidDescs`).
+  - Lights picked by power, and `u_dir` uniform (χ²); each sample's density the light's power share.
+  - A kNone caster beside another refused (`Guide.RefusesInvalidDescs`).
 
 **The guide's update on the device** (`cskGpuGuideUpdate`).
 - **Why.** A host whose credits stay on the GPU, as the fork's hybrid does, learns with no host round trip. Before this, the credits were collected to the CPU, folded there, and the table uploaded every pass.

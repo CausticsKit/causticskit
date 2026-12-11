@@ -214,8 +214,7 @@ void CSKGuideImpl::build(CSKGuideDesc const& desc) {
                 p->light = desc.emitters[e].light;
                 p->target = k.id;
                 std::memcpy(p->center, k.center, sizeof p->center);
-                // The headers test < 0, which a host's -ffinite-math-only keeps.
-                p->radius = csk::detail::is_finite(k.radius) ? k.radius : -1.0f;
+                p->radius = k.radius;
                 p->prior = desc.weights[e * n_casters + c] / running;
                 p->infinite = desc.emitters[e].infinite != 0;
                 ++p;

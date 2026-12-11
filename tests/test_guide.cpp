@@ -297,11 +297,9 @@ TEST(Guide, AimFollowsTheConeAndKeepsThePower) {
 }
 
 // A caster of infinite radius and no id, each light's power its weight: a pair a light, whose
-// share of the table picks it as Power would. A local light's directions are the whole sphere in
-// one world frame, the same from every point of the light; an infinite light's disk is the
-// scene's sphere, behind which the photon starts. Over all photons, E[power_scale] is each local
-// light's 4 pi and the disk's area.
-TEST(Guide, AnInfiniteCasterIsEachLightsSphere) {
+// first pass is Power's. Lights are picked by power, u_dir is uniform for the host's own emission
+// sampling, and the density is the light's power share, which the host divides by.
+TEST(Guide, AnInfiniteCasterSamplesAsPower) {
     Rng rng(5);
     std::vector<CSKEmitter> const em{{1, 0}, {2, 1}, {3, 0}};
     CSKCaster const sphere{csk::kNone, {0.0f, 0.0f, 0.0f}, std::numeric_limits<float>::infinity()};
@@ -314,38 +312,22 @@ TEST(Guide, AnInfiniteCasterIsEachLightsSphere) {
     for (uint32_t p = 0; p < 3; ++p) {
         EXPECT_EQ(d.pairs[p].light, em[p].light);
         EXPECT_EQ(d.pairs[p].target, csk::kNone);
-        EXPECT_LT(d.pairs[p].radius, 0.0f); // the whole sphere
         EXPECT_EQ(d.pairs[p].prior, power[p] / 8.0f);
     }
     csk::guide::GuideView const v = g.view();
-    csk::Vec3f const scene{1.0f, 2.0f, 3.0f};
-    float const scene_radius = 4.0f;
-    std::vector<double> obs(3);
-    double sum_local = 0.0, sum2_local = 0.0, sum_inf = 0.0, sum2_inf = 0.0;
+    std::vector<double> lights(3), quads(16);
     constexpr int n = 200000;
     for (int i = 0; i < n; ++i) {
         csk::guide::Sample const s = csk::guide::sample(v, 0, rng.u2(), rng.u2());
         ASSERT_TRUE(s);
-        obs[s.light - 1] += 1.0;
-        if (s.infinite) {
-            csk::guide::Aim const a =
-                csk::guide::aim_infinite(v, s, {0.0f, 0.6f, -0.8f}, scene, scene_radius);
-            ASSERT_GE(csk::length(a.origin - scene), scene_radius * (1.0f - 1e-5f));
-            double const ps = static_cast<double>(a.power_scale);
-            sum_inf += ps;
-            sum2_inf += ps * ps;
-            continue;
-        }
-        csk::guide::Aim const a = csk::guide::aim(v, s, {0.5f, 0.0f, 0.0f});
-        csk::guide::Aim const b = csk::guide::aim(v, s, {-3.0f, 7.0f, 2.0f});
-        ASSERT_EQ(std::memcmp(&a.dir, &b.dir, sizeof a.dir), 0);
-        double const ps = static_cast<double>(a.power_scale);
-        sum_local += ps;
-        sum2_local += ps * ps;
+        lights[s.light - 1] += 1.0;
+        float const share = power[s.light - 1] / 8.0f;
+        ASSERT_NEAR(s.density, share, 1e-5f * share);
+        quads[static_cast<size_t>(s.u_dir.x * 4.0f) * 4 + static_cast<size_t>(s.u_dir.y * 4.0f)] +=
+            1.0;
     }
-    EXPECT_TRUE(chi2_test(obs, {n * 1.0 / 8.0, n * 2.0 / 8.0, n * 5.0 / 8.0}));
-    EXPECT_TRUE(mean_test(sum_local, sum2_local, n, 2.0 * 4.0 * csk::pi<double>, 3.0));
-    EXPECT_TRUE(mean_test(sum_inf, sum2_inf, n, csk::pi<double> * 16.0, 3.0));
+    EXPECT_TRUE(chi2_test(lights, {n * 1.0 / 8.0, n * 2.0 / 8.0, n * 5.0 / 8.0}));
+    EXPECT_TRUE(chi2_test(quads, std::vector<double>(16, n / 16.0)));
 }
 
 // Power [Jen96]: lights in proportion to their powers, u_point.x remapped within the

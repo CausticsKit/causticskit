@@ -44,7 +44,7 @@ struct Pair {
     uint32_t light;    // the host's light id
     uint32_t target;   // the host's caster id, for the first-hit test; kNone: none
     Vec3f center;      // the caster's bounding sphere
-    float radius;      // < 0: the whole sphere, a caster of infinite radius
+    float radius;      // infinite: the light's whole sphere, sampled by the host (CSKCaster)
     float prior;       // its share, normalised over the pairs [CK20 4.2]
     uint32_t infinite; // an infinite light: a disk over the caster, from outside the scene
 };
@@ -124,50 +124,43 @@ struct Aim {
     float cone_spread = 0.0f;
 };
 
-// A local light's photon from light_point: a direction uniform in solid angle over the
-// cone to the caster's bounds [CK20 4.3], or, which CK20 does not treat, the whole sphere from
-// inside them. A whole-sphere caster's sphere is in a fixed world frame, so that a cell is one
-// set of directions from every point of the light. The host offsets the origin off its emitter.
+// A local light's photon from light_point, for a finite caster: a direction uniform in solid
+// angle over the cone to its bounds [CK20 4.3], or, which CK20 does not treat, the whole sphere
+// from inside them. The host offsets the origin off its emitter.
 CSK_HD inline Aim aim(GuideView const& g, Sample const& s, Vec3f light_point) {
     Pair const& pr = g.pairs[s.id / g.cells];
-    bool const whole = pr.radius < 0.f;
     Vec3f const to_c = pr.center - light_point;
     float const dist = length(to_c);
     float cone = 2.f; // 1 - cos of its half angle
-    if (!whole && dist > pr.radius) {
+    if (dist > pr.radius) {
         float const s2 = (pr.radius / dist) * (pr.radius / dist);
         cone = s2 / (1.f + std::sqrt(1.f - s2));
     }
-    bool const fixed = whole || !(dist > 0.f);
     float const cos_t = 1.f - s.u_dir.x * cone;
     float const sin_t = std::sqrt((detail::max)(0.f, 1.f - cos_t * cos_t));
     float const phi = two_pi<float> * s.u_dir.y;
     Aim a;
     a.origin = light_point;
-    a.dir = Frame(fixed ? Vec3f{0.f, 0.f, 1.f} : to_c / dist)
+    a.dir = Frame(dist > 0.f ? to_c / dist : Vec3f{0.f, 0.f, 1.f})
                 .to_world({sin_t * std::cos(phi), sin_t * std::sin(phi), cos_t});
     a.power_scale = two_pi<float> * cone / s.density;
     a.cone_spread = std::sqrt(2.f * cone / s.density);
     return a;
 }
 
-// An infinite light's photon along `dir`: through a disk over the caster, or over the scene's
-// bounding sphere for a whole-sphere caster, from outside that sphere. The disk turns with dir,
-// so a cell is one place in the scene only for a directional light.
+// An infinite light's photon along `dir`, for a finite caster: through a disk over it, from
+// outside the scene's bounding sphere.
 CSK_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, Vec3f scene_center,
                                float scene_radius) {
     Pair const& pr = g.pairs[s.id / g.cells];
-    bool const scene = pr.radius < 0.f;
-    Vec3f const center = scene ? scene_center : pr.center;
-    float const radius = scene ? scene_radius : pr.radius;
-    Vec2f const d = detail::concentric_disk_sample(s.u_dir) * radius;
-    Vec3f const disk = center + Frame(dir).to_world({d.x, d.y, 0.f});
+    Vec2f const d = detail::concentric_disk_sample(s.u_dir) * pr.radius;
+    Vec3f const disk = pr.center + Frame(dir).to_world({d.x, d.y, 0.f});
     float const back = (detail::max)(0.f, dot(disk - scene_center, dir) + scene_radius);
     Aim a;
     a.origin = disk - dir * back;
     a.dir = dir;
-    a.power_scale = pi<float> * radius * radius / s.density;
-    a.cone_radius = radius / std::sqrt(s.density);
+    a.power_scale = pi<float> * pr.radius * pr.radius / s.density;
+    a.cone_radius = pr.radius / std::sqrt(s.density);
     return a;
 }
 
