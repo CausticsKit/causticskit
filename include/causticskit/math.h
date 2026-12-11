@@ -275,7 +275,8 @@ struct Distribution2DView {
     CSK_HD float const* row_cdf(int v) const {
         return cdf + static_cast<size_t>(v) * static_cast<size_t>(nu + 1);
     }
-    // UV in [0,1)^2, the joint pdf over [0,1]^2 and its cell row * nu + col.
+    // UV in [0,1]^2 (1 in a heavy last cell), the joint pdf over [0,1]^2 and its cell row * nu +
+    // col.
     CSK_HD Vec2f sample(Vec2f u, float& pdf_out, int& cell) const {
         float pdf_v, pdf_u;
         int r, col;

@@ -1135,6 +1135,34 @@ TEST(Guide, PairsMatchMrs) {
     }
 }
 
+// A table's sample may round up to 1 in a heavy last cell; the guide's u_dir stays below it.
+TEST(Guide, UDirStaysBelowOne) {
+    int const res = 16;
+    std::vector<float> func(res * res, 0.0f), cdf(res * (res + 1)), row_int(res), marg(res + 1);
+    func.back() = 1.0f;
+    for (size_t v = 0; v < res; ++v)
+        detail::build_cdf_1d(&func[v * res], res, &cdf[v * (res + 1)], row_int[v]);
+    float marg_int;
+    detail::build_cdf_1d(row_int.data(), res, marg.data(), marg_int);
+    guide::Pair p{};
+    p.light = 1;
+    p.target = kNone;
+    p.radius = 1.0f;
+    guide::GuideView g;
+    g.kind = guide::Kind::Pairs;
+    g.pairs = &p;
+    g.n_pairs = 1;
+    g.cells = res * res;
+    g.table = {func.data(), cdf.data(), row_int.data(), marg.data(), marg_int, res, res};
+    Vec2f const top{detail::one_minus_epsilon, detail::one_minus_epsilon};
+    float pdf;
+    int cell;
+    ASSERT_EQ(g.table.sample(top, pdf, cell).x, 1.0f); // rounded up
+    guide::Sample const s = guide::sample(g, 0, {0.5f, 0.5f}, top);
+    EXPECT_EQ(s.u_dir.x, detail::one_minus_epsilon);
+    EXPECT_EQ(s.u_dir.y, detail::one_minus_epsilon);
+}
+
 TEST(Guide, Ck20PriorMatchesMrs) {
     Rng rng{18};
     for (int i = 0; i < 100000; ++i) {
