@@ -1228,20 +1228,23 @@ TEST(Math, Cdf1dSumsInBlocks) {
     Rng rng{21};
     int const n = 1 << 18;
     auto const size = static_cast<size_t>(n);
-    std::vector<float> f(size), cdf(size + 1);
-    for (float& x : f)
-        x = rng.log_in(-3.0f, 3.0f);
-    float integral;
-    detail::build_cdf_1d(f.data(), n, cdf.data(), integral);
-    std::vector<double> exact(size + 1, 0.0);
-    for (size_t i = 0; i < size; ++i)
-        exact[i + 1] = exact[i] + static_cast<double>(f[i] / static_cast<float>(n));
     double const u = std::ldexp(1.0, -24), bound = (detail::kCdfBlock + 1) * u;
-    EXPECT_LE(std::abs(static_cast<double>(integral) - exact[size]) / exact[size], bound);
-    for (size_t i = 0; i <= size; ++i)
-        ASSERT_LE(std::abs(static_cast<double>(cdf[i]) - exact[i] / exact[size]),
-                  2.0 * bound + 2.0 * u)
-            << i;
+    // Equal values: a serial float sum's error is largest there, 50 to 170 times the bound.
+    for (bool const equal : {false, true}) {
+        std::vector<float> f(size), cdf(size + 1);
+        for (float& x : f)
+            x = equal ? 0.1f : rng.log_in(-3.0f, 3.0f);
+        float integral;
+        detail::build_cdf_1d(f.data(), n, cdf.data(), integral);
+        std::vector<double> exact(size + 1, 0.0);
+        for (size_t i = 0; i < size; ++i)
+            exact[i + 1] = exact[i] + static_cast<double>(f[i] / static_cast<float>(n));
+        EXPECT_LE(std::abs(static_cast<double>(integral) - exact[size]) / exact[size], bound);
+        for (size_t i = 0; i <= size; ++i)
+            ASSERT_LE(std::abs(static_cast<double>(cdf[i]) - exact[i] / exact[size]),
+                      2.0 * bound + 2.0 * u)
+                << i << " equal " << equal;
+    }
 }
 
 TEST(Math, StreamPickMatchesMrs) {

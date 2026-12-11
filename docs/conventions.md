@@ -220,7 +220,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   count. `cskGpuGuideDiscard`, both stores' Clear, `cskGpuCullMaskClear` and
   `cskGpuPhotonMapPick` queue their work and return, but for a picks object's first pick
   under an IAS or GAS, whose pipeline waits. A map's clear queues none, though its
-  free may wait for the device (below).
+  free may wait for the device (below). A pairs or picks object that has made an OptiX
+  pipeline waits for the stream at its release, so it may be released with work queued.
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload, download
   or copy at the map's generation, a guide upload with nothing to copy, a deposits' Compact
   of 0, an empty store's Download, a Collect or Discard without feedback tables. A beams'

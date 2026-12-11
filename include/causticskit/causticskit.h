@@ -409,7 +409,7 @@ typedef struct CSKEmitter {
    is Power's. */
 typedef struct CSKCaster {
     uint32_t id; /* the host's id, which a Pairs photon's first hit must be; 0xFFFFFFFF: any, for
-                    the only caster */
+                    the only caster, as an infinite radius is */
     float center[3];
     float radius; /* >= 0, or INFINITY */
 } CSKCaster;
@@ -487,7 +487,8 @@ CSK_API void cskReleaseGuide(CSKGuide guide) CSK_NOEXCEPT;
    refused, and the host falls back to Power (PLAN.md 7). */
 CSK_API bool cskGuideBuild(CSKGuide guide, const CSKGuideDesc* desc) CSK_NOEXCEPT;
 /* Before photon pass k >= 1: folds every credit so far into the table [CK20 eqs. 6-7],
-   blending in the prior by t = 1 / (k + 1). */
+   blending in the prior by t = 1 / (k + 1). Power learns nothing: no change, not even to the
+   generation. */
 CSK_API bool cskGuideUpdate(CSKGuide guide, uint32_t pass) CSK_NOEXCEPT;
 /* Forgets what was learned. */
 CSK_API bool cskGuideReset(CSKGuide guide) CSK_NOEXCEPT;

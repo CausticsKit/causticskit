@@ -61,11 +61,12 @@ __global__ void marginal_blocks_kernel(GuideFold f) {
     cdf_block(f.row_int, static_cast<int>(f.nv), f.marg_cdf, static_cast<int>(lo));
 }
 
-__global__ void marginal_totals_kernel(GuideFold f, double* before) {
+__global__ void marginal_totals_kernel(GuideFold f, double* __restrict__ before) {
+    float const* __restrict__ const sums = f.marg_cdf; // so the loads need not wait for the stores
     double total = 0.0;
     for (uint32_t lo = 0; lo < f.nv; lo += kCdfBlock) {
         before[lo / kCdfBlock] = total;
-        total += static_cast<double>(f.marg_cdf[(min)(lo + kCdfBlock, f.nv)]);
+        total += static_cast<double>(sums[(min)(lo + kCdfBlock, f.nv)]);
     }
     *f.marg_int = static_cast<float>(total);
 }

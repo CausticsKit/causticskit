@@ -160,9 +160,10 @@ void CSKGuideImpl::build(CSKGuideDesc const& desc) {
             check(csk::detail::is_finite(k.center[0]) && csk::detail::is_finite(k.center[1]) &&
                       csk::detail::is_finite(k.center[2]) && k.radius >= 0.0f,
                   "CSKGuideDesc: a caster's center is not finite, or its radius not >= 0");
-            // Else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1].
-            check(k.id != csk::kNone || desc.n_casters == 1,
-                  "CSKGuideDesc: a caster with id kNone is not the only one");
+            // Else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1],
+            // or a host tells an infinite one's samples from the others'.
+            check((k.id != csk::kNone && csk::detail::is_finite(k.radius)) || desc.n_casters == 1,
+                  "CSKGuideDesc: a caster with id kNone or an infinite radius is not the only one");
         }
         for (uint64_t i = 0; i < n; ++i)
             check(csk::detail::is_finite(desc.weights[i]) && desc.weights[i] >= 0.0f,
@@ -237,6 +238,8 @@ void CSKGuideImpl::build(CSKGuideDesc const& desc) {
 }
 
 void CSKGuideImpl::update(uint32_t pass) {
+    if (s_->kind != CSK_GUIDE_PAIRS)
+        return; // Power learns nothing: its generation stays, so no copy is redone
     csk::detail::FtzScope const ftz;
     // mr-sanders' t = 1 / (pass_index + 2) with pass_index = pass - 1 [CK20 5: 1/n].
     s_->fold(1.0f / static_cast<float>(uint64_t{pass} + 1));

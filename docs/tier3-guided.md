@@ -49,6 +49,9 @@ cone. This page covers them.
    host.walk_photon(a.origin, a.dir, flux, /*record.guide*/ l.id, /*first hit*/ l.target, out);
    ```
 
+   - **No casters.** With one caster of infinite radius, skip `aim`: emit as Power does,
+     your own `SampleLe` taking `l.u_point` and `l.u_dir`, and divide by `l.density` in place
+     of Power's pmf. Each tile is then a histogram over the light's own sampling [FG+ 4.1].
    - **Aim's cone.** From outside the caster's sphere, `aim` maps the cell's sample into
      the cone the sphere subtends, preserving solid angle; from inside the sphere, into
      the whole sphere of directions (S0's case). `power_scale` is that solid angle over the

@@ -118,8 +118,7 @@ void Module::create(Layout const& l) {
     OptixPipelineLinkOptions lo{};
     lo.maxTraceDepth = 1;
     link_debug_level(lo, mo.debugLevel);
-    check_optix(t,
-                t.optixPipelineCreate(c, &po, &lo, groups, kGroups, nullptr, nullptr, &pipeline),
+    check_optix(t, t.optixPipelineCreate(c, &po, &lo, groups, kGroups, nullptr, nullptr, &pipeline),
                 "optixPipelineCreate");
 
     Record r[kGroups];
@@ -142,9 +141,12 @@ void Module::destroy() noexcept {
     try {
         Scope const s(*device->gpu, false);
         auto const& t = table(device);
-        // OptiX does not promise that destroying a pipeline waits for its launches.
+        // OptiX does not promise that destroying a pipeline waits for its launches. An error
+        // is consumed only if it is the wait's (DeviceMemory::reset).
         if (pipeline) {
-            (void)cudaStreamSynchronize(stream(*device->gpu));
+            bool const clean = cudaPeekAtLastError() == cudaSuccess;
+            if (cudaStreamSynchronize(stream(*device->gpu)) != cudaSuccess && clean)
+                (void)cudaGetLastError();
             t.optixPipelineDestroy(pipeline);
         }
         for (OptixProgramGroup g : groups)

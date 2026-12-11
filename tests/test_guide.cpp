@@ -312,22 +312,27 @@ TEST(Guide, AnInfiniteCasterSamplesAsPower) {
     for (uint32_t p = 0; p < 3; ++p) {
         EXPECT_EQ(d.pairs[p].light, em[p].light);
         EXPECT_EQ(d.pairs[p].target, csk::kNone);
+        EXPECT_EQ(d.pairs[p].radius, std::numeric_limits<float>::infinity());
         EXPECT_EQ(d.pairs[p].prior, power[p] / 8.0f);
     }
     csk::guide::GuideView const v = g.view();
-    std::vector<double> lights(3), quads(16);
+    std::vector<double> lights(3);
+    std::vector<std::vector<double>> quads(3, std::vector<double>(16));
     constexpr int n = 200000;
     for (int i = 0; i < n; ++i) {
         csk::guide::Sample const s = csk::guide::sample(v, 0, rng.u2(), rng.u2());
         ASSERT_TRUE(s);
-        lights[s.light - 1] += 1.0;
-        float const share = power[s.light - 1] / 8.0f;
+        uint32_t const l = s.light - 1;
+        lights[l] += 1.0;
+        ASSERT_EQ(s.infinite, em[l].infinite != 0);
+        float const share = power[l] / 8.0f;
         ASSERT_NEAR(s.density, share, 1e-5f * share);
-        quads[static_cast<size_t>(s.u_dir.x * 4.0f) * 4 + static_cast<size_t>(s.u_dir.y * 4.0f)] +=
-            1.0;
+        quads[l][static_cast<size_t>(s.u_dir.x * 4.0f) * 4 +
+                 static_cast<size_t>(s.u_dir.y * 4.0f)] += 1.0;
     }
     EXPECT_TRUE(chi2_test(lights, {n * 1.0 / 8.0, n * 2.0 / 8.0, n * 5.0 / 8.0}));
-    EXPECT_TRUE(chi2_test(quads, std::vector<double>(16, n / 16.0)));
+    for (uint32_t l = 0; l < 3; ++l)
+        EXPECT_TRUE(chi2_test(quads[l], std::vector<double>(16, lights[l] / 16.0))) << l;
 }
 
 // Power [Jen96]: lights in proportion to their powers, u_point.x remapped within the
@@ -817,6 +822,7 @@ TEST(Guide, RefusesInvalidDescs) {
     refused([nan](Scene& s, D&) { s.casters[1].radius = nan; });
     refused([nan](Scene& s, D&) { s.casters[1].center[2] = nan; });
     refused([](Scene& s, D&) { s.casters[1].id = csk::kNone; }); // not the only caster
+    refused([inf](Scene& s, D&) { s.casters[1].radius = inf; });
     refused([](Scene&, D& d) { d.tile_res = 1u << 16; }, CSK_ERROR_OUT_OF_MEMORY);
     refused([](Scene&, D& d) { d.tile_res = 32768; }, CSK_ERROR_OUT_OF_MEMORY);
     refused([](Scene&, D& d) {

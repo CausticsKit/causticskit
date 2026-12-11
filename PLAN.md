@@ -1432,14 +1432,14 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
   - The credits' sum: eq. 6 wants each photon's f / (N_n M_ij). A query adds Φ·K_own, and K_own integrates to 1 over the deposit's disc, so over the queries within its radius a deposit totals Φ = f / (N_n M_ij) per unit query density, whatever the radius policy. CK20 adds f a lookup and relies on r² ∝ 1 / (N_n M_ij) for the same total: "we adjust the accumulation to avoid double counting it". Under `CONE` the credits take the cone's shape too.
   - Credits are in fixed point (`guide::credit`), as CK20's.
   - The time kernel, 1 without times, is the library's motion blur, which CK20 does not treat.
-- **A departure: `CONE`.** It picks in proportion to the cone's weight times the energy, not to energy / r², and so its estimate is the cone's gather, unbiased. mr-sanders picks so (shade.cu:370). Measured (`PhotonMap.TheConesPickHasLessVarianceThanCK20s`, RGB photons of random colour over mr-sanders' caustic test input, 10^5 strata of the pick's uniform): its variance over the three channels is 0.13 to 0.32 of CK20's pick with the cone reweight, at 6 to 22 photons a lookup, both at the photons' own radii and clipped. Under grey flux, whose luminance is the pick's weight, it is 0. It is not lower everywhere: where deposits' colours differ, e.g. a green one at the centre and a blue one of equal luminance near the rim, CK20's can be lower (the fix check's case: 21.9 against 87.2). A host that follows CK20 to the letter picks `UNIFORM` and reweights; the fork comments whichever it takes.
+- **A departure: `CONE`.** It picks in proportion to the cone's weight times the energy, not to energy / r², and so its estimate is the cone's gather, unbiased. mr-sanders picks so (shade.cu:370). Measured (`PhotonMap.TheConesPickHasLessVarianceThanCK20s`, RGB photons of random colour over mr-sanders' caustic test input, 10^5 strata of the pick's uniform): its variance over the three channels is 0.13 to 0.32 of CK20's pick with the cone reweight, at 6 to 22 photons a lookup, both at the photons' own radii and clipped. Under grey flux, whose luminance is the pick's weight, it is 0. It is not lower everywhere: where deposits' colours differ, e.g. a green one at the centre and a blue one of equal luminance near the rim, CK20's can be lower (the fix check's case: 21.9 against 87.2). A host that follows CK20 to the letter picks `UNIFORM` and reweights. The user's decision (2026-12-10): the fork picks under `CONE`, with a comment saying why.
 - **The device API.**
   - `csk::pick` takes an optional `seen(i, w)`; `SeeNone`, the default, compiles to the old walk.
   - `csk::optix::pick` and `photon_intersection` take any map with `node(i)` and `[i]`, so a record of any size is read in place.
   - `photon_intersection_seen` reports the clipped weight and the weight at the deposit's own radius as attributes 0 and 1. `photon_anyhit(seen)` credits the latter.
   - The any-hit now skips a weight that is not finite, as `csk::pick` does: `photon_intersection_seen` reports every deposit within its own radius, and a host's intersection program may report any value. The library's `report` already dropped them.
   - A pick has no candidate test: every deposit in the radius is one, as in CK20. A host that tests candidates traces `csk::optix::pick` in its own programs.
-  - A pipeline's release waits for the device's stream, in its context: OptiX does not promise that destroying a pipeline waits for its launches. So a picks object may be released while its work is queued. Its first pick under an IAS or GAS waits too: making the pipeline uploads its records from the stack.
+  - A pipeline's release waits for the device's stream, in its context: OptiX does not promise that destroying a pipeline waits for its launches. So a pairs or picks object may be released while its work is queued. The wait's error is consumed only if no other was pending, as `DeviceMemory::reset` does. Its first pick under an IAS or GAS waits too: making the pipeline uploads its records from the stack.
 - **The module.** The pick's programs are a PTX module of their own (`src/gpu/optix_picks.cu`), since OptiX checks every program of a module against the pipeline's payload words (`OPTIX_ERROR_INVALID_PAYLOAD_ACCESS`): the pick's 6 against the pairs' 2. `Module::Layout` names its PTX. Under NONE, or in an empty map, a kernel picks by the kd walk. A launch takes at most 2^30 queries, so more are picked in turns.
 - **Tested** on the RTX 4070 laptop GPU, under NONE, the IAS and the GAS:
   - Maps: a Knn map at clipped queries under the Uniform kernel, and a timed one under the Cone.
@@ -1452,18 +1452,20 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
 **A guide without casters.**
 - **Why.** The fork's hybrid has no caster ids. The user (2026-12-10) accepted FG+'s structure, a light histogram then a direction histogram per light, ideally as CK20's pair table with each light's whole sphere of directions in place of a caster.
 - **How.** A `CSKCaster` of infinite radius, with no new kind or desc field. Its pairs' `u_dir` goes to the host's own emission sampling, as Power's does, and the host divides by the sample's density in place of Power's pmf [FG+ 4.1]:
-  - Each tile is a histogram over the light's own sampling domain, so no photon leaves where the light does not emit (the back of a one-sided quad, outside a spot's cone); an infinite light's is over the host's disk point.
-  - The first pass, with each light's power as its weight, is Power's exactly: lights by power, `u_dir` uniform.
+  - Each tile is a histogram over the light's own sampling domain, so no photon leaves where the light does not emit (the back of a one-sided quad, outside a spot's cone). An infinite light's is over the host's disk point (ours: FG+ has no infinite lights), one place in the scene only for a directional light, since the disk turns with the unguided direction.
+  - The first pass, with each light's power as its weight, is Power's in distribution: lights by power, `u_dir` uniform.
   - The footprint [CK20 eq. 5] is the host's, from its own pdf: 1 / sqrt(π × density × pdf), as `aim`'s.
   - `aim` and `aim_infinite` are for finite casters, unchanged.
-  - A caster id of `0xFFFFFFFF` means no first-hit test, so it must be the only caster: else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1].
+  - A caster id of `0xFFFFFFFF` means no first-hit test, so it must be the only caster: else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1]. So must an infinite radius, so that a host never tests a pair's radius for infinity, which `-ffinite-math-only` folds away.
   - With one target, CK20's prior Ω·S(p)·w [eqs. 1-2] has one Ω for every pair, so the powers stand for S·w.
 - **The user's decision** (2026-12-10, review GU1 M4): the pass-through, in place of 730220f's uniform sphere in a fixed world frame, which sent part of a one-sided light's photons out of its back.
 - **Departures from CK20.** CK20 has casters and samples their cones; this replaces them, as the user decided, with FG+'s histogram over the light's own sampling. Finite casters are unchanged, so mr-sanders' guide is.
 - **Tested** (`Guide.AnInfiniteCasterSamplesAsPower`):
   - A pair a light, each with no target and the light's power share as its prior.
   - Lights picked by power, and `u_dir` uniform (χ²); each sample's density the light's power share.
-  - A kNone caster beside another refused (`Guide.RefusesInvalidDescs`).
+  - The pair's radius infinite and its `u_dir` uniform per light (χ²).
+  - A kNone or infinite caster beside another refused (`Guide.RefusesInvalidDescs`).
+- **Not done.** One float `u_dir.y` both picks the row among n_pairs × res and places the point in it, so a row has about 2^24 / (n_pairs × res) distinct values: about 105 at 10^5 lights of 16 × 16 cells. It is clamped below 1. A pair drawn from a uniform of its own would lift the limit, but change mr-sanders' samples; for the user.
 
 **The guide's update on the device** (`cskGpuGuideUpdate`).
 - **Why.** A host whose credits stay on the GPU, as the fork's hybrid does, learns with no host round trip. Before this, the credits were collected to the CPU, folded there, and the table uploaded every pass.
@@ -1474,25 +1476,25 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
     - CUB reduces each channel's maximum and the visibility's sum;
     - kernels blend eq. 7 into the table, build each row's CDF (a thread a row) and the marginal in `build_cdf_1d`'s blocks (below).
   - Each cell's arithmetic is the CPU's: no fused multiply-add, and FTZ for float as the CPU's `FtzScope`.
-  - `pass` < 1 is refused, and a Power copy's update does nothing, as the CPU's.
+  - `pass` < 1 is refused. A Power guide's update does nothing, not even a new generation, on the device as on the CPU.
   - It then reads back the table's 4 B integral, which the views take by value.
   - Only the visibility's sum is added in another order than the CPU's serial loop. The tables agree within 1e-6, and exactly for the priors; the review's probe found them equal bit for bit at 65k to 4M cells.
 - **The CDFs' sums** (`build_cdf_1d`, CPU and device): FABsum [Blanchard, Higham and Mary 2020], blocks of 256 values in float and their totals in double, whose error bound, (256 + 1)u, does not grow with n.
-  - Why: the marginal has a row per light and tile row, 262,144 at 16,384 lights, which one GPU thread summed serially in 48 ms, and whose serial float integral was 1.6e-3 off, a bias in every photon's power. Now 2.4e-7.
-  - Up to 256 values it is the serial sum, so mr-sanders' tables are unchanged.
+  - Why: the marginal has a row per light and tile row, 262,144 at 16,384 lights, which one GPU thread summed serially in 48 ms, and whose serial float integral was up to 1.65e-3 off, a bias in every photon's power. Now within 1e-6: 8.9e-7 on the pass where the serial sum was 1.65e-3 off.
+  - Up to 256 values it is the serial sum, so mr-sanders' tables are unchanged up to 16 pairs at 16 × 16 cells (256 rows) and 256 Power lights; beyond, their last bits change, more accurately.
   - The device sums the blocks in parallel, one thread their totals, then a thread a value.
   - Measured (the review's probe, one pair a light, 16 x 16 cells, RTX 4070 laptop GPU): an update at 256, 4,096 and 16,384 lights takes 0.19, 1.66 and 6.5 ms, against 0.80, 10.4 and 52.8 ms before and the CPU fold's 1.4, 23 and 93 ms on one core.
 - **Not done.**
   - xpu keeps the CPU's update; a download of a table learned on the device waits for a host that needs it.
   - An update that does not wait needs the integral in device memory, a change to the views, for M8's reorganisation.
 - **Tested** (`GpuGuide.UpdatesAsTheCpuDoes`) on the RTX 4070:
-  - The first update of a fresh guide equals the CPU's, which is the priors.
+  - The first update of a fresh guide equals the CPU's bit for bit, which is the priors, at 16 × 16 and 100 × 100 cells (400 rows, the marginal's last block partial).
   - After a CPU pass, three passes, one of them without credits, are the CPU's within 1e-6, with the feedback zeroed and a new generation.
   - An update allocates nothing, and each of the visibility upload's allocations, refused, leaves the guide empty.
   - The refusals: pass 0; no visibility, including one dropped by an emission upload; feedback tables of other cells. A Power guide's update succeeds.
   - At 128 x 128 cells a pair, 65,536 cells: CUB's reductions over blocks, and the marginal's 512 rows in two.
   - After an update, an upload of the CPU guide's visibility copies nothing.
-  - `Math.Cdf1dSumsInBlocks`: the bound at 2^18 values; `Math.Cdf1dMatchesMrs` at 256.
+  - `Math.Cdf1dSumsInBlocks`: the bound at 2^18 values, varied and equal; `Math.Cdf1dMatchesMrs` at 256.
   - The tests' allocator returns memory aligned as asked and no more, so every GPU object's tests check the contract; at 4 B the update fails, as review GU1 H1 found.
 - **Not tested:** the update's failure path, which needs a CUDA error raised during it; a fault before it is refused at entry.
 

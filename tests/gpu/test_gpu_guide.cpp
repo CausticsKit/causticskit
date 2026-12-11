@@ -530,13 +530,14 @@ float differs(Table const& a, Table const& b) {
 }
 
 // cskGpuGuideUpdate is cskGuideUpdate of the same credits [CK20 eqs. 6-7]: from a fresh guide
-// with none, the priors; then with the visibility a CPU pass learned, over passes with credits
-// and one without. The tables agree but for one sum's order (within 1e-6), the feedback tables
-// are zeroed, the generation is new, and an update allocates nothing; so too at 128 x 128 cells a
-// pair, where CUB's reductions span blocks and the marginal's 512 rows two of build_cdf_1d's.
-// Each of the visibility's upload's allocations refused leaves the guide empty; after an update,
-// the CPU guide's visibility is not copied again. Refused: pass 0, no visibility (or one an
-// emission upload dropped), feedback tables of other cells. A Power guide's update does nothing.
+// with none, the priors, bit for bit; then with the visibility a CPU pass learned, over passes with
+// credits and one without. The tables agree but for one sum's order (within 1e-6), the feedback
+// tables are zeroed, the generation is new, and an update allocates nothing; so too at 128 x 128
+// cells a pair, where CUB's reductions span blocks and the marginal's 512 rows two of
+// build_cdf_1d's. Each of the visibility's upload's allocations refused leaves the guide empty;
+// after an update, the CPU guide's visibility is not copied again. Refused: pass 0, no visibility
+// (or one an emission upload dropped), feedback tables of other cells. A Power guide's update does
+// nothing.
 TEST(GpuGuide, UpdatesAsTheCpuDoes) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -547,13 +548,13 @@ TEST(GpuGuide, UpdatesAsTheCpuDoes) {
     csk::Device const parent = r.parent();
     Stream s;
     csk::gpu::Device const gdev = on(s, &parent, &r);
-    {
-        csk::Guide want = built(cpu);
+    for (uint32_t const res : {16u, 100u}) { // 100: 400 rows, the marginal's last block partial
+        csk::Guide want = built(cpu, res);
         csk::gpu::Guide gg(gdev);
         ASSERT_TRUE(gg.upload(want, kAll));
         ASSERT_TRUE(gg.update(1));
         ASSERT_TRUE(want.update(1));
-        EXPECT_EQ(differs(table(data(gg), true), table(data(want), false)), 0.0f);
+        EXPECT_EQ(differs(table(data(gg), true), table(data(want), false)), 0.0f) << res;
     }
     csk::Guide want = built(cpu);
     uint32_t const n = want.feedback().n;

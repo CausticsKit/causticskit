@@ -103,7 +103,7 @@ CSK_HD inline Sample sample(GuideView const& g, uint32_t path, Vec2f u_point, Ve
     Vec2f w = g.table.sample(u_dir, pdf, cell);
     auto const n = static_cast<float>(g.n_pairs);
     auto const pidx = static_cast<uint32_t>(cell) / g.cells;
-    w.y = w.y * n - static_cast<float>(pidx);
+    w.y = detail::clamp(w.y * n - static_cast<float>(pidx), 0.0f, detail::one_minus_epsilon);
     Pair const& pr = g.pairs[pidx];
     s.light = pr.light;
     s.id = static_cast<uint32_t>(cell);
