@@ -77,9 +77,6 @@ static_assert(sizeof(CSKBeamHeader) == sizeof(beam::Header) &&
                   offsetof(CSKBeamHeader, cone_slope) == offsetof(beam::Header, cone_slope),
               "the C ABI's beam");
 static_assert(sizeof(CSKPhotonTime) == sizeof(PhotonTime), "the C ABI's time");
-static_assert(sizeof(CSKQuery) == sizeof(Query) &&
-                  offsetof(CSKQuery, time) == offsetof(Query, time),
-              "the C ABI's query");
 static_assert(sizeof(CSKGuidePair) == sizeof(guide::Pair), "the C ABI's pair");
 static_assert(sizeof(CSKBeamQuery) == sizeof(beam::Query) &&
                   offsetof(CSKBeamQuery, time) == offsetof(beam::Query, time),
@@ -275,11 +272,12 @@ class PhotonMap : public Handle<CSKPhotonMap, cskRetainPhotonMap, cskReleasePhot
         CSKPhotonMapData const d = data();
         if (d.count && d.record_bytes != sizeof(R))
             return {};
-        PhotonMapView<R> v{reinterpret_cast<PhotonNode const*>(d.nodes),
-                           static_cast<R const*>(d.records),
-                           reinterpret_cast<PhotonTime const*>(d.times), d.count};
-        cskPhotonMapGetBounds(get(), &v.lo.x, &v.hi.x);
-        return v;
+        return {reinterpret_cast<PhotonNode const*>(d.nodes),
+                static_cast<R const*>(d.records),
+                reinterpret_cast<PhotonTime const*>(d.times),
+                d.count,
+                {d.lo[0], d.lo[1], d.lo[2]},
+                {d.hi[0], d.hi[1], d.hi[2]}};
     }
     uint32_t size() const { return data().count; }
     uint32_t generation() const { return data().generation; }

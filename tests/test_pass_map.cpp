@@ -188,6 +188,14 @@ csk::PhotonMapView<Payload> view(CSKPhotonMapData const& d) {
             reinterpret_cast<csk::PhotonTime const*>(d.times), d.count};
 }
 
+csk::PhotonMapView<Payload> bounded_view(CSKPhotonMap m) {
+    CSKPhotonMapData const d = data(m);
+    csk::PhotonMapView<Payload> v = view(d);
+    v.lo = {d.lo[0], d.lo[1], d.lo[2]};
+    v.hi = {d.hi[0], d.hi[1], d.hi[2]};
+    return v;
+}
+
 void expect_empty(CSKPhotonMap m) {
     CSKPhotonMapData const d = data(m);
     EXPECT_EQ(d.count, 0u);
@@ -554,30 +562,18 @@ TEST(PhotonMap, GatherIsBruteForce) {
 
         std::mt19937 rng(5);
         std::uniform_real_distribution<float> u(0.f, 1.f);
+        csk::PhotonMapView<Payload> const v = bounded_view(map.get());
         for (int q = 0; q < 200; ++q) {
-            CSKQuery x{};
-            csk::Vec3f const c =
-                q % 2 ? pos(b.nodes[rng() % b.nodes.size()]) : csk::Vec3f{u(rng), u(rng), u(rng)};
-            x.x[0] = c.x;
-            x.x[1] = c.y;
-            x.x[2] = c.z;
+            csk::Query x;
+            x.x = q % 2 ? pos(b.nodes[rng() % b.nodes.size()]) : csk::Vec3f{u(rng), u(rng), u(rng)};
             float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
             x.r = radii[q % 4];
             x.time = q % 3 ? -1.0f : u(rng);
-            CSKKernel const k = q % 5 ? CSK_KERNEL_CONE : CSK_KERNEL_UNIFORM;
+            csk::Kernel const k = q % 5 ? csk::Kernel::Cone : csk::Kernel::Uniform;
             std::vector<std::pair<uint32_t, float>> got;
-            ASSERT_TRUE(cskPhotonMapGather(
-                map.get(), &x, k,
-                [](void* user, uint32_t i, float w) {
-                    static_cast<std::vector<std::pair<uint32_t, float>>*>(user)->push_back({i, w});
-                },
-                &got));
-            csk::PhotonMapView<Payload> const v = view(data(map.get()));
+            csk::gather(v, x, k, [&](uint32_t i, float w) { got.push_back({i, w}); });
             std::sort(got.begin(), got.end());
-            ASSERT_EQ(got, csktest::brute_gather(v.nodes, v.times, v.n, {c, 0.0f, x.r, x.time},
-                                                 k == CSK_KERNEL_CONE ? csk::Kernel::Cone
-                                                                      : csk::Kernel::Uniform))
-                << q;
+            ASSERT_EQ(got, csktest::brute_gather(v.nodes, v.times, v.n, x, k)) << q;
         }
     }
 }
@@ -915,11 +911,9 @@ TEST(PhotonMap, EmptyMapFindsNothing) {
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_GT(data(map.get()).generation, 0u);
     expect_empty(map.get());
-    CSKQuery q{};
     int visits = 0;
-    ASSERT_TRUE(cskPhotonMapGather(
-        map.get(), &q, CSK_KERNEL_CONE, [](void* u, uint32_t, float) { ++*static_cast<int*>(u); },
-        &visits));
+    csk::gather(bounded_view(map.get()), csk::Query{}, csk::Kernel::Cone,
+                [&](uint32_t, float) { ++visits; });
     EXPECT_EQ(visits, 0);
     EXPECT_FALSE(csk::pick(view(data(map.get())), csk::Query{}, csk::Kernel::Cone,
                            [](uint32_t) { return 1.0f; }));
@@ -945,14 +939,13 @@ TEST(PhotonMap, ClearEmptiesTheMap) {
     Built const built = build();
     ASSERT_EQ(built.nodes.size(), in.size());
     EXPECT_GT(stat(d.get(), "memory.bytes"), 0.0);
-    CSKQuery q{};
-    std::memcpy(q.x, in.headers[0].pos, sizeof(q.x));
+    csk::Query q;
+    q.x = pos(in.headers[0]);
     q.time = in.times[0].t;
     auto const visits = [&] {
         int n = 0;
-        EXPECT_TRUE(cskPhotonMapGather(
-            map.get(), &q, CSK_KERNEL_UNIFORM,
-            [](void* u, uint32_t, float) { ++*static_cast<int*>(u); }, &n));
+        csk::gather(bounded_view(map.get()), q, csk::Kernel::Uniform,
+                    [&](uint32_t, float) { ++n; });
         return n;
     };
     EXPECT_GT(visits(), 0);
@@ -962,9 +955,7 @@ TEST(PhotonMap, ClearEmptiesTheMap) {
     expect_empty(map.get());
     EXPECT_EQ(data(map.get()).record_bytes, 0u);
     EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
-    float lo[3], hi[3];
-    ASSERT_TRUE(cskPhotonMapGetBounds(map.get(), lo, hi));
-    EXPECT_GT(lo[0], hi[0]);
+    EXPECT_GT(data(map.get()).lo[0], data(map.get()).hi[0]);
     EXPECT_EQ(visits(), 0);
     EXPECT_TRUE(build() == built);
     cskPhotonMapClear(nullptr);
@@ -1371,8 +1362,8 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
 // (d) (a)'s deposit beside an ordinary one: each lookup, the pick included, takes the latter.
 TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
     csk::Device dev(csk::DeviceDesc::defaults());
-    // q's gather, cskPhotonMapGather and gather_ray along +z through q.x; raw counts the
-    // deposits within reach whose weight is not finite.
+    // q's gather and gather_ray along +z through q.x; raw counts the deposits within reach whose
+    // weight is not finite.
     struct Found {
         int raw = 0, visits = 0;
         csk::Picked picked;
@@ -1388,10 +1379,6 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
             f.raw += d2 < r * r && !std::isfinite(w);
         }
         csk::gather(v, q, k, [&](uint32_t, float) { ++f.visits; });
-        CSKQuery const cq{{q.x.x, q.x.y, q.x.z}, q.u, q.r, q.time};
-        EXPECT_TRUE(cskPhotonMapGather(
-            map.get(), &cq, k == csk::Kernel::Cone ? CSK_KERNEL_CONE : CSK_KERNEL_UNIFORM,
-            [](void* u, uint32_t, float) { ++*static_cast<int*>(u); }, &f.visits));
         csk::RayQuery ray;
         ray.o = q.x - csk::Vec3f{0.0f, 0.0f, 1.0f};
         ray.d = {0.0f, 0.0f, 1.0f};
@@ -1443,7 +1430,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
 
         Found const fd = look(d, q, k);
         EXPECT_EQ(fd.raw, 1);
-        EXPECT_EQ(fd.visits, 1 + 1 + 1);
+        EXPECT_EQ(fd.visits, 1 + 1);
         ASSERT_TRUE(fd.picked);
         EXPECT_EQ(d.view<csk::RgbPhoton>().nodes[fd.picked.index].radius, 1e-2f);
         EXPECT_EQ(fd.picked.scale, csk::kernel(k, 1.0f, 0.0f, 1e-2f));
@@ -1453,7 +1440,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
         csk::PhotonMap const c = deposited({huge, huge});
         Found const fc = look(c, q, k);
         EXPECT_EQ(fc.raw, 0);
-        EXPECT_EQ(fc.visits, 2 + 2 + 2);
+        EXPECT_EQ(fc.visits, 2 + 2);
         float sum = 0.0f;
         csk::gather(c.view<csk::RgbPhoton>(), q, k, [&](uint32_t, float w) { sum += w; });
         EXPECT_FALSE(std::isfinite(sum));
@@ -1602,17 +1589,11 @@ std::vector<csk::Vec3f> queries(Input const& in, uint32_t seed) {
     return qs;
 }
 
-csk::PhotonMapView<Payload> bounded_view(CSKPhotonMap m) {
-    csk::PhotonMapView<Payload> v = view(data(m));
-    EXPECT_TRUE(cskPhotonMapGetBounds(m, &v.lo.x, &v.hi.x));
-    return v;
-}
-
 } // namespace
 
 // The root box is the deposits' (lo > hi when empty), C++ views carry it, and gather, pick
 // and gather_knn from it find brute force's photons inside the box and outside it (ANN
-// annBoxDistance; nanoflann computeInitialDistances): cskPhotonMapGather's too.
+// annBoxDistance; nanoflann computeInitialDistances).
 TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -1644,17 +1625,9 @@ TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
             query.u = 0.37f;
             float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
             query.r = radii[q++ % 4];
-            std::vector<std::pair<uint32_t, float>> got, abi, want;
+            std::vector<std::pair<uint32_t, float>> got, want;
             csk::gather(v, query, csk::Kernel::Uniform,
                         [&](uint32_t i, float w) { got.push_back({i, w}); });
-            CSKQuery cq{{x.x, x.y, x.z}, query.u, query.r, -1.0f};
-            ASSERT_TRUE(cskPhotonMapGather(
-                map.get(), &cq, CSK_KERNEL_UNIFORM,
-                [](void* u, uint32_t i, float w) {
-                    static_cast<std::vector<std::pair<uint32_t, float>>*>(u)->push_back({i, w});
-                },
-                &abi));
-            ASSERT_EQ(abi, got);
             for (uint32_t i = 0; i < n; ++i) {
                 float const rr = csk::kernel_radius(v.nodes[i].radius, query.r);
                 float const d2 = length_squared(v.nodes[i].pos - x);
@@ -1706,10 +1679,10 @@ TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
     EXPECT_TRUE(v.lo == (csk::Vec3f{-1.0f, -2.0f, 0.5f}) && v.hi == (csk::Vec3f{1.0f, 2.0f, 3.0f}));
 }
 
-// cskPhotonMapGather starts from the stored box, which the results alone cannot show since
-// the box is exact: with every node moved out of reach of the box, a walk from the box
-// finds nothing, while one from no box finds every deposit.
-TEST(PhotonMap, AbiGatherStartsFromTheBox) {
+// gather starts from the view's box, which the results alone cannot show since the box is
+// exact: with every node moved out of reach of the box, a walk from the box finds nothing,
+// while one from no box finds every deposit.
+TEST(PhotonMap, GatherStartsFromTheBox) {
     Device d = new_device();
     Map map = new_map(d.get());
     Input const in = random_input(300, 21, false); // radii 0.005-0.035
@@ -1722,68 +1695,17 @@ TEST(PhotonMap, AbiGatherStartsFromTheBox) {
     for (uint32_t i = 0; i < v.n; ++i)
         nodes[i].pos = x;
 
-    CSKQuery const cq{{x.x, x.y, x.z}, 0.5f, 0.0f, -1.0f};
+    csk::Query q;
+    q.x = x;
     uint32_t found = 0;
-    ASSERT_TRUE(cskPhotonMapGather(
-        map.get(), &cq, CSK_KERNEL_UNIFORM,
-        [](void* u, uint32_t, float) { ++*static_cast<uint32_t*>(u); }, &found));
+    csk::gather(v, q, csk::Kernel::Uniform, [&](uint32_t, float) { ++found; });
     EXPECT_EQ(found, 0u);
 
     v.lo = csk::Vec3f(-kInf);
     v.hi = csk::Vec3f(kInf);
-    csk::Query q;
-    q.x = x;
     uint32_t all = 0;
     csk::gather(v, q, csk::Kernel::Uniform, [&](uint32_t, float) { ++all; });
     EXPECT_EQ(all, v.n);
-}
-
-// Lookups run in the calling thread's floating-point mode (causticskit.h:5-10): with FTZ/DAZ
-// set and cleared, cskPhotonMapGather visits what the inline csk::gather visits in that mode,
-// bitwise (weights > 0, so == is bitwise). Radii of 2e18 to 1e19 make some kernels' 1 / (pi r^2)
-// subnormal, which FTZ flushes to 0 and the gather then skips, so the modes differ.
-TEST(PhotonMap, GatherRunsInTheCallersFpMode) {
-#if defined(__x86_64__) || defined(_M_X64)
-    Input in = random_input(200, 9, false);
-    for (uint32_t i = 0; i < in.size(); ++i)
-        in.headers[i].radius = 2e18f + 4e16f * static_cast<float>(i);
-    Device d = new_device();
-    Map map = new_map(d.get());
-    Pass p = fill(d.get(), in);
-    CSKRadiusDesc const r = policy(CSK_RADIUS_DEPOSITED);
-    ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
-    csk::PhotonMapView<Payload> const v = bounded_view(map.get());
-    struct Csr {
-        unsigned const saved = _mm_getcsr();
-        ~Csr() { _mm_setcsr(saved); }
-    } const csr;
-    csk::Query q;
-    q.x = {0.5f, 0.5f, 0.5f};
-    CSKQuery const cq{{0.5f, 0.5f, 0.5f}, 0.0f, 0.0f, -1.0f};
-    for (CSKKernel k : {CSK_KERNEL_CONE, CSK_KERNEL_UNIFORM}) {
-        Pairs modes[2];
-        for (unsigned ftz : {0u, 1u}) {
-            _mm_setcsr(ftz ? csr.saved | 0x8040u : csr.saved & ~0x8040u); // FTZ | DAZ
-            Pairs abi;
-            EXPECT_TRUE(cskPhotonMapGather(
-                map.get(), &cq, k,
-                [](void* u, uint32_t i, float w) { static_cast<Pairs*>(u)->push_back({i, w}); },
-                &abi));
-            modes[ftz] =
-                gathered(v, q, k == CSK_KERNEL_CONE ? csk::Kernel::Cone : csk::Kernel::Uniform);
-            EXPECT_EQ(abi, modes[ftz]) << "kernel " << k << " FTZ/DAZ " << ftz;
-        }
-        _mm_setcsr(csr.saved);
-        auto const subnormal = [](std::pair<uint32_t, float> const& x) {
-            return x.second < std::numeric_limits<float>::min();
-        };
-        EXPECT_TRUE(std::any_of(modes[0].begin(), modes[0].end(), subnormal)) << k;
-        EXPECT_TRUE(std::none_of(modes[1].begin(), modes[1].end(), subnormal)) << k;
-        EXPECT_LT(modes[1].size(), modes[0].size()) << k;
-    }
-#else
-    GTEST_SKIP() << "FTZ/DAZ are set through x86's MXCSR";
-#endif
 }
 
 // A timed pass whose paths all met nothing that moves (every h = 1) is static: its map and

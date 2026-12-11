@@ -992,26 +992,6 @@ CSK_API bool cskPhotonMapGetData(CSKPhotonMap m, CSKPhotonMapData* data) CSK_NOE
     return true;
 }
 
-CSK_API bool cskPhotonMapGetBounds(CSKPhotonMap m, float lo[3], float hi[3]) CSK_NOEXCEPT {
-    if (!m || !lo || !hi)
-        return false;
-    m->bounds(lo, hi);
-    return true;
-}
-
-CSK_API bool cskPhotonMapGather(CSKPhotonMap m, CSKQuery const* q, CSKKernel k,
-                                CSKGatherFunction visit, void* user) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        check(q && visit, "cskPhotonMapGather: null query or callback");
-        check(k == CSK_KERNEL_CONE || k == CSK_KERNEL_UNIFORM,
-              "cskPhotonMapGather: unknown kernel");
-        m->gather(*q, k, visit, user);
-        return true;
-    });
-}
-
 /* -------------------------------------------------------------- cull masks */
 
 CSK_API CSKCullMask cskNewCullMask(CSKDevice d, float radius) CSK_NOEXCEPT {

@@ -5,9 +5,8 @@
    Threads: appends, credits and lookups may come from any thread during rendering;
    builds, clears, updates and resets run between passes. The runtime's tasks run with
    flush-to-zero and denormals-are-zero, so builds do not depend on who schedules them;
-   lookups (the core's, cskPhotonMapGather, cskBeamMapGather) run in the calling thread's
-   floating-point mode, so a host that wants mr-sanders' bits renders with FTZ/DAZ set, as
-   it does. */
+   lookups (the core's, cskBeamMapGather) run in the calling thread's floating-point mode, so
+   a host that wants mr-sanders' bits renders with FTZ/DAZ set, as it does. */
 #pragma once
 
 #include <causticskit/common.h>
@@ -278,6 +277,8 @@ typedef struct CSKPhotonMapData {
     /* 0 at first; every cskPhotonMapBuild, refused or failed too, and cskPhotonMapClear takes a
        larger one that no other map or guide has had, until their shared count wraps at 2^32 */
     uint32_t generation;
+    /* the deposits' box, PhotonMapView's, where a lookup starts; lo > hi when empty */
+    float lo[3], hi[3];
 } CSKPhotonMapData;
 
 CSK_API CSKPhotonMap cskNewPhotonMap(CSKDevice device) CSK_NOEXCEPT;
@@ -336,28 +337,10 @@ CSK_API bool cskPhotonMapRunPasses(CSKPhotonMap map, CSKPass pass, const CSKRadi
    with no pass or radius. A null map is ignored. */
 CSK_API void cskPhotonMapClear(CSKPhotonMap map) CSK_NOEXCEPT;
 
-/* What the core's PhotonMapView reads, valid until the next build or clear; its box comes
-   from cskPhotonMapGetBounds. */
+/* What the core's PhotonMapView reads, valid until the next build or clear. */
 CSK_API bool cskPhotonMapGetData(CSKPhotonMap map, CSKPhotonMapData* data) CSK_NOEXCEPT;
-/* The box of the deposits' positions, PhotonMapView's lo and hi, where a lookup starts;
-   lo > hi for an empty map. */
-CSK_API bool cskPhotonMapGetBounds(CSKPhotonMap map, float lo[3], float hi[3]) CSK_NOEXCEPT;
 
 typedef enum CSKKernel { CSK_KERNEL_CONE = 0, CSK_KERNEL_UNIFORM } CSKKernel;
-
-/* csk::Query */
-typedef struct CSKQuery {
-    float x[3];
-    float u;
-    float r;
-    float time;
-} CSKQuery;
-
-typedef void (*CSKGatherFunction)(void* user, uint32_t index, float weight);
-
-/* csk::gather, not inlined: for bindings and tests. */
-CSK_API bool cskPhotonMapGather(CSKPhotonMap map, const CSKQuery* query, CSKKernel kernel,
-                                CSKGatherFunction visit, void* user) CSK_NOEXCEPT;
 
 /* -------------------------------------------------------------- cull masks */
 

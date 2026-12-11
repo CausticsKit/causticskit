@@ -509,36 +509,14 @@ CSKPhotonMapData CSKPhotonMapImpl::data() const {
             reinterpret_cast<CSKPhotonTime const*>(times_.empty() ? nullptr : times_.data()),
             static_cast<uint32_t>(nodes_.size()),
             record_bytes_,
-            generation_};
-}
-
-void CSKPhotonMapImpl::gather(CSKQuery const& q, CSKKernel k, CSKGatherFunction visit,
-                              void* user) const {
-    csk::PhotonMapView<uint8_t> const m{nodes_.data(),
-                                        records_.data(),
-                                        times_.empty() ? nullptr : times_.data(),
-                                        static_cast<uint32_t>(nodes_.size()),
-                                        lo_,
-                                        hi_};
-    csk::Query query;
-    query.x = {q.x[0], q.x[1], q.x[2]};
-    query.u = q.u;
-    query.r = q.r;
-    query.time = q.time;
-    csk::gather(m, query, k == CSK_KERNEL_CONE ? csk::Kernel::Cone : csk::Kernel::Uniform,
-                [&](uint32_t i, float w) { visit(user, i, w); });
+            generation_,
+            {lo_.x, lo_.y, lo_.z},
+            {hi_.x, hi_.y, hi_.z}};
 }
 
 void CSKPhotonMapImpl::clear() noexcept {
     generation_ = csk::detail::next_generation();
     discard();
-}
-
-void CSKPhotonMapImpl::bounds(float lo[3], float hi[3]) const {
-    for (int a = 0; a < 3; ++a) {
-        lo[a] = lo_[a];
-        hi[a] = hi_[a];
-    }
 }
 
 CSKPhotonMapImpl::Arrays CSKPhotonMapImpl::receive(uint32_t n, uint32_t record_bytes, bool timed) {

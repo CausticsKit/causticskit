@@ -150,7 +150,7 @@ typedef struct CSKGpuPhotonMapData {
     uint32_t record_bytes;
     uint32_t generation; /* the copied map's (CPU or GPU), a device build's own, or 0 */
     uint64_t handle;     /* the OptixTraversableHandle; 0 with NONE or when empty */
-    /* the copied map's box or a kd order's (cskPhotonMapGetBounds); else lo > hi */
+    /* the copied map's box or a kd order's (CSKPhotonMapData's); else lo > hi */
     float lo[3], hi[3];
 } CSKGpuPhotonMapData;
 

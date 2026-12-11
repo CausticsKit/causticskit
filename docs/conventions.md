@@ -103,7 +103,7 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
 - `gather_ray` is core only; a C host reaches it through the C++ headers, as `pick`.
 - Along a segment with t1 = +inf, a range whose box is unbounded toward d is never pruned
   (its grown radius is infinite there), so a view filled by hand takes its box from
-  `cskPhotonMapGetBounds`, as `PhotonMap::view` does. The default infinite box gave 25 times
+  `CSKPhotonMapData`, as `PhotonMap::view` does. The default infinite box gave 25 times
   the candidates (2¹⁸ uniform photons, r = 0.01, rays over [0, +inf)).
 - `gather_ray` finds every photon only under IEEE compares and correctly rounded division
   [Ize13 §3]: not with `-ffast-math` or `-ffinite-math-only`, nor nvcc's `--use_fast_math`
@@ -143,8 +143,7 @@ does, and then:
   `GpuGuide.CreditsAndCollectsSaturate`).
 - Lookups are the core's templates compiled into the host, so their bits follow the
   host's flags (`-ffast-math`, FMA contraction) and the calling thread's floating-point
-  mode (FTZ/DAZ), `cskPhotonMapGather`'s too (`PhotonMap.GatherRunsInTheCallersFpMode`).
-  The runtime's own tasks set FTZ/DAZ and restore the caller's mode
+  mode (FTZ/DAZ). The runtime's own tasks set FTZ/DAZ and restore the caller's mode
   (`Device/Tasks.RunEveryIndexWithFtz`). A beam gather tests in the calling thread's mode
   too, against each beam's unit direction and length as its build made them (FTZ/DAZ):
   they are `beam::hit`'s unless a component of the beam's ends, extent or direction is

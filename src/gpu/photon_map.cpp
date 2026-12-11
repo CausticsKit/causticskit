@@ -72,9 +72,16 @@ void CSKGpuPhotonMapImpl::build_accel(DeviceMemory nodes, uint32_t n, char const
 
 void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
     CSKPhotonMapData const m = cpu.data();
-    Source s{m.nodes, m.records, m.times,      m.count,      m.record_bytes,
-             {},      {},        cpu.policy(), m.generation, true};
-    cpu.bounds(s.lo, s.hi);
+    Source const s{m.nodes,
+                   m.records,
+                   m.times,
+                   m.count,
+                   m.record_bytes,
+                   {m.lo[0], m.lo[1], m.lo[2]},
+                   {m.hi[0], m.hi[1], m.hi[2]},
+                   cpu.policy(),
+                   m.generation,
+                   true};
     take(s, "cskGpuPhotonMapUpload");
 }
 

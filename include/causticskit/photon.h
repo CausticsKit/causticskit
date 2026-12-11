@@ -95,7 +95,7 @@ template <class R> struct PhotonMapView {
     uint32_t n = 0;
     // The box of the deposits' positions, not their balls (reach covers those): a lookup
     // starts at its query's distance to it. It must hold every deposit, or a lookup misses
-    // those outside, so a view filled by hand takes it from cskPhotonMapGetBounds or keeps
+    // those outside, so a view filled by hand takes it from CSKPhotonMapData or keeps
     // this default, which rejects nothing (0.1's walk) but makes gather_ray along an
     // unbounded segment prune far less (conventions.md, Volume points).
     Vec3f lo{-detail::kInfinity}, hi{detail::kInfinity};

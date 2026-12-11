@@ -974,8 +974,8 @@ TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
             ASSERT_TRUE(from.build(a, r));
             csk::PhotonMap want(dev);
             ASSERT_TRUE(from.download(want));
-            float lo[3], hi[3];
-            ASSERT_TRUE(cskPhotonMapGetBounds(want.get(), lo, hi));
+            CSKPhotonMapData wd{};
+            ASSERT_TRUE(cskPhotonMapGetData(want.get(), &wd));
             for (CSKGpuAccel accel : kAccels) {
                 SCOPED_TRACE(testing::Message() << "policy " << r.desc.policy << " from "
                                                 << from_accel << " to " << accel);
@@ -991,16 +991,16 @@ TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
                 ASSERT_TRUE(cskGpuPhotonMapGetData(g.get(), &d));
                 EXPECT_EQ(d.lo[0] > d.hi[0], unordered);
                 if (!unordered) {
-                    EXPECT_TRUE(std::equal(lo, lo + 3, d.lo));
-                    EXPECT_TRUE(std::equal(hi, hi + 3, d.hi));
+                    EXPECT_TRUE(std::equal(wd.lo, wd.lo + 3, d.lo));
+                    EXPECT_TRUE(std::equal(wd.hi, wd.hi + 3, d.hi));
                 }
                 csk::PhotonMap c(dev);
                 ASSERT_TRUE(g.download(c));
                 EXPECT_EQ(map_bytes(c), map_bytes(want));
-                float clo[3], chi[3];
-                ASSERT_TRUE(cskPhotonMapGetBounds(c.get(), clo, chi));
-                EXPECT_TRUE(std::equal(lo, lo + 3, clo));
-                EXPECT_TRUE(std::equal(hi, hi + 3, chi));
+                CSKPhotonMapData cd{};
+                ASSERT_TRUE(cskPhotonMapGetData(c.get(), &cd));
+                EXPECT_TRUE(std::equal(wd.lo, wd.lo + 3, cd.lo));
+                EXPECT_TRUE(std::equal(wd.hi, wd.hi + 3, cd.hi));
                 ASSERT_TRUE(host_error());
                 EXPECT_TRUE(g.copy_from(from));
                 EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);

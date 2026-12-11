@@ -5,19 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct Found {
-    const CSKPhotonHeader* nodes;
-    unsigned bits, visits; /* the sum of the host_bits visited, and the visits: 3 in 2 is
-                              deposits 0 and 1, each once */
-} Found;
-
-static void found(void* user, uint32_t index, float weight) {
-    Found* f = (Found*)user;
-    (void)weight;
-    f->bits += f->nodes[index].host_bits;
-    ++f->visits;
-}
-
 /* Every entry point, from C99. */
 int main(void) {
     CSKDeviceDesc desc;
@@ -34,8 +21,6 @@ int main(void) {
     CSKPhotonMapData data;
     CSKPhotonHeader deposits[3];
     CSKRadiusDesc radius;
-    CSKQuery query;
-    Found f;
     CSKGpuBeamMap gbeams;
     CSKGpuBeamMapData gbdata;
     CSKGpuBeamsDesc gbeam_store_desc;
@@ -67,13 +52,10 @@ int main(void) {
         bytes != 0.0)
         return 1;
 
-    /* Deposits at x = 0, 0.5 and 2 under a Global radius of 1: a gather at the origin finds
-       the first two (PLAN.md: the ABI tests call cskPhotonMapGather). */
+    /* Deposits at x = 0, 0.5 and 2 under a Global radius of 1. */
     memset(deposits, 0, sizeof deposits);
-    for (i = 0; i < 3; ++i) {
+    for (i = 0; i < 3; ++i)
         deposits[i].pos[0] = xs[i];
-        deposits[i].host_bits = (uint16_t)(1u << i);
-    }
     cskPassDescInit(&pass_desc);
     pass = cskNewPass(d, &pass_desc);
     cskRadiusDescInit(&radius);
@@ -82,15 +64,10 @@ int main(void) {
     map = cskNewPhotonMap(d);
     if (!cskPassAppend(pass, 0, deposits, NULL, NULL, 3) || cskPassCount(pass) != 3 ||
         !cskPhotonMapBuild(map, pass, &radius) || cskPassCount(pass) != 0 ||
-        !cskPhotonMapGetData(map, &data) || data.count != 3)
+        !cskPhotonMapGetData(map, &data) || data.count != 3 || data.lo[0] != 0.0f ||
+        data.hi[0] != 2.0f)
         return 1;
     cskReleasePass(pass);
-    memset(&query, 0, sizeof query);
-    f.nodes = data.nodes;
-    f.bits = f.visits = 0;
-    if (!cskPhotonMapGather(map, &query, CSK_KERNEL_UNIFORM, found, &f) || f.bits != 3u ||
-        f.visits != 2u)
-        return 1;
 
     /* A Pairs guide of one pair's 2 x 2 cells. */
     cskGuideDescInit(&guide_desc);

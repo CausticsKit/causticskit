@@ -38,10 +38,6 @@ struct CSKPhotonMapImpl : csk::detail::Object {
     void run(CSKPassImpl& pass, CSKRadiusDesc const& radius, uint64_t count,
              CSKPhotonRangeFunction trace, CSKPhotonRangeFunction use, void* user);
     CSKPhotonMapData data() const;
-    // The deposits' bounding box, lo > hi when empty (cskPhotonMapGetBounds).
-    void bounds(float lo[3], float hi[3]) const;
-    // The core's gather over the nodes, for cskPhotonMapGather.
-    void gather(CSKQuery const& q, CSKKernel k, CSKGatherFunction visit, void* user) const;
     // The last build's radius policy, which a GPU upload reads when the map has deposits
     // (plan-m3 graft 12).
     CSKRadiusPolicy policy() const { return policy_; }
