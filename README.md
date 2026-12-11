@@ -52,6 +52,8 @@ csk::gather(view, csk::Query{x}, csk::Kernel::Cone, [&](uint32_t i, float w) {
 - `tier1.cpp`: one pass, a `Knn` map and Jensen's cone filter;
 - `tier2.cpp`: progressive photon mapping, a pass a map under a shrinking `Radius::global`;
 - `tier3.cpp`: guided emission, a `Pairs` guide learning from the lookups;
+- `motion.cpp`: motion blur (tier 5), the light and mirror moving, the camera following;
+- `fog.cpp`: a volume caustic (tier 5), volume points in fog under the mirror;
 - `gpu.cu`: tier 1 on the GPU, with no photon on the host.
 
 The pages cover the rest: [caustics in a path tracer](docs/path-tracer.md); [tier 3, guided

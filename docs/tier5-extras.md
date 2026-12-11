@@ -7,8 +7,9 @@ on a device. `docs/conventions.md` gives the numbers' meanings; this page gives 
 
 The simple route to volume caustics [Šik25 §4.1-4.2]: photons deposited in a medium go
 into a second `PhotonMap`, and a camera segment gathers the ones near it by the beam
-radiance estimate [Jar08 eq. 21]. `tests/cskref/fog.cpp` (`cskref fog`) images a medium
-box this way, by beams and by path tracing, and gates all three against each other.
+radiance estimate [Jar08 eq. 21]. `examples/fog.cpp` is the short host: fog under the
+examples' mirror, storing at collisions (c = σ_t). `tests/cskref/fog.cpp` (`cskref fog`) images a medium box this way, by
+beams and by path tracing, and gates all three against each other.
 
 ```cpp
 // the walk, at its first scatter event in the medium (Šik25's recipe), into a second pass, points:
@@ -70,7 +71,8 @@ map.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
 ## Motion blur
 
 A timed pass keeps a path time and a kernel half width per deposit [CJ02], and a lookup at
-camera time u weighs each deposit by its time kernel. `tests/cskref/motion.cpp`
+camera time u weighs each deposit by its time kernel. `examples/motion.cpp` is the short
+host: the examples' light and mirror moving, the camera following. `tests/cskref/motion.cpp`
 (`cskref motion`) is C5: C3's light and caster moving under a sensor that tracks them.
 
 ```cpp
