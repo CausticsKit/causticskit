@@ -1,5 +1,5 @@
 # One short host a tier: C++17 consumers of the public API only.
-foreach(t tier1 tier2 tier3 motion)
+foreach(t tier1 tier2 tier3 motion fog)
     add_executable(example_${t} ${t}.cpp)
     target_link_libraries(example_${t} PRIVATE CausticsKit::runtime csk_options)
     set_target_properties(example_${t} PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF)
