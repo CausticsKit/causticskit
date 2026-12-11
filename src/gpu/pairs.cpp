@@ -11,9 +11,9 @@
 #include <limits>
 #include <string>
 
+#include "../guiding.h"
 #include "../run_passes.h"
 #include "beam_map.h"
-#include "guide.h"
 #include "store.h"
 
 CSK_API_NAMESPACE_BEGIN
@@ -215,7 +215,7 @@ CSKGpuPicksImpl::CSKGpuPicksImpl(CSKDeviceImpl* d) : Object(d) {}
 CSKGpuPicksImpl::~CSKGpuPicksImpl() = default;
 
 void CSKGpuPicksImpl::pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& q,
-                           CSKGpuPickDesc const& d, CSKGpuGuideImpl const* guide) {
+                           CSKGpuPickDesc const& d, CSKGuideImpl const* guide) {
     check_any_hit(map.desc(), "cskGpuPhotonMapPick");
     CSKGpuPhotonMapData const m = map.data();
     // An empty map's picks, none, need no pipeline.

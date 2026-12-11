@@ -50,7 +50,6 @@ template <class R> struct DepositArrays;
 template <class R> class Deposits;
 class Pairs;
 class Picks;
-class Guide;
 
 // The points of a find (CSKGpuQueries), filled by the host, or a store's deposits, each clipped
 // at its radius (0: unclipped).
@@ -121,7 +120,7 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
     template <class U> bool find_pairs(Queries const& q, Pairs& p, U&& use) const;
     // One deposit a query, as csk::pick, crediting the guide's feedback where the desc asks,
     // queued without waiting (cskGpuPhotonMapPick).
-    bool pick(Queries const& q, PickDesc const& d, Picks& p, Guide const* g = nullptr) const;
+    bool pick(Queries const& q, PickDesc const& d, Picks& p, csk::Guide const* g = nullptr) const;
     void clear() { cskGpuPhotonMapClear(get()); }
     // A pair's deposit, its record and host bits, under any accel; empty if R is not the map's
     // record.
@@ -261,38 +260,8 @@ class BeamMap : public Handle<CSKGpuBeamMap, cskRetainGpuBeamMap, cskReleaseGpuB
     }
 };
 
-// A CPU guide's copy on the device (cskGpuGuideUpload), or one built there (cskGpuGuideBuild):
-// views for the host's device code.
-class Guide : public Handle<CSKGpuGuide, cskRetainGpuGuide, cskReleaseGpuGuide> {
-  public:
-    static constexpr uint32_t kBothChannels = 1u << CSK_CHANNEL_SURFACE | 1u << CSK_CHANNEL_BEAM;
-
-    Guide() = default;
-    explicit Guide(Device const& d) : Handle(cskNewGpuGuide(d.get())) {}
-
-    bool upload(csk::Guide const& g,
-                uint32_t parts = CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK) {
-        return cskGpuGuideUpload(get(), g.get(), parts);
-    }
-    // Device pointers, valid until the next upload, build, update or reset.
-    guide::GuideView view() const {
-        CSKGuideData d{};
-        return cskGpuGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};
-    }
-    guide::FeedbackView feedback() const {
-        CSKGuideData d{};
-        return cskGpuGuideGetData(get(), &d) ? detail::feedback_view(d) : guide::FeedbackView{};
-    }
-    bool collect(csk::Guide const& g, uint32_t channels = kBothChannels) {
-        return cskGpuGuideCollect(get(), g.get(), channels);
-    }
-    bool discard() { return cskGpuGuideDiscard(get()); }
-    bool update(uint32_t pass) { return cskGpuGuideUpdate(get(), pass); }
-    bool build(GuideDesc const& g) { return cskGpuGuideBuild(get(), &g); }
-    bool reset() { return cskGpuGuideReset(get()); }
-};
-
-inline bool PhotonMap::pick(Queries const& q, PickDesc const& d, Picks& p, Guide const* g) const {
+inline bool PhotonMap::pick(Queries const& q, PickDesc const& d, Picks& p,
+                            csk::Guide const* g) const {
     return cskGpuPhotonMapPick(get(), &q, &d, g ? g->get() : nullptr, p.get());
 }
 

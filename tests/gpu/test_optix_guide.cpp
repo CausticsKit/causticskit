@@ -1,4 +1,4 @@
-// gpu::Guide's emission in an OptiX raygen (guide.cu): guide::sample and aim without fast math as
+// csk::Guide's emission in an OptiX raygen (guide.cu): guide::sample and aim without fast math as
 // the CPU's, and with and without fast math at OptiX's level 0 as at its default (plan-m3 GL7:
 // Distribution2DView's binary searches have the miscompile's loop shape, critic G12).
 #include "optix_harness.h"
@@ -88,7 +88,7 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpu) {
 
     csk::gpu::Device gdev{csk::gpu::DeviceDesc{}};
     ASSERT_TRUE(gdev);
-    csk::gpu::Guide gpairs(gdev), gpower(gdev), gflushed(gdev);
+    csk::Guide gpairs(gdev), gpower(gdev), gflushed(gdev);
     ASSERT_TRUE(gpairs.upload(pairs, CSK_GPU_GUIDE_EMISSION));
     ASSERT_TRUE(gpower.upload(power, CSK_GPU_GUIDE_EMISSION));
     ASSERT_TRUE(gflushed.upload(flushed, CSK_GPU_GUIDE_EMISSION));

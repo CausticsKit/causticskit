@@ -100,16 +100,23 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     seen.code = CSK_ERROR_NONE;
     EXPECT_EQ(cskNewGpuBeamMap(d.get(), &md), nullptr);
     EXPECT_EQ(seen.code, CSK_ERROR_UNSUPPORTED);
+    EXPECT_EQ(d.error(), CSK_ERROR_UNSUPPORTED);
     CSKGpuBeamMapData beams;
     EXPECT_FALSE(cskGpuBeamMapGetData(nullptr, &beams));
 #endif
-    // A GPU guide needs a GPU device, which only the GPU runtime makes.
+    // A CPU device's guide refuses the GPU-only calls.
     seen = {};
-    EXPECT_EQ(cskNewGpuGuide(d.get()), nullptr);
+    csk::Guide const guide(d);
+    ASSERT_TRUE(guide);
+    EXPECT_FALSE(cskGuideDiscard(guide.get()));
+    EXPECT_EQ(seen.code, CSK_ERROR_INVALID_OPERATION);
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    EXPECT_FALSE(cskGuideUpload(guide.get(), guide.get(), CSK_GPU_GUIDE_EMISSION));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    EXPECT_FALSE(cskGuideCollect(guide.get(), guide.get(), 0));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    // GPU deposits need a GPU device, which only the GPU runtime makes.
     CSKError const want = CSK_ENABLE_GPU ? CSK_ERROR_INVALID_ARGUMENT : CSK_ERROR_UNSUPPORTED;
-    EXPECT_EQ(seen.code, want);
-    EXPECT_EQ(d.error(), want);
-    // GPU deposits likewise.
     seen = {};
     CSKGpuDepositsDesc deposits;
     cskGpuDepositsDescInit(&deposits);

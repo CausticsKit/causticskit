@@ -525,123 +525,6 @@ CSK_API bool cskGpuBeamMapFindPairs(CSKGpuBeamMap, CSKGpuBeamQueries const*, CSK
 }
 #endif
 
-/* -------------------------------------------------------------- gpu guides */
-
-#if CSK_ENABLE_GPU
-CSK_API CSKGpuGuide cskNewGpuGuide(CSKDevice d) CSK_NOEXCEPT {
-    if (!d)
-        return nullptr;
-    return guarded(d, CSKGpuGuide{}, [&] {
-        check(d->gpu != nullptr, "cskNewGpuGuide: not a GPU device");
-        return new CSKGpuGuideImpl(d);
-    });
-}
-
-CSK_API void cskRetainGpuGuide(CSKGpuGuide g) CSK_NOEXCEPT {
-    retain(g);
-}
-CSK_API void cskReleaseGpuGuide(CSKGpuGuide g) CSK_NOEXCEPT {
-    csk::detail::release_object(g);
-}
-
-CSK_API bool cskGpuGuideUpload(CSKGpuGuide g, CSKGuide cpu, uint32_t parts) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        check(cpu != nullptr, "cskGpuGuideUpload: null guide");
-        check((parts &
-               ~(CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK | CSK_GPU_GUIDE_VISIBILITY)) == 0,
-              "cskGpuGuideUpload: unknown parts");
-        g->upload(*cpu, parts);
-        return true;
-    });
-}
-
-CSK_API bool cskGpuGuideGetData(CSKGpuGuide g, CSKGuideData* data) CSK_NOEXCEPT {
-    if (!g || !data)
-        return false;
-    *data = g->data();
-    return true;
-}
-
-CSK_API bool cskGpuGuideCollect(CSKGpuGuide g, CSKGuide cpu, uint32_t channels) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        check(cpu != nullptr, "cskGpuGuideCollect: null guide");
-        check((channels & ~(1u << CSK_CHANNEL_SURFACE | 1u << CSK_CHANNEL_BEAM)) == 0,
-              "cskGpuGuideCollect: unknown channels");
-        g->collect(*cpu, channels);
-        return true;
-    });
-}
-
-CSK_API bool cskGpuGuideDiscard(CSKGpuGuide g) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        g->discard();
-        return true;
-    });
-}
-CSK_API bool cskGpuGuideUpdate(CSKGpuGuide g, uint32_t pass) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        check(pass >= 1, "cskGpuGuideUpdate: pass < 1");
-        g->update(pass);
-        return true;
-    });
-}
-CSK_API bool cskGpuGuideBuild(CSKGpuGuide g, CSKGuideDesc const* desc) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        g->clear();
-        check_desc(desc, "CSKGuideDesc: not initialized by cskGuideDescInit");
-        g->build(*desc);
-        return true;
-    });
-}
-CSK_API bool cskGpuGuideReset(CSKGpuGuide g) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        g->reset();
-        return true;
-    });
-}
-#else
-CSK_API CSKGpuGuide cskNewGpuGuide(CSKDevice d) CSK_NOEXCEPT {
-    if (d)
-        d->record(CSK_ERROR_UNSUPPORTED, "this build has no GPU runtime (CAUSTICSKIT_ENABLE_GPU)");
-    return nullptr;
-}
-CSK_API void cskRetainGpuGuide(CSKGpuGuide) CSK_NOEXCEPT {}
-CSK_API void cskReleaseGpuGuide(CSKGpuGuide) CSK_NOEXCEPT {}
-CSK_API bool cskGpuGuideUpload(CSKGpuGuide, CSKGuide, uint32_t) CSK_NOEXCEPT {
-    return false;
-}
-CSK_API bool cskGpuGuideGetData(CSKGpuGuide, CSKGuideData*) CSK_NOEXCEPT {
-    return false;
-}
-CSK_API bool cskGpuGuideCollect(CSKGpuGuide, CSKGuide, uint32_t) CSK_NOEXCEPT {
-    return false;
-}
-CSK_API bool cskGpuGuideDiscard(CSKGpuGuide) CSK_NOEXCEPT {
-    return false;
-}
-CSK_API bool cskGpuGuideUpdate(CSKGpuGuide, uint32_t) CSK_NOEXCEPT {
-    return false;
-}
-CSK_API bool cskGpuGuideBuild(CSKGpuGuide, CSKGuideDesc const*) CSK_NOEXCEPT {
-    return false;
-}
-CSK_API bool cskGpuGuideReset(CSKGpuGuide) CSK_NOEXCEPT {
-    return false;
-}
-#endif
-
 /* ------------------------------------------------------------ gpu deposits */
 
 #if CSK_ENABLE_GPU
@@ -876,7 +759,7 @@ CSK_API void cskReleaseGpuPicks(CSKGpuPicks p) CSK_NOEXCEPT {
 }
 
 CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap m, CSKGpuQueries const* q, CSKGpuPickDesc const* d,
-                                 CSKGpuGuide g, CSKGpuPicks p) CSK_NOEXCEPT {
+                                 CSKGuide g, CSKGpuPicks p) CSK_NOEXCEPT {
     if (!m)
         return false;
     return guarded(m->device, false, [&] {
@@ -934,7 +817,7 @@ CSK_API CSKGpuPicks cskNewGpuPicks(CSKDevice d) CSK_NOEXCEPT {
 CSK_API void cskRetainGpuPicks(CSKGpuPicks) CSK_NOEXCEPT {}
 CSK_API void cskReleaseGpuPicks(CSKGpuPicks) CSK_NOEXCEPT {}
 CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap, CSKGpuQueries const*, CSKGpuPickDesc const*,
-                                 CSKGpuGuide, CSKGpuPicks) CSK_NOEXCEPT {
+                                 CSKGuide, CSKGpuPicks) CSK_NOEXCEPT {
     return false;
 }
 #endif
@@ -1201,9 +1084,12 @@ CSK_API bool cskCullMaskGetData(CSKCullMask m, CSKCullMaskData* data) CSK_NOEXCE
 CSK_API CSKGuide cskNewGuide(CSKDevice d) CSK_NOEXCEPT {
     if (!d)
         return nullptr;
-    return guarded(d, CSKGuide{}, [&] {
-        check_cpu(d, "cskNewGuide: a GPU device");
-        return new CSKGuideImpl(d);
+    return guarded(d, CSKGuide{}, [&]() -> CSKGuide {
+#if CSK_ENABLE_GPU
+        if (d->gpu)
+            return new csk::detail::GpuGuide(d);
+#endif
+        return new csk::detail::CpuGuide(d);
     });
 }
 
@@ -1290,6 +1176,40 @@ CSK_API bool cskGuideDebugImage(CSKGuide g, float* out, uint32_t* width,
     return guarded(g->device, false, [&] {
         check(width && height, "cskGuideDebugImage: null size");
         g->debug_image(out, width, height);
+        return true;
+    });
+}
+
+CSK_API bool cskGuideUpload(CSKGuide g, CSKGuide from, uint32_t parts) CSK_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(from && !from->device->gpu, "cskGuideUpload: from is not a CPU guide");
+        check((parts &
+               ~(CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK | CSK_GPU_GUIDE_VISIBILITY)) == 0,
+              "cskGuideUpload: unknown parts");
+        g->upload(static_cast<csk::detail::CpuGuide const&>(*from), parts);
+        return true;
+    });
+}
+
+CSK_API bool cskGuideCollect(CSKGuide g, CSKGuide into, uint32_t channels) CSK_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        check(into && !into->device->gpu, "cskGuideCollect: into is not a CPU guide");
+        check((channels & ~(1u << CSK_CHANNEL_SURFACE | 1u << CSK_CHANNEL_BEAM)) == 0,
+              "cskGuideCollect: unknown channels");
+        g->collect(static_cast<csk::detail::CpuGuide&>(*into), channels);
+        return true;
+    });
+}
+
+CSK_API bool cskGuideDiscard(CSKGuide g) CSK_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        g->discard();
         return true;
     });
 }

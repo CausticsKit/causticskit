@@ -187,7 +187,7 @@ CSK_HD inline Vec2f concentric_disk_sample(Vec2f u) {
 
 // build_cdf_1d sums blocks of kCdfBlock values in float and the blocks' totals in double:
 // FABsum [Blanchard, Higham and Mary 2020], whose error does not grow with n, and whose blocks a
-// device sums in parallel (cskGpuGuideUpdate). Up to kCdfBlock values it is the serial sum.
+// device sums in parallel (a GPU guide's update). Up to kCdfBlock values it is the serial sum.
 constexpr int kCdfBlock = 256;
 
 // The block from lo: cdf[i + 1] = f[lo] / n + ... + f[i] / n, added in order.

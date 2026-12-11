@@ -15,7 +15,7 @@
 CSK_API_NAMESPACE_BEGIN
 
 struct CSKGpuBeamMapImpl;
-struct CSKGpuGuideImpl;
+struct CSKGuideImpl;
 
 struct CSKGpuPairsImpl : csk::detail::Object {
     // Throws a Failure.
@@ -59,7 +59,7 @@ struct CSKGpuPicksImpl : csk::detail::Object {
 
     // cskGpuPhotonMapPick after its argument checks; throws a Failure.
     void pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& q, CSKGpuPickDesc const& d,
-              CSKGpuGuideImpl const* guide);
+              CSKGuideImpl const* guide);
 
   private:
     std::unique_ptr<csk::detail::Module> pipeline_; // made at its first OptiX pick

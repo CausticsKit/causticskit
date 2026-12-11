@@ -65,7 +65,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
     struct Objects {
         csk::gpu::PhotonMap pm, again; // again: a copy's source, and a find's map
         csk::gpu::BeamMap bm;
-        csk::gpu::Guide guide;
+        csk::Guide guide;
         csk::gpu::Deposits<RgbPhoton> dep;
         csk::CullMask cull;
         csk::gpu::Beams<csk::RgbBeam> beams;
@@ -83,7 +83,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
             o[i].bm = csk::gpu::BeamMap(gdev[i], md);
             ASSERT_TRUE(o[i].bm.upload(bm));
         }
-        o[i].guide = csk::gpu::Guide(gdev[i]);
+        o[i].guide = csk::Guide(gdev[i]);
         ASSERT_TRUE(o[i].guide.upload(g));
         o[i].dep = csk::gpu::Deposits<RgbPhoton>(gdev[i], 8);
         csk::gpu::DepositSlots<RgbPhoton> const s = o[i].dep.slots();

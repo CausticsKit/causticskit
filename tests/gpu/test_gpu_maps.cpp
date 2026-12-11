@@ -3100,7 +3100,7 @@ TEST(GpuPicks, AreTheCpuPicks) {
     DeviceArray<float> const du(u), dc(credit);
     DeviceArray<uint32_t> const dcount(std::vector<uint32_t>{live});
     csk::Guide const cpu_guide = pairs_guide(dev);
-    csk::gpu::Guide gg(gd);
+    csk::Guide gg(gd);
     ASSERT_TRUE(gg.upload(cpu_guide, CSK_GPU_GUIDE_FEEDBACK));
     uint32_t const cells = gg.feedback().n;
     ASSERT_GE(cells, n);
@@ -3196,14 +3196,14 @@ TEST(GpuPicks, RefuseWhatTheyCannotPick) {
     d.credit = du.get();
     d.guide_offset = offsetof(RgbPhoton, guide);
     csk::Guide const cpu_guide = pairs_guide(dev);
-    csk::gpu::Guide gg(gd), elsewhere_guide(other);
+    csk::Guide gg(gd), elsewhere_guide(other);
     ASSERT_TRUE(gg.upload(cpu_guide, CSK_GPU_GUIDE_FEEDBACK));
     ASSERT_TRUE(elsewhere_guide.upload(cpu_guide, CSK_GPU_GUIDE_FEEDBACK));
     csk::gpu::PhotonMap g(gd, with(CSK_GPU_ACCEL_GAS));
     ASSERT_TRUE(g.upload(m));
     csk::gpu::Picks picks(gd), elsewhere(other);
     auto const refused = [&](csk::gpu::PhotonMap const& map, CSKGpuQueries const* qs,
-                             CSKGpuPickDesc const* desc, CSKGpuGuide guide, CSKGpuPicks p,
+                             CSKGpuPickDesc const* desc, CSKGuide guide, CSKGpuPicks p,
                              CSKError code) {
         EXPECT_FALSE(cskGpuPhotonMapPick(map.get(), qs, desc, guide, p));
         EXPECT_EQ(gd.error(), code);
@@ -3301,7 +3301,7 @@ Work work(OptixDeviceContext optix, uint32_t n) {
     DeviceArray<Credit> const credited(c);
     csk::gpu::Deposits<RgbPhoton> dep(gd, n);
     csk::gpu::PhotonMap g(gd);
-    csk::gpu::Guide gg(gd);
+    csk::Guide gg(gd);
     EXPECT_TRUE(gg.upload(pairs));
     Work w;
     auto const keep = [](std::vector<unsigned char>& to, std::vector<unsigned char> const& b) {

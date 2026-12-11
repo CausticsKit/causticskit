@@ -436,8 +436,8 @@ typedef struct CSKGuidePair {
     uint32_t infinite;
 } CSKGuidePair;
 
-/* What csk::guide::GuideView and FeedbackView read, valid until the next build, update,
-   reset or load. */
+/* What csk::guide::GuideView and FeedbackView read, in the guide's device's memory, valid until
+   the next build, update, reset, load or upload. */
 typedef struct CSKGuideData {
     CSKGuideKind kind;
     const CSKGuidePair* pairs;
@@ -463,7 +463,9 @@ typedef struct CSKGuideData {
     uint64_t* feedback_beam;
     uint32_t n_feedback;
     /* 0 at first; every build, update and reset, and a load that succeeds, takes a larger
-       one that no other guide or map has had, until their shared count wraps at 2^32 */
+       one that no other guide or map has had, until their shared count wraps at 2^32. On a GPU
+       device an emission upload takes from's; a guide without an emission (a failed build,
+       update, reset or emission upload) has 0. */
     uint32_t generation;
 } CSKGuideData;
 
@@ -477,13 +479,18 @@ CSK_API void cskReleaseGuide(CSKGuide guide) CSK_NOEXCEPT;
 
 /* Every call first empties the guide, so a refused or failed build leaves it empty and
    returns false with the error set. Pairs whose cells would exceed the memory budget are
-   refused, and the host falls back to Power (PLAN.md 7). */
+   refused, and the host falls back to Power (PLAN.md 7). desc's arrays are host memory. On a GPU
+   device it syncs; the table of priors is the CPU's bit for bit. */
 CSK_API bool cskGuideBuild(CSKGuide guide, const CSKGuideDesc* desc) CSK_NOEXCEPT;
 /* Before photon pass k >= 1: folds every credit so far into the table [CK20 eqs. 6-7],
    blending in the prior by t = 1 / (k + 1). Power learns nothing: no change, not even to the
-   generation. */
+   generation. On a GPU device it folds the feedback tables after the stream's queued work, then
+   zeroes them and syncs; the table is the CPU's fold but for one sum's order, in its last bits.
+   There, without an emission, or a Pairs guide without visibility and feedback tables of its
+   cells, it is refused with CSK_ERROR_INVALID_OPERATION, changing nothing; a failed update
+   leaves no emission. */
 CSK_API bool cskGuideUpdate(CSKGuide guide, uint32_t pass) CSK_NOEXCEPT;
-/* Forgets what was learned. */
+/* Forgets what was learned; on a GPU device it syncs, refused and failing as Update. */
 CSK_API bool cskGuideReset(CSKGuide guide) CSK_NOEXCEPT;
 /* Adds, stopping at 2^64 - 1, a device's credits, already in fixed point
    (csk::guide::quantize), one per cell: fixed holds n unsigned 64-bit integers, uint64_t or
@@ -505,6 +512,32 @@ CSK_API bool cskGuideLoad(CSKGuide guide, const void* buffer, size_t size) CSK_N
    tile_res, height n_pairs x tile_res. With out null, only the size. */
 CSK_API bool cskGuideDebugImage(CSKGuide guide, float* out, uint32_t* width,
                                 uint32_t* height) CSK_NOEXCEPT;
+
+/* GPU guides. A call the guide's device cannot do fails with CSK_ERROR_INVALID_OPERATION. from
+   and into must be CPU devices' guides, else CSK_ERROR_INVALID_ARGUMENT. Upload's parts: */
+#define CSK_GPU_GUIDE_EMISSION 1u /* what csk::guide::sample and aim read */
+#define CSK_GPU_GUIDE_FEEDBACK 2u /* the cells csk::guide::credit adds to, a table a channel */
+/* With the emission, a Pairs guide's visibility [CK20 eq. 6], for Update: 16 B a cell and the
+   fold's scratch */
+#define CSK_GPU_GUIDE_VISIBILITY 4u
+
+/* Copies `parts` of a CPU guide to a GPU guide, and syncs. The emission is copied when from's
+   generation is not the one copied last; the feedback tables are allocated and zeroed when
+   from's n_feedback is not theirs, with a host copy of both for Collect, which the device's
+   parent, if any, accounts for; after a build, reset or load of from that keeps the count,
+   Discard drops the credits made before it. The visibility goes with the emission, or alone
+   where the copy has from's emission and none; an emission copied without it drops the copy's.
+   With nothing to copy, no CUDA call. A failed upload leaves the parts it was copying empty. */
+CSK_API bool cskGuideUpload(CSKGuide guide, CSKGuide from, uint32_t parts) CSK_NOEXCEPT;
+/* Adds a GPU guide's feedback tables of `channels`, a set of 1u << CSKChannel, to a CPU guide
+   with their cell count, and zeroes them, after the stream's queued work, and syncs; credits
+   from other work are the host's to order around it. Any thread, during rendering too. With no
+   tables or channels, no CUDA call. Other cells than into's: CSK_ERROR_INVALID_ARGUMENT, nothing
+   changed. A built guide's first collect makes the host copy (Upload's), CSK_ERROR_OUT_OF_MEMORY
+   changing nothing. On CSK_ERROR_DEVICE the credits may be lost. */
+CSK_API bool cskGuideCollect(CSKGuide guide, CSKGuide into, uint32_t channels) CSK_NOEXCEPT;
+/* Zeroes a GPU guide's feedback tables on the stream, adding nothing (a restart's); no sync. */
+CSK_API bool cskGuideDiscard(CSKGuide guide) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------- beams */
 

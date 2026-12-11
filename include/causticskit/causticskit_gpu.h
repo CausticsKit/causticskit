@@ -236,68 +236,6 @@ CSK_API void cskGpuBeamMapClear(CSKGpuBeamMap map) CSK_NOEXCEPT;
 /* No CUDA call; valid until the next upload, build or clear. */
 CSK_API bool cskGpuBeamMapGetData(CSKGpuBeamMap map, CSKGpuBeamMapData* data) CSK_NOEXCEPT;
 
-/* ------------------------------------------------------------------ guides */
-
-/* cskGpuGuideUpload's parts */
-#define CSK_GPU_GUIDE_EMISSION 1u /* what csk::guide::sample and aim read */
-#define CSK_GPU_GUIDE_FEEDBACK 2u /* the cells csk::guide::credit adds to, a table a channel */
-/* With the emission, a Pairs guide's visibility [CK20 eq. 6], for cskGpuGuideUpdate: 16 B a cell
-   and the fold's scratch */
-#define CSK_GPU_GUIDE_VISIBILITY 4u
-
-typedef struct CSKGpuGuideImpl* CSKGpuGuide;
-
-/* A CPU guide's copy on a GPU device, or a guide built there (cskGpuGuideBuild). The CPU guides it
-   takes may be any CPU device's. */
-CSK_API CSKGpuGuide cskNewGpuGuide(CSKDevice gpu) CSK_NOEXCEPT;
-CSK_API void cskRetainGpuGuide(CSKGpuGuide guide) CSK_NOEXCEPT;
-CSK_API void cskReleaseGpuGuide(CSKGpuGuide guide) CSK_NOEXCEPT;
-/* Copies `parts` of cpu, and syncs the stream. The emission is copied when cpu's generation is
-   not the one it copied last; the feedback tables are allocated and zeroed when cpu's
-   n_feedback is not theirs, with a host copy of both for cskGpuGuideCollect, which the
-   device's parent, if any, accounts for; after a build, reset or load of cpu that keeps the
-   count, cskGpuGuideDiscard drops the credits made before it. The visibility is copied with the
-   emission, or alone where the copy has the emission of cpu's generation and none; an emission
-   copied without it drops the copy's. An upload with nothing to copy makes no CUDA call. A failed
-   one leaves the parts it was copying empty, so a retry copies them. */
-CSK_API bool cskGpuGuideUpload(CSKGpuGuide guide, CSKGuide cpu, uint32_t parts) CSK_NOEXCEPT;
-/* The copy as CSKGuideData, every pointer a device pointer; its generation is the emission's
-   (0: none). No CUDA call. */
-CSK_API bool cskGpuGuideGetData(CSKGpuGuide guide, CSKGuideData* data) CSK_NOEXCEPT;
-/* Adds the feedback tables of `channels`, a set of 1u << CSKChannel, to cpu (cskGuideAddFeedback)
-   and zeroes them, after the work queued on the stream before it, and syncs; credits from
-   other work (other streams', or the stream's queued during the call) are the host's to order
-   before or after it, else they may be zeroed uncollected. cpu has the tables' cell count (else
-   CSK_ERROR_INVALID_ARGUMENT, with nothing changed). Any thread, during rendering too. With no
-   tables or no channels, no CUDA call. On CSK_ERROR_DEVICE the credits collected may be lost. A
-   built copy's first collect makes the tables' host copy, which the device's parent, if any,
-   accounts for (CSK_ERROR_OUT_OF_MEMORY: nothing changed). */
-CSK_API bool cskGpuGuideCollect(CSKGpuGuide guide, CSKGuide cpu, uint32_t channels) CSK_NOEXCEPT;
-/* Zeroes the feedback tables on the stream, adding nothing (a restart's); no sync. With no
-   tables, no CUDA call. */
-CSK_API bool cskGpuGuideDiscard(CSKGpuGuide guide) CSK_NOEXCEPT;
-/* cskGuideUpdate on the copy, for a host whose credits stay on the device: after the work queued
-   on the stream before it, folds the feedback tables into the visibility and the table [CK20
-   eqs. 6-7] and zeroes them, then syncs to read the table's integral, which the views take by
-   value, so a view taken before it is stale. The copy's generation is then its own, which a
-   later upload of the CPU guide replaces. The table is the CPU's fold of the same credits but
-   for the order of one sum, in its last bits. A Power copy's does nothing, as the CPU's.
-   Refused: pass < 1 (CSK_ERROR_INVALID_ARGUMENT); without an emission, or without a Pairs one's
-   visibility and feedback tables of its cells (CSK_ERROR_INVALID_OPERATION). A failed update
-   leaves the copy without emission and visibility. */
-CSK_API bool cskGpuGuideUpdate(CSKGpuGuide guide, uint32_t pass) CSK_NOEXCEPT;
-/* cskGuideBuild on the device, for a host whose guide stays there: every call first empties the
-   copy, even with a CUDA error pending. desc's arrays are the host's, checked and refused as
-   cskGuideBuild's; the pairs, or Power's arrays, are copied, and a Pairs guide's table of priors
-   is made on the device (the CPU build's bit for bit) with its visibility and feedback tables
-   zeroed, so it learns by cskGpuGuideUpdate. It syncs, and takes a generation of its own. A
-   failed build leaves the copy empty. */
-CSK_API bool cskGpuGuideBuild(CSKGpuGuide guide, const CSKGuideDesc* desc) CSK_NOEXCEPT;
-/* cskGuideReset on the device: zeroes the visibility and feedback tables and remakes the table
-   of priors, then syncs; a new generation. Refused, and failing, as cskGpuGuideUpdate. A Power
-   copy's takes only the generation. */
-CSK_API bool cskGpuGuideReset(CSKGpuGuide guide) CSK_NOEXCEPT;
-
 /* ---------------------------------------------------------------- deposits */
 
 typedef struct CSKGpuDepositsDesc {
@@ -576,7 +514,7 @@ CSK_API void cskReleaseGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;
    any-hit or lack REQUIRE_SINGLE_ANYHIT_CALL (CSK_ERROR_UNSUPPORTED). The map, guide and arrays
    must stay as they are until the work is done. */
 CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap map, const CSKGpuQueries* queries,
-                                 const CSKGpuPickDesc* desc, CSKGpuGuide guide,
+                                 const CSKGpuPickDesc* desc, CSKGuide guide,
                                  CSKGpuPicks picks) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------- beams */

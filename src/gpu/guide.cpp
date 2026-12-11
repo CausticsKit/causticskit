@@ -7,12 +7,10 @@
 #include <string>
 #include <type_traits>
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
 namespace {
-
-using csk::detail::check_cuda;
-using csk::detail::Gpu;
 
 // fn(array, count) for each of the emission's arrays in d.
 template <class F> void each_array(CSKGuideData& d, F const& fn) {
@@ -49,7 +47,7 @@ std::size_t scratch_at(std::size_t n) {
 
 } // namespace
 
-void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
+void GpuGuide::upload(CpuGuide const& cpu, uint32_t parts) {
     CSKGuideData const h = cpu.data();
     bool const emission =
         (parts & CSK_GPU_GUIDE_EMISSION) && h.generation != emission_data_.generation;
@@ -61,7 +59,7 @@ void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
     if (!emission && !feedback && !visibility)
         return; // critic G9: no CUDA call, so none of the stream's work is waited for
     Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g);
+    Scope const s(g);
     try {
         if (emission && !visibility)
             visibility_.reset();
@@ -87,7 +85,7 @@ void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
         if (emission)
             emission_data_ = d;
     } catch (...) {
-        csk::detail::drain(device);
+        drain(device);
         if (emission || visibility)
             visibility_.reset();
         if (emission) {
@@ -103,7 +101,7 @@ void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
     }
 }
 
-void CSKGpuGuideImpl::copy_emission(CSKGuideData& d) {
+void GpuGuide::copy_emission(CSKGuideData& d) {
     std::size_t bytes = 0;
     each_array(d, [&](auto& p, std::size_t n) { bytes = aligned(bytes) + n * sizeof(*p); });
     if (bytes != emission_.bytes())
@@ -125,7 +123,7 @@ void CSKGpuGuideImpl::copy_emission(CSKGuideData& d) {
     d.n_feedback = 0;
 }
 
-void CSKGpuGuideImpl::allocate_feedback(uint32_t n) {
+void GpuGuide::allocate_feedback(uint32_t n) {
     feedback_.allocate(device, 2 * std::size_t{n} * sizeof(uint64_t), alignof(uint64_t),
                        "a GPU guide's feedback");
     if (n)
@@ -134,24 +132,24 @@ void CSKGpuGuideImpl::allocate_feedback(uint32_t n) {
     n_ = n;
 }
 
-void CSKGpuGuideImpl::allocate_visibility(CSKGuideData const& h) {
+void GpuGuide::allocate_visibility(CSKGuideData const& h) {
     std::size_t const n = std::size_t{h.n_pairs} * h.cells;
-    csk::detail::GuideFold f{};
+    GuideFold f{};
     f.n = static_cast<uint32_t>(n);
     f.nv = static_cast<uint32_t>(h.table_nv);
-    check_cuda(csk::detail::guide_fold(f, 0.0f, nullptr, scratch_bytes_, stream(*device->gpu)),
+    check_cuda(guide_fold(f, 0.0f, nullptr, scratch_bytes_, stream(*device->gpu)),
                "a GPU guide's fold");
     if (visibility_.bytes() != scratch_at(n) + scratch_bytes_)
         visibility_.allocate(device, scratch_at(n) + scratch_bytes_, alignof(double),
                              "a GPU guide's visibility");
 }
 
-// The table of priors: the fold of nothing seen, as State::reset.
-void CSKGpuGuideImpl::build(CSKGuideDesc const& desc) {
-    csk::detail::GuideLists e(device->gpu->parent);
+// The table of priors: the fold of nothing seen, as CpuGuide::State::reset.
+void GpuGuide::build(CSKGuideDesc const& desc) {
+    GuideLists e(device->gpu->parent);
     e.build(desc);
     Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g);
+    Scope const s(g);
     try {
         CSKGuideData d = e.data();
         copy_emission(d);
@@ -162,10 +160,10 @@ void CSKGpuGuideImpl::build(CSKGuideDesc const& desc) {
             fold_table(0.5f, true); // t unused: nothing seen
         } else {
             check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
-            emission_data_.generation = csk::detail::next_generation();
+            emission_data_.generation = next_generation();
         }
     } catch (...) {
-        csk::detail::drain(device);
+        drain(device);
         clear();
         throw;
     }
@@ -173,14 +171,14 @@ void CSKGpuGuideImpl::build(CSKGuideDesc const& desc) {
 
 // Each table is copied out and zeroed in stream order, so a credit queued before the call is
 // added once.
-void CSKGpuGuideImpl::collect(CSKGuideImpl& cpu, uint32_t channels) {
+void GpuGuide::collect(CpuGuide& cpu, uint32_t channels) {
     if (!n_ || !channels)
         return;
     if (cpu.data().n_feedback != n_)
-        throw csk::detail::Failure(CSK_ERROR_INVALID_ARGUMENT,
-                                   "cskGpuGuideCollect: the guide's cells are not the tables'");
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT,
+                      "cskGuideCollect: into's cells are not the tables'");
     Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g);
+    Scope const s(g);
     std::size_t const bytes = std::size_t{n_} * sizeof(uint64_t);
     staging_.resize(2 * std::size_t{n_}, "a GPU guide's feedback, on the host");
     for (uint32_t c = 0; c < 2; ++c)
@@ -197,21 +195,21 @@ void CSKGpuGuideImpl::collect(CSKGuideImpl& cpu, uint32_t channels) {
             cpu.add_feedback(static_cast<CSKChannel>(c), staging_.data() + std::size_t{c} * n_, n_);
 }
 
-void CSKGpuGuideImpl::discard() {
+void GpuGuide::discard() {
     if (!n_)
         return;
     Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g);
+    Scope const s(g);
     check_cuda(cudaMemsetAsync(feedback_.get(), 0, feedback_.bytes(), stream(g)),
                "cudaMemsetAsync");
 }
 
-csk::detail::GuideFold CSKGpuGuideImpl::fold() const {
+GuideFold GpuGuide::fold() const {
     CSKGuideData const& d = emission_data_;
     auto* const seen = static_cast<double*>(visibility_.get());
     std::size_t const n = std::size_t{d.n_pairs} * d.cells;
     auto const writable = [](float const* p) { return const_cast<float*>(p); };
-    csk::detail::GuideFold f;
+    GuideFold f;
     f.feedback = static_cast<uint64_t*>(feedback_.get());
     f.seen = seen;
     f.sums = seen + 2 * n;
@@ -229,11 +227,11 @@ csk::detail::GuideFold CSKGpuGuideImpl::fold() const {
 }
 
 // The table's integral is read back for the views, which take it by value.
-void CSKGpuGuideImpl::fold_table(float t, bool zero) {
+void GpuGuide::fold_table(float t, bool zero) {
     Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g);
+    Scope const s(g);
     try {
-        csk::detail::GuideFold const f = fold();
+        GuideFold const f = fold();
         if (zero) {
             check_cuda(cudaMemsetAsync(f.seen, 0, 2 * std::size_t{f.n} * sizeof(double), stream(g)),
                        "cudaMemsetAsync");
@@ -242,13 +240,13 @@ void CSKGpuGuideImpl::fold_table(float t, bool zero) {
         }
         void* const scratch = static_cast<unsigned char*>(visibility_.get()) + scratch_at(f.n);
         std::size_t bytes = scratch_bytes_;
-        check_cuda(csk::detail::guide_fold(f, t, scratch, bytes, stream(g)), "a GPU guide's fold");
+        check_cuda(guide_fold(f, t, scratch, bytes, stream(g)), "a GPU guide's fold");
         float marg_int;
-        csk::detail::read_back(device, &marg_int, f.marg_int, sizeof marg_int);
+        read_back(device, &marg_int, f.marg_int, sizeof marg_int);
         emission_data_.table_marg_int = marg_int;
-        emission_data_.generation = csk::detail::next_generation();
+        emission_data_.generation = next_generation();
     } catch (...) {
-        csk::detail::drain(device);
+        drain(device);
         visibility_.reset();
         emission_.reset();
         emission_data_ = {};
@@ -256,33 +254,32 @@ void CSKGpuGuideImpl::fold_table(float t, bool zero) {
     }
 }
 
-void CSKGpuGuideImpl::check_foldable(char const* what) const {
+void GpuGuide::check_foldable(char const* what) const {
     CSKGuideData const& d = emission_data_;
     if (d.kind != CSK_GUIDE_PAIRS || !visibility_.get() || n_ != d.n_pairs * d.cells)
-        throw csk::detail::Failure(CSK_ERROR_INVALID_OPERATION,
-                                   std::string(what) +
-                                       ": no Pairs emission with its visibility, or no feedback "
-                                       "tables of its cells");
+        throw Failure(CSK_ERROR_INVALID_OPERATION,
+                      std::string(what) + ": no Pairs emission with its visibility, or no feedback "
+                                          "tables of its cells");
 }
 
-void CSKGpuGuideImpl::update(uint32_t pass) {
+void GpuGuide::update(uint32_t pass) {
     if (emission_.get() && emission_data_.kind == CSK_GUIDE_POWER)
-        return; // as cskGuideUpdate: Power learns nothing
-    check_foldable("cskGpuGuideUpdate");
-    // CSKGuideImpl::update's t [CK20 5: 1/n].
+        return; // Power learns nothing
+    check_foldable("cskGuideUpdate");
+    // CpuGuide::update's t [CK20 5: 1/n].
     fold_table(1.0f / static_cast<float>(uint64_t{pass} + 1), false);
 }
 
-void CSKGpuGuideImpl::reset() {
+void GpuGuide::reset() {
     if (emission_.get() && emission_data_.kind == CSK_GUIDE_POWER) {
-        emission_data_.generation = csk::detail::next_generation(); // as cskGuideReset
+        emission_data_.generation = next_generation();
         return;
     }
-    check_foldable("cskGpuGuideReset");
+    check_foldable("cskGuideReset");
     fold_table(0.5f, true); // t unused: nothing seen
 }
 
-void CSKGpuGuideImpl::clear() noexcept {
+void GpuGuide::clear() noexcept {
     emission_.reset();
     emission_data_ = {};
     visibility_.reset();
@@ -291,7 +288,7 @@ void CSKGpuGuideImpl::clear() noexcept {
     n_ = 0;
 }
 
-CSKGuideData CSKGpuGuideImpl::data() const {
+CSKGuideData GpuGuide::data() const {
     CSKGuideData d = emission_data_;
     if (n_) {
         d.feedback_surface = static_cast<uint64_t*>(feedback_.get());
@@ -301,4 +298,5 @@ CSKGuideData CSKGpuGuideImpl::data() const {
     return d;
 }
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

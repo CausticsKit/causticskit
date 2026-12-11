@@ -33,29 +33,64 @@ struct GuideLists {
     Buffer<uint8_t> infinite;
 };
 
+struct CpuGuide;
+
 } // namespace detail
 CSK_NAMESPACE_END
 
 CSK_API_NAMESPACE_BEGIN
 
+// Each call throws a Failure; one the guide's device cannot do refuses (wrong_device).
 struct CSKGuideImpl : csk::detail::Object {
-    explicit CSKGuideImpl(CSKDeviceImpl* d);
-    ~CSKGuideImpl();
+    using Object::Object;
 
-    // Empties the guide and bumps its generation: what every cskGuideBuild does first, so a
-    // refused or failed build leaves it empty (the old guide's bytes freed for the new).
-    void clear() noexcept;
-    // Each throws a Failure on refusal; a failed build leaves the guide empty.
-    void build(CSKGuideDesc const& desc);
-    void update(uint32_t pass);
-    void reset();
-    void add_feedback(CSKChannel channel, void const* fixed, uint32_t n);
-    CSKGuideData data() const;
+    // Empties the guide: every build's first step.
+    virtual void clear() noexcept = 0;
+    // A failed build leaves the guide empty.
+    virtual void build(CSKGuideDesc const& desc) = 0;
+    virtual void update(uint32_t pass) = 0;
+    virtual void reset() = 0;
+    virtual CSKGuideData data() const = 0;
+
+    virtual void add_feedback(CSKChannel, void const*, uint32_t) {
+        csk::detail::wrong_device("cskGuideAddFeedback");
+    }
+    virtual std::size_t store(void*, std::size_t) const {
+        csk::detail::wrong_device("cskGuideStore");
+    }
+    virtual void load(void const*, std::size_t) { csk::detail::wrong_device("cskGuideLoad"); }
+    virtual void debug_image(float*, uint32_t*, uint32_t*) const {
+        csk::detail::wrong_device("cskGuideDebugImage");
+    }
+    virtual void upload(csk::detail::CpuGuide const&, uint32_t) {
+        csk::detail::wrong_device("cskGuideUpload");
+    }
+    virtual void collect(csk::detail::CpuGuide&, uint32_t) {
+        csk::detail::wrong_device("cskGuideCollect");
+    }
+    virtual void discard() { csk::detail::wrong_device("cskGuideDiscard"); }
+};
+
+CSK_API_NAMESPACE_END
+
+CSK_NAMESPACE_BEGIN
+namespace detail {
+
+struct CpuGuide final : CSKGuideImpl {
+    explicit CpuGuide(CSKDeviceImpl* d);
+    ~CpuGuide() override;
+
+    void clear() noexcept override;
+    void build(CSKGuideDesc const& desc) override;
+    void update(uint32_t pass) override;
+    void reset() override;
+    CSKGuideData data() const override;
+    void add_feedback(CSKChannel channel, void const* fixed, uint32_t n) override;
+    std::size_t store(void* buffer, std::size_t size) const override;
+    void load(void const* buffer, std::size_t size) override;
+    void debug_image(float* out, uint32_t* width, uint32_t* height) const override;
     // A Pairs guide's every-pass visibility of `channel`, data().n_feedback cells [CK20 eq. 6].
     double const* visibility(CSKChannel channel) const;
-    std::size_t store(void* buffer, std::size_t size) const;
-    void load(void const* buffer, std::size_t size);
-    void debug_image(float* out, uint32_t* width, uint32_t* height) const;
 
   private:
     struct State;
@@ -63,4 +98,5 @@ struct CSKGuideImpl : csk::detail::Object {
     uint32_t generation_ = 0;
 };
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

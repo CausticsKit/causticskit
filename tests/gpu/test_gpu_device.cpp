@@ -193,9 +193,7 @@ TEST(GpuDevice, IsNoCpuDevice) {
     EXPECT_EQ(g.error(&m), CSK_ERROR_INVALID_ARGUMENT) << m;
     EXPECT_EQ(cskNewPhotonMap(g.get()), nullptr);
     EXPECT_EQ(g.error(), CSK_ERROR_INVALID_ARGUMENT);
-    EXPECT_EQ(cskNewGuide(g.get()), nullptr);
-    EXPECT_EQ(g.error(), CSK_ERROR_INVALID_ARGUMENT);
-    int calls = 3;
+    int calls = 2;
 #if CSK_ENABLE_BEAMS
     CSKBeamMapDesc bd;
     cskBeamMapDescInit(&bd);

@@ -196,7 +196,7 @@ struct PairSink {
 int find_pairs_kd(PhotonMapView<unsigned char> const& m, QueryArrays const& q, uint32_t first,
                   uint32_t n, PairSink const& sink, void* stream) noexcept;
 
-// A Pairs guide's table and learning on a GPU device (cskGpuGuideUpdate): n cells, `cells` a
+// A Pairs guide's table and learning on a GPU device (cskGuideUpdate): n cells, `cells` a
 // pair, in nv rows of nu.
 struct GuideFold {
     uint64_t* feedback; // 2n: the surface channel's cells, then the beam's
@@ -206,7 +206,7 @@ struct GuideFold {
     guide::Pair const* pairs;
     uint32_t n, cells, nu, nv;
 };
-// Queues on `stream` CSKGuideImpl's fold with t (guiding.cpp), each cell's arithmetic the CPU's:
+// Queues on `stream` CpuGuide's fold with t (guiding.cpp), each cell's arithmetic the CPU's:
 // the feedback added to `seen` and zeroed, the table's func eq. 7's blend, and its CDFs. With
 // scratch null, only the scratch's bytes, CUB's or the marginal's block totals, at a double's
 // alignment. A cudaError_t.

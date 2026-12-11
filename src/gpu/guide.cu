@@ -1,5 +1,5 @@
-// cskGpuGuideUpdate's fold: CSKGuideImpl::State::fold (guiding.cpp) on the device, each cell's
-// arithmetic the CPU's, its maxima and sum CUB's reductions.
+// A GPU guide's fold (cskGuideUpdate): CpuGuide::State::fold (guiding.cpp) on the device, each
+// cell's arithmetic the CPU's, its maxima and sum CUB's reductions.
 #include <cub/device/device_reduce.cuh>
 #include <cuda_runtime_api.h>
 #include <thrust/iterator/counting_iterator.h>

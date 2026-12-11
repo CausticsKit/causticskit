@@ -338,7 +338,7 @@ struct GuideDesc : CSKGuideDesc {
 };
 
 namespace detail {
-// A guide's views over its data, on the host or a device (gpu::Guide).
+// A guide's views over its data, in its device's memory.
 inline guide::GuideView guide_view(CSKGuideData const& d) {
     guide::GuideView v;
     v.kind = static_cast<guide::Kind>(d.kind);
@@ -362,6 +362,8 @@ inline guide::FeedbackView feedback_view(CSKGuideData const& d) {
 
 class Guide : public Handle<CSKGuide, cskRetainGuide, cskReleaseGuide> {
   public:
+    static constexpr uint32_t kBothChannels = 1u << CSK_CHANNEL_SURFACE | 1u << CSK_CHANNEL_BEAM;
+
     Guide() = default;
     explicit Guide(Device const& d) : Handle(cskNewGuide(d.get())) {}
 
@@ -376,7 +378,17 @@ class Guide : public Handle<CSKGuide, cskRetainGuide, cskReleaseGuide> {
         return cskGuideAddFeedback(get(), static_cast<CSKChannel>(c), fixed, n);
     }
 
-    // Valid until the next build, update, reset or load.
+    // A GPU guide's: from and into are CPU guides.
+    bool upload(Guide const& from,
+                uint32_t parts = CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK) {
+        return cskGuideUpload(get(), from.get(), parts);
+    }
+    bool collect(Guide const& into, uint32_t channels = kBothChannels) {
+        return cskGuideCollect(get(), into.get(), channels);
+    }
+    bool discard() { return cskGuideDiscard(get()); }
+
+    // In the device's memory, valid until the next build, update, reset, load or upload.
     guide::GuideView view() const {
         CSKGuideData d{};
         return cskGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};
