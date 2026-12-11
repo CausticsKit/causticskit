@@ -2016,6 +2016,8 @@ TEST(GpuPairs, HalveTheBatchForARefusedBuffer) {
     q.x = none.x = &dx.get()->x;
     q.count = nq;
     Batches const halves{{0, nq / 2}, {nq / 2, nq}};
+    csk::gpu::PhotonMap walk(gd, with(CSK_GPU_ACCEL_NONE));
+    ASSERT_TRUE(walk.upload(m));
     for (CSKGpuAccel accel : kAccels) {
         SCOPED_TRACE(testing::Message() << "accel " << accel);
         csk::gpu::PhotonMap g(gd, with(accel));
@@ -2045,14 +2047,15 @@ TEST(GpuPairs, HalveTheBatchForARefusedBuffer) {
         EXPECT_EQ(f.pairs, want);
 
         bool const optix_map = accel != CSK_GPU_ACCEL_NONE;
-        csk::gpu::Pairs fresh;
+        // Pairs holding the walk's batch, which a refused find leaves without one.
+        csk::gpu::Pairs held;
         EXPECT_EQ(each_refusal(
                       h, gd,
                       [&] {
-                          fresh = csk::gpu::Pairs(gd, static_cast<uint32_t>(want.size()));
-                          return fresh && find(g, q, fresh).ok;
+                          held = csk::gpu::Pairs(gd, static_cast<uint32_t>(want.size()));
+                          return held && find(walk, q, held).ok && find(g, q, held).ok;
                       },
-                      [&] { EXPECT_EQ(fresh.view().count, 0u); }),
+                      [&] { EXPECT_EQ(held.view().count, 0u); }),
                   optix_map ? 4 : 2); // the count, the buffer, the pipeline's records and params
     }
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
@@ -2791,7 +2794,8 @@ csk::gpu::BeamQueries beam_queries(void const* q, uint32_t stride, uint32_t n) {
 // ones. BeamMapView::visit gives each pair the CPU visit's hit and time weight. Windows the gather
 // refuses find none, one of them through beams with a NaN end, and so does one that ends before
 // it starts. A buffer of one pair grows and the batch is searched again, and a second find fills
-// it as it is; where the device refuses the buffer, the batch's halves are searched.
+// it as it is; where the device refuses the buffer, the batch's halves are searched. A refused
+// find on pairs that hold a photon batch leaves them without one.
 TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2820,6 +2824,12 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
         packed.push_back(r.q);
     DeviceArray<BeamQueryRecord> const dq(qr);
     DeviceArray<beam::Query> const dp(packed);
+    csk::gpu::PhotonMap walk(gd, with(CSK_GPU_ACCEL_NONE));
+    ASSERT_TRUE(walk.upload(cpu_map(dev, deposits(500), csk::Radius::deposited())));
+    DeviceArray<Vec3f> const px(positions(query_records(100)));
+    csk::gpu::Queries pq;
+    pq.x = &px.get()->x;
+    pq.count = 100;
     struct Case {
         bool timed;
         CSKPixelFootprint f;
@@ -2882,6 +2892,17 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
             EXPECT_EQ(h.warnings, warnings + 1);
             EXPECT_EQ(f.batches, (Batches{{0, nq / 2}, {nq / 2, nq}}));
             EXPECT_EQ(f.pairs, want);
+
+            csk::gpu::Pairs held;
+            EXPECT_EQ(each_refusal(
+                          h, gd,
+                          [&] {
+                              held = csk::gpu::Pairs(gd, 1u << 16);
+                              return held && find(walk, pq, held).ok && held.view().count &&
+                                     find(g, q, held).ok;
+                          },
+                          [&] { EXPECT_EQ(held.view().count, 0u); }),
+                      4); // the count, the buffer, the pipeline's records and params
         }
     }
     EXPECT_EQ(gd.error(), CSK_ERROR_NONE);

@@ -12,7 +12,6 @@
 
 #include "../run_passes.h"
 #include "beam_map.h"
-#include "module.h"
 #include "store.h"
 
 CSK_API_NAMESPACE_BEGIN
@@ -89,9 +88,14 @@ void CSKGpuPairsImpl::grow(uint64_t n, char const* what) {
 }
 
 template <class Launch>
-void CSKGpuPairsImpl::batches(char const* what, uint64_t count, uint32_t items, bool optix,
-                              CSKPhotonRangeFunction use, void* user, Launch&& launch) {
+void CSKGpuPairsImpl::batches(char const* what, uint64_t count, uint32_t items,
+                              std::unique_ptr<csk::detail::Module>* pipeline,
+                              csk::detail::Module::Layout const& layout, CSKPhotonRangeFunction use,
+                              void* user, Launch&& launch) {
     count_ = 0;
+    // Outside run_passes, whose halving a refused pipeline does not call for.
+    if (pipeline && items && !*pipeline)
+        *pipeline = std::make_unique<csk::detail::Module>(device, layout);
 
     // The pairs of queries [first, last), searched while the buffer is too small for them.
     auto const search = [&](uint64_t first, uint64_t last) {
@@ -117,7 +121,7 @@ void CSKGpuPairsImpl::batches(char const* what, uint64_t count, uint32_t items, 
     uint64_t first = 0, last = 0;
     std::atomic<bool> retrying{false}; // read by no trace here
     // An OptiX launch has at most 2^30 indices (Programming Guide, Limits).
-    if (optix)
+    if (pipeline)
         run_ = (std::min)(run_, uint64_t{1} << 30);
     try {
         csk::detail::run_passes(
@@ -144,9 +148,8 @@ void CSKGpuPairsImpl::find(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& 
     bool const walk = map.desc().accel == CSK_GPU_ACCEL_NONE;
     CSKGpuPhotonMapData const m = map.data();
     csk::detail::QueryArrays const queries = query_arrays(q);
-    if (!walk && m.count && !photons_)
-        photons_ = std::make_unique<csk::detail::Module>(device, csk::detail::Module::kPairs);
-    batches("cskGpuPhotonMapFindPairs", q.count, m.count, !walk, use, user,
+    batches("cskGpuPhotonMapFindPairs", q.count, m.count, walk ? nullptr : &photons_,
+            csk::detail::Module::kPairs, use, user,
             [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
                 auto const s = stream(*device->gpu);
                 if (walk) {
@@ -187,10 +190,8 @@ void CSKGpuPairsImpl::find(CSKGpuBeamMapImpl const& map, CSKGpuBeamQueries const
                                       {f.eye[0], f.eye[1], f.eye[2]},
                                       f.angle,
                                       q.stride ? q.stride : uint32_t{sizeof(CSKBeamQuery)}};
-    if (m.count && !beams_)
-        beams_ = std::make_unique<csk::detail::Module>(device, csk::detail::Module::kBeamPairs);
-    batches("cskGpuBeamMapFindPairs", q.count, m.count, true, use, user,
-            [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
+    batches("cskGpuBeamMapFindPairs", q.count, m.count, &beams_, csk::detail::Module::kBeamPairs,
+            use, user, [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
                 beams_->launch({{}, {}, beams, sink, first}, n);
             });
 }

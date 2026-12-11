@@ -9,13 +9,8 @@
 
 #include "../object.h"
 #include "device.h"
+#include "module.h"
 #include "photon_map.h"
-
-CSK_NAMESPACE_BEGIN
-namespace detail {
-class Module;
-}
-CSK_NAMESPACE_END
 
 CSK_API_NAMESPACE_BEGIN
 
@@ -37,10 +32,13 @@ struct CSKGpuPairsImpl : csk::detail::Object {
   private:
     // Either find's batches over `count` queries, in a map of `items` deposits or beams, by
     // run_passes: launch(first, n, sink) queues the search of queries [first, first + n), at most
-    // 2^30 where `optix`. `what` names the entry point in failures.
+    // 2^30 where by OptiX's `pipeline`, which a map with items needs made from `layout` once the
+    // last batch is cleared. `what` names the entry point in failures.
     template <class Launch>
-    void batches(char const* what, uint64_t count, uint32_t items, bool optix,
-                 CSKPhotonRangeFunction use, void* user, Launch&& launch);
+    void batches(char const* what, uint64_t count, uint32_t items,
+                 std::unique_ptr<csk::detail::Module>* pipeline,
+                 csk::detail::Module::Layout const& layout, CSKPhotonRangeFunction use, void* user,
+                 Launch&& launch);
 
     // Grows the buffer to hold n pairs, at least doubling where the device allows it.
     void grow(uint64_t n, char const* what);
@@ -50,7 +48,8 @@ struct CSKGpuPairsImpl : csk::detail::Object {
     uint32_t count_ = 0;        // the last batch's
     uint64_t run_ = UINT64_MAX; // queries a batch: 2^30 once an OptiX find caps it, halved by
                                 // refusals (run_passes)
-    std::unique_ptr<csk::detail::Module> photons_, beams_; // each made at its first find
+    std::unique_ptr<csk::detail::Module> photons_,
+        beams_; // each made at its first find over deposits or beams
 };
 
 CSK_API_NAMESPACE_END

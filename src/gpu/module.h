@@ -22,8 +22,8 @@ class Module {
         char const *raygen, *intersection, *anyhit;
     };
 
-    // A photon map's find and a beam map's, each alone in its pipeline: beside heavier programs
-    // the photon find's took 1.8 times as long (oc-work GN8m amendment 5).
+    // A photon map's find and a beam map's, each in a pipeline of its own, so the photon find's
+    // is the one GN8m measured (oc-work GN8m amendment 5).
     static Layout const kPairs, kBeamPairs;
 
     // Throws a Failure.
