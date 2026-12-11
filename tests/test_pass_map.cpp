@@ -508,6 +508,73 @@ TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
             }
 }
 
+// Each deposit's radius and h against brute force of knn.h's rule [CJ02 7.1; Sil86 2.10]: of a
+// timed one's N = max(2 Np, cube root of the timed count) + 1 nearest timed deposits within
+// max_radius, itself included, the Np + 1 nearest in time (then in distance) among their images
+// about its time; r reaches the farthest of those, and h is the last's time difference, at most
+// 1. Any other, or one finding fewer than Np + 1: Knn's radius over all deposits, and h = 1.
+// Positions are untied, so the walk's order does not matter; half the times step by 1/8.
+TEST(PhotonMap, TimeWidthsAreBruteForce) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    for (uint32_t np : {4u, 16u})
+        for (float cap : {kMax, 0.15f}) {
+            SCOPED_TRACE(testing::Message() << "knn " << np << " cap " << cap);
+            Input in;
+            for (uint32_t i = 0; i < 2000; ++i) {
+                float const t0 = i % 2 ? u(rng) : (static_cast<float>(rng() % 8) + 0.5f) / 8.0f;
+                CSKPhotonTime const t{t0, i % 3 ? 0.0f : 1.0f};
+                in.add({u(rng), u(rng), u(rng)}, 0.01f, 1.0f, &t);
+            }
+            Pass p = fill(d.get(), in);
+            CSKRadiusDesc const r = knn(np, cap);
+            ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
+            Built const b(map.get());
+            auto const timed = [&](uint32_t j) { return in.times[b.records[j].index].h < 1.0f; };
+            uint32_t n_timed = 0;
+            for (uint32_t j = 0; j < b.nodes.size(); ++j)
+                n_timed += timed(j);
+            std::size_t const N =
+                std::max<std::size_t>(2 * np,
+                                      static_cast<std::size_t>(std::cbrt(double(n_timed)))) +
+                1;
+            for (uint32_t i = 0; i < b.nodes.size(); i += 7) {
+                std::vector<std::pair<float, float>> nb; // d2, t
+                for (uint32_t j = 0; j < b.nodes.size(); ++j) {
+                    float const d2 = length_squared(pos(b.nodes[j]) - pos(b.nodes[i]));
+                    if (timed(i) && timed(j) && d2 < cap * cap)
+                        nb.push_back({d2, b.times[j].t});
+                }
+                std::sort(nb.begin(), nb.end());
+                nb.resize(std::min(nb.size(), N));
+                if (nb.size() < np + 1) {
+                    EXPECT_EQ(b.times[i].h, 1.0f) << i;
+                    std::vector<float> all;
+                    for (CSKPhotonHeader const& h : b.nodes)
+                        all.push_back(length_squared(pos(h) - pos(b.nodes[i])));
+                    std::nth_element(all.begin(), all.begin() + np, all.end());
+                    float const r2 = std::min(all[np], cap * cap);
+                    EXPECT_EQ(bits(b.nodes[i].radius), bits(std::sqrt(r2))) << i;
+                    continue;
+                }
+                float const ti = b.times[i].t;
+                std::vector<std::pair<float, float>> images; // dt, d2
+                for (auto const& [d2, t] : nb)
+                    for (float const dt : {std::abs(t - ti), t + ti, 2.0f - t - ti})
+                        images.push_back({dt, d2});
+                std::sort(images.begin(), images.end());
+                images.resize(np + 1);
+                float r2 = 0.0f;
+                for (auto const& im : images)
+                    r2 = std::max(r2, im.second);
+                EXPECT_EQ(bits(b.nodes[i].radius), bits(std::sqrt(r2))) << i;
+                EXPECT_EQ(bits(b.times[i].h), bits(std::min(images.back().first, 1.0f))) << i;
+            }
+        }
+}
+
 // cskPhotonMapBuildWith without a GPU device is cskPhotonMapBuild, timed or not; a CPU device
 // in the GPU's place is refused, and the pass left as it was.
 TEST(PhotonMap, BuildWithTakesAGpuDeviceOrNone) {
@@ -1758,9 +1825,7 @@ TEST(PhotonMap, StaticTimedIsUntimed) {
 // from a node with no box. gather's are its own scan's: kLeaf's accepted nodes in another order
 // (WalkFindsTheSameAtAnyScan). The build's searches (knn.h's knn_radius2 and time_width) scan
 // ranges of kKnnScan, fill their heaps in another order and keep the same nearest but at a tie
-// at the N-th: pinned by KnnRadiusIsTheKnnthNeighbour and, on GPU machines only, by
-// GpuPhotonMap.BuildsTimeWidthsOnTheDevice, whose device runs knn.h too: no test checks
-// time_width's values.
+// at the N-th: pinned by KnnRadiusIsTheKnnthNeighbour and TimeWidthsAreBruteForce.
 TEST(PhotonMap, WalkVisitsTheSameInOrder) {
     Device d = new_device();
     Map map = new_map(d.get());
