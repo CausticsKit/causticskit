@@ -1,6 +1,6 @@
 // The GPU device: its context, errors, budget and memory. libcuda is reached through the CUDA
-// runtime's entry points, so the library links only cudart (critic G6); OptiX through the
-// host's function table, so it names no table of its own (critic G8).
+// runtime's entry points, so the library links only cudart; OptiX through the host's function
+// table, so it names no table of its own.
 #include "gpu_device.h"
 
 #include <cuda.h>
@@ -131,7 +131,7 @@ CSKDeviceImpl* new_gpu_device(CSKDeviceImpl* parent, CSKGpuDeviceDesc const& gd,
     if (gd.optix_context && !gd.optix_function_table)
         throw Failure(CSK_ERROR_INVALID_ARGUMENT,
                       "CSKGpuDeviceDesc: an OptiX context without its function table");
-    // The table's layout is the one this file was compiled with (critic G8).
+    // The table's layout is the one this file was compiled with.
     if (gd.optix_context && gd.optix_abi_version != OPTIX_ABI_VERSION)
         throw Failure(CSK_ERROR_VERSION_MISMATCH,
                       "CSKGpuDeviceDesc: the host's OPTIX_ABI_VERSION " +

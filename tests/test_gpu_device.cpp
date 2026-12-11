@@ -49,9 +49,8 @@ void make_current(CUcontext c) {
 }
 
 // g's AUTO budget, which call() sets, is CUDA device `device`'s free memory less 256 MiB, plus
-// what g holds (PLAN.md 7). Other processes may take or free memory meanwhile, so free is read
-// before and after, each time with the device current and the caller's context restored for
-// call().
+// what g holds. Other processes may take or free memory meanwhile, so free is read before and
+// after, each time with the device current and the caller's context restored for call().
 template <class F> void expect_auto_budget(csk::Device const& g, int device, F const& call) {
     CUcontext const caller = current();
     auto const free_bytes = [&] {
@@ -178,7 +177,7 @@ TEST(GpuDevice, RefusesWhatNamesNoCudaDevice) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Critic G18: its objects refuse the CPU-only calls, and it is no parent.
+// Its objects refuse the CPU-only calls, and it is no parent.
 TEST(GpuDevice, IsNoCpuDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -213,8 +212,8 @@ TEST(GpuDevice, IsNoCpuDevice) {
     EXPECT_EQ(parent.error(), CSK_ERROR_NONE);
 }
 
-// Critic G6: each call makes the device's context current and restores the caller's, whichever
-// the two are (another CUDA device's: TwoGpusKeepTheirOwn).
+// Each call makes the device's context current and restores the caller's, whichever the two are
+// (another CUDA device's: TwoGpusKeepTheirOwn).
 TEST(GpuDevice, RestoresTheCallersContext) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -246,7 +245,7 @@ TEST(GpuDevice, RestoresTheCallersContext) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 2.5: an error pending at entry is not the library's; the call does nothing.
+// An error pending at entry is not the library's; the call does nothing.
 TEST(GpuDevice, LeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -269,8 +268,8 @@ TEST(GpuDevice, LeavesAnErrorNotItsOwn) {
     EXPECT_TRUE(csk::Device(gd));
 }
 
-// PLAN.md 7: AUTO is cudaMemGetInfo's free bytes less 256 MiB, plus what the device holds, read at
-// creation and when set.
+// AUTO is cudaMemGetInfo's free bytes less 256 MiB, plus what the device holds, read at creation
+// and when set.
 TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -290,10 +289,10 @@ TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     EXPECT_EQ(csk::Device(gd).stat("memory.budget"), 0.0);
 }
 
-// Plan-m5 GH3c: where no more than 256 MiB is free, AUTO refuses with CSK_ERROR_OUT_OF_MEMORY and
-// leaves no CUDA error pending (CSK_MEMORY_BUDGET_AUTO): set, the budget is left as it was;
-// at creation, no device. It takes the GPU's free memory, so it runs only where CSK_TEST_MEMORY_HOG
-// is set, alone on its GPU.
+// Where no more than 256 MiB is free, AUTO refuses with CSK_ERROR_OUT_OF_MEMORY and leaves no CUDA
+// error pending (CSK_MEMORY_BUDGET_AUTO): set, the budget is left as it was; at creation, no
+// device. It takes the GPU's free memory, so it runs only where CSK_TEST_MEMORY_HOG is set, alone
+// on its GPU.
 TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
     if (!std::getenv("CSK_TEST_MEMORY_HOG"))
         GTEST_SKIP() << "takes the GPU's free memory: set CSK_TEST_MEMORY_HOG";
@@ -312,7 +311,7 @@ TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
         }
     } hog;
     // In chunks, which fragmentation refuses less than one request, to about 64-128 MiB free;
-    // once more if memory is freed meanwhile (plan-m5 risk 8).
+    // once more if memory is freed meanwhile.
     auto const take = [&] {
         std::size_t f = 0, total = 0;
         for (std::size_t chunk = 256 * MiB;; chunk /= 2) {
@@ -340,10 +339,9 @@ TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 GL12: GPU devices on two CUDA devices, each called with its own context current, the
-// other's, or none: every call, creation and release included, leaves the caller's context current
-// (none: and CUDA's device 0), and each device's AUTO budget is its own GPU's free memory less
-// 256 MiB.
+// GPU devices on two CUDA devices, each called with its own context current, the other's, or none:
+// every call, creation and release included, leaves the caller's context current (none: and CUDA's
+// device 0), and each device's AUTO budget is its own GPU's free memory less 256 MiB.
 TEST(GpuDevice, TwoGpusKeepTheirOwn) {
     if (!two_gpus())
         GTEST_SKIP() << "fewer than two CUDA devices";
@@ -388,8 +386,8 @@ TEST(GpuDevice, TwoGpusKeepTheirOwn) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Critic G8: OptiX is called through the host's table, of the ABI the runtime was compiled
-// with; GpuDeviceDesc names the table of a host that included OptiX's headers first.
+// OptiX is called through the host's table, of the ABI the runtime was compiled with; GpuDeviceDesc
+// names the table of a host that included OptiX's headers first.
 TEST(GpuDevice, TakesTheHostsOptixTable) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

@@ -1,9 +1,9 @@
-// The OptiX test harness (critic G4): a context on each CUDA device a test uses, a pipeline over
-// OptiX-IR modules (csk_optix_ir), a GAS over boxes and device arrays. Pipelines compile at OptiX's
-// default optimization level, or at level 0 where the environment sets CSK_OPTIX_LEVEL_0=1;
-// contexts run in validation mode where it sets CSK_OPTIX_VALIDATION=1 (critic G13), as
-// tests/CMakeLists.txt runs every test. Arrays, pipelines and GASes are made and used with
-// their context's CUDA device current. Failures are gtest's.
+// The OptiX test harness: a context on each CUDA device a test uses, a pipeline over OptiX-IR
+// modules (csk_optix_ir), a GAS over boxes and device arrays. Pipelines compile at OptiX's default
+// optimization level, or at level 0 where the environment sets CSK_OPTIX_LEVEL_0=1; contexts run in
+// validation mode where it sets CSK_OPTIX_VALIDATION=1, as tests/CMakeLists.txt runs every test.
+// Arrays, pipelines and GASes are made and used with their context's CUDA device current. Failures
+// are gtest's.
 #pragma once
 
 #include <atomic>
@@ -45,9 +45,9 @@ template <class T> class DeviceArray {
 };
 
 // A test with an OptiX context on CUDA device 0; skipped where the process sees no CUDA device.
-// Each prints and records the driver, the level and the validation mode (critic G12). OptiX's
-// log is printed, and an error in it fails the test. TearDown destroys the contexts, so a test's
-// pipelines and GASes are built in its body, not held by a fixture.
+// Each prints and records the driver, the level and the validation mode. OptiX's log is printed,
+// and an error in it fails the test. TearDown destroys the contexts, so a test's pipelines and
+// GASes are built in its body, not held by a fixture.
 class OptixTest : public ::testing::Test {
   public:
     // CUDA device `device` made current, and its context, created at the first call.

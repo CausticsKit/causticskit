@@ -141,8 +141,8 @@ class Pass::Taken {
     // sum of the runs' counts, and every 2^kDir-th deposit's run, which narrows run_of()'s
     // search to the runs that hold the deposits beside it (a sampled index [Jacobson 1989]).
     // Where the table, beside the pass and its build, would not fit in a derived capacity's
-    // 3 deposits' bytes a deposit (PLAN.md 7: one-deposit appends of 24-30, 33 or 34 B), the
-    // deposits are copied into one run first, and the chunks freed, as the join did.
+    // 3 deposits' bytes a deposit (one-deposit appends of 24-30, 33 or 34 B), the deposits are
+    // copied into one run first, and the chunks freed, as the join did.
     void index();
     Run run(uint32_t r) const {
         uint32_t const m = first_[r + 1] - first_[r];

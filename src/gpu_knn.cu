@@ -75,7 +75,7 @@ __global__ void beam_widths_kernel(beam::Header const* beams, uint32_t const* in
 // [Rogers et al. 2012, Cache-Conscious Wavefront Scheduling; Kayiran et al. 2013, Neither More
 // Nor Less]; a timed build of 270,000 to 4,000,000 deposits takes 0.61-0.67 of its time on all of
 // them on an RTX 3090 and 0.46-0.82 on an RTX 4070 Laptop, within 0.04 of the best count measured
-// on each (PLAN.md 33).
+// on each.
 constexpr uint32_t kWidthBlock = 128, kWidthDivisor = 4;
 
 // A widths kernel's threads and the bytes of their heaps of N and kept.

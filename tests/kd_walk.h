@@ -1,6 +1,5 @@
-// The kd walk on the device (plan-m3 GL10, PLAN.md Q19): query i's csk::pick and csk::gather over
-// a PhotonMapView, run alike by the host, by a plain CUDA kernel (kd_walk_kernel.cu) and in an
-// OptiX raygen (optix_kd_walk.cu).
+// The kd walk on the device: query i's csk::pick and csk::gather over a PhotonMapView, run alike by
+// the host, by a plain CUDA kernel (kd_walk_kernel.cu) and in an OptiX raygen (optix_kd_walk.cu).
 #pragma once
 
 #include <causticskit/records.h>

@@ -1,8 +1,7 @@
-// The GPU photon and beam maps (plan-m3 2.3-2.5, GL5): uploads byte-equal to the CPU map, the
-// generation skip, refusals, the memory an upload takes, what its builds pass OptiX, one CPU
-// map on two GPUs (GL12), builds on the device over deposits there (GL9) and beams (plan-gm
-// GM1), the pairs a find gives (GN11), a beam find's too, and separate objects on separate
-// threads (plan-m5 GH3d).
+// The GPU photon and beam maps: uploads byte-equal to the CPU map, the generation skip, refusals,
+// the memory an upload takes, what its builds pass OptiX, one CPU map on two GPUs, builds on the
+// device over deposits there and beams, the pairs a find gives, a beam find's too, and separate
+// objects on separate threads.
 // The OptiX table is test_gpu_device.cpp's.
 #include <optix_stubs.h>
 // After OptiX's headers, so that GpuDeviceDesc fills in their table.
@@ -329,10 +328,10 @@ csk::BeamMap cpu_beams(csk::Device const& d, std::vector<Appended> const& w) {
 
 } // namespace
 
-// Plan-m3 GL5: the device holds the CPU map's bytes, in its kd order, with its times, box and
-// generation, under every accel, compacted or not: under NONE its arrays, under an IAS or GAS
-// its records and nodes interleaved; Knn, Global and Deposited maps, timed or not. Each GPU map
-// takes all four in turn, so its photons' memory grows and is reused for fewer.
+// The device holds the CPU map's bytes, in its kd order, with its times, box and generation, under
+// every accel, compacted or not: under NONE its arrays, under an IAS or GAS its records and nodes
+// interleaved; Knn, Global and Deposited maps, timed or not. Each GPU map takes all four in turn,
+// so its photons' memory grows and is reused for fewer.
 TEST(GpuPhotonMap, CopiesTheCpuMap) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -390,10 +389,10 @@ TEST(GpuPhotonMap, CopiesTheCpuMap) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Critic G9: an upload at the map's generation makes no CUDA call, so it finds no host error
-// pending; a map built again has another generation and is uploaded again, into the photons'
-// memory of the last. Critic G18: Clear forgets the generation and frees it. A cleared CPU map
-// empties the GPU map, at its generation, and frees it too.
+// An upload at the map's generation makes no CUDA call, so it finds no host error pending; a map
+// built again has another generation and is uploaded again, into the photons' memory of the last.
+// Clear forgets the generation and frees it. A cleared CPU map empties the GPU map, at its
+// generation, and frees it too.
 TEST(GpuPhotonMap, SkipsTheGenerationItHolds) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -441,10 +440,9 @@ TEST(GpuPhotonMap, SkipsTheGenerationItHolds) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 GL5 and graft 9: the build's temp is freed before the compacted structure is
-// allocated, so an upload holds at most its photons, its boxes (over its nodes' copy) and
-// max(temp + output, output + compacted) of OptiX's sizes, and afterwards what the device
-// charges.
+// The build's temp is freed before the compacted structure is allocated, so an upload holds at most
+// its photons, its boxes (over its nodes' copy) and max(temp + output, output + compacted) of
+// OptiX's sizes, and afterwards what the device charges.
 TEST(GpuPhotonMap, PeaksWithinOptixsSizing) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -485,12 +483,11 @@ TEST(GpuPhotonMap, PeaksWithinOptixsSizing) {
     }
 }
 
-// Plan-m3 GL5 and GL11: a refused allocation anywhere leaves the map empty, without a generation,
-// with every byte returned and no CUDA error pending, and a retry uploads; but a refused compacted
-// buffer keeps the structure uncompacted, and warns, which each_refusal would reject. Without
-// compaction a build allocates no size word and no compacted buffer. Each with every later
-// allocation refused too (plan-m5 GH3e), where a GAS's refused compacted buffer warns and then
-// fails an IAS at its instance.
+// A refused allocation anywhere leaves the map empty, without a generation, with every byte
+// returned and no CUDA error pending, and a retry uploads; but a refused compacted buffer keeps the
+// structure uncompacted, and warns, which each_refusal would reject. Without compaction a build
+// allocates no size word and no compacted buffer. Each with every later allocation refused too,
+// where a GAS's refused compacted buffer warns and then fails an IAS at its instance.
 TEST(GpuPhotonMap, ARefusalLeavesItEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -677,9 +674,8 @@ TEST(GpuPhotonMap, KnnDeviceLivesWithItsMap) {
     EXPECT_TRUE(used == map_bytes(cpu_map(dev, w, csk::Radius::knn())));
 }
 
-// Plan-m3 graft 12: a PerQuery map's radii are its queries', so it has no boxes; it is copied
-// for the kd walk (NONE) and refused with an acceleration structure. Empty, cleared or built so,
-// it uploads under any.
+// A PerQuery map's radii are its queries', so it has no boxes; it is copied for the kd walk (NONE)
+// and refused with an acceleration structure. Empty, cleared or built so, it uploads under any.
 TEST(GpuPhotonMap, TakesPerQueryWithoutAccel) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -704,11 +700,10 @@ TEST(GpuPhotonMap, TakesPerQueryWithoutAccel) {
     EXPECT_EQ(g.generation(), m.generation());
 }
 
-// Plan-m3 2.3 and critic G15: what the builds pass OptiX, seen through the host's table, which
-// the runtime calls OptiX through. The GAS's input has the desc's geometry flags, a photon map's
-// REQUIRE_SINGLE_ANYHIT_CALL by default (optix_programs.h); both builds take the preference of
-// the desc's quality, PREFER_FAST_TRACE by default, and allow compaction and emit its size only
-// when the desc compacts.
+// What the builds pass OptiX, seen through the host's table, which the runtime calls OptiX through.
+// The GAS's input has the desc's geometry flags, a photon map's REQUIRE_SINGLE_ANYHIT_CALL by
+// default (optix_programs.h); both builds take the preference of the desc's quality,
+// PREFER_FAST_TRACE by default, and allow compaction and emit its size only when the desc compacts.
 TEST(GpuPhotonMap, BuildsWithTheDescsFlags) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -748,8 +743,8 @@ TEST(GpuPhotonMap, BuildsWithTheDescsFlags) {
         }
 }
 
-// Plan-m3 2.3 and critic G15: a GPU device's map, an acceleration structure only with OptiX,
-// within OptiX's limits on the instance's offset and mask.
+// A GPU device's map, an acceleration structure only with OptiX, within OptiX's limits on the
+// instance's offset and mask.
 TEST(GpuPhotonMap, ChecksItsDeviceAndDesc) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -799,9 +794,9 @@ TEST(GpuPhotonMap, ChecksItsDeviceAndDesc) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 GL12: one CPU map uploaded to GPU devices on two CUDA devices, each called with the
-// other's context current, which every call leaves current: each copy is the CPU map's bytes on
-// its own GPU, and a refusal, the memory held and a clear are each device's own.
+// One CPU map uploaded to GPU devices on two CUDA devices, each called with the other's context
+// current, which every call leaves current: each copy is the CPU map's bytes on its own GPU, and a
+// refusal, the memory held and a clear are each device's own.
 TEST(GpuPhotonMap, TwoGpusTakeOneCpuMap) {
     if (!two_gpus())
         GTEST_SKIP() << "fewer than two CUDA devices";
@@ -876,12 +871,12 @@ csk::Radius const kPolicies[] = {csk::Radius::knn(8, 0.1f), csk::Radius::global(
 
 } // namespace
 
-// xpu (PLAN.md 40, B): a download is the CPU map a CPU build of the GPU map's deposits makes
-// for its gathers, under every accel and policy: each deposit once with its record and the
-// device's radius, the CPU build's, in a kd order with reach, the CPU build's box and the GPU
-// map's generation, so an upload of it back and a second download make no CUDA call. A map
-// uploaded with times comes back as the CPU map's bytes. A failure (the CPU device's budget)
-// leaves the CPU map empty; an empty GPU map downloads as one.
+// xpu: a download is the CPU map a CPU build of the GPU map's deposits makes for its gathers, under
+// every accel and policy: each deposit once with its record and the device's radius, the CPU
+// build's, in a kd order with reach, the CPU build's box and the GPU map's generation, so an upload
+// of it back and a second download make no CUDA call. A map uploaded with times comes back as the
+// CPU map's bytes. A failure (the CPU device's budget) leaves the CPU map empty; an empty GPU map
+// downloads as one.
 TEST(GpuPhotonMap, DownloadsAsTheCpuBuildsIt) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1086,18 +1081,17 @@ TEST(GpuPhotonMap, TwoGpusCopyEachOthersMap) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 GL9: a build on the device over a host's own arrays copies them, which stay as they
-// were, and sets each deposit's radius by the policy, Global's csk::radius::global bit for bit
-// (whatever was deposited) or Deposited's own, +inf kept, with the reserved fields zeroed;
-// under an accel the map keeps the arrays' order and records, with no kd order, under NONE it
-// is the kd walk's (GpuKdOrder.IsTheCpuBuildsOnTheDevice); it has a generation of its own, and an
-// upload copies again. A NaN or negative Deposited radius or a position that is not finite
-// fails it (CSK_ERROR_INVALID_ARGUMENT), as does a time that is not finite; timed deposits but
-// for Knn, Knn of more than 64 neighbours and, under an accel, PerQuery are refused
-// (CSK_ERROR_UNSUPPORTED), as are null arrays and a bad
-// radius (CSK_ERROR_INVALID_ARGUMENT) and, for a kd order, more than INT_MAX deposits
-// (CSK_ERROR_CAPACITY); each leaves the map empty. No deposits build an empty
-// map of a new generation.
+// A build on the device over a host's own arrays copies them, which stay as they were, and sets
+// each deposit's radius by the policy, Global's csk::radius::global bit for bit (whatever was
+// deposited) or Deposited's own, +inf kept, with the reserved fields zeroed; under an accel the map
+// keeps the arrays' order and records, with no kd order, under NONE it is the kd walk's
+// (GpuKdOrder.IsTheCpuBuildsOnTheDevice); it has a generation of its own, and an upload copies
+// again. A NaN or negative Deposited radius or a position that is not finite fails it
+// (CSK_ERROR_INVALID_ARGUMENT), as does a time that is not finite; timed deposits but for Knn, Knn
+// of more than 64 neighbours and, under an accel, PerQuery are refused (CSK_ERROR_UNSUPPORTED), as
+// are null arrays and a bad radius (CSK_ERROR_INVALID_ARGUMENT) and, for a kd order, more than
+// INT_MAX deposits (CSK_ERROR_CAPACITY); each leaves the map empty. No deposits build an empty map
+// of a new generation.
 TEST(GpuPhotonMap, BuildsOnTheDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1551,7 +1545,7 @@ TEST(GpuPhotonMap, BuildEmptiesTheStore) {
     EXPECT_EQ(again.records, a.records);
     EXPECT_EQ(photon_bytes(download(again.nodes, n).data(), download(again.records, n).data(), n),
               device_bytes(p.photons, n));
-    // Plan-m3 2.5: with the host's CUDA error pending, either build does nothing, leaving it.
+    // With the host's CUDA error pending, either build does nothing, leaving it.
     uint32_t const built = g.generation();
     auto const pending = [&](bool ok) {
         EXPECT_FALSE(ok);
@@ -1703,12 +1697,12 @@ TEST(GpuPhotonMap, HoldsRecordsOfAnySizeOrNone) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 GL11 at GL9's sites: each allocation of a build on the device refused in turn
-// (without compaction, whose refused buffer only warns: ARefusalLeavesItEmpty) fails it with
-// the map empty, the store as it was and every other byte returned, and a retry builds: with an
-// accel the photons, then the flag, a kd order's scratch, nodes and, under NONE, records, the
-// nodes' copy, and the structures; over arrays and over a store alike. Each with every later
-// allocation refused too (plan-m5 GH3e), for Global's radii and Knn's.
+// Each allocation of a build on the device refused in turn (without compaction, whose refused
+// buffer only warns: ARefusalLeavesItEmpty) fails it with the map empty, the store as it was and
+// every other byte returned, and a retry builds: with an accel the photons, then the flag, a kd
+// order's scratch, nodes and, under NONE, records, the nodes' copy, and the structures; over arrays
+// and over a store alike. Each with every later allocation refused too, for Global's radii and
+// Knn's.
 TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1910,10 +1904,10 @@ std::vector<Vec3f> positions(std::vector<QueryRecord> const& q) {
 
 } // namespace
 
-// GN11 (B3): a find's pairs are those the CPU's gather visits, each once, under every accel: a
-// Deposited map at packed points; a Global map at strided points whose radii clip some
-// deposits'; a timed Knn map at strided points with times. A buffer of one pair grows and the
-// batch is searched again, and a second find fills it as it is.
+// A find's pairs are those the CPU's gather visits, each once, under every accel: a Deposited map
+// at packed points; a Global map at strided points whose radii clip some deposits'; a timed Knn map
+// at strided points with times. A buffer of one pair grows and the batch is searched again, and a
+// second find fills it as it is.
 TEST(GpuPairs, AreTheCpuGathersVisits) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1967,9 +1961,9 @@ TEST(GpuPairs, AreTheCpuGathersVisits) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// GN11: a store's deposits serve as queries (GpuQueries(PhotonArrays)), each clipped at its
-// radius, here over the map built from them on the device, where each finds itself; and
-// records gives a store's deposits by index.
+// A store's deposits serve as queries (GpuQueries(PhotonArrays)), each clipped at its radius, here
+// over the map built from them on the device, where each finds itself; and records gives a store's
+// deposits by index.
 TEST(GpuPairs, TakeAStoresDepositsAsQueries) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2014,10 +2008,10 @@ TEST(GpuPairs, TakeAStoresDepositsAsQueries) {
     }
 }
 
-// GN11: where the device refuses a buffer for a batch's pairs, its first half is searched, once
-// warned, and later finds keep the half (run_passes); where it refuses only the doubled buffer,
-// the exact one serves. The pipeline's own allocations, refused, fail the find, which a retry
-// makes. Each pipeline is made by a find of no queries, before the refusals counted.
+// Where the device refuses a buffer for a batch's pairs, its first half is searched, once warned,
+// and later finds keep the half (run_passes); where it refuses only the doubled buffer, the exact
+// one serves. The pipeline's own allocations, refused, fail the find, which a retry makes. Each
+// pipeline is made by a find of no queries, before the refusals counted.
 TEST(GpuPairs, HalveTheBatchForARefusedBuffer) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2085,10 +2079,10 @@ TEST(GpuPairs, HalveTheBatchForARefusedBuffer) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// GN11: refused before use runs, changing nothing: null pairs, function or positions,
-// misaligned queries, a short desc, the pairs of another device, and an OptiX map whose
-// geometry flags skip its any-hit or may call it twice. An empty map's batches have no pairs,
-// so use sees none; no queries, no batch.
+// Refused before use runs, changing nothing: null pairs, function or positions, misaligned queries,
+// a short desc, the pairs of another device, and an OptiX map whose geometry flags skip its any-hit
+// or may call it twice. An empty map's batches have no pairs, so use sees none; no queries, no
+// batch.
 TEST(GpuPairs, RefuseWhatTheyCannotFind) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2160,9 +2154,9 @@ TEST(GpuPairs, RefuseWhatTheyCannotFind) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 GL5: a beam map's arrays are the CPU map's bytes, timed or not, under every accel,
-// compacted or not, with its generation; and the builds take REQUIRE_SINGLE_ANYHIT_CALL by
-// default, a desc's flags otherwise. Without beams a GPU device makes none.
+// A beam map's arrays are the CPU map's bytes, timed or not, under every accel, compacted or not,
+// with its generation; and the builds take REQUIRE_SINGLE_ANYHIT_CALL by default, a desc's flags
+// otherwise. Without beams a GPU device makes none.
 TEST(GpuBeamMap, CopiesTheCpuMap) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2218,8 +2212,8 @@ TEST(GpuBeamMap, CopiesTheCpuMap) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Critic G9 and G18, as GpuPhotonMap.SkipsTheGenerationItHolds: a held generation makes no CUDA
-// call, a rebuilt map uploads again, Clear forgets the generation, a cleared map empties it.
+// As GpuPhotonMap.SkipsTheGenerationItHolds: a held generation makes no CUDA call, a rebuilt map
+// uploads again, Clear forgets the generation, a cleared map empties it.
 TEST(GpuBeamMap, SkipsTheGenerationItHolds) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2264,9 +2258,8 @@ TEST(GpuBeamMap, SkipsTheGenerationItHolds) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 GL5 and GL11, as GpuPhotonMap.ARefusalLeavesItEmpty: each of an upload's allocations
-// refused in turn leaves the map empty, every byte returned, and a retry uploads; with every
-// later allocation refused too (plan-m5 GH3e).
+// As GpuPhotonMap.ARefusalLeavesItEmpty: each of an upload's allocations refused in turn leaves the
+// map empty, every byte returned, and a retry uploads; with every later allocation refused too.
 TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2316,12 +2309,12 @@ TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
     }
 }
 
-// GM1: a map built on the device over the host's arrays or a store's beams holds the CPU build's
-// arrays of the same beams, in their order and csk_reserved zeroed, under every accel, compacted
-// or not, with a generation of its own and the default flags; over a store it
-// empties it, which keeps its memory. Refused, leaving the map empty and the store as it was:
-// max_radius <= 0, another device's store, none, and a beam cskBeamMapBuild refuses; with the
-// host's CUDA error pending a build does nothing.
+// A map built on the device over the host's arrays or a store's beams holds the CPU build's arrays
+// of the same beams, in their order and csk_reserved zeroed, under every accel, compacted or not,
+// with a generation of its own and the default flags; over a store it empties it, which keeps its
+// memory. Refused, leaving the map empty and the store as it was: max_radius <= 0, another device's
+// store, none, and a beam cskBeamMapBuild refuses; with the host's CUDA error pending a build does
+// nothing.
 TEST(GpuBeamMap, BuildsOnTheDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2496,14 +2489,13 @@ bool near_tie(std::vector<Appended> const& w, uint32_t i, uint32_t M, float max_
 
 } // namespace
 
-// GM3: timed beams' widths built on the device are cskBeamMapBuild's for the same np, bit for
-// bit but where a near tie lets either build keep another neighbour (at most one timed beam in
-// 1000), with each beam's time, header and record: Np 16 and 2 (whose M is the cube root of 125
-// timed beams and more), from 1 to 40,000 beams, all, most, a few or none timed, max_radius 0.1
-// and a scene's 2000, under each accel and over a store. Under NONE the device holds no more
-// than causticskit.h says meanwhile. A time that is not finite is refused
-// (INVALID_ARGUMENT), and a timed pass past INT_MAX beams under NONE (CAPACITY), the map left
-// empty.
+// Timed beams' widths built on the device are cskBeamMapBuild's for the same np, bit for bit but
+// where a near tie lets either build keep another neighbour (at most one timed beam in 1000), with
+// each beam's time, header and record: Np 16 and 2 (whose M is the cube root of 125 timed beams and
+// more), from 1 to 40,000 beams, all, most, a few or none timed, max_radius 0.1 and a scene's 2000,
+// under each accel and over a store. Under NONE the device holds no more than causticskit.h says
+// meanwhile. A time that is not finite is refused (INVALID_ARGUMENT), and a timed pass past INT_MAX
+// beams under NONE (CAPACITY), the map left empty.
 TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2666,11 +2658,11 @@ TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// GM1, as GpuPhotonMap.EachBuildRefusalCanBeRetried: each of a device beam build's allocations
-// refused in turn leaves the map empty, the store as it was and every other byte returned, and a
-// retry builds: the flags, the beams and records, a timed store's times and its widths'
-// midpoints, kd order, tree and heaps (GM3), then with an accel the boxes and the structures;
-// over arrays and over a store alike, with every later allocation refused too.
+// As GpuPhotonMap.EachBuildRefusalCanBeRetried: each of a device beam build's allocations refused
+// in turn leaves the map empty, the store as it was and every other byte returned, and a retry
+// builds: the flags, the beams and records, a timed store's times and its widths' midpoints, kd
+// order, tree and heaps, then with an accel the boxes and the structures; over arrays and over a
+// store alike, with every later allocation refused too.
 TEST(GpuBeamMap, EachBuildRefusalCanBeRetried) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2726,8 +2718,8 @@ TEST(GpuBeamMap, EachBuildRefusalCanBeRetried) {
     EXPECT_EQ(h.allocs, h.frees);
 }
 
-// Plan-m3 2.3 and critic G15: as a photon map's, a GPU device's, with an acceleration structure
-// only on one with OptiX, and np as CSKBeamMapDesc's (GM3).
+// As a photon map's, a GPU device's, with an acceleration structure only on one with OptiX, and np
+// as CSKBeamMapDesc's.
 TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -3327,8 +3319,8 @@ TEST(GpuPicks, OverlapInOneMap) {
 
 namespace {
 
-// What plan-m5 GH3d's work gives where it is documented in order: each store
-// (cskPhotonDepositsCompact), each download, as the CPU map it builds, and the credits' sums.
+// What work() gives where it is documented in order: each store (cskPhotonDepositsCompact), each
+// download, as the CPU map it builds, and the credits' sums.
 struct Work {
     std::vector<unsigned char> stores, maps;
     std::vector<uint64_t> sums;
@@ -3395,11 +3387,11 @@ Work work(OptixDeviceContext optix, uint32_t n) {
 
 } // namespace
 
-// Plan-m5 GH3d (causticskit.h's head): separate objects may be used from separate threads. Two
-// threads, each with a GPU device, stream, OptiX context, objects and inputs of its own on one GPU,
-// give what each gives alone where that is documented in order; the inputs differ, so state the
-// objects share would show. The structures' bytes are not compared (PLAN.md 7). It finds
-// divergence and crashes, not races: TSan builds have no GPU.
+// Separate objects may be used from separate threads (causticskit.h's head). Two threads, each with
+// a GPU device, stream, OptiX context, objects and inputs of its own on one GPU, give what each
+// gives alone where that is documented in order; the inputs differ, so state the objects share
+// would show. The structures' bytes are not compared: OptiX documents no build determinism. It
+// finds divergence and crashes, not races: TSan builds have no GPU.
 TEST(GpuThreads, SeparateObjectsWorkAlike) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

@@ -1,4 +1,4 @@
-// csk::optix's picks over one map (optix_pick.cu) under IEEE arithmetic (plan-m3 GL6b).
+// csk::optix's picks over one map (optix_pick.cu) under IEEE arithmetic.
 #include "optix_harness.h"
 #include "optix_params.h"
 
@@ -17,9 +17,8 @@ using csktest::Rng;
 
 namespace {
 
-// 4096 photons in 16 clusters under deposited radii (plan-m3 GL6(a), critic G11), one flux in 8
-// without red or green. f(view, normals, params) runs with the map uploaded under an IAS and
-// random normals.
+// 4096 photons in 16 clusters under deposited radii, one flux in 8 without red or green.
+// f(view, normals, params) runs with the map uploaded under an IAS and random normals.
 template <class F> void with_map(OptixDeviceContext context, Rng& rng, F&& f) {
     csk::Device dev(csk::DeviceDesc::defaults());
     csk::PhotonDeposits<RgbPhoton> pass(dev);
@@ -98,9 +97,9 @@ bool same(PickOutput const& a, PickOutput const& b) {
     return same(a.hero, b.hero) && same(a.shaded, b.shaded);
 }
 
-// E[pick] = gather (plan-m3 GL6(b)): 16 points that the hero pick and the shaded one find two or
-// more photons about, each picked 2^14 times, against the CPU gather's weights x the pick weight,
-// the shaded pick's where the faces agree.
+// E[pick] = gather: 16 points that the hero pick and the shaded one find two or more photons about,
+// each picked 2^14 times, against the CPU gather's weights x the pick weight, the shaded pick's
+// where the faces agree.
 void expect_gather_proportions(csktest::Pipeline const& pipe, PickParams const& p,
                                PhotonMapView<RgbPhoton> const& v, std::vector<Vec3f> const& normals,
                                std::vector<PickInput> const& in, Rng& rng) {
@@ -148,10 +147,9 @@ void expect_gather_proportions(csktest::Pipeline const& pipe, PickParams const& 
 
 } // namespace
 
-// Plan-m3 GL6(b), under IEEE arithmetic (-fmad=false): the picks at OptiX's level 0 as at its
-// default, bitwise; picks in proportion to the CPU gather's weights x the pick weight, the
-// pointer pick's under its face-normal test; and a map of n = 0 traces nothing, though its
-// handle holds photons.
+// Under IEEE arithmetic (-fmad=false): the picks at OptiX's level 0 as at its default, bitwise;
+// picks in proportion to the CPU gather's weights x the pick weight, the pointer pick's under its
+// face-normal test; and a map of n = 0 traces nothing, though its handle holds photons.
 TEST_F(OptixTest, IeeePicksAgreeAcrossLevelsAndFollowTheGather) {
     if (csktest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
         GTEST_SKIP() << "the test builds both levels itself";

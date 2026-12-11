@@ -1,7 +1,6 @@
-// The GPU cull mask (PLAN.md M6, Kern et al. 2023 sec. 3.7 on the device): a kernel's marks
-// leave the CPU mask's bits, so it keeps the CPU's photons; creation and clear unmark every
-// cell; the memory it holds, its refusals, and a host's CUDA error pending. The OptiX table is
-// test_gpu_device.cpp's.
+// The GPU cull mask (Kern et al. 2023 sec. 3.7 on the device): a kernel's marks leave the CPU
+// mask's bits, so it keeps the CPU's photons; creation and clear unmark every cell; the memory it
+// holds, its refusals, and a host's CUDA error pending. The OptiX table is test_gpu_device.cpp's.
 #include <optix_stubs.h>
 // After OptiX's headers, so that GpuDeviceDesc fills in their table.
 #include <causticskit/causticskit.hpp>

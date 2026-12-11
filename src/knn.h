@@ -9,10 +9,10 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// knn_radius2's and time_width's Scan (walk; 32: unsourced). With replace_top, mr-sanders'
-// radius stage took 0.74-0.82 of its time at kLeaf's scan with a pop and a push, on four
-// scenes, one of them also rendered on the GPU (PLAN.md 23); a timed build, 0.91-0.96 of its
-// time at kLeaf's on the CPU and 0.82-0.87 on an RTX 3090 (PLAN.md 37).
+// knn_radius2's and time_width's Scan (walk; 32: unsourced). With replace_top, the radius stage
+// took 0.74-0.82 of its time at kLeaf's scan with a pop and a push, on four scenes, one of them
+// also rendered on the GPU; a timed build, 0.91-0.96 of its time at kLeaf's on the CPU and
+// 0.82-0.87 on an RTX 3090.
 inline constexpr uint32_t kKnnScan = 32;
 // gpu_knn.cu's heap: a deposit and its neighbours (64: unsourced; the default Np is 16).
 inline constexpr uint32_t kKnnHeap = 65;
@@ -145,7 +145,7 @@ CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, Photo
 }
 
 // time_width's N = M + 1 neighbours, M = max(2 Np, cube root of the timed count) for Np = knn
-// (the cube root unsourced, PLAN.md 2).
+// (the cube root unsourced).
 inline uint64_t time_neighbours(uint32_t knn, uint32_t n_timed) {
     return (max)(2 * uint64_t{knn},
                  static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed)))) +

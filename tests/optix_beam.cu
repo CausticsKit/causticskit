@@ -1,6 +1,5 @@
 // The beam test's programs (test_optix.cpp): a raygen tracing each query's window, and an
-// intersection program that gathers into the payload's sum, as mr-sanders' beam programs do with
-// any-hit disabled (trace.cu:751-797).
+// intersection program that gathers into the payload's sum.
 #include <causticskit/optix_programs.h>
 
 #include "optix_params.h"

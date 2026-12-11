@@ -1,5 +1,4 @@
-// Tiers 1 and 2 on S0, and C1 (PLAN.md 4.6, 9), with library defaults only: csk::RgbPhoton
-// records, Power emission, the library's radii, kernels and lookups.
+// C1: tier 2 on S0 converges to the mirror's exact caustic.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -9,43 +8,6 @@
 #include "stats.h"
 
 namespace cskref {
-
-// Tier 1: one pass, a map with the library's default radius (the distance to the 16th
-// nearest photon), and one gather per pixel with Jensen's cone filter [Jen01c 2.3.2].
-int tier1(Args args) {
-    char const* const path = args.at(0, "tier1.pfm");
-    csk::Device const dev = new_device();
-    Scene const s;
-    csk::Guide const guide = power_guide(dev, s.power());
-    csk::PhotonMap map(dev);
-    if (!guide || !map.build(trace(dev, guide.view(), s, 1u << 18, 1, 0), csk::Radius::knn()))
-        return 1;
-    MapView const view = map.view<csk::RgbPhoton>();
-    std::vector<Vec3f> img = pixels();
-    for (Vec3f& x : img)
-        x = radiance(view, s.albedo, x, csk::Kernel::Cone);
-    std::printf("tier 1: %u photons stored, %s\n", map.size(), path);
-    return map.size() > 0 && write_pfm(path, img, kRes) ? 0 : 1; // the scene has a caustic
-}
-
-int tier2(Args args) {
-    char const* const path = args.at(0, "tier2.pfm");
-    uint32_t const passes = args.count(1, 64);
-    csk::Device const dev = new_device();
-    Scene const s;
-    csk::Guide guide = power_guide(dev, s.power());
-    if (!guide)
-        return 1;
-    std::vector<Vec3f> const xs = pixels();
-    std::vector<Vec3f> img(xs.size());
-    bool const ok = progressive(dev, guide, s, xs, 0.45f, 2.0f / 3.0f, passes, 1u << 16, 1,
-                                [&](uint32_t n, std::vector<Vec3f> const& sum, MapView const&) {
-                                    for (std::size_t i = 0; i < img.size(); ++i)
-                                        img[i] = sum[i] / static_cast<float>(n);
-                                });
-    std::printf("tier 2: %u passes, %s\n", passes, path);
-    return ok && write_pfm(path, img, kRes) ? 0 : 1;
-}
 
 // C1 on tier 2, at alpha 2/3 and 1.
 int c1(Args args, char const* name, csk::Guide (*guide)(csk::Device const&, Scene const&)) {

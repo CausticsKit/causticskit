@@ -25,7 +25,7 @@ GpuBeamMap::GpuBeamMap(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
 
 void GpuBeamMap::upload(CSKBeamMapData const& m) {
     if (m.generation == data_.generation)
-        return; // critic G9: no CUDA call
+        return; // no CUDA call
     csk::detail::Scope const scope(*device->gpu);
     clear(); // a failure leaves no generation, so the next upload copies
     char const* const what = "cskBeamMapUpload";
@@ -99,7 +99,7 @@ void GpuBeamMap::build_pieces(uint32_t n, csk::beam::PixelFootprint const& f, ch
             piece_tree(static_cast<Box const*>(boxes.get()), static_cast<uint32_t>(total), at);
         else
             map_.accel.build(device, std::move(boxes), static_cast<uint32_t>(total), desc_);
-        // critic G9: only a call that copies waits
+        // Only a call that copies waits
         check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(s)), "cudaStreamSynchronize");
     }
 }

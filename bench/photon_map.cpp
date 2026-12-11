@@ -1,5 +1,5 @@
-// Photon maps (PLAN.md 9, M1's baseline): builds by radius policy, lookups by kernel
-// density, and SPPM's two library styles as pbrt-v4's fork runs them.
+// Photon maps: builds by radius policy, lookups by kernel density, and SPPM's two library
+// styles as pbrt-v4's fork runs them.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>

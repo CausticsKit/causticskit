@@ -13,7 +13,7 @@ CSK_NAMESPACE_BEGIN
 inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 
 // One deposit, which is also a kd-tree node. The host's record is a separate payload
-// array in the same order (Q17), so a walk touches 24 B a node.
+// array in the same order, so a walk touches 24 B a node.
 struct PhotonNode {
     Vec3f pos;
     float radius = 0.0f;    // its kernel radius, from the radius policy
@@ -102,11 +102,11 @@ template <class R> struct PhotonMapView {
 
     CSK_HD R const& operator[](uint32_t i) const { return records[i]; }
     // The bits the host gave deposit i (Deposit::host_bits); the node's other fields are
-    // the library's (Q17).
+    // the library's.
     CSK_HD uint16_t host_bits(uint32_t i) const { return nodes[i].host_bits; }
 };
 
-// The host's candidate test, run before a photon enters any estimate (PLAN.md 3.1). A GPU
+// The host's candidate test, run before a photon enters any estimate. A GPU
 // pick's also gets the host data its lookup carries (optix_programs.h).
 struct AcceptAll {
     template <class... H> CSK_HD bool operator()(uint32_t, H const&...) const { return true; }
@@ -142,7 +142,7 @@ CSK_HD inline bool level_range(uint32_t n, uint32_t depth, uint32_t code, uint32
 }
 // gather's Scan (walk; 16: unsourced). Against kLeaf's, pbrt-v4's SPPM renders took 0.988-1.004
 // of the time in twelve configurations from 128^2 to 512^2, none measurably more (0.988-1.000
-// at 512^2), and the kd walk's queries on an RTX 3090 took 0.83-0.84 (PLAN.md 23).
+// at 512^2), and the kd walk's queries on an RTX 3090 took 0.83-0.84.
 inline constexpr uint32_t kGatherScan = 16;
 
 // x's per-axis distance to the box [lo, hi], 0 inside it (ANN 1.1.2 kd_search.cpp
@@ -258,7 +258,7 @@ CSK_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W
 // credits, the classic style's lookup [HJ09; pbrt-v3 16.2]. There a deposited radius of 0
 // holds nothing and one of +inf weighs 0, so neither is visited. Nor is a photon whose weight
 // is not finite, e.g. from a radius below about 5e-20 without FTZ or a time width near 0:
-// non-finite values become 0 (PLAN.md 7).
+// non-finite values become 0.
 template <class R, class V, class A = AcceptAll>
 CSK_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
                           A&& accept = {}) {
@@ -284,8 +284,7 @@ CSK_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V
 // root's distance once the heap is full [Jen01c 2.3.4's prose], each
 // visited once with its squared distance; returns the squared radius that holds them,
 // the area pi r^2 of Jensen's estimate [Jen01c 2.3.1] (r_max^2 with fewer than k, k = 0
-// visiting nothing). `heap` is caller storage for k (distance, index) pairs. CPU only
-// (PLAN.md 6).
+// visiting nothing). `heap` is caller storage for k (distance, index) pairs. CPU only.
 struct HeapEntry {
     float d2;
     uint32_t i;

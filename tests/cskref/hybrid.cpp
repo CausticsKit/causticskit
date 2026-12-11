@@ -1,5 +1,4 @@
-// Tier 4 on S1 (PLAN.md 4.3, 4.6): path tracing and photons under Conty & Kulla's MIS, and
-// its checks C3 and C2 (plan-m4 6.3).
+// Tier 4 on S1: path tracing and photons under Conty & Kulla's MIS, and its checks C3 and C2.
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -14,7 +13,7 @@ Image hybrid_image(csk::Device const& dev, S1 const& s, Component c, Sizes z, ui
         Refusal const refusal(refused(seed)); // the seed's pass
         return photon_map(dev, s, z.photons, seed);
     }();
-    if (!map) { // PLAN.md 7: without photons, path tracing's MIS weight is 1 [Vea97 9.2]
+    if (!map) { // without photons, path tracing's MIS weight is 1 [Vea97 9.2]
         if (CSKError const e = dev.error(); e != CSK_ERROR_OUT_OF_MEMORY && e != CSK_ERROR_CAPACITY)
             return {};
         ++faults.failed;

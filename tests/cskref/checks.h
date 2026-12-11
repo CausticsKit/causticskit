@@ -1,5 +1,5 @@
-// S1's checks (plan-m4 7): estimators of one image, each run over 32 seeds of its own and
-// reduced to region sums, compared in pairs, a check failing by Bonferroni over its regions.
+// S1's checks: estimators of one image, each run over 32 seeds of its own and reduced to region
+// sums, compared in pairs, a check failing by Bonferroni over its regions.
 #pragma once
 
 #include <cstddef>
@@ -16,7 +16,7 @@ namespace cskref {
 using stats::Estimator;
 using stats::Image;
 
-// CI's samples a seed; the milestone runs multiply them (plan-m4 7, power).
+// CI's samples a seed; the milestone runs multiply them, for power.
 struct Sizes {
     uint32_t spp_direct = 16, spp_caustic = 64, photons = 1u << 18;
     Sizes scaled(uint32_t k) const { return {spp_direct * k, spp_caustic * k, photons * k}; }
@@ -34,12 +34,12 @@ struct Check {
 
 // A pass of tier 4's hybrid (hybrid.cpp): a fresh photon map, then the path tracer with it,
 // each lookup clipped to the pixel's footprint; `part` gets the photons' part. A pass refused
-// memory or capacity is rendered without photons (PLAN.md 7); empty if a build failed otherwise.
+// memory or capacity is rendered without photons; empty if a build failed otherwise.
 Image hybrid_image(csk::Device const& dev, S1 const& s, Component c, Sizes z, uint32_t seed,
                    Image* part = nullptr);
 
 // Each MIS side must carry 20-80% of the hybrid's caustic in region r, or the check would
-// test photons against path tracing alone (plan-m4 6.3): the photons' share over 4 seeds.
+// test photons against path tracing alone: the photons' share over 4 seeds.
 bool sides_carry(S1 const& s, stats::Region r);
 
 inline Estimator caustic_pt(char const* name, S1 const& s, Sizes z) {

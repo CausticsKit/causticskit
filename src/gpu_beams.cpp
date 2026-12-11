@@ -1,6 +1,6 @@
-// A wave's beams on a GPU device and their store (plan-gm GM1). Device code appends each beam
-// with a key; once a wave a radix sort by key, then the photon store's select and gather, keep
-// them in key order, so a store holds what the host's own pushes would, in their order.
+// A wave's beams on a GPU device and their store. Device code appends each beam with a key;
+// once a wave a radix sort by key, then the photon store's select and gather, keep them in key
+// order, so a store holds what the host's own pushes would, in their order.
 #include "gpu_beams.h"
 
 #include <algorithm>

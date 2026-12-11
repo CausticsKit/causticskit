@@ -208,8 +208,8 @@ typedef struct CSKDepositsDesc {
     uint32_t record_bytes; /* the host's payload per deposit; 0 for none */
     bool timed;            /* every deposit has a CSKPhotonTime */
     /* Deposits, at most 2^32 - 1, or 0: on the CPU derived from the budget's headroom over
-       3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak with its build (PLAN.md
-       7); on a GPU, slots. A GPU beam store grows past it. */
+       3 x (header + record_bytes + 8 if timed) bytes, a deposit's peak with its build;
+       on a GPU, slots. A GPU beam store grows past it. */
     int64_t capacity;
     uint32_t slots; /* GPU: a wave's, 1 to INT_MAX (CUB's); a beam store grows them */
 } CSKDepositsDesc;
@@ -235,7 +235,7 @@ CSK_API void cskReleaseBeamDeposits(CSKBeamDeposits deposits) CSK_NOEXCEPT;
 /* CPU. Appends n headers, n records and, timed, n times to block `block`; any thread, one at a
    time per block. Deposits with a non-finite position (a beam: either end), t or h are
    dropped. Past the capacity or the budget the store fails as a whole: false with the error,
-   then every append returns false without one, until a build or Clear takes it (PLAN.md 7). */
+   then every append returns false without one, until a build or Clear takes it. */
 CSK_API bool cskPhotonDepositsAppend(CSKPhotonDeposits deposits, uint32_t block,
                                      const CSKPhotonHeader* headers, const void* records,
                                      const CSKPhotonTime* times, uint32_t n) CSK_NOEXCEPT;
@@ -247,8 +247,8 @@ CSK_API bool cskBeamDepositsAppend(CSKBeamDeposits deposits, uint32_t block,
    wave's appends, on the stream. */
 CSK_API bool cskPhotonDepositsClear(CSKPhotonDeposits deposits) CSK_NOEXCEPT;
 CSK_API bool cskBeamDepositsClear(CSKBeamDeposits deposits) CSK_NOEXCEPT;
-/* The deposits held. For PLAN.md 7's retry after CSK_ERROR_CAPACITY (n x capacity / needed),
-   the host counts what it offered. */
+/* The deposits held. After CSK_ERROR_CAPACITY a host retries over n x capacity / offered
+   photons, so it counts what it offered. */
 CSK_API int64_t cskPhotonDepositsGetCount(CSKPhotonDeposits deposits) CSK_NOEXCEPT;
 CSK_API int64_t cskBeamDepositsGetCount(CSKBeamDeposits deposits) CSK_NOEXCEPT;
 /* The desc's capacity, or the one derived or grown; INT64_MAX if unlimited. */
@@ -638,8 +638,7 @@ typedef struct CSKRecordEnergy {
 typedef struct CSKGpuPickDesc {
     uint32_t size;
     /* UNIFORM (the default): CK20 6.1's CDF and credits under a box kernel. CONE picks in
-       proportion to the cone's estimate, with lower variance where deposits are alike (PLAN.md
-       44). */
+       proportion to the cone's estimate, with lower variance where deposits are alike. */
     CSKKernel kernel;
     CSKRecordEnergy energy;
     const float* u; /* each query's uniform in [0, 1) */
@@ -771,8 +770,7 @@ typedef struct CSKGuideData {
     const uint8_t* infinite;
     uint32_t n_lights;
     /* n_feedback cells each, credited with relaxed atomic adds that stop at 2^64 - 1
-       (csk::guide::credit, cskGuideCollect), so a sum does not depend on its order;
-       mr-sanders' wrap at 2^64 (PLAN.md 6) */
+       (csk::guide::credit, cskGuideCollect), so a sum does not depend on its order */
     uint64_t* feedback_surface;
     uint64_t* feedback_beam;
     uint32_t n_feedback;
@@ -791,7 +789,7 @@ CSK_API void cskReleaseGuide(CSKGuide guide) CSK_NOEXCEPT;
 
 /* Every call first empties the guide, so a refused or failed build leaves it empty and
    returns false with the error set. Pairs whose cells would exceed the memory budget are
-   refused, and the host falls back to Power (PLAN.md 7). desc's arrays are host memory. On a GPU
+   refused, and the host falls back to Power. desc's arrays are host memory. On a GPU
    device it syncs; the table of priors is the CPU's bit for bit. */
 CSK_API bool cskGuideBuild(CSKGuide guide, const CSKGuideDesc* desc) CSK_NOEXCEPT;
 /* Before photon pass k >= 1: folds every credit so far into the table [CK20 eqs. 6-7],

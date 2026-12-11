@@ -1,7 +1,7 @@
-// S1 (plan-m4 6.1): a Lambertian floor at z = 0 under a one-sided quad light, with a
-// modified-Phong caster or an IOR-1 sphere between them, or a medium box. The light and the
-// caster may translate rigidly over the shutter, time u in [0, 1). A sensor images the floor;
-// the photon walk deposits the caustic on it, or in the medium.
+// S1: a Lambertian floor at z = 0 under a one-sided quad light, with a modified-Phong caster or an
+// IOR-1 sphere between them, or a medium box. The light and the caster may translate rigidly over
+// the shutter, time u in [0, 1). A sensor images the floor; the photon walk deposits the caustic on
+// it, or in the medium.
 #pragma once
 
 #include <cmath>
@@ -114,7 +114,7 @@ struct S1 {
     Vec3f centre{}; // the sphere's, which passes rays straight through (IOR 1)
     float radius = 0.0f;
     Vec3f velocity{}; // the light's and the caster's
-    // C5's (plan-m4 6.4): the sensor moves with them, and deposits carry their times.
+    // C5's: the sensor moves with them, and deposits carry their times.
     bool tracking = false, timed = false;
     Lambert floor{0.5f};
     Vec2f sensor{};      // the floor square the sensor sees: its lowest corner
@@ -176,7 +176,7 @@ struct S1 {
 
     // s1's caustic (s1.cpp): a light below and beside the caster faces up into it, away from
     // the floor, and the caster mirrors its centre onto the floor below. The sensor holds the
-    // caustic, still or moving 0.5 along x, down to 1e-4 of its peak (plan-m4 7).
+    // caustic, still or moving 0.5 along x, down to 1e-4 of its peak.
     static S1 caustic() {
         S1 s;
         s.light = {{-1.5f, 0.0f, 0.5f}, {0.3f, 0.0f, 0.0f}, {0.0f, 0.3f, 0.0f}};
@@ -190,7 +190,7 @@ struct S1 {
     }
 
     // s1's sphere (s1.cpp): the light faces down onto the floor through it, whose shadow lies
-    // within 1.31 of the axis, inside the sensor (plan-m4 7).
+    // within 1.31 of the axis, inside the sensor.
     static S1 shadow() {
         S1 s;
         s.light = {{0.0f, 0.0f, 2.0f}, {0.0f, 0.5f, 0.0f}, {0.5f, 0.0f, 0.0f}};
@@ -202,11 +202,11 @@ struct S1 {
         return s;
     }
 
-    // C3's (plan-m4 6.3). Path tracing carries 20-80% of the hybrid's caustic only where
+    // C3's: path tracing carries 20-80% of the hybrid's caustic only where
     // pl <= pb / 4 <= 1 / (4 pi), pb the floor's cosine pdf (W_l >= 0.2, CK20 eqs. 8-9): a
     // light this close and wide. It stands upright 0.25 beside the caster's centre, facing the
     // caster, which is tilted 45 degrees down toward it. The sensor holds the caustic down to
-    // 1e-4 of its peak (plan-m4 7).
+    // 1e-4 of its peak.
     static S1 c3() {
         S1 s;
         s.light = {{-0.25f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 0.95f}};
@@ -219,9 +219,9 @@ struct S1 {
         return s;
     }
 
-    // C2's (plan-m4 6.3): as C3's, a light so close and wide that path tracing carries 20-80%
-    // of the caustic in the sphere's shadow, 0.15 above the sphere and facing down through it.
-    // The sensor holds that caustic down to 1e-4 of its peak (plan-m4 7).
+    // C2's: as C3's, a light so close and wide that path tracing carries 20-80% of the caustic in
+    // the sphere's shadow, 0.15 above the sphere and facing down through it. The sensor holds that
+    // caustic down to 1e-4 of its peak.
     static S1 c2() {
         S1 s;
         s.light = {{0.0f, 0.0f, 0.85f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}};
@@ -233,11 +233,11 @@ struct S1 {
         return s;
     }
 
-    // The fog's (plan-m4 6.5): the light, beside the box, faces up into the caster, which faces
-    // down and mirrors the light's centre onto the box's. Photons cross the box about 45 degrees
-    // off z, the axis the sensor looks up along from the floor, where HG's two sides differ
-    // threefold. The sensor passes the box by 0.1 a side. sigma_t and the albedo differ per
-    // channel and from 1; the optical depth along z is about 1.
+    // The fog's: the light, beside the box, faces up into the caster, which faces down and mirrors
+    // the light's centre onto the box's. Photons cross the box about 45 degrees off z, the axis the
+    // sensor looks up along from the floor, where HG's two sides differ threefold. The sensor
+    // passes the box by 0.1 a side. sigma_t and the albedo differ per channel and from 1; the
+    // optical depth along z is about 1.
     static S1 fog() {
         S1 s;
         s.light = {{3.0f, 0.0f, 0.5f}, {0.3f, 0.0f, 0.0f}, {0.0f, 0.3f, 0.0f}};
@@ -266,11 +266,11 @@ inline Vec3f transmittance(Vec3f sigma, float t) {
     return {std::exp(-sigma.x * t), std::exp(-sigma.y * t), std::exp(-sigma.z * t)};
 }
 
-// The walk's end in the fog (plan-m4 6.5), up to the next part hit: a beam across the medium,
-// and a point at its first scatter event [Sik25 4.2] or, with `collisions`, first collision.
-// Free flight and the scatter choice take channel 0's coefficients, the others' Tr_c / Tr_0
-// riding in the flux (pbrt-v4 VolPathIntegrator, SampleExponential). The point holds Phi / c,
-// c the channel-0 density it was stored at (conventions.md, Volume points).
+// The walk's end in the fog, up to the next part hit: a beam across the medium, and a point at its
+// first scatter event [Sik25 4.2] or, with `collisions`, first collision. Free flight and the
+// scatter choice take channel 0's coefficients, the others' Tr_c / Tr_0 riding in the flux
+// (pbrt-v4 VolPathIntegrator, SampleExponential). The point holds Phi / c, c the channel-0 density
+// it was stored at (conventions.md, Volume points).
 template <class Out>
 void walk_medium(S1 const& s, Vec3f o, Vec3f d, S1::Hit const& hit, Vec3f beta, Rng& rng, Out& out,
                  Beams::Block* beams) {

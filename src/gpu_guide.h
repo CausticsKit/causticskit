@@ -44,7 +44,7 @@ struct GpuGuide final : CSKGuideImpl {
     // Surface's n cells, then beam's, on the device and in the host's copy.
     uint32_t n_ = 0;
     DeviceMemory feedback_;
-    Buffer<uint64_t> staging_; // the parent's, which accounts for it (critic G15)
+    Buffer<uint64_t> staging_; // the parent's, which accounts for it
 };
 
 } // namespace detail

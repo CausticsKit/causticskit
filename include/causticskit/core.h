@@ -1,5 +1,5 @@
 // CausticsKit core: header-only, C++17, host and device (CSK_HD). Lookups run in the
-// calling thread's floating-point mode: mr-sanders' bits need FTZ/DAZ, as it renders.
+// calling thread's floating-point mode, whose FTZ/DAZ change their bits.
 #pragma once
 
 #include <causticskit/beam.h>

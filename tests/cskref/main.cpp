@@ -1,4 +1,4 @@
-// cskref: CausticsKit's minimal CPU host (PLAN.md 4.5, 4.6, 9).
+// cskref: CausticsKit's minimal CPU host.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -6,10 +6,7 @@
 #include "common.h"
 
 namespace cskref {
-int tier1(Args);
 int tier1_knn(Args);
-int tier2(Args);
-int tier3(Args);
 int c1(Args);
 int c1_pairs(Args);
 int c1_klist(Args);
@@ -34,11 +31,6 @@ int main(int argc, char** argv) {
     static char const kChecks[] = "[scale | smoke | aa [pairs] [scale] [only]]";
     static Mode const modes[] = {
         {"tier1", "knn", tier1_knn, "[out.pfm]", "Jensen's caustic map, k nearest photons"},
-        {"tier1", nullptr, tier1, "[out.pfm]",
-         "tier 1, store and look up: a caustic map [Jen01c ch. 2]"},
-        {"tier2", nullptr, tier2, "[out.pfm] [passes]",
-         "tier 2, progressive with one global radius [KZ11]"},
-        {"tier3", nullptr, tier3, "[out.pfm] [passes]", "tier 3, guided emission [CK20 4-5]"},
         {"c1", "pairs", c1_pairs, "[seeds]", "C1 under tier 3's emission"},
         {"c1", "klist", c1_klist, "[seeds]", "C1 through csk::KList<3>"},
         {"c1", nullptr, c1, "[seeds]", "C1: tier 2's convergence to the exact caustic"},
@@ -86,7 +78,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "  cskref %s%s%s%s%s\n      %s\n", m.name, m.variant ? " " : "",
                      m.variant ? m.variant : "", *m.args ? " " : "", m.args, m.what);
     std::fprintf(stderr,
-                 "after the mode, PLAN.md 7's failures: --refuse-passes m (m >= 2) refuses the "
+                 "after the mode, failures: --refuse-passes m (m >= 2) refuses the "
                  "memory of passes p, p mod m = m - 1; --capacity n gives S0's passes n deposits; "
                  "--refuse-guide refuses the Pairs guide's memory\n");
     return 2;

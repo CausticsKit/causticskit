@@ -1,5 +1,5 @@
-// The CPU photon map: a balanced kd build [Jen01c 2.2.2] over the split layout (Q17), radii by
-// policy, time widths and reach.
+// The CPU photon map: a balanced kd build [Jen01c 2.2.2] over the split layout (nodes apart
+// from records), radii by policy, time widths and reach.
 #pragma once
 
 #include <causticskit/photon.h>
@@ -65,7 +65,7 @@ struct CpuPhotonMap final : CSKPhotonMapImpl {
     void run(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* radius, uint64_t count,
              CSKRangeFunction trace, CSKRangeFunction use, void* user) override;
     CSKPhotonMapData data() const override;
-    // The last build's radius policy, which a GPU upload reads (plan-m3 graft 12).
+    // The last build's radius policy, which a GPU upload reads.
     CSKRadiusPolicy policy() const { return policy_; }
 
     // A GPU map's download: the cleared map's arrays for n deposits in kd order, with their

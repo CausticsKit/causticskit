@@ -1,6 +1,6 @@
-// Tier 5, the fog (plan-m4 6.5, GM11): S1's caster lights a medium box, imaged through it by
-// volume points (csk::gather_ray), beams (csk::BeamMap) and path tracing, which must agree for
-// points stored at scatter events and at first collisions alike (D5).
+// Tier 5, the fog: S1's caster lights a medium box, imaged through it by volume points
+// (csk::gather_ray), beams (csk::BeamMap) and path tracing, which must agree for points stored at
+// scatter events and at first collisions alike (conventions.md, Volume points).
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -20,8 +20,8 @@ namespace {
 using stats::Estimator;
 using stats::Image;
 
-// The sensor's pixels' light from the box's lower half, the near window, then its upper half
-// (plan-m4 6.5). Its rays go up from the floor, so a depth is a height.
+// The sensor's pixels' light from the box's lower half, the near window, then its upper half. Its
+// rays go up from the floor, so a depth is a height.
 constexpr uint32_t kPixels = S1::kRes * S1::kRes;
 Vec3f const kUp{0.0f, 0.0f, 1.0f};
 uint32_t window(S1 const& s, float t) {
@@ -57,8 +57,7 @@ Image path_tracing(S1 const& s, uint32_t spp, uint32_t seed) {
     return img;
 }
 
-// Seed `seed`'s volume points' map, Knn(32) radii [Jar08 4] (plan-m4 6.5); false if a build
-// failed.
+// Seed `seed`'s volume points' map, Knn(32) radii [Jar08 4]; false if a build failed.
 bool build_points(csk::PhotonMap& map, csk::Device const& dev, S1 const& s, uint32_t n,
                   uint32_t seed) {
     Pass const pass = trace(dev, s, n, seed);
@@ -141,7 +140,7 @@ std::vector<Estimator> estimators(S1 const& s, uint32_t scale) {
     };
 }
 
-// The image total, then each window's total and its 4 x 4 lateral bins (plan-m4 6.5, 7).
+// The image total, then each window's total and its 4 x 4 lateral bins.
 std::vector<stats::Region> const regions = [] {
     std::vector<stats::Region> r{{0, 0, S1::kRes, 2 * S1::kRes}};
     for (int w = 0; w < 2; ++w)
@@ -181,8 +180,8 @@ void compare(std::vector<double>& p, char const* a, Sums3 const& sa, char const*
     p.insert(p.end(), q.begin(), q.end());
 }
 
-// One seed's volume map and the sensor's rays at the pixels' centres, for GM12's bench: n and
-// m as uint32, then n photons' x, y, z and radius, then m rays' o, d, t0, t1 and r0, floats.
+// One seed's volume map and the sensor's rays at the pixels' centres, for bench/gather_ray.cpp: n
+// and m as uint32, then n photons' x, y, z and radius, then m rays' o, d, t0, t1 and r0, floats.
 int dump(S1 const& s, char const* path) {
     csk::Device const dev = new_device();
     csk::PhotonMap map(dev);
@@ -206,12 +205,12 @@ int dump(S1 const& s, char const* path) {
     return out.fail() ? 1 : 0;
 }
 
-// The fog's progressive check (plan-m4 6.5): volume points' and beams' relative MSE on rays
-// inset r0 from the box's sides (KZ11 5's edges), less the path-traced reference's variance.
-// The bias is negligible here (at fixed radii the RMSE falls as N^-1/2 to 256 passes), so each
-// RMSE slope follows the radii's variance ratio [PPB11 eq. 13]: -0.350 over 4..256 passes
-// (eq. 15 summed, our computation). A pass refused memory is not counted (not_counted).
-// `smoke` runs one seed and gates nothing.
+// The fog's progressive check: volume points' and beams' relative MSE on rays inset r0 from the
+// box's sides (KZ11 5's edges), less the path-traced reference's variance. The bias is negligible
+// here (at fixed radii the RMSE falls as N^-1/2 to 256 passes), so each RMSE slope follows the
+// radii's variance ratio [PPB11 eq. 13]: -0.350 over 4..256 passes (eq. 15 summed, our
+// computation). A pass refused memory is not counted (not_counted). `smoke` runs one seed and gates
+// nothing.
 int progressive(S1 s, Args args) {
     constexpr uint32_t passes = 256, n = 1u << 16, grid = 12;
     constexpr float alpha = 2.0f / 3.0f, r0 = 0.15f;
@@ -302,8 +301,8 @@ int progressive(S1 s, Args args) {
 // against path tracing on its own seeds, by Welch's t, and against each other on shared
 // photons, paired, one Bonferroni family; with --collision, beams against path tracing are
 // cskref_fog's. `smoke` runs 2 seeds and gates nothing, for the sanitizers' builds. `aa`
-// calibrates the three, or those whose names hold `only` (plan-m4 7), on channel 0 over
-// `pairs` pairs of 32-seed sets. --progressive runs `progressive`.
+// calibrates the three, or those whose names hold `only`, on channel 0 over `pairs` pairs of
+// 32-seed sets. --progressive runs `progressive`.
 int fog(Args args) {
     S1 s = S1::fog();
     s.collisions = args.n > 0 && !std::strcmp(args.v[0], "--collision");

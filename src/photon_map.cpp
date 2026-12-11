@@ -1,6 +1,6 @@
-// The CPU photon map, a balanced kd-tree [Jen01c 2.2.2] over the split layout (Q17). The recursion
-// runs level by level through parallel_for; disjoint ranges are independent, so every schedule
-// gives the same tree.
+// The CPU photon map, a balanced kd-tree [Jen01c 2.2.2] over the split layout. The recursion runs
+// level by level through parallel_for; disjoint ranges are independent, so every schedule gives
+// the same tree.
 #include "photon_map.h"
 
 #include <causticskit/radius.h>
@@ -338,7 +338,7 @@ void radii(CSKDeviceImpl* d, PhotonNode* p, PhotonTime* times, uint32_t n, uint3
     });
 }
 
-// PLAN.md 3.3: v1 defines time widths for Knn only, so the pass is not taken.
+// Time widths are defined for Knn only, so the pass is not taken.
 void refuse_timed(Pass const& pass, CSKRadiusDesc const& radius) {
     if (pass.desc.timed && radius.policy != CSK_RADIUS_KNN)
         throw Failure(CSK_ERROR_UNSUPPORTED,
@@ -535,7 +535,7 @@ void CpuPhotonMap::run(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* r, uin
     CSKRadiusDesc const& radius = *r;
     refuse_timed(pass, radius);
     // A Knn radius depends on the other deposits stored, so a range's map would give a
-    // different estimate: such a run fails as a whole (PLAN.md 7).
+    // different estimate: such a run fails as a whole.
     run_passes(
         *device, pass.run_photons, pass.retrying, radius.policy != CSK_RADIUS_KNN, count,
         [&] { clear(); }, [&](uint64_t a, uint64_t b) { trace(user, a, b); },

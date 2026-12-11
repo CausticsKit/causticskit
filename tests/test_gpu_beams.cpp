@@ -1,9 +1,8 @@
-// GPU beam deposits (plan-gm GM1): beams appended by device code through
-// BeamSlots::append (gpu_deposit.cu) in any order, kept in key order across waves by a beam pass's
-// rule, downloaded into a beam pass as the host's pushes in key order, a wave that outgrows its
-// slots appended anew, the store grown by doubling, CUB's multi-tile paths, records of any size,
-// the memory the device accounts for, each allocation refused, refusals, and a host's CUDA error
-// pending.
+// GPU beam deposits: beams appended by device code through BeamSlots::append (gpu_deposit.cu) in
+// any order, kept in key order across waves by a beam pass's rule, downloaded into a beam pass as
+// the host's pushes in key order, a wave that outgrows its slots appended anew, the store grown by
+// doubling, CUB's multi-tile paths, records of any size, the memory the device accounts for, each
+// allocation refused, refusals, and a host's CUDA error pending.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -195,10 +194,10 @@ struct Hook {
 
 } // namespace
 
-// D1: wave after wave, the store keeps the appended beams whose ends (timed: and t and h) are
-// finite, each wave's in key order after the waves before it, bit for bit as appended
-// (csk_reserved too); a compact ends the wave, so another adds nothing; Clear drops a wave's
-// appends and empties the store.
+// Wave after wave, the store keeps the appended beams whose ends (timed: and t and h) are finite,
+// each wave's in key order after the waves before it, bit for bit as appended (csk_reserved too); a
+// compact ends the wave, so another adds nothing; Clear drops a wave's appends and empties the
+// store.
 TEST(GpuBeams, KeepsKeyOrderAcrossWaves) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -284,10 +283,9 @@ TEST(GpuBeams, DownloadIsTheHostsPushesInKeyOrder) {
     EXPECT_EQ(cpu.error(), CSK_ERROR_NONE);
 }
 
-// D2: a wave that appends more beams than its slots keeps none and fails with
-// CSK_ERROR_CAPACITY (a warning), the slots grown to hold it (at least doubled), the waves
-// before it kept; appended anew it is kept. A store that cannot hold a wave grows, keeping its
-// beams, by doubling.
+// A wave that appends more beams than its slots keeps none and fails with CSK_ERROR_CAPACITY (a
+// warning), the slots grown to hold it (at least doubled), the waves before it kept; appended anew
+// it is kept. A store that cannot hold a wave grows, keeping its beams, by doubling.
 TEST(GpuBeams, GrowsItsSlotsAndStore) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -504,9 +502,9 @@ TEST(GpuBeams, MemoryIsTheSlotsTheStoreAndCubsScratch) {
     }
 }
 
-// Plan-m3 GL11: each of the beams' allocations refused in turn holds nothing; a store or slots
-// that cannot grow keep themselves and the wave, which a retry keeps, or, past the slots, finds
-// CSK_ERROR_CAPACITY with no allocation more. Each with every later allocation refused too.
+// Each of the beams' allocations refused in turn holds nothing; a store or slots that cannot grow
+// keep themselves and the wave, which a retry keeps, or, past the slots, finds CSK_ERROR_CAPACITY
+// with no allocation more. Each with every later allocation refused too.
 TEST(GpuBeams, EachRefusalLeavesItAsItWas) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -574,8 +572,8 @@ TEST(GpuBeams, EachRefusalLeavesItAsItWas) {
     }
 }
 
-// Its desc's limits and its arguments; and with the host's CUDA error pending (plan-m5 GH3a), a
-// Compact and a Download do nothing and fail with CSK_ERROR_DEVICE, leaving it pending.
+// Its desc's limits and its arguments; and with the host's CUDA error pending, a Compact and a
+// Download do nothing and fail with CSK_ERROR_DEVICE, leaving it pending.
 TEST(GpuBeams, RefusesWhatItCannotHold) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

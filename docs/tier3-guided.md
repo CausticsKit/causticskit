@@ -5,8 +5,8 @@ Tier 3 replaces `Power` emission with Conty and Kulla's photon guiding [CK20 §4
 bounding sphere. Photons leave through those cones, and the lookups credit the cells whose
 photons were seen, so later passes emit more where caustics are visible.
 
-`examples/cskref/guided.cpp` runs it on S0 (`cskref tier3`; `cskref c1 pairs` is C1's
-convergence under it). S0 has one light inside the mirror's bounding sphere and one caster,
+`examples/tier3.cpp` runs it on S0, and `cskref c1 pairs` (`tests/cskref`) gates C1's
+convergence under it. S0 has one light inside the mirror's bounding sphere and one caster,
 so it never needs three things a real scene does: priors, the first-hit test, and aim's
 cone. This page covers them.
 
@@ -31,9 +31,7 @@ cone. This page covers them.
    - `ck20_prior(Ω, p, w)` is CK20 eq. 2, Ω·S(p)·w with S = 1 / (1 + 1/p²) (eq. 1).
      Ω is the caster's solid angle seen from the camera (`sphere_solid_angle` gives 2π, a
      hemisphere, from inside the sphere). p is the light's average NEE pdf from the caster's
-     centre, and w the mean of radiance / pdf over those samples [CK20 §4.2]. mr-sanders
-     departs from it, with no source: it averages p over the centre and six points on its
-     sphere, and takes w as the light's power over p.
+     centre, and w the mean of radiance / pdf over those samples [CK20 §4.2].
    - The priors, normalised, are the first pass's table, and keep a share 1/(k + 1) of
      pass k's, the rest learned [CK20 eq. 7]. A pair with prior 0 is left out.
 
@@ -87,7 +85,7 @@ cone. This page covers them.
 
 ## Checks
 
-- `cskref tier3` must store over twice as many photons in its last pass as in its first:
+- `examples/tier3.cpp` must store over twice as many photons in its last pass as in its first:
   about a quarter of the first pass's photons reach the mirror.
 - `cskref c1 pairs` passes C1's gate under guided emission: guiding changes the emission
   pdf only, so the exact irradiance still holds. A wrong flux scale fails it.

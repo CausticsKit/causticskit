@@ -7,7 +7,7 @@ on a device. `docs/conventions.md` gives the numbers' meanings; this page gives 
 
 The simple route to volume caustics [Šik25 §4.1-4.2]: photons deposited in a medium go
 into a second `PhotonMap`, and a camera segment gathers the ones near it by the beam
-radiance estimate [Jar08 eq. 21]. `examples/cskref/fog.cpp` (`cskref fog`) images a medium
+radiance estimate [Jar08 eq. 21]. `tests/cskref/fog.cpp` (`cskref fog`) images a medium
 box this way, by beams and by path tracing, and gates all three against each other.
 
 ```cpp
@@ -34,7 +34,7 @@ L *= camera_transmittance_to_t0;                                     // the host
   [PPB11 §4].
 - `gather_ray` needs IEEE compares and correctly rounded division to find every photon:
   not `-ffast-math`, nor nvcc's `--use_fast_math`.
-- It is core only, CPU in v1 (PLAN.md 3.1): a C host includes the C++ headers.
+- It is core only: a C host includes the C++ headers.
 
 ## Beams
 
@@ -70,7 +70,7 @@ map.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
 ## Motion blur
 
 A timed pass keeps a path time and a kernel half width per deposit [CJ02], and a lookup at
-camera time u weighs each deposit by its time kernel. `examples/cskref/motion.cpp`
+camera time u weighs each deposit by its time kernel. `tests/cskref/motion.cpp`
 (`cskref motion`) is C5: C3's light and caster moving under a sensor that tracks them.
 
 ```cpp
@@ -94,8 +94,8 @@ the host's device code stores in a GPU `csk::PhotonDeposits` (`gmap.build(deposi
 or the beams it appends to a GPU `csk::BeamDeposits`, each with a key that orders them as the CPU
 tracer would (`gbeams.build(beams, max_radius)`; a wave that outgrows its slots is appended
 anew), and builds an OptiX acceleration structure over it; the host's own OptiX programs call
-`csk::optix`'s bodies, one line each. `cskref` is CPU only, so the examples are the library's
-GPU tests in `tests/` (PLAN.md 18). `docs/conventions.md`'s GPU section gives the
+`csk::optix`'s bodies, one line each. `examples/gpu.cu` is tier 1 on the device; the
+library's GPU tests in `tests/` show the rest. `docs/conventions.md`'s GPU section gives the
 runtime's rules: devices and calls, views, the rays' payload words and hit groups, what the
 pipeline needs, and the bits a module's flags give its lookups.
 
@@ -148,8 +148,7 @@ extern "C" __global__ void __anyhit__gather() { csk::optix::gather_anyhit<Sum>()
   or is `csk::KList<K>`, unbiased in any order (`optix_klist.cu`).
 - Beam programs keep their own traversal. A beam map's primitive is a piece: the
   intersection program tests `view.hit(p, q, h)` and only then reads beam `view.beam(p)`'s
-  record, a load after the piece's (read first, it cost mr-sanders 3-7 % on the RTX 3090,
-  PLAN.md §41), credits the beam and sums through `csk::optix::fixed_sum_payload` and
+  record, a load after the piece's (read first, it cost 3-7 % on an RTX 3090), credits the beam and sums through `csk::optix::fixed_sum_payload` and
   `set_fixed_sum_payload`; the raygen packs the six payload words itself
   (`tests/optix_beam.cu`).
 - Without a ray-tracing pipeline, a map uploaded or built with

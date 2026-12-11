@@ -1,6 +1,6 @@
 // csk::Guide's emission in an OptiX raygen (optix_guide.cu): guide::sample and aim without fast
-// math as the CPU's, and with and without fast math at OptiX's level 0 as at its default (plan-m3
-// GL7: Distribution2DView's binary searches have the miscompile's loop shape, critic G12).
+// math as the CPU's, and with and without fast math at OptiX's level 0 as at its default
+// (Distribution2DView's binary searches have data-dependent trip counts).
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -53,8 +53,8 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpu) {
     if (csktest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)
         GTEST_SKIP() << "the test builds both levels itself";
     // Three casters, one of them holding light points, and three lights, one infinite: 9 pairs
-    // of 16 x 16 cells (mr-sanders' kGuideCells), their table shaped by credits; and a Power
-    // guide over five lights.
+    // of 16 x 16 cells (the default), their table shaped by credits; and a Power guide over five
+    // lights.
     csk::Device cpu(csk::DeviceDesc::defaults());
     std::mt19937 rng(11);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
@@ -75,8 +75,8 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpu) {
             csk::guide::credit(fb, csk::guide::Channel::Surface, i, 100.0f * u());
     ASSERT_TRUE(pairs.update(1));
 
-    // GH6-F3: a Pairs guide whose first rows have no mass, their integrals flushed at build
-    // (test_guide PairsWithoutMassAreLeftOut). mr-sanders' sample would take one at u = 0.
+    // A Pairs guide whose first rows have no mass, their integrals flushed at build (test_guide
+    // PairsWithoutMassAreLeftOut).
     std::vector<CSKEmitter> const em2{{1, 0}, {2, 1}};
     std::vector<CSKCaster> const ca2{{5, {0.0f, 0.0f, 1.0f}, 1.0f}};
     std::vector<float> const w2{3e-37f, 1.0f};

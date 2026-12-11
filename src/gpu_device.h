@@ -1,4 +1,4 @@
-// The GPU runtime's device (oc-work plan-m3 2.5), declared without CUDA's or OptiX's headers.
+// The GPU runtime's device, declared without CUDA's or OptiX's headers.
 #pragma once
 
 #include <causticskit/causticskit.h>
@@ -24,7 +24,7 @@ struct Gpu {
     CSKDeviceImpl* parent = nullptr; // retained
     void* context = nullptr;         // CUcontext: desc.cuda_context, or the primary one, retained
     int primary = -1;                // the CUdevice whose primary context is retained
-    // OptiX's limits (critic G15), 0 without OptiX
+    // OptiX's limits, 0 without OptiX
     uint32_t max_primitives_per_gas = 0, max_sbt_offset = 0, visibility_mask_bits = 0;
 };
 
@@ -32,12 +32,12 @@ struct Gpu {
 CSKDeviceImpl* new_gpu_device(CSKDeviceImpl* parent, CSKGpuDeviceDesc const& gd, CSKDeviceDesc d);
 
 // A device's AUTO budget while it holds nothing: the free memory cudaMemGetInfo reports, less
-// 256 MiB (PLAN.md 7); cskDeviceSetMemoryBudget adds what it holds. An entry point's work (Scope).
+// 256 MiB; cskDeviceSetMemoryBudget adds what it holds. An entry point's work (Scope).
 int64_t automatic_gpu_budget(Gpu const& g);
 
-// The device's context current while it lives, the caller's restored after (critic G6),
-// switched only when another is current. An entry point's first (enter) also fails when a CUDA
-// error not the library's is pending, leaving it to its owner (Open PGL fork flat/Fit.cu enter).
+// The device's context current while it lives, the caller's restored after, switched only when
+// another is current. An entry point's first (enter) also fails when a CUDA error not the
+// library's is pending, leaving it to its owner (Open PGL fork flat/Fit.cu enter).
 class Scope {
   public:
     explicit Scope(Gpu const& g, bool enter = true);
@@ -63,7 +63,7 @@ void read_back(CSKDeviceImpl* d, void* to, void const* from, std::size_t bytes);
 void drain(CSKDeviceImpl* d) noexcept;
 
 // Device memory from the host's hook or cudaMalloc, charged to the device before it is
-// allocated (plan-m3 2.5 Memory), and freed, its bytes returned, by reset or destruction.
+// allocated, and freed, its bytes returned, by reset or destruction.
 class DeviceMemory {
   public:
     DeviceMemory() = default;

@@ -1,4 +1,4 @@
-// cskPhotonMapRunPasses' loop, over either device's map and store (PLAN.md 7).
+// cskPhotonMapRunPasses' loop, over either device's map and store.
 #pragma once
 
 #include <causticskit/causticskit.h>

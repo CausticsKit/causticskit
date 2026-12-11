@@ -103,7 +103,7 @@ Input random_input(uint32_t n, uint32_t seed, bool timed) {
     return in;
 }
 
-// mr-sanders' test input: a plane with a dense focus, as a caustic is.
+// A plane with a dense focus, as a caustic is.
 Input caustic_photons(int n, unsigned seed) {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(0.f, 1.f);
@@ -433,9 +433,9 @@ TEST(PhotonMap, InPlaceIsTheJoinedMap) {
     }
 }
 
-// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^10) and MRS
-// kSerialRange (2^14) runs on the calling thread and hands the device's tasks nothing, so
-// it wakes no worker; "device.dispatches" counts the dispatcher's calls.
+// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^10) and kSerialRange (2^14) runs
+// on the calling thread and hands the device's tasks nothing, so it wakes no worker;
+// "device.dispatches" counts the dispatcher's calls.
 TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
     struct Count {
         std::atomic<uint32_t> tasks{0}, calls{0};
@@ -483,7 +483,7 @@ TEST(PhotonMap, WideSplitsStayAtTheTopLevels) {
     }
 }
 
-// mr-sanders' RadiusIsTheNpthNeighbour: the knn + 1 nearest count the deposit itself.
+// The knn + 1 nearest count the deposit itself.
 TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -588,8 +588,7 @@ TEST(PhotonMap, KnnDeviceIsAGpuDeviceOrNone) {
     EXPECT_NE(std::string(m).find("not a GPU device"), std::string::npos) << m;
 }
 
-// mr-sanders' WalkSeesExactlyThePhotonsInReach, through the gather: every policy finds
-// what brute force finds, with its weight.
+// Through the gather, every policy finds what brute force finds, with its weight.
 TEST(PhotonMap, GatherIsBruteForce) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -710,8 +709,7 @@ TEST(PhotonMap, ReachAboveTheSerialDepth) {
     expect_reach(b.nodes, 0, in.size());
 }
 
-// mr-sanders' PickAveragesToTheFullEstimate: the single pick, over its draws, is the
-// gather, every photon's kernel summed.
+// The single pick, over its draws, is the gather, every photon's kernel summed.
 TEST(PhotonMap, PickAveragesToTheGather) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -720,7 +718,7 @@ TEST(PhotonMap, PickAveragesToTheGather) {
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     csk::PhotonMapView<Payload> const m = view(data(map.get()));
     // Without a candidate test, and with one rejecting half the focus's photons before they
-    // enter the pick or the sum (PLAN.md 3.1).
+    // enter the pick or the sum.
     for (bool const reject : {true, false})
         for (float r_g : {0.f, 0.004f, 0.03f}) {
             auto const accept = [&](uint32_t i) { return !reject || m[i].index % 3 != 1; };
@@ -762,7 +760,7 @@ TEST(PhotonMap, PickAveragesToTheGather) {
 // CK20 6.1 picks in proportion to energy / r^2, the Uniform kernel's weight, and estimates with a
 // smooth kernel, here by the Cone over Uniform ratio at the pick; Kernel::Cone picks in
 // proportion to the Cone's weight itself. Over RGB photons both average to the Cone's gather, and
-// the Cone's pick has the lower variance (PLAN.md 44).
+// the Cone's pick has the lower variance.
 TEST(PhotonMap, TheConesPickHasLessVarianceThanCK20s) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -959,7 +957,7 @@ TEST(KList, IsUnbiasedAndUniform) {
     }
 }
 
-// mr-sanders' EmptyMapFindsNothing, from an empty pass.
+// Built from an empty pass.
 TEST(PhotonMap, EmptyMapFindsNothing) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -1083,9 +1081,9 @@ TEST(PhotonMap, Stats) {
 namespace {
 
 // The input in one append and a build over it, with each reservation of the two refused in
-// turn and, when res is persistent, every later one too (plan-m5 D3): the map is left empty at a
-// new generation and the pass taken, so the device holds nothing (cskPhotonMapBuild). The
-// reservations refused, and the map then built.
+// turn and, when res is persistent, every later one too: the map is left empty at a new generation
+// and the pass taken, so the device holds nothing (cskPhotonMapBuild). The reservations refused,
+// and the map then built.
 std::pair<int, Built> each_build_refusal(Input const& in, CSKRadiusDesc const& r,
                                          csktest::Reservations& res) {
     CSKDeviceDesc dd = device_desc();
@@ -1202,9 +1200,9 @@ bool fill_records(CSKPhotonDeposits p, Input const& in, uint32_t rb, bool one_bl
     return ok;
 }
 
-// PLAN.md 7: a pass whose capacity the budget derives, filled to it, builds within the budget
-// whatever its policy, record and blocks; refilled beside the map it built, it fails on its
-// capacity, not on the budget.
+// A pass whose capacity the budget derives, filled to it, builds within the budget whatever its
+// policy, record and blocks; refilled beside the map it built, it fails on its capacity, not on the
+// budget.
 TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
     uint32_t const n = (1u << 13) + 1;
     for (uint32_t rb : {0u, 4u, 32u, 64u})
@@ -1344,8 +1342,7 @@ TEST(PhotonMapFailure, RefusedArgumentsLeaveTheMapEmpty) {
     EXPECT_EQ(cskPhotonDepositsGetCount(p.get()), 0);
 }
 
-// Timed deposits take Knn only (PLAN.md 3.3): any other policy is refused before the pass
-// is taken.
+// Timed deposits take Knn only: any other policy is refused before the pass is taken.
 TEST(PhotonMapFailure, TimedNeedsKnn) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -1412,10 +1409,10 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
 }
 
 // A deposit whose weight is not finite is not visited, and pick picks nothing where its scale
-// would not be finite (PLAN.md 7: non-finite values become 0). Each case first checks that
-// what the guard drops overflows: (a) without FTZ, a radius whose r^2 is subnormal overflows
-// 1 / (pi r^2) (GH6-F1); (b) in either mode, a Knn time width near 0
-// overflows the time kernel n / 2h; (c) without FTZ, two finite weights overflow pick's sum.
+// would not be finite (non-finite values become 0). Each case first checks that what the guard
+// drops overflows: (a) without FTZ, a radius whose r^2 is subnormal overflows 1 / (pi r^2); (b) in
+// either mode, a Knn time width near 0 overflows the time kernel n / 2h; (c) without FTZ, two
+// finite weights overflow pick's sum.
 // (d) (a)'s deposit beside an ordinary one: each lookup, the pick included, takes the latter.
 TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
     csk::Device dev(csk::DeviceDesc::defaults());
@@ -1766,7 +1763,7 @@ TEST(PhotonMap, GatherStartsFromTheBox) {
 }
 
 // A timed pass whose paths all met nothing that moves (every h = 1) is static: its map and
-// lookups are the untimed pass's bits (PLAN.md 9, C5; CSKPhotonTime).
+// lookups are the untimed pass's bits (CSKPhotonTime).
 TEST(PhotonMap, StaticTimedIsUntimed) {
     Input timed = random_input(3000, 21, true);
     // A tenth on the shutter's ends, where a reflected box of width 1 is 0 at the other end.

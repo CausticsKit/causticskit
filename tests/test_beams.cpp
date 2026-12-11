@@ -45,7 +45,7 @@ using csk::beam::Header;
 
 float const kInf = std::numeric_limits<float>::infinity();
 
-// mr-sanders' test beam: unit flux, sigma_t 0.5, a delta light's pdf.
+// A test beam: unit flux, sigma_t 0.5, a delta light's pdf.
 RgbBeam record() {
     RgbBeam r;
     r.flux = Vec3f(1.f);
@@ -54,7 +54,7 @@ RgbBeam record() {
     return r;
 }
 
-// A window of a ray, u_width 1 making the width the beam's own (mr-sanders' query()).
+// A window of a ray, u_width 1 making the width the beam's own.
 csk::beam::Query query(Vec3f o, Vec3f d, float t1) {
     csk::beam::Query q;
     q.origin = o;
@@ -355,7 +355,7 @@ TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
 
 namespace {
 
-// mr-sanders' query medium: isotropic, albedo 1, culled at half density.
+// The query medium: isotropic, albedo 1, culled at half density.
 csk::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
 
 // Beams in the unit cube as photons leave them: a photon's chunks share its time, and a
@@ -421,7 +421,7 @@ csk::BeamMapDesc on(RTCDevice rtc) {
 
 } // namespace
 
-// ------------------------------------------------- mr-sanders' test_photon_beams.cpp
+// -------------------------------------------------------------------------- gathers
 
 // Jarosz et al. 2011 eq. 38 for one beam crossed at right angles mid-length.
 TEST(PhotonBeams, BeamBeam1DMatchesAnalytic) {
@@ -468,8 +468,7 @@ TEST(PhotonBeams, UnknownPixelWidthIsTheFootprintAtTheHit) {
     EXPECT_FALSE(hits(0.0051f, {}));
 }
 
-// A NaN u_width makes wr NaN, which counts as no width (PLAN.md 7: non-finite values become 0;
-// M5 GH6-F2).
+// A NaN u_width makes wr NaN, which counts as no width (non-finite values become 0).
 TEST(PhotonBeams, NanWidthVisitsNothing) {
     csk::Device d{csk::DeviceDesc()};
     csk::BeamMap m(d);
@@ -497,8 +496,8 @@ TEST(PhotonBeams, GatherMatchesBruteForceOnTies) {
 }
 
 #if defined(__x86_64__) || defined(_M_X64)
-// A gather in its caller's FTZ and DAZ, mr-sanders' mode, is brute force's there. Along the
-// largest direction a query may have it is taken and meets no beam, as brute force.
+// A gather in its caller's FTZ and DAZ is brute force's there. Along the largest direction a query
+// may have it is taken and meets no beam, as brute force.
 TEST(PhotonBeams, GatherMatchesBruteForceInFtz) {
     Beams const b = random_beams(2000, 0.1f, 12);
     csk::Device d{csk::DeviceDesc()};
@@ -737,8 +736,8 @@ TEST(Beams, TimeWidthsAreTheSameOnAnyThreads) {
     EXPECT_GE(too_few, 200);
 }
 
-// A timed pass whose every h is 1 is static: its map and gathers are the untimed pass's bits
-// (PLAN.md 9, C5). As in PhotonMap.StaticTimedIsUntimed, a tenth sit on the shutter's ends.
+// A timed pass whose every h is 1 is static: its map and gathers are the untimed pass's bits. As in
+// PhotonMap.StaticTimedIsUntimed, a tenth sit on the shutter's ends.
 TEST(Beams, StaticTimedIsUntimed) {
     Beams b = random_beams(2000, 0.1f, 16);
     for (std::size_t i = 0; i < b.t.size(); ++i)

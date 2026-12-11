@@ -1,9 +1,8 @@
 # Conventions
 
 What the library's numbers mean and what a host must supply, for CausticsKit 0.5.
-These are the places an integration goes wrong without a crash. Sources are cited as in
-PLAN.md 1; Jen01c is Jensen, Christensen and Suykens, *A Practical Guide to Global
-Illumination using Photon Mapping*, SIGGRAPH 2001 Course 38.
+These are the places an integration goes wrong without a crash. Bracketed keys are in
+[references](references.md).
 
 ## A deposit's flux
 
@@ -16,14 +15,13 @@ photon's power when it lands:
   every photon the pass emitted, stored or not;
 - a light that `Power` chose with probability `csk::guide::Sample::density` gives
   P / (density · n), P being the light's emission over the host's position and direction
-  pdfs as pbrt-v3's SPPM computes it (`cskref`'s `trace`: 4π I for a point light);
+  pdfs as pbrt-v3's SPPM computes it (4π I for a point light);
 - for `Pairs`, the host multiplies its light's intensity (local) or power (infinite) by
-  `csk::guide::Aim::power_scale` and divides by n (PLAN.md 4.3);
+  `csk::guide::Aim::power_scale` and divides by n;
 - the path's throughput then multiplies it at each scatter (Adjoint scattering).
 
 `csk::RgbPhoton::dir` is the direction the photon arrived from, pointing away from the
-surface like a BSDF's incident direction: `cskref` stores −d for a photon travelling
-along d.
+surface like a BSDF's incident direction: −d for a photon travelling along d.
 
 ## The cosine side
 
@@ -73,8 +71,7 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
 
 - `RayQuery` is o + t d with d unit length, and t0 ≥ 0. A photon counts when its
   projection tᵢ = (xᵢ − o)·d is in [t0, t1), the cylinder of Jar08 eq. 18, so segments that
-  tile a ray count each photon once. (`beam::Query`'s window is closed, keeping mr-sanders'
-  results.)
+  tile a ray count each photon once. (`beam::Query`'s window is closed.)
 - Its kernel radius is its own, clipped as `Query::r` clips, by r(tᵢ) = r0 + dr tᵢ with
   dr ≥ 0: a cone from a ray differential when dr > 0 [Šik25 §4.1], which then needs r0 > 0.
   r0 = dr = 0, or r0 = +inf, leaves the photons' radii (`Knn`'s are Jar08 §4's).
@@ -98,8 +95,7 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
   homogeneous medium: flux · σ_s · exp(−σ_t (t − t0)) · HG between the photon's arrival
   and the camera. The estimate is Σ w · that; the camera's transmittance to t0 is the
   host's. `sigma_cull` applies to beams only.
-- Volume points credit visibility as surface picks do, to `guide::Channel::Surface`
-  (PLAN.md 3.1).
+- Volume points credit visibility as surface picks do, to `guide::Channel::Surface`.
 - `gather_ray` is core only; a C host reaches it through the C++ headers, as `pick`.
 - Along a segment with t1 = +inf, a range whose box is unbounded toward d is never pruned
   (its grown radius is infinite there), so a view filled by hand takes its box from
@@ -107,7 +103,7 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
   the candidates (2¹⁸ uniform photons, r = 0.01, rays over [0, +inf)).
 - `gather_ray` finds every photon only under IEEE compares and correctly rounded division
   [Ize13 §3]: not with `-ffast-math` or `-ffinite-math-only`, nor nvcc's `--use_fast_math`
-  (mr-sanders' module flag), whose `--prec-div=false` approximates 1 / d.
+  whose `--prec-div=false` approximates 1 / d.
 
 ## Adjoint scattering
 
@@ -126,7 +122,7 @@ does, and then:
   the scatter (the largest channel, or the luminance), and a survivor divides its
   throughput by it [Jen01c 2.1.2].
 
-`cskref`'s `walk_photon` shows the first and the last at a mirror.
+`examples/scene.h`'s `walk` shows the first and the last at a mirror.
 
 ## Determinism
 
@@ -149,7 +145,7 @@ does, and then:
   they are `beam::hit`'s unless a component of the beam's ends, extent or direction is
   subnormal.
 - A beam map cuts each beam into pieces k of their start's widths long, its primitives:
-  16 under the CPU's BVH and 8 under OptiX's, the least render times measured (PLAN.md 41).
+  16 under the CPU's BVH and 8 under OptiX's, the least render times measured.
   A hit counts in the piece whose [s0, s1) holds its s, the first piece starting at −inf
   and the last ending at +inf, so the cut changes a lookup's speed, not what it finds
   (`PhotonBeams.GatherMatchesBruteForce`, `OptixTest.BeamsThroughAnUploadedGas`).
@@ -178,7 +174,7 @@ does, and then:
   repeats its bits run to run in a test (`OptixTest.OneGpuRepeatsItsBits`: Compact's
   store, device builds, the kd walk, and OptiX lookups in IEEE and fast-math modules), not
   as a guarantee, since OptiX documents neither build determinism nor any-hit order; xpu
-  and multi-GPU results are statistical only (PLAN.md 7).
+  and multi-GPU results are statistical only.
 - The kd walk's miscompile check, `OptixTest.KdWalkOnTheDeviceMatchesTheCpuAndTheGas`,
   runs at OptiX's level 0 and its default: `-fmad=false` modules find the CPU's photons
   bitwise. A fast-math raygen finds them at both levels but pairs whose d² is within
@@ -264,8 +260,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   have finished: `cudaFree`, the default free, synchronizes the device (CUDA Programming
   Guide §4.3; its API reference says only that it may), and a host's free is
   stream-ordered (`CSKGpuFreeFunction`).
-- `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
-  Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two 32 B
+- `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node. For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two 32 B
   sectors at any alignment, and `report` (`optix_programs.h`) loads them before its radius
   test. `m[i]` (the record), `node(i)` and `host_bits(i)` read photon i. A record for a GPU
   map is aligned to at most 8 B (`gpu.h` asserts it). A NONE map, the kd walk's, holds two
@@ -335,7 +330,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - A miss program, which may be empty; `maxTraceDepth` 2 where a closest-hit looks up.
   Direct callables cannot trace, so a host that shades there or in plain kernels walks
   `view<R>()`, credits a find's pairs (`find_pairs`), takes the library's picks (`pick`) or
-  drains a lookup queue in a raygen (PLAN.md 6).
+  drains a lookup queue in a raygen.
 
 ### Bits
 
@@ -371,7 +366,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   computed closest point of a beam may lie outside its segment's box by its coordinates'
   rounding, which the box's growth by the beam's radius covers unless the radius is smaller,
   so such a beam that near the search's radius may be culled by either.
-- Under `--use_fast_math` (mr-sanders' module flags), measured on driver 615.78.08 with
+- Under `--use_fast_math`, measured on driver 615.78.08 with
   OptiX 9.1 (commits c42f0c8, 9c02ed6):
   - fast math implies `-fmad=true`, and OptiX contracts differently at level 0 and at
     its default: the guide's emission (`guide::sample`, `aim`) differs by 1-2 ulps in

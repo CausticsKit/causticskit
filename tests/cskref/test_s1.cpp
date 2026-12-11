@@ -1,5 +1,5 @@
-// S1's Phong lobe, its samples against its pdf (plan-m4 8 "GM5"; PLAN.md 9's Mitsuba-style
-// chi^2), its photons' light_pdf, and its sphere's shadow.
+// S1's Phong lobe, its samples against its pdf (Mitsuba-style chi^2), its photons' light_pdf, and
+// its sphere's shadow.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>

@@ -32,7 +32,7 @@ target_link_libraries(csk_tests PRIVATE CausticsKit::runtime GTest::gtest_main c
 gtest_discover_tests(csk_tests DISCOVERY_MODE PRE_TEST)
 
 # The core compiled for the device (core_cuda.cu), wherever a CUDA compiler works; compile
-# only. nvcc by default; -DCMAKE_CUDA_COMPILER=clang++ checks clang CUDA (PLAN.md 6).
+# only. nvcc by default; -DCMAKE_CUDA_COMPILER=clang++ checks clang CUDA.
 include(CheckLanguage)
 check_language(CUDA)
 if(CMAKE_CUDA_COMPILER)
@@ -47,12 +47,12 @@ if(CMAKE_CUDA_COMPILER)
         add_library(csk_optix_programs OBJECT optix_programs.cu)
         set_target_properties(csk_optix_programs PROPERTIES CUDA_PTX_COMPILATION ON)
         list(APPEND _csk_device_targets csk_optix_programs)
-        # Also to OptiX-IR, as mr-sanders' modules will compile them. nvcc only;
-        # CUDA_OPTIX_COMPILATION is CMake 3.27's.
+        # Also to OptiX-IR, as a host's modules may compile them. nvcc only; CUDA_OPTIX_COMPILATION
+        # is CMake 3.27's.
         if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
-            # csk_optix_ir(<target> <source> [<flag>...]): <source> to an OptiX-IR module under
-            # mr-sanders' module flags and C++20 (cmake/Gpu.cmake:92, 128-141), the flags given
-            # replacing its --use_fast_math. The OptiX tests' pipelines load such modules too.
+            # csk_optix_ir(<target> <source> [<flag>...]): <source> to an OptiX-IR module in C++20,
+            # the flags given replacing --use_fast_math. The OptiX tests' pipelines load such
+            # modules too.
             function(csk_optix_ir target source)
                 set(math ${ARGN})
                 if(NOT math)
@@ -103,8 +103,8 @@ if(CAUSTICSKIT_ENABLE_GPU)
     # tests are an OptiX host: they define its function table and load it (optix_stubs.h, dlopen).
     set(_csk_env)
     if(CAUSTICSKIT_ENABLE_SANITIZERS)
-        # CUDA initializes under ASan only with the shadow gap unprotected (critic G13, checked here):
-        # without it every test would skip.
+        # CUDA initializes under ASan only with the shadow gap unprotected: without it every test
+        # would skip.
         set(_csk_env ENVIRONMENT_MODIFICATION "ASAN_OPTIONS=string_append::protect_shadow_gap=0")
     endif()
     set(_csk_tests csk_gpu_tests csk_gpu_fault_tests)
@@ -249,3 +249,5 @@ if(CAUSTICSKIT_ENABLE_GPU)
     list(APPEND _csk_labels gpu)
 endif()
 set_tests_properties(consumer PROPERTIES LABELS "${_csk_labels}" TIMEOUT 1800)
+
+add_subdirectory(cskref)

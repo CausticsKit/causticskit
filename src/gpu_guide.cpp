@@ -57,7 +57,7 @@ void GpuGuide::upload(CpuGuide const& cpu, uint32_t parts) {
         (parts & CSK_GPU_GUIDE_VISIBILITY) && h.kind == CSK_GUIDE_PAIRS &&
         (emission || (!visibility_.get() && h.generation == emission_data_.generation));
     if (!emission && !feedback && !visibility)
-        return; // critic G9: no CUDA call, so none of the stream's work is waited for
+        return; // no CUDA call, so none of the stream's work is waited for
     Gpu const& g = *device->gpu;
     Scope const s(g);
     try {

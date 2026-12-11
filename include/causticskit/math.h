@@ -1,6 +1,5 @@
 // The core's math: vectors, frames, bounds, disk samples, piecewise-constant distributions and
-// a stream pick, whose results are mr-sanders' bit for bit but a CDF past kCdfBlock values
-// (tests/test_core.cpp).
+// a stream pick.
 #pragma once
 
 #include <causticskit/common.h>

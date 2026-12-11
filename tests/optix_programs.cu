@@ -1,6 +1,6 @@
 // Every csk::optix body in entry programs, as a host's module holds them, so a body that stops
 // compiling for the device fails the build: with nvcc or clang CUDA (csk_optix_programs), and
-// to OptiX-IR under mr-sanders' module flags (csk_optix_programs_ir). Compile only.
+// to OptiX-IR (csk_optix_programs_ir). Compile only.
 #include <causticskit/optix_programs.h>
 
 CSK_NAMESPACE_USE
@@ -8,8 +8,7 @@ using namespace csk;
 
 namespace {
 
-// mr-sanders' pick weight: the luminance a camera path of hero channel `word` sees, all
-// channels for -1 (photon_tree.h seen_luminance).
+// A pick weight: the luminance a camera path of hero channel `word` sees, all channels for -1.
 struct SeenLuminance {
     Luminance lum;
     CSK_HD float operator()(RgbPhoton const& p, uint32_t word) const {
@@ -77,8 +76,7 @@ __forceinline__ __device__ Query query(uint32_t i) {
 }
 } // namespace
 
-// mr-sanders' pick (shade.cu:349-391, 838-845): one host word, the hero channel, an int32_t,
-// -1 for all channels, and RayMask::All.
+// A pick: one host word, the hero channel, an int32_t, -1 for all channels, and RayMask::All.
 extern "C" __global__ void __raygen__pick() {
     uint32_t const i = optixGetLaunchIndex().x;
     int32_t const hero = i & 1 ? int32_t(i % 3) : -1;
@@ -130,7 +128,7 @@ extern "C" __global__ void __anyhit__gather() {
     optix::gather_anyhit<FluxSum>();
 }
 
-// A beam program's sum (mr-sanders intersect_beam, trace.cu:781-797).
+// A beam program's sum.
 extern "C" __global__ void __intersection__beam() {
     FixedSum<3> s = optix::fixed_sum_payload();
     s.add(0, __uint_as_float(optixGetPayload_6()));

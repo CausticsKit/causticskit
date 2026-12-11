@@ -1,5 +1,5 @@
 // SPPM on S0 [HJ09] in the pbrt-v4 fork's two library styles (integrators.cpp:2876-3352 at
-// 09aafc6): photon storing, M4's PerQuery flavour, and classic (plan-m4 6.6).
+// 09aafc6): photon storing, the PerQuery flavour, and classic.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

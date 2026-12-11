@@ -83,16 +83,16 @@ void GpuPhotonMap::upload(CpuPhotonMap const& cpu) {
     take(s, "cskPhotonMapUpload");
 }
 
-// Under an accel the upload interleaves on the device (Q17): the records' staging is freed
-// before the nodes' is allocated, the boxes overwrite the latter, and the structure is built
-// last, as over arrays.
+// Under an accel the upload interleaves on the device: the records' staging is freed before the
+// nodes' is allocated, the boxes overwrite the latter, and the structure is built last, as over
+// arrays.
 void GpuPhotonMap::take(Source const& m, char const* what) {
     if (m.generation == data_.generation)
-        return; // critic G9: no CUDA call
+        return; // no CUDA call
     Scope const scope(*device->gpu);
     empty(); // a refusal or failure leaves no generation, so the next upload copies
-    // A PerQuery map's radii are infinite until its query's (plan-m3 graft 12); an empty map,
-    // whatever its last build, has none.
+    // A PerQuery map's radii are infinite until its query's; an empty map, whatever its last
+    // build, has none.
     if (desc_.accel != CSK_GPU_ACCEL_NONE && m.n && m.policy == CSK_RADIUS_PER_QUERY)
         throw Failure(CSK_ERROR_UNSUPPORTED,
                       std::string(what) + ": a PerQuery map takes CSK_GPU_ACCEL_NONE");
@@ -117,7 +117,7 @@ void GpuPhotonMap::take(Source const& m, char const* what) {
             nodes.upload(device, m.nodes, n * sizeof(PhotonNode), (w + "deposits").c_str());
             interleave(nodes.get(), sizeof(PhotonNode), node_offset(m.record_bytes), n);
             build_accel(std::move(nodes), n, what);
-            if (n) // critic G9: only a call that copies waits
+            if (n) // only a call that copies waits
                 check_cuda(cudaStreamSynchronize(stream(device)), "cudaStreamSynchronize");
         } catch (...) {
             drain(device);
@@ -233,11 +233,11 @@ void GpuPhotonMap::copy_from(GpuPhotonMap const& from) {
     take(l.source, "cskPhotonMapCopyFrom");
 }
 
-// Kern et al. 2023 sec. 3.5's per-iteration build, from deposits of a known count (plan-m3 2.3
-// Build), all on the device: the radius of the policy; without an accel, or for the Knn radii,
-// the kd order (gpu_kd.cu), the time widths and those radii; without an accel the reach, with one
-// the interleave, the boxes and the GAS. Each readback waits for what reads the arrays freed
-// after it, so that no free waits.
+// Kern et al. 2023 sec. 3.5's per-iteration build, from deposits of a known count, all on the
+// device: the radius of the policy; without an accel, or for the Knn radii, the kd order
+// (gpu_kd.cu), the time widths and those radii; without an accel the reach, with one the
+// interleave, the boxes and the GAS. Each readback waits for what reads the arrays freed after
+// it, so that no free waits.
 void GpuPhotonMap::make(CSKGpuPhotonArrays const& a, CSKRadiusDesc const& radius,
                         char const* what) {
     std::string const w = std::string(what) + ": ";
@@ -269,7 +269,7 @@ void GpuPhotonMap::make(CSKGpuPhotonArrays const& a, CSKRadiusDesc const& radius
             nodes.upload(device, a.nodes, node_bytes, (w + "deposits").c_str());
             if (!kd)
                 interleave(a.records, a.record_bytes, 0, n);
-            // One readback finds a refused deposit and counts the timed (plan-m3 2.3).
+            // One readback finds a refused deposit and counts the timed.
             check_cuda(cudaMemsetAsync(found.get(), 0, found.bytes(), stream(device)),
                        "cudaMemsetAsync");
             float const r = radius.policy == CSK_RADIUS_GLOBAL

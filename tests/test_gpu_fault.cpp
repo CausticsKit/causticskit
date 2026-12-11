@@ -1,7 +1,7 @@
-// GPU objects used and released after a sticky fault (critic G16, plan-m3 GL11, plan-m5 GH3b). The
-// fault ends CUDA in the process (driver_types.h, cudaErrorIllegalAddress: "the process must be
-// terminated and relaunched"), hence an executable of its own; it faults the GPU on purpose (an MMU
-// fault, Xid 31 in the kernel log), so it runs only where CSK_TEST_STICKY_FAULT is set.
+// GPU objects used and released after a sticky fault. The fault ends CUDA in the process
+// (driver_types.h, cudaErrorIllegalAddress: "the process must be terminated and relaunched"), hence
+// an executable of its own; it faults the GPU on purpose (an MMU fault, Xid 31 in the kernel log),
+// so it runs only where CSK_TEST_STICKY_FAULT is set.
 #include <causticskit/causticskit.hpp>
 
 #include <cstdlib>
@@ -19,16 +19,16 @@ using csk::RgbPhoton;
 void queue_fault(cudaStream_t stream);
 
 // After the fault, from a thread with no context current, each object's call that would do work
-// fails (plan-m5 GH3b: the fault returns at every later call): uploads of
-// CPU photon and beam maps of a new generation, a download and a copy of a photon map, a photon
-// or beam store's Compact and non-empty Download, builds on the device, a find of pairs, a
-// collect and the clears, with CSK_ERROR_DEVICE, or CSK_ERROR_OUT_OF_MEMORY where the host's
-// allocator returns null as its cudaMalloc meets the fault (CSKGpuAllocFunction); a
-// CPU map's Knn build with the device succeeds (CSKPhotonMapDesc knn_device). Then every GPU
-// object, holding device memory and, for the guide's tables and a download's copy, the parent's,
-// then the GPU devices, are released: each allocation is freed through the host's allocator or
-// cudaFree, every byte returns to its device, and no call throws (a throw out of the noexcept C ABI
-// would end the process). On the legacy stream, as the test could not destroy a stream of its own.
+// fails (the fault returns at every later call): uploads of CPU photon and beam maps of a new
+// generation, a download and a copy of a photon map, a photon or beam store's Compact and non-empty
+// Download, builds on the device, a find of pairs, a collect and the clears, with CSK_ERROR_DEVICE,
+// or CSK_ERROR_OUT_OF_MEMORY where the host's allocator returns null as its cudaMalloc meets the
+// fault (CSKGpuAllocFunction); a CPU map's Knn build with the device succeeds (CSKPhotonMapDesc
+// knn_device). Then every GPU object, holding device memory and, for the guide's tables and a
+// download's copy, the parent's, then the GPU devices, are released: each allocation is freed
+// through the host's allocator or cudaFree, every byte returns to its device, and no call throws (a
+// throw out of the noexcept C ABI would end the process). On the legacy stream, as the test could
+// not destroy a stream of its own.
 TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
     if (!std::getenv("CSK_TEST_STICKY_FAULT"))
         GTEST_SKIP() << "faults the GPU on purpose: set CSK_TEST_STICKY_FAULT";

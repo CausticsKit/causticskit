@@ -1,9 +1,8 @@
-// The library's OptiX module (PLAN.md §6, §42): each deposit csk::optix::gather visits for a
-// query, or each beam a window meets, appended as a (query, deposit) pair for the host to credit
-// in its own kernels, as pbrt-v4's wavefront splits OptiX's search from CUDA's shading (oc-work
-// GN8m's B3).
+// The library's OptiX module: each deposit csk::optix::gather visits for a query, or each beam
+// a window meets, appended as a (query, deposit) pair for the host to credit in its own kernels,
+// as pbrt-v4's wavefront splits OptiX's search from CUDA's shading.
 // Compiled to PTX, at OptiX's default register cap: beside heavier programs at 255, these took
-// 1.8 times as long (GN8m amendment 5).
+// 1.8 times as long.
 #include <causticskit/optix_programs.h>
 
 #include <cfloat>

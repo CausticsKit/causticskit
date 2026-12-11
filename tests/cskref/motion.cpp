@@ -1,6 +1,6 @@
-// C5, motion blur on S1 (plan-m4 6.4; PLAN.md 9's C5, Sik19 Fig. 7's setup): C3's light and
-// caster translate rigidly under a sensor that tracks them, so over the infinite floor the
-// image is C3's, while photons and camera paths each take their own time.
+// C5, motion blur on S1 (Sik19 Fig. 7's setup): C3's light and caster translate rigidly under a
+// sensor that tracks them, so over the infinite floor the image is C3's, while photons and camera
+// paths each take their own time.
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -19,8 +19,8 @@ S1 c5(Vec3f v) {
     return s;
 }
 
-// Over the shutter the caustic crosses the sensor, 8 bins (plan-m4 6.4: >= 4), so photons
-// without their time kernels would blur it off the sensor.
+// Over the shutter the caustic crosses the sensor, 8 bins, so photons without their time kernels
+// would blur it off the sensor.
 Vec3f const kVelocity{10.0f, 0.0f, 0.0f};
 
 std::vector<Estimator> estimators(Sizes z) {
@@ -35,7 +35,7 @@ std::vector<Estimator> estimators(Sizes z) {
 }
 
 // The total, then 8 strips of whole rows along v: a deposit's time kernel moves its mass along
-// v alone, so no strip loses any but past the sensor's ends (plan-m4 6.4).
+// v alone, so no strip loses any but past the sensor's ends.
 std::vector<stats::Region> strips() {
     std::vector<stats::Region> r{{0, 0, S1::kRes, S1::kRes}};
     for (int y = 0; y < S1::kRes; y += S1::kRes / 8)
@@ -43,8 +43,7 @@ std::vector<stats::Region> strips() {
     return r;
 }
 
-// The pilot (plan-m4 6.4): how far the time kernels reach along v, in pixels, over the
-// hybrid's first map.
+// The pilot: how far the time kernels reach along v, in pixels, over the hybrid's first map.
 bool pilot(Sizes z) {
     S1 const s = c5(kVelocity);
     csk::Device const dev = new_device();

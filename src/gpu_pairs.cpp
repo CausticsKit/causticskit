@@ -1,7 +1,7 @@
-// cskPhotonMapFindPairs (oc-work GN8m's B3): every (query, deposit) pair csk::gather visits,
-// appended to a buffer the host's kernels read, by the kd walk or the library's OptiX module;
-// cskBeamMapFindPairs, every (query, beam) pair cskBeamMapGather visits, by either; and
-// cskPhotonMapPick, a query's csk::pick [CK20 6.1], by either.
+// cskPhotonMapFindPairs: every (query, deposit) pair csk::gather visits, appended to a buffer
+// the host's kernels read, by the kd walk or the library's OptiX module; cskBeamMapFindPairs,
+// every (query, beam) pair cskBeamMapGather visits, by either; and cskPhotonMapPick, a query's
+// csk::pick [CK20 6.1], by either.
 #include "gpu_pairs.h"
 
 #include <algorithm>

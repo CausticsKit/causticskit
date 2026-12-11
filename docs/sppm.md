@@ -5,15 +5,15 @@ Stochastic progressive photon mapping [HJ09] keeps a radius, a photon count and 
 §16.2). The library has two styles for it, which find the same (visible point, photon)
 pairs (`PhotonMap.StylesFindTheSamePairs`):
 
-- **Photon storing** (PLAN.md's PerQuery flavour): the photons are the map, and each
+- **Photon storing**: the photons are the map, and each
   visible point gathers them at its pixel's radius.
 - **Classic**, pbrt's own: the visible points are the map, each at its pixel's radius, and
   each photon credits the points whose balls hold it.
 
 For a path tracer's caustics solver, which deposits photons only after specular events,
-store photons: they land on few surfaces (PLAN.md Q21).
+store photons: they land on few surfaces.
 
-`examples/cskref/sppm.cpp` runs both styles on S0 (`cskref sppm`). The pbrt-v4 fork's
+`tests/cskref/sppm.cpp` runs both styles on S0 (`cskref sppm`). The pbrt-v4 fork's
 `SPPMIntegrator` (github.com/CausticsKit/pbrt-v4, `src/pbrt/cpu/integrators.cpp`) runs both
 on pbrt's scenes, spectral, beside pbrt's own grid.
 

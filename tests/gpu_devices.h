@@ -38,7 +38,7 @@ inline int cuda_devices() {
 }
 
 // Whether ordinals 0 and 1 exist, printing which GPU each is: CUDA orders them fastest first
-// unless CUDA_DEVICE_ORDER=PCI_BUS_ID, not as nvidia-smi does (critic G18).
+// unless CUDA_DEVICE_ORDER=PCI_BUS_ID, not as nvidia-smi does.
 inline bool two_gpus() {
     if (cuda_devices() < 2)
         return false;
@@ -75,9 +75,9 @@ struct Stream {
     cudaStream_t s = nullptr;
 };
 
-// Plan-m3 GL11's allocator: a GPU device's alloc and free (cudaMalloc, cudaFree) and a CPU
-// device's memory monitor, which refuse the refuse-th allocation from now (0: none); persistent,
-// SQLite's second mode (plan-m5 GH3e), every one after it too, refuse -1 until it is reset.
+// A GPU device's alloc and free (cudaMalloc, cudaFree) and a CPU device's memory monitor, which
+// refuse the refuse-th allocation from now (0: none); persistent, SQLite's second mode, every one
+// after it too, refuse -1 until it is reset.
 struct Refuser {
     int refuse = 0;
     bool persistent = false;
@@ -154,10 +154,10 @@ inline csk::Device on(Stream const& s, csk::Device const* parent = nullptr, Refu
     return on(s.device, s.s, parent, r);
 }
 
-// Plan-m3 GL11: op with its k-th allocation refused (r.persistent: and every later one), for
-// k = 1, 2, ... until it makes fewer than k, when it must succeed: each refusal fails it with
-// CSK_ERROR_OUT_OF_MEMORY and no CUDA error pending, and refused() checks what it left, which the
-// next k retries. The allocations refused.
+// op with its k-th allocation refused (r.persistent: and every later one), for k = 1, 2, ... until
+// it makes fewer than k, when it must succeed: each refusal fails it with CSK_ERROR_OUT_OF_MEMORY
+// and no CUDA error pending, and refused() checks what it left, which the next k retries. The
+// allocations refused.
 template <class Op, class Refused>
 int each_refusal(Refuser& r, csk::Device const& gdev, Op const& op, Refused const& refused) {
     for (int k = 1;; ++k) {

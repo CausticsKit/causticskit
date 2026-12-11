@@ -82,8 +82,8 @@ std::string refusal(CSKDevice d, std::size_t bytes) {
 
 } // namespace
 
-// Plan-m3 2.5 Memory: every byte through the hook and the budget, "memory.bytes" what the hook
-// holds; a refusal by either is OUT_OF_MEMORY with a message and charges nothing.
+// Every byte through the hook and the budget, "memory.bytes" what the hook holds; a refusal by
+// either is OUT_OF_MEMORY with a message and charges nothing.
 TEST(GpuMemory, GoesThroughTheHookAndTheBudget) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -157,9 +157,8 @@ TEST(GpuMemory, ConsumesItsOwnCudaError) {
     cskReleaseDevice(d);
 }
 
-// Plan-m3 2.5 Errors: a release, which runs from destructors and makes no entry check, frees
-// with a host's error pending and leaves it pending, with or without hooks (Open PGL fork
-// flat/Fit.cu fitDestroy).
+// A release, which runs from destructors and makes no entry check, frees with a host's error
+// pending and leaves it pending, with or without hooks (Open PGL fork flat/Fit.cu fitDestroy).
 TEST(GpuMemory, ReleaseLeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -187,8 +186,8 @@ TEST(GpuMemory, ReleaseLeavesAnErrorNotItsOwn) {
     EXPECT_EQ(h.frees, 1);
 }
 
-// Critic G6: memory lands in the device's context (the host's own, or the primary one)
-// whichever the caller has current, and the hooks run in it.
+// Memory lands in the device's context (the host's own, or the primary one) whichever the caller
+// has current, and the hooks run in it.
 TEST(GpuMemory, LandsInTheDevicesContext) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -237,7 +236,7 @@ TEST(GpuMemory, LandsInTheDevicesContext) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Critic G18: a GPU device keeps its parent alive.
+// A GPU device keeps its parent alive.
 TEST(GpuDevice, RetainsItsParent) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -256,7 +255,7 @@ TEST(GpuDevice, RetainsItsParent) {
     cskReleaseDevice(g);
 }
 
-// Critic G15: OptiX's limits, read through the host's table at creation.
+// OptiX's limits, read through the host's table at creation.
 TEST(GpuDevice, ReadsOptixLimits) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -292,9 +291,8 @@ TEST(GpuDevice, ReadsOptixLimits) {
     EXPECT_EQ(optixDeviceContextDestroy(optix), OPTIX_SUCCESS);
 }
 
-// Plan-m3 GL5: the device's boxes are the host's pos -+ r bit for bit, an infinite radius's
-// at -+FLT_MAX (graft 10), subnormal positions included. 1025 deposits, so the last block is
-// partial.
+// The device's boxes are the host's pos -+ r bit for bit, an infinite radius's at -+FLT_MAX,
+// subnormal positions included. 1025 deposits, so the last block is partial.
 TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -343,7 +341,7 @@ TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
     EXPECT_EQ(cudaFree(d_boxes), cudaSuccess);
 }
 
-// GM4: the device cuts beams as the host does (beam_cut.h), bit for bit under IEEE arithmetic
+// The device cuts beams as the host does (beam_cut.h), bit for bit under IEEE arithmetic
 // (-fmad=false), each beam's pieces, with its header, and their boxes from its offset: subnormal
 // ends, boxes near cskBeamMapBuild's limit (1.844e18), widths so small the cut stops at
 // kMaxPieces, cone slopes and a pixel footprint. 1017 beams, so the last block is partial.
@@ -428,9 +426,9 @@ TEST(GpuPieces, AreTheHostsCut) {
     EXPECT_EQ(cudaFree(d_beams), cudaSuccess);
 }
 
-// Critic G15: a map with an acceleration structure holds at most OptiX's primitives a GAS, as
-// the device read it (here made 3); the arrays alone hold more. Beams likewise, and a build on
-// the device (plan-m3 GL9) over a store's arrays or the store, which a refusal leaves as it was.
+// A map with an acceleration structure holds at most OptiX's primitives a GAS, as the device read
+// it (here made 3); the arrays alone hold more. Beams likewise, and a build on the device over a
+// store's arrays or the store, which a refusal leaves as it was.
 TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

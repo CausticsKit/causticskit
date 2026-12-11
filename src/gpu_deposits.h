@@ -1,5 +1,4 @@
-// A wave's deposit slots on a GPU device, the store they are compacted into and its download
-// (oc-work plan-m3 2.3 Deposits).
+// A wave's deposit slots on a GPU device, the store they are compacted into and its download.
 #pragma once
 
 #include <causticskit/causticskit.h>
@@ -50,7 +49,7 @@ struct GpuPhotonDeposits final : CSKPhotonDepositsImpl {
     DeviceMemory scratch_;
     uint32_t count_ = 0; // the store's
     std::optional<Failure> failure_;
-    OverwriteBuffer<unsigned char> staging_; // the parent's (critic G15)
+    OverwriteBuffer<unsigned char> staging_; // the parent's
 };
 
 } // namespace detail

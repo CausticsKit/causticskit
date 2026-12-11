@@ -1,4 +1,4 @@
-// The header-only core against pbrt and the papers' formulas (PLAN.md 9).
+// The header-only core against pbrt and the papers' formulas.
 #include <causticskit/core.h>
 
 #include <algorithm>
@@ -284,7 +284,7 @@ TEST(FixedSum, ExactWhateverTheOrder) {
 }
 
 TEST(FixedSum, ClampsATermAtAMillion) {
-    // +Inf saturates, as in mr-sanders; PLAN.md 7 has non-finite values become 0 (open).
+    // +Inf saturates, though non-finite values elsewhere become 0.
     uint64_t const max = 1000000ull << 32;
     for (float const v : {1e6f, 1e7f, std::numeric_limits<float>::max(), kInf}) {
         FixedSum<1> s;
@@ -326,7 +326,7 @@ TEST(Credit, QuantizeIsFixedPointAndSaturates) {
         ASSERT_EQ(q, expect) << w;
     }
     // A credit saturates at 1e6, +Inf too, so a cell stops at 2^64 - 1 only after about 10^6
-    // such credits in one pass (PLAN.md 6).
+    // such credits in one pass.
     uint64_t const max = guide::quantize(kInf);
     EXPECT_EQ(max, 1000000ull << 24);
     EXPECT_EQ(std::numeric_limits<uint64_t>::max() / max, 1099511u);

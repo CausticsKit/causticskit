@@ -1,8 +1,7 @@
 // OptiX pipelines through the harness (optix_harness.h): two modules that both include the CSK
-// headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
-// through PhotonMap's IAS and GAS (plan-m3 GL5), uploaded or built on the device (GL9),
-// beams through BeamMap's, both on two GPUs (GL12), KList as a gather's visitor (plan-m4
-// GM14), the kd walk on the device (GL10) and one GPU's bits run to run (plan-m5 GH5b).
+// headers link and look up as the CPU does, through the harness's GAS and through PhotonMap's IAS
+// and GAS, uploaded or built on the device, beams through BeamMap's, both on two GPUs, KList as a
+// gather's visitor, the kd walk on the device and one GPU's bits run to run.
 #include "kd_walk.h"
 #include "optix_harness.h"
 #include "optix_params.h"
@@ -136,12 +135,12 @@ class OptixLink : public OptixTest {
     // optix_link_hit.cu's hit groups, against the CPU map's gather: the same candidate sets, and
     // with IEEE modules the same FixedSum. A pick's photon is a candidate, its scale x weight the
     // gather's weighted sum; both hold whichever candidate it picks, so choosing in proportion to
-    // weight is left to GL6b's chi-squared test (plan-m3 GL6(b)). The photons are the
-    // harness's GAS over the CPU's boxes or, given an accel, a PhotonMap's upload,
-    // whose 8 more photons of infinite radius every clipped query within reach finds. An
-    // IAS's instance has the given SBT offset, the hit groups that many records up, and mask;
-    // the rays' mask culls it where they share no bit, and nothing is found. Traced on CUDA
-    // devices 0 to devices - 1, each with its own copy of the one CPU map (plan-m3 GL12).
+    // weight is left to test_optix_pick.cpp's chi-squared test. The photons are the harness's GAS
+    // over the CPU's boxes or, given an accel, a PhotonMap's upload, whose 8 more photons of
+    // infinite radius every clipped query within reach finds. An IAS's instance has the given SBT
+    // offset, the hit groups that many records up, and mask; the rays' mask culls it where they
+    // share no bit, and nothing is found. Traced on CUDA devices 0 to devices - 1, each with its
+    // own copy of the one CPU map.
     void link(char const* raygen, char const* hit, bool ieee,
               CSKGpuAccel accel = CSK_GPU_ACCEL_NONE, uint32_t sbt_offset = 0,
               uint32_t instance_mask = 0xFF, uint32_t ray_mask = 0xFF, int devices = 1) {
@@ -225,8 +224,8 @@ TEST_F(OptixLink, IeeeModules) {
     link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true);
 }
 
-// Plan-m3 GL5: through an uploaded map's identity instance, whose offset 0 leaves the ray's
-// naming the hit group, and through its bare GAS.
+// Through an uploaded map's identity instance, whose offset 0 leaves the ray's naming the hit
+// group, and through its bare GAS.
 TEST_F(OptixLink, ThroughAnUploadedIas) {
     link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true, CSK_GPU_ACCEL_IAS);
 }
@@ -235,21 +234,21 @@ TEST_F(OptixLink, ThroughAnUploadedGas) {
     link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true, CSK_GPU_ACCEL_GAS);
 }
 
-// Plan-m3 2.3: the desc's instance offset and mask. Under offset 1 the rays' hit groups are
-// one record up; the instance's mask 0x5A lets rays of mask 0x42 through and culls 0x25's.
+// The desc's instance offset and mask. Under offset 1 the rays' hit groups are one record up; the
+// instance's mask 0x5A lets rays of mask 0x42 through and culls 0x25's.
 TEST_F(OptixLink, ThroughAnInstancesOffsetAndMask) {
     link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true, CSK_GPU_ACCEL_IAS, 1, 0x5A, 0x42);
     link(CSK_IR_link_raygen_ieee, CSK_IR_link_hit_ieee, true, CSK_GPU_ACCEL_IAS, 1, 0x5A, 0x25);
 }
 
-// Plan-m3 GL9 and critic G17: a map built on the device over deposits that device code stored
-// (PhotonSlots::store, gpu_deposit.cu) and Compact kept, over the store or its arrays alone,
-// as an IAS and a bare GAS, against the same deposits downloaded into a CPU pass and built
-// there with the same policy: Global, Deposited with 8 radii of +inf (a clamped box, found
-// within a clipped query's radius), and Knn, whose radii the device finds in kd order. Link's IEEE
-// modules trace it: each query finds the CPU gather's deposits, named by their records (the maps'
-// orders differ), their kernel values' FixedSum bitwise, and picks one of them; at 16 points, 2^12
-// picks each follow the gather's weights x the pick weight (chi-squared).
+// A map built on the device over deposits that device code stored (PhotonSlots::store,
+// gpu_deposit.cu) and Compact kept, over the store or its arrays alone, as an IAS and a bare GAS,
+// against the same deposits downloaded into a CPU pass and built there with the same policy:
+// Global, Deposited with 8 radii of +inf (a clamped box, found within a clipped query's radius),
+// and Knn, whose radii the device finds in kd order. Link's IEEE modules trace it: each query finds
+// the CPU gather's deposits, named by their records (the maps' orders differ), their kernel values'
+// FixedSum bitwise, and picks one of them; at 16 points, 2^12 picks each follow the gather's
+// weights x the pick weight (chi-squared).
 TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
     std::mt19937 rng(17);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
@@ -390,8 +389,8 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m4 GM14: KList<3> as csk::optix::gather's visitor (optix_klist.cu): n <= 3 replays the
-// gather's pairs in OptiX's order; past 3, the mean over seeds is the gather's within 4 SE, as
+// KList<3> as csk::optix::gather's visitor (optix_klist.cu): n <= 3 replays the gather's pairs in
+// OptiX's order; past 3, the mean over seeds is the gather's within 4 SE, as
 // KList.IsUnbiasedAndUniform (6e-5 a query).
 TEST_F(OptixLink, KListReplaysTheGatherUpTo3AndIsUnbiased) {
     ASSERT_NO_FATAL_FAILURE(build(0));
@@ -448,14 +447,14 @@ TEST_F(OptixLink, KListReplaysTheGatherUpTo3AndIsUnbiased) {
     EXPECT_GE(many, 32);
 }
 
-// Plan-m3 GL5: a BeamMap's handle traced under IAS and GAS, optix_beam.cu's intersection program
-// marking what beam::hit meets (IEEE arithmetic): each window's beams are the CPU map's
-// gather's, so no beam's box is missed, the box kernel's partial last block's included. Plan-m3
-// GL6(c): its sum of flux x k, added through the payload to a random seed, is the CPU's bitwise;
-// the fluxes differ per channel, so that channels mixed up in the payload show. Half the beams
-// widen along them and the map has a pixel footprint, so the device's pieces (8 widths) are not
-// the CPU's (16). Traced on CUDA devices 0 to devices - 1, each with its own copy of the one CPU
-// map (GL12), or a map built there over its beams under the same footprint.
+// A BeamMap's handle traced under IAS and GAS, optix_beam.cu's intersection program marking what
+// beam::hit meets (IEEE arithmetic): each window's beams are the CPU map's gather's, so no beam's
+// box is missed, the box kernel's partial last block's included. Its sum of flux x k, added through
+// the payload to a random seed, is the CPU's bitwise; the fluxes differ per channel, so that
+// channels mixed up in the payload show. Half the beams widen along them and the map has a pixel
+// footprint, so the device's pieces (8 widths) are not the CPU's (16). Traced on CUDA devices 0 to
+// devices - 1, each with its own copy of the one CPU map, or a map built there over its beams under
+// the same footprint.
 static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1, bool built = false) {
     csk::Device dev(csk::DeviceDesc::defaults());
     if (!dev.supports("beams"))
@@ -562,8 +561,8 @@ TEST_F(OptixTest, BeamsThroughADeviceBuiltGas) {
     beams(*this, CSK_GPU_ACCEL_GAS, 1, true);
 }
 
-// Plan-m3 GL12: one CPU photon map and one beam map, each uploaded to both GPUs, find alike on
-// each (IEEE modules: the CPU's candidate sets and sums bitwise).
+// One CPU photon map and one beam map, each uploaded to both GPUs, find alike on each (IEEE
+// modules: the CPU's candidate sets and sums bitwise).
 TEST_F(OptixLink, TwoGpusTraceOneMap) {
     if (!two_gpus())
         GTEST_SKIP() << "fewer than two CUDA devices";
@@ -571,13 +570,12 @@ TEST_F(OptixLink, TwoGpusTraceOneMap) {
     beams(*this, CSK_GPU_ACCEL_IAS, 2);
 }
 
-// Plan-m3 GL10 (PLAN.md Q19): csk::pick and csk::gather on a NONE PhotonMap's view<R>()
-// (kd_walk.h), in a plain CUDA kernel and in an OptiX raygen, find what the CPU finds, bitwise
-// under its arithmetic (-fmad=false); the raygen at OptiX's level 0 as at its default, since the
-// walk's leaf loop has a data-dependent trip count, as the loops driver 615.78 miscompiled
-// (mr-sanders 6585c76, 5dd3702). Under fast math, whose contractions and approximate sqrtf and
-// division move pairs near the boundary, the raygen finds the CPU's photons at both levels but
-// pairs whose d^2 is within 24 * 2^-24 r^2 of r^2 (plan-m6 GI7). Through an IAS map, the GAS
+// csk::pick and csk::gather on a NONE PhotonMap's view<R>() (kd_walk.h), in a plain CUDA kernel and
+// in an OptiX raygen, find what the CPU finds, bitwise under its arithmetic (-fmad=false); the
+// raygen at OptiX's level 0 as at its default, since the walk's leaf loop has a data-dependent trip
+// count. Under fast math, whose contractions and approximate sqrtf and division move pairs near
+// the boundary, the raygen finds the CPU's photons at both levels but pairs whose d^2 is within
+// 24 * 2^-24 r^2 of r^2. Through an IAS map, the GAS
 // bodies (optix_link_raygen.cu, optix_link_hit.cu) find the same. Every route's picks follow the
 // gather's weights x luminance (chi-squared).
 TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
@@ -774,13 +772,13 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
     }
 }
 
-// GH6-F1 on the device: PhotonMap.NonFiniteWeightIsNotVisited's maps, uploaded and traced
-// through link's modules. A deposit whose weight is not finite is not reported, so neither
-// gathered nor picked, and a pick whose scale would not be finite picks nothing. The IEEE
-// modules see (a) a radius whose r^2 is subnormal, (c) two finite weights whose sum
-// overflows, gathering both, and (d) (a)'s deposit beside an ordinary one, which the pick
-// takes as the CPU's does; the fast-math ones (mr-sanders' FTZ), which flush those radii,
-// see (b) Knn time widths near 0, whose deposits each lookup finds without a camera time.
+// PhotonMap.NonFiniteWeightIsNotVisited on the device: its maps, uploaded and traced through link's
+// modules. A deposit whose weight is not finite is not reported, so neither gathered nor picked,
+// and a pick whose scale would not be finite picks nothing. The IEEE modules see (a) a radius whose
+// r^2 is subnormal, (c) two finite weights whose sum overflows, gathering both, and (d) (a)'s
+// deposit beside an ordinary one, which the pick takes as the CPU's does; the fast-math ones (FTZ),
+// which flush those radii, see (b) Knn time widths near 0, whose deposits each lookup finds without
+// a camera time.
 TEST_F(OptixTest, NonFiniteWeightIsNotVisited) {
     csk::Device const cpu(csk::DeviceDesc::defaults());
     RgbPhoton const rec{{0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}};
@@ -857,14 +855,13 @@ TEST_F(OptixTest, NonFiniteWeightIsNotVisited) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m5 GH5b (PLAN.md 7: one GPU's bits run to run are "a *tested* property, not a
-// guarantee"). Twice in one process, every object and buffer made afresh: device code stores a
-// wave that Compact keeps, the device builds Global, Deposited and Knn maps over the store's
-// arrays and over the store, and a CPU Knn map of the wave is uploaded; link's IEEE modules and
-// its fast-math ones (csk_optix_ir's default flags) trace each map's IAS, and the kd walk runs over
-// a NONE upload in a plain kernel and in a raygen. The second run's stores, maps' photons, and each
-// lookup's pick, candidates and sum are the first's, bitwise. The structures' bytes are not
-// compared: OptiX documents no build determinism.
+// One GPU's bits run to run, a tested property, not a guarantee. Twice in one process, every object
+// and buffer made afresh: device code stores a wave that Compact keeps, the device builds Global,
+// Deposited and Knn maps over the store's arrays and over the store, and a CPU Knn map of the wave
+// is uploaded; link's IEEE modules and its fast-math ones (csk_optix_ir's default flags) trace each
+// map's IAS, and the kd walk runs over a NONE upload in a plain kernel and in a raygen. The second
+// run's stores, maps' photons, and each lookup's pick, candidates and sum are the first's, bitwise.
+// The structures' bytes are not compared: OptiX documents no build determinism.
 TEST_F(OptixTest, OneGpuRepeatsItsBits) {
     csktest::Rng rng{37};
     uint32_t const slots = 4104;

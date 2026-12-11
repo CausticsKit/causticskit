@@ -1,8 +1,8 @@
 // csk::Guide on a CUDA device: device credits collected into a CPU guide, discards, two devices
-// on one GPU and on two (GL12), uploads with nothing to copy (critic G9), the emission's arrays,
-// a refused upload over existing tables, the host copy the parent accounts for (critic G15),
-// refusals, a host's CUDA error pending (plan-m5 GH3a), collects from another thread (GH3f),
-// credits and collects that stop at 2^64 - 1 (Q2), and a compare-and-swap add's cost (GH10).
+// on one GPU and on two, uploads with nothing to copy, the emission's arrays, a refused upload over
+// existing tables, the host copy the parent accounts for, refusals, a host's CUDA error pending,
+// collects from another thread, credits and collects that stop at 2^64 - 1, and a compare-and-swap
+// add's cost.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -137,8 +137,8 @@ class Credited {
 
 } // namespace
 
-// Plan-m3 GL7: the device's credits, collected, are what the same credits give on the host, bit
-// for bit, in any order; channel by channel too; a collected table is zeroed.
+// The device's credits, collected, are what the same credits give on the host, bit for bit, in any
+// order; channel by channel too; a collected table is zeroed.
 TEST(GpuGuide, CollectsWhatTheDeviceCredits) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -175,8 +175,7 @@ TEST(GpuGuide, CollectsWhatTheDeviceCredits) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 GL7: a discard adds nothing (mr-sanders 69208fd's restart), and the tables take
-// credits after it.
+// A discard adds nothing (a restart's), and the tables take credits after it.
 TEST(GpuGuide, DiscardAddsNothing) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -202,9 +201,9 @@ TEST(GpuGuide, DiscardAddsNothing) {
     EXPECT_EQ(differ(got, want), 0);
 }
 
-// Plan-m3 GL7 and GL12: GPU devices on CUDA devices a and b, each with its stream and guide,
-// collect into one CPU guide alike in either order, each called with b's context current, which
-// it leaves current; their parent accounts for both host copies, each its own tables.
+// GPU devices on CUDA devices a and b, each with its stream and guide, collect into one CPU guide
+// alike in either order, each called with b's context current, which it leaves current; their
+// parent accounts for both host copies, each its own tables.
 static void collect_alike(int a, int b) {
     csk::Device cpu(csk::DeviceDesc::defaults());
     csk::Guide const want = built(cpu);
@@ -257,9 +256,9 @@ TEST(GpuGuide, TwoGpusCollectAlike) {
     collect_alike(0, 1);
 }
 
-// Critic G9: an upload with nothing to copy, and a collect or discard with no tables, make no
-// CUDA call, so a host's pending error neither fails them nor is consumed; the tables are zeroed
-// only when allocated, so credits made before a guide's update are collected after it.
+// An upload with nothing to copy, and a collect or discard with no tables, make no CUDA call, so a
+// host's pending error neither fails them nor is consumed; the tables are zeroed only when
+// allocated, so credits made before a guide's update are collected after it.
 TEST(GpuGuide, UploadsWithNothingToCopyMakeNoCudaCall) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -297,8 +296,8 @@ TEST(GpuGuide, UploadsWithNothingToCopyMakeNoCudaCall) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m3 2.3: the emission is the CPU guide's arrays, Pairs or Power, in one allocation the GPU
-// device accounts for; a refused upload leaves it empty, and a retry copies it.
+// The emission is the CPU guide's arrays, Pairs or Power, in one allocation the GPU device accounts
+// for; a refused upload leaves it empty, and a retry copies it.
 TEST(GpuGuide, EmissionIsTheGuidesArrays) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -374,9 +373,9 @@ TEST(GpuGuide, RefusedUploadOverTablesLeavesThemEmpty) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Critic G15: the host copy of the tables is the parent's, which accounts for it; a refusal there
-// leaves the GPU guide empty, and a retry copies it. A GPU device without a parent accounts for
-// its tables only.
+// The host copy of the tables is the parent's, which accounts for it; a refusal there leaves the
+// GPU guide empty, and a retry copies it. A GPU device without a parent accounts for its tables
+// only.
 TEST(GpuGuide, HostCopyIsTheParents) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -420,10 +419,10 @@ TEST(GpuGuide, HostCopyIsTheParents) {
     EXPECT_EQ(orphan.stat("memory.bytes"), tables);
 }
 
-// Plan-m3 GL11: each of an upload's allocations refused in turn (the emission, the tables' host
-// copy, the parent's, and the tables) leaves the guide empty, every byte returned on the device
-// and the host, and the next upload retries; Collect allocates nothing. Then with every later
-// allocation refused too (plan-m5 GH3e).
+// Each of an upload's allocations refused in turn (the emission, the tables' host copy, the
+// parent's, and the tables) leaves the guide empty, every byte returned on the device and the host,
+// and the next upload retries; Collect allocates nothing. Then with every later allocation refused
+// too.
 TEST(GpuGuide, EachRefusalLeavesItEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -723,10 +722,10 @@ TEST(GpuGuide, BuildsAsTheCpuDoes) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m5 GH3a (causticskit.h's head): with a CUDA error of the host's pending, a collect with
-// tables and channels does nothing and fails with CSK_ERROR_DEVICE, leaving it pending, so the
-// credits stay for the next; with no channels it makes no CUDA call (cskGuideCollect; no
-// tables: GpuGuide.UploadsWithNothingToCopyMakeNoCudaCall).
+// With a CUDA error of the host's pending (causticskit.h's head), a collect with tables and
+// channels does nothing and fails with CSK_ERROR_DEVICE, leaving it pending, so the credits stay
+// for the next; with no channels it makes no CUDA call (cskGuideCollect; no tables:
+// GpuGuide.UploadsWithNothingToCopyMakeNoCudaCall).
 TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -752,11 +751,11 @@ TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m5 GH3f (cskGuideCollect): collects from another thread while the stream runs
-// credits. The host orders each launch before or after each collect with a mutex, as the header
-// asks, and paces four launches a collect, so they interleave; the kernels stay asynchronous, so a
-// collect waits for those queued before it. With a final collect, the CPU guide has every credit,
-// exactly, with those a CPU thread made meanwhile: Collect's adds are atomic.
+// Collects from another thread while the stream runs credits (cskGuideCollect). The host orders
+// each launch before or after each collect with a mutex, as the header asks, and paces four
+// launches a collect, so they interleave; the kernels stay asynchronous, so a collect waits for
+// those queued before it. With a final collect, the CPU guide has every credit, exactly, with those
+// a CPU thread made meanwhile: Collect's adds are atomic.
 TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -811,8 +810,8 @@ TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Q2: credits that cross 2^64 - 1 from many warps at once, and a collect that crosses it again,
-// stop there (guide.h atomic_add); cells that do not reach it, and the others, stay exact.
+// Credits that cross 2^64 - 1 from many warps at once, and a collect that crosses it again, stop
+// there (guide.h atomic_add); cells that do not reach it, and the others, stay exact.
 TEST(GpuGuide, CreditsAndCollectsSaturate) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -851,12 +850,11 @@ TEST(GpuGuide, CreditsAndCollectsSaturate) {
     EXPECT_EQ(std::vector<uint64_t>(f.beam, f.beam + n), std::vector<uint64_t>(n));
 }
 
-// Plan-m5 GH10, a measurement, so it runs only where CSK_TEST_CREDIT_TIMING is set, to the rounds:
+// A measurement, so it runs only where CSK_TEST_CREDIT_TIMING is set, to the rounds:
 // guide::credit's add against gpu_credit.cu's compare-and-swap add, both stopping at UINT64_MAX,
-// ABBA, by CUDA events. One credit a thread, as mr-sanders' lookups make them (its
-// src/sanders/gpu/kernel/shade.cu:855 at 81275e4), drawn as bench/guide.cpp's on 2^20 cells.
-// Checked first: from 0 both adds give the same sums, and from UINT64_MAX - 1 the
-// compare-and-swap one stops at UINT64_MAX.
+// ABBA, by CUDA events. One credit a thread, drawn as bench/guide.cpp's on 2^20 cells. Checked
+// first: from 0 both adds give the same sums, and from UINT64_MAX - 1 the compare-and-swap one
+// stops at UINT64_MAX.
 TEST(GpuGuide, TimesSaturatingCredits) {
     char const* const rounds = std::getenv("CSK_TEST_CREDIT_TIMING");
     if (!rounds)
@@ -917,8 +915,8 @@ TEST(GpuGuide, TimesSaturatingCredits) {
     ms(true);
     for (int r = 0; r < std::max(1, std::atoi(rounds)); ++r) {
         double const a1 = ms(false), b1 = ms(true), b2 = ms(true), a2 = ms(false);
-        std::printf("GH10 round %d, ms of %u launches: A1 %.4f B1 %.4f B2 %.4f A2 %.4f\n", r,
-                    launches, a1, b1, b2, a2);
+        std::printf("round %d, ms of %u launches: A1 %.4f B1 %.4f B2 %.4f A2 %.4f\n", r, launches,
+                    a1, b1, b2, a2);
     }
     for (cudaEvent_t k : e)
         EXPECT_EQ(cudaEventDestroy(k), cudaSuccess);

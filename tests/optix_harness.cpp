@@ -95,7 +95,7 @@ void OptixTest::TearDown() {
 
 Pipeline::Pipeline(OptixDeviceContext context, Programs const& p,
                    OptixCompileOptimizationLevel level) {
-    // mr-sanders' module options; level 0 is its debug build's.
+    // Level 0 is a debug build's.
     OptixModuleCompileOptions mo{};
     mo.optLevel = level;
     mo.debugLevel = level == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0 ? OPTIX_COMPILE_DEBUG_LEVEL_FULL

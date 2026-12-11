@@ -1,4 +1,4 @@
-// The flavour examples on S0 (PLAN.md 3.2): Jensen's caustic map, and C1 through csk::KList<3>.
+// The flavour examples on S0: Jensen's caustic map, and C1 through csk::KList<3>.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

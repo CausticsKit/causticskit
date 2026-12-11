@@ -24,7 +24,7 @@ class Module {
     };
 
     // A photon map's find and a beam map's, each in a pipeline of its own, so the photon find's
-    // is the one GN8m measured (oc-work GN8m amendment 5).
+    // is the one timed (optix_pairs.cu).
     static Layout const kPairs, kBeamPairs;
     // A photon map's pick, as optix::pick with seen.
     static Layout const kPicks;

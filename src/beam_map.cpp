@@ -332,7 +332,7 @@ struct CpuBeamMap::State {
         // hands them to its tasks in an isolated context [Emb Scene::commit]: this task's
         // mode (FtzScope) goes to the builder's in a bound one, which the caller's
         // cancellation still reaches. Without it the SAH build takes several times as long
-        // on many threads (PLAN.md 24).
+        // on many threads.
         void* built = nullptr;
 #if CSK_TASKING_TBB || CSK_EMBREE_TBB
         tbb::task_group_context mode(tbb::task_group_context::bound,

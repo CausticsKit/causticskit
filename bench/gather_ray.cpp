@@ -1,6 +1,6 @@
-// Volume points (plan-m4 4.5): gather_ray, the library's walk over implicit boxes and scalar
-// reach (arm A), beside Jar08 Alg. 1's per-node boxes (arm B, here only), on the fog's map and
-// a synthetic light shaft.
+// Volume points: gather_ray, the library's walk over implicit boxes and scalar reach (arm A),
+// beside Jar08 Alg. 1's per-node boxes (arm B, here only), on the fog's map and a synthetic
+// light shaft.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>

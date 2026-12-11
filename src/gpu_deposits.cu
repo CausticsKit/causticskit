@@ -1,6 +1,6 @@
 // A wave's deposits compacted in slot order by CUB's stable select (device_select.cuh:
-// "maintain their original relative ordering"), and a wave's beams in key order (plan-gm D1) by
-// CUB's radix sort first.
+// "maintain their original relative ordering"), and a wave's beams in key order by CUB's radix
+// sort first.
 // Records have the host's size, which no typed select takes, so the select lists the kept slots
 // and one kernel copies each.
 #include <algorithm>

@@ -30,9 +30,8 @@ struct Box {
 };
 
 // Queues the boxes of n > 0 deposits' balls (PhotonNodes) on `stream` (a cudaStream_t): pos -+
-// radius, clamped to -+FLT_MAX where it overflows, as an infinite radius's does (plan-m3 graft
-// 10: OptiX documents no infinite box); `boxes` may be `nodes`, each box over its node. The
-// launch's cudaError_t.
+// radius, clamped to -+FLT_MAX where it overflows, as an infinite radius's does (OptiX documents
+// no infinite box); `boxes` may be `nodes`, each box over its node. The launch's cudaError_t.
 int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexcept;
 // The cut of n > 0 beam::Headers under f into pieces k widths long (beam_cut.h), queued on
 // `stream`: cut_count sets counts[i] to beam i's pieces; piece_offsets, CUB's exclusive sum of
@@ -173,8 +172,8 @@ struct QueryArrays {
 };
 
 // Where a find appends its pairs: pair k = (*count)++ is written where k < capacity, so the
-// count past it is the buffer a batch needs (oc-work GN8m: one atomic a pair, as cheap as a
-// warp's aggregated one).
+// count past it is the buffer a batch needs (one atomic a pair, as cheap as a warp's aggregated
+// one).
 struct PairSink {
     uint32_t* pairs;
     unsigned long long* count;

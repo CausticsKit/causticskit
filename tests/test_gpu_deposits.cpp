@@ -2,9 +2,9 @@
 // (gpu_deposit.cu), compacted in slot order across waves and across CUB's tiles, records of any
 // size or none, downloaded into a CPU pass as the host's own pushes, the capacity's failure until
 // Clear, Clear after an abandoned wave, a Download whose copy fails keeping the store and one
-// the pass refuses dropping it (critic G16), the memory the device accounts for and the host
-// copy its parent does (critic G15), refusals, two GPUs downloading into one pass (GL12), a
-// host's CUDA error pending (plan-m5 GH3a), and runs of builds over a store (PLAN.md 7).
+// the pass refuses dropping it, the memory the device accounts for and the host copy its parent
+// does, refusals, two GPUs downloading into one pass, a host's CUDA error pending, and runs of
+// builds over a store.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -204,9 +204,9 @@ struct Hook {
 
 } // namespace
 
-// Plan-m3 GL8: a store keeps, wave after wave, each wave's stored slots with a finite position
-// (timed: and t and h) in slot order, bit for bit as stored; a compact zeroes the flags it read,
-// so compacting a wave again adds nothing.
+// A store keeps, wave after wave, each wave's stored slots with a finite position (timed: and t and
+// h) in slot order, bit for bit as stored; a compact zeroes the flags it read, so compacting a wave
+// again adds nothing.
 TEST(GpuDeposits, KeepsFiniteStoredSlotsInOrderAcrossWaves) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -341,8 +341,8 @@ TEST(GpuDeposits, KeepsRecordsOfAnySizeOrNone) {
     EXPECT_EQ(cpu.error(), CSK_ERROR_NONE);
 }
 
-// Plan-m3 GL8: waves downloaded into a pass's blocks give the pass the host's pushes of the same
-// deposits into the same blocks give, bit for bit (both maps built alike), and empty the store.
+// Waves downloaded into a pass's blocks give the pass the host's pushes of the same deposits into
+// the same blocks give, bit for bit (both maps built alike), and empty the store.
 TEST(GpuDeposits, DownloadIsTheHostsPushes) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -376,9 +376,9 @@ TEST(GpuDeposits, DownloadIsTheHostsPushes) {
     EXPECT_EQ(cpu.error(), CSK_ERROR_NONE);
 }
 
-// Plan-m3 GL12: deposits on GPU devices on two CUDA devices, compacted and downloaded with the
-// other's context current, which every call leaves current, into one pass in either order: the
-// host's pushes of the same deposits into the same blocks, bit for bit. Each device holds its own.
+// Deposits on GPU devices on two CUDA devices, compacted and downloaded with the other's context
+// current, which every call leaves current, into one pass in either order: the host's pushes of the
+// same deposits into the same blocks, bit for bit. Each device holds its own.
 TEST(GpuDeposits, TwoGpusDownloadIntoOnePass) {
     if (!two_gpus())
         GTEST_SKIP() << "fewer than two CUDA devices";
@@ -421,9 +421,9 @@ TEST(GpuDeposits, TwoGpusDownloadIntoOnePass) {
     EXPECT_EQ(g[1].error(), CSK_ERROR_NONE);
 }
 
-// Plan-m3 GL8: a compact past the capacity fails the store as a whole, its wave's flags zeroed;
-// Compact (with the error once, as an Append), Download and GetArrays fail until Clear,
-// which empties it. A store filled to exactly its capacity has not failed.
+// A compact past the capacity fails the store as a whole, its wave's flags zeroed; Compact (with
+// the error once, as an Append), Download and GetArrays fail until Clear, which empties it. A store
+// filled to exactly its capacity has not failed.
 TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -471,8 +471,8 @@ TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
 }
 
-// Critic G16: a wave abandoned before its Compact leaves its flags set, which the next wave's
-// Compact would take as its own; Clear zeroes them.
+// A wave abandoned before its Compact leaves its flags set, which the next wave's Compact would
+// take as its own; Clear zeroes them.
 TEST(GpuDeposits, ClearForgetsAnAbandonedWave) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -501,10 +501,10 @@ TEST(GpuDeposits, ClearForgetsAnAbandonedWave) {
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
 }
 
-// Critic G15 and G16: the host copy is the parent's, which accounts for it and keeps it. A
-// Download whose copy fails keeps the store, which a retry into the same pass appends; one the
-// pass refuses (past its capacity, or failed already: false at once, without an error, before
-// the copy grows) drops it. The pass may be another CPU device's.
+// The host copy is the parent's, which accounts for it and keeps it. A Download whose copy fails
+// keeps the store, which a retry into the same pass appends; one the pass refuses (past its
+// capacity, or failed already: false at once, without an error, before the copy grows) drops it.
+// The pass may be another CPU device's.
 TEST(GpuDeposits, FailedCopyKeepsTheStoreRefusedAppendDropsIt) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -555,12 +555,11 @@ TEST(GpuDeposits, FailedCopyKeepsTheStoreRefusedAppendDropsIt) {
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
 }
 
-// Plan-m3 GL11: each allocation of a new deposits refused in turn (the slots' node, record and
-// time arrays, flags and index, CUB's scratch, and the store's arrays) fails it, holding nothing;
-// Compact allocates nothing (the creation's scratch serves any count up to the slots); a refused
-// host copy, the parent's, fails the Download and keeps the store, which the next Download
-// appends; a pass on the parent that refuses the append drops it (critic G16). Each with every
-// later allocation refused too (plan-m5 GH3e).
+// Each allocation of a new deposits refused in turn (the slots' node, record and time arrays, flags
+// and index, CUB's scratch, and the store's arrays) fails it, holding nothing; Compact allocates
+// nothing (the creation's scratch serves any count up to the slots); a refused host copy, the
+// parent's, fails the Download and keeps the store, which the next Download appends; a pass on the
+// parent that refuses the append drops it. Each with every later allocation refused too.
 TEST(GpuDeposits, EachRefusalCanBeRetried) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -610,10 +609,10 @@ TEST(GpuDeposits, EachRefusalCanBeRetried) {
     EXPECT_EQ(r.allocs, r.frees);
 }
 
-// Plan-m3 GL8: the device accounts for the slots (node, record, flag, the select's 4 B index and
-// time), the store (node, record and time a deposit of the capacity) and CUB's scratch, every
-// byte through the host's hook; per slot 117 B for csk::RgbPhoton at the default capacity, 16 B
-// more timed. A budget short of them refuses the deposits, holding nothing.
+// The device accounts for the slots (node, record, flag, the select's 4 B index and time), the
+// store (node, record and time a deposit of the capacity) and CUB's scratch, every byte through the
+// host's hook; per slot 117 B for csk::RgbPhoton at the default capacity, 16 B more timed. A budget
+// short of them refuses the deposits, holding nothing.
 TEST(GpuDeposits, MemoryIsTheSlotsTheStoreAndCubsScratch) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -716,10 +715,10 @@ TEST(GpuDeposits, RefusesWhatItCannotHold) {
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
 }
 
-// Plan-m5 GH3a (causticskit.h's head): with a CUDA error of the host's pending, a Compact of
-// stored slots and the Download of a non-empty store do nothing and fail with CSK_ERROR_DEVICE,
-// leaving it pending; Compact(0) and an empty store's Download make no CUDA call
-// (cskPhotonDepositsCompact, cskPhotonDepositsDownload), so they succeed.
+// With a CUDA error of the host's pending (causticskit.h's head), a Compact of stored slots and the
+// Download of a non-empty store do nothing and fail with CSK_ERROR_DEVICE, leaving it pending;
+// Compact(0) and an empty store's Download make no CUDA call (cskPhotonDepositsCompact,
+// cskPhotonDepositsDownload), so they succeed.
 TEST(GpuDeposits, LeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

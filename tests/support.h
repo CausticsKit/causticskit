@@ -160,10 +160,10 @@ inline ::testing::AssertionResult mean_test(double sum, double sum2, double coun
            << "mean " << mean << ", truth " << truth << ", " << (mean - truth) / se << " se";
 }
 
-// The CPU twin of GL11's Refuser (gpu_devices.h): a device's memory callback that refuses the
-// refuse-th reservation since calls was 0 (0: none) and, if persistent, every later one, as
-// SQLite's OOM tests do in their two modes (testing.html 3.1). net: the bytes granted less
-// those released, as Embree's verify.cpp counts them (5364-5376); a refusal is not granted.
+// The CPU twin of Refuser (gpu_devices.h): a device's memory callback that refuses the refuse-th
+// reservation since calls was 0 (0: none) and, if persistent, every later one, as SQLite's OOM
+// tests do in their two modes (testing.html 3.1). net: the bytes granted less those released, as
+// Embree's verify.cpp counts them (5364-5376); a refusal is not granted.
 struct Reservations {
     explicit Reservations(bool mode) : persistent(mode) {}
     bool const persistent;
@@ -194,11 +194,11 @@ struct Reservations {
     }
 };
 
-// Plan-m5 D3: op with its k-th reservation refused (r.persistent: and every later one), for
-// k = 1, 2, ... until it makes fewer than k, when it must succeed (SQLite testing.html 3.1).
-// After each refusal the device's error is CSK_ERROR_OUT_OF_MEMORY once if op failed and none
-// if it recovered; refused(ok) checks what op left and releases it; then the device and the
-// callback hold no bytes (Embree verify.cpp:5403-5432). The reservations refused.
+// op with its k-th reservation refused (r.persistent: and every later one), for k = 1, 2, ... until
+// it makes fewer than k, when it must succeed (SQLite testing.html 3.1). After each refusal the
+// device's error is CSK_ERROR_OUT_OF_MEMORY once if op failed and none if it recovered; refused(ok)
+// checks what op left and releases it; then the device and the callback hold no bytes (Embree
+// verify.cpp:5403-5432). The reservations refused.
 template <class Op, class Refused>
 int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused const& refused) {
     r.why.clear();

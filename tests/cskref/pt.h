@@ -1,8 +1,7 @@
-// S1's path tracer (plan-m4 6.1): pbrt-v4's PathIntegrator::Li and SampleLd
-// (cpu/integrators.cpp), next-event estimation and BSDF sampling under the power heuristic,
-// restricted to the light-transport components a check compares, and the fog's medium
-// vertex. It needs no roulette: a component's paths end within kMaxBounces casters. Given a
-// photon map it is tier 4's hybrid (PLAN.md 4.3, 4.6).
+// S1's path tracer: pbrt-v4's PathIntegrator::Li and SampleLd (cpu/integrators.cpp), next-event
+// estimation and BSDF sampling under the power heuristic, restricted to the light-transport
+// components a check compares, and the fog's medium vertex. It needs no roulette: a component's
+// paths end within kMaxBounces casters. Given a photon map it is tier 4's hybrid.
 #pragma once
 
 #include <vector>
@@ -48,9 +47,9 @@ struct Photons {
     float r;
 };
 
-// Component c's radiance leaving floor point x at time u. With photons, the hybrid (CK20
-// 7.1; PLAN.md 4.3): a photon picked at the floor weighs W_p, and each light reached through
-// casters the photons hold W_l; `part` accumulates the photons' radiance.
+// Component c's radiance leaving floor point x at time u. With photons, the hybrid (CK20 7.1): a
+// photon picked at the floor weighs W_p, and each light reached through casters the photons hold
+// W_l; `part` accumulates the photons' radiance.
 inline Vec3f trace_path(S1 const& s, Vec3f x, float u, Component c, Strategy st, Rng& rng,
                         Photons const* photons = nullptr, Vec3f* part = nullptr) {
     Quad const light = s.light_at(u);

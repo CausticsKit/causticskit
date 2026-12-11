@@ -111,8 +111,8 @@ void sample(benchmark::State& state, uint32_t lights, uint32_t casters) {
 }
 
 // guide::credit with its add a compare-and-swap loop that stops at UINT64_MAX, as Cycles
-// makes an atomic the hardware lacks (intern/cycles/util/atomic.h:63-80): plan-m5 GH10's
-// candidate, which Q2 rejected for the library's fetch-add and fix-up.
+// makes an atomic the hardware lacks (intern/cycles/util/atomic.h:63-80): a candidate rejected
+// for the library's fetch-add and fix-up.
 void credit_cas(csk::guide::FeedbackView const& f, uint32_t id, float w) {
     if (id >= f.n)
         return;

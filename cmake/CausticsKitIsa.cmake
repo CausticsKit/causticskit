@@ -13,7 +13,7 @@
 # - COFF with MSVC: no object passes that check, as its standard library defines functions in
 #   every object (<iomanip>, which Embree's headers include, instantiates std::time_get's
 #   _Getvals), and MSVC has nothing that renames. LLVM's objcopy does, where it is found
-#   (CausticsKitIsaPrivatizeCoff.cmake; PLAN.md 27).
+#   (CausticsKitIsaPrivatizeCoff.cmake).
 include(CheckCXXSourceCompiles)
 
 # csk_add_isa_variant(<target> <source>...): the sources compiled again into <target> with

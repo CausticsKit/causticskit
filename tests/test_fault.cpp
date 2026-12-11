@@ -1,6 +1,6 @@
 // The device under allocation failure: every operator new on the calling thread fails
-// while t_fail_new is set, and the countdown fails each allocation of a call in turn (PLAN.md
-// 9, the Open PGL fork's method). Not built with the sanitizers, whose runtimes define new too.
+// while t_fail_new is set, and the countdown fails each allocation of a call in turn (the Open PGL
+// fork's method). Not built with the sanitizers, whose runtimes define new too.
 #include <atomic>
 #include <cstdlib>
 #include <new>

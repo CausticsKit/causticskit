@@ -1,5 +1,5 @@
-// What every C ABI object shares: a reference count, its device, and buffers whose bytes
-// the device accounts for (PLAN.md 7).
+// What every C ABI object shares: a reference count, its device, and buffers whose bytes the
+// device accounts for.
 #pragma once
 
 #include <algorithm>

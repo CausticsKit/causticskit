@@ -1,7 +1,7 @@
-// S1's self-checks (plan-m4 8 "GM5", 7): path tracing's next-event estimation against its
-// BSDF sampling and their MIS, on the direct and the caustic components, the photon walk's
-// caustic against path tracing, and their estimators' A/A calibration; and the runner every
-// S1 check shares (checks.h). Phong's chi^2 is a unit test (test_s1.cpp).
+// S1's self-checks: path tracing's next-event estimation against its BSDF sampling and their MIS,
+// on the direct and the caustic components, the photon walk's caustic against path tracing, and
+// their estimators' A/A calibration; and the runner every S1 check shares (checks.h). Phong's chi^2
+// is a unit test (test_s1.cpp).
 #include <algorithm>
 #include <cstdio>
 #include <cstring>

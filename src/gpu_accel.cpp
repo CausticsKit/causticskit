@@ -15,8 +15,7 @@ CUdeviceptr ptr(DeviceMemory const& m) {
 
 // A build, then a compaction where that is smaller (OptiX Programming Guide 5.9). The build
 // preference and compaction are the desc's, and the temp buffer is freed before the compacted
-// one is allocated (Cycles; plan-m3 graft 9), so the peak is max(temp + output, output +
-// compacted).
+// one is allocated (Cycles), so the peak is max(temp + output, output + compacted).
 void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, unsigned flags) {
     reset();
     Gpu const& g = *d->gpu;
@@ -157,7 +156,7 @@ void GpuMap::build(CSKDeviceImpl* d, MapDesc const& desc, char const* what, uint
         check_cuda(boxes(items.get(), n, static_cast<Box*>(b.get()), g.desc.stream), box.c_str());
         accel.build(d, std::move(b), n, desc);
     }
-    if (n) // critic G9: only a call that copies waits
+    if (n) // only a call that copies waits
         check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(g.desc.stream)),
                    "cudaStreamSynchronize");
 }

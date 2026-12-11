@@ -1,6 +1,6 @@
 // Every core header compiled for the device, in a kernel that calls the CSK_HD entry
-// points, so a host-only call in any of them fails the build (PLAN.md 6: the host's nvcc
-// or clang CUDA compiles the core). Compile only: nothing launches it.
+// points, so a host-only call in any of them fails the build (the host's nvcc or clang CUDA
+// compiles the core). Compile only: nothing launches it.
 #include <causticskit/core.h>
 
 CSK_NAMESPACE_USE

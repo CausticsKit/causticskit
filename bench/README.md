@@ -1,7 +1,7 @@
 # Microbenchmarks
 
-google-benchmark over the CPU runtime and core (PLAN.md 9, M1's baseline). It uses an
-installed google-benchmark 1.x of at least 1.8, else fetches v1.10.0.
+google-benchmark over the CPU runtime and core. It uses an installed google-benchmark 1.x of
+at least 1.8, else fetches v1.10.0.
 
 ```sh
 cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -22,7 +22,7 @@ build-bench/bin/csk_bench --benchmark_filter='^lookup/pick/' --benchmark_min_tim
 | `lookup/ball/per_query/vps:<V>/photons:<P>` | SPPM's photon-storing style: one visible point's ball query over the P deposits |
 | `sppm/<dump>/<point/deposited\|ball/per_query\|build/...>` | the same lookups and builds on an iteration pbrt-v4 dumped, with `CSK_BENCH_SPPM_DIR` |
 | `guide/<build\|update\|sample>/lights:<L>/casters:<C>` | a Pairs guide with 256 cells a pair |
-| `guide/credit/<lib\|cas>/lights:16/casters:256/real_time/threads:<CPUs>` | one credit, from every CPU at once, into that guide's 2^20 cells, drawn as `guide/update`'s: the library's add (`lib`), or a compare-and-swap loop (`cas`, plan-m5 GH10's candidate), each stopping at UINT64_MAX and checked first |
+| `guide/credit/<lib\|cas>/lights:16/casters:256/real_time/threads:<CPUs>` | one credit, from every CPU at once, into that guide's 2^20 cells, drawn as `guide/update`'s: the library's add (`lib`), or a compare-and-swap loop (`cas`), each stopping at UINT64_MAX and checked first |
 | `beams/<build\|build_timed\|build_low>/n:<N>/threads:<1\|all>`, `beams/gather/n:<N>` | a beam pass's build (its BVH; a timed pass's widths in time too; the BVH at Embree's `LOW`), and one camera ray's gather through `csk::HgMedium` |
 | `gather_ray/<lib\|boxes>/<fog\|shaft>/<straight\|cone\|unclipped>` | a camera's rays' `gather_ray`s, through `csk::HgMedium`'s volume functor (`ray`: the time a ray): the library's (`lib`, arm A), or over Jar08's per-node boxes (`boxes`, arm B) |
 | `gather_ray/build/boxes/<fog\|shaft>` | arm B's boxes, built on one thread (`bytes`: 24 B a range) |
@@ -90,8 +90,8 @@ finishes, wakes them. T is the number of CPUs the process may use. pbrt-v4 is Ap
 only, so the pool is written from that behaviour and contains none of pbrt's code. It
 only approximates pbrt's dispatch: timers inside pbrt remain the authority.
 
-**Volume points** (plan-m4 4.5) compare two walks for `gather_ray`. Arm A is the
-library's: implicit kd boxes grown by each range's reach, clipped to the query's radius
+**Volume points** compare two walks for `gather_ray`. Arm A is the library's:
+implicit kd boxes grown by each range's reach, clipped to the query's radius
 r(t). Arm B is Jar08 Alg. 1: a 24 B box a range, over its balls, which no query radius
 narrows. At 8 photons a leaf that is about 6 B a node (Jar08 boxes every node: 24 B); the
 bench keeps the boxes sparse, at each range's middle. Both run the same photon test, and
@@ -170,5 +170,3 @@ minimum time against its threads' times summed and aims at 1.4 times it (1.10
 `credit-soak` run heats the package first. An A1 that starts cooler than the runs after
 it (44-65 °C at M1, against 100 °C) runs its first minute at a higher clock, a step that
 ABBA does not cancel.
-
-M1's results, and the SPPM cases' at 0.2, are in [BASELINE.md](BASELINE.md).

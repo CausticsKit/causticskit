@@ -1,7 +1,7 @@
-// cskref's statistical judgment (plan-m4 7): an estimator's seeds reduced to region sums, two
-// estimators compared region by region by Welch's t, or by a paired t where they share
-// photons, a check failed by Bonferroni over the regions it judges, the A/A calibration of the
-// rest by Kolmogorov's test, and a progressive estimate's RMSE slope.
+// cskref's statistical judgment: an estimator's seeds reduced to region sums, two estimators
+// compared region by region by Welch's t, or by a paired t where they share photons, a check failed
+// by Bonferroni over the regions it judges, the A/A calibration of the rest by Kolmogorov's test,
+// and a progressive estimate's RMSE slope.
 #pragma once
 
 #include <causticskit/math.h>
@@ -44,8 +44,7 @@ inline double sum(Image const& img, int res, Region r, int c) {
 
 // A res x res image's edge over its peak: the largest mean of w border pixels in a row, w
 // dividing res, over the largest pixel. A kernel's mass stays on a sensor whose edge is at
-// most 1e-4 of the peak (plan-m4 7); a mean over w pixels keeps a rare path in one pixel
-// from deciding it.
+// most 1e-4 of the peak; a mean over w pixels keeps a rare path in one pixel from deciding it.
 inline double edge_peak(Image const& img, int res, int w, int c = 0) {
     auto const at = [&](int x, int y) {
         return static_cast<double>(img[static_cast<std::size_t>(y * res + x)][c]);
@@ -275,11 +274,11 @@ inline bool bonferroni(std::vector<double> const& p, double alpha = 0.01) {
     return !p.empty() && std::all_of(p.begin(), p.end(), [&](double q) { return q >= level; });
 }
 
-// plan-m4 7's A/A calibration: image(seed)'s estimator against itself on `pairs` pairs of
-// disjoint sets of `seeds` seeds from 1, by welch_p and bonferroni, each red pair printed.
-// Calibrated, its p-values are uniform, Kolmogorov's p > 0.01, and its red pairs as rare as
-// alpha 0.01 makes them, P(Binomial(pairs, 0.01) >= red) > 0.01; plan-m4's "no family red"
-// would fail a calibrated test at 20 pairs 18% of the time.
+// The A/A calibration: image(seed)'s estimator against itself on `pairs` pairs of disjoint sets of
+// `seeds` seeds from 1, by welch_p and bonferroni, each red pair printed. Calibrated, its p-values
+// are uniform, Kolmogorov's p > 0.01, and its red pairs as rare as alpha 0.01 makes them,
+// P(Binomial(pairs, 0.01) >= red) > 0.01; requiring no red pair would fail a calibrated test at 20
+// pairs 18% of the time.
 struct Calibration {
     uint32_t red;
     double ks;

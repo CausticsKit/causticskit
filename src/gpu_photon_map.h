@@ -1,6 +1,6 @@
 // The GPU photon map: a CPU or GPU map's deposits copied, or a pass's built on the device, each
-// record and node interleaved (optix::Photon), and the acceleration structure over their balls
-// (plan-m3 2.3-2.5); under NONE, the kd walk's, two arrays as a CPU map's (PLAN.md Q17).
+// record and node interleaved (optix::Photon), and the acceleration structure over their balls;
+// under NONE, the kd walk's, two arrays as a CPU map's.
 #pragma once
 
 #include <causticskit/causticskit.h>
@@ -43,9 +43,9 @@ struct GpuPhotonMap final : CSKPhotonMapImpl {
     std::size_t pitch() const { return pitch_; }
 
   private:
-    // A map's photons as a CPU map holds them (PLAN.md Q17): nodes with their radii (and
-    // reach, for a kd walk), in kd order if `kd`, then records and times, in host or any
-    // device's memory (unified addressing), and what else a CPU map keeps.
+    // A map's photons as a CPU map holds them: nodes with their radii (and reach, for a kd
+    // walk), in kd order if `kd`, then records and times, in host or any device's memory
+    // (unified addressing), and what else a CPU map keeps.
     struct Source {
         void const *nodes, *records, *times;
         uint32_t n, record_bytes;
@@ -62,7 +62,7 @@ struct GpuPhotonMap final : CSKPhotonMapImpl {
         Source source;
     };
     Layout layout(char const* what, bool walk) const;
-    // The device build's own refusals of n deposits, timed or not (plan-m3 2.3).
+    // The device build's own refusals of n deposits, timed or not.
     void check(char const* what, uint32_t n, bool timed, CSKRadiusDesc const& r) const;
     // Over a's deposits, which it copies, on the emptied map; a failure leaves it empty.
     void make(CSKGpuPhotonArrays const& a, CSKRadiusDesc const& radius, char const* what);

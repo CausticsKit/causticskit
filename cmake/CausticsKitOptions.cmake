@@ -15,8 +15,8 @@ endif()
 
 target_compile_options(csk_options INTERFACE
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:${_csk_gnu_warnings}>
-    # No contraction, so every caller's bits are the same (src/knn.h), and no math errno: the
-    # flags under which moved code keeps mr-sanders' bits.
+    # No contraction, so every caller's bits are the same (src/knn.h), and no math errno, so sqrt
+    # is one instruction.
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-ffp-contract=off -fno-math-errno>
     # C4324 says that alignas padded a struct, which is what it is for (src/beam_bvh.h).
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/W4 /wd4324 /permissive- /fp:precise /utf-8>

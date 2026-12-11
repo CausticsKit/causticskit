@@ -1,6 +1,6 @@
-// The library's OptiX pick (PLAN.md §44): a query's csk::optix::pick, written for the host's
-// kernels, its visibility credited here [CK20 6.1]. A module of its own, since OptiX checks each
-// of a module's programs against its pipeline's payload words: the pick's six, the pairs' two.
+// The library's OptiX pick: a query's csk::optix::pick, written for the host's kernels, its
+// visibility credited here [CK20 6.1]. A module of its own, since OptiX checks each of a
+// module's programs against its pipeline's payload words: the pick's six, the pairs' two.
 // Compiled to PTX at OptiX's default register cap, as optix_pairs.cu.
 #include <causticskit/optix_programs.h>
 

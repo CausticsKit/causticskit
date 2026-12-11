@@ -21,7 +21,7 @@ CSK_NAMESPACE_USE
 #define CSK_TEST_NOINLINE
 #endif
 // The pick weight. Out of line, so both modules hold a copy of a header function, as of one
-// nvcc does not inline, which the pipeline link must take (external.md 1.4: OptiX error 7251).
+// nvcc does not inline, which the pipeline link must take (OptiX error 7251).
 struct LinkWeight {
     csk::Luminance lum;
     CSK_HD CSK_TEST_NOINLINE float operator()(csk::RgbPhoton const& r, uint32_t) const {

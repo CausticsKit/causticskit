@@ -141,7 +141,7 @@ void check_footprint(CSKPixelFootprint const& f, char const* desc) {
 #endif
 
 #if CSK_ENABLE_GPU
-// A GPU map's structure (plan-m3 2.3; critic G15: OptiX's limits on the device).
+// A GPU map's structure (OptiX's limits on the device).
 void check_accel(CSKDeviceImpl* d, CSKGpuAccelDesc const& a, char const* desc) {
     std::string const w(desc);
     check(a.accel >= CSK_GPU_ACCEL_IAS && a.accel <= CSK_GPU_ACCEL_NONE,

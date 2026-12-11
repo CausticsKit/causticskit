@@ -1,7 +1,7 @@
-// S0, C1's scene (PLAN.md 9): a point light under a tilted rectangular mirror, above a
-// diffuse floor at z = 0, with the exact irradiance of the mirror's caustic on the floor; and
-// what every S0 mode shares: the floor's pixels, the photon walk, the emission, the lookup, the
-// progressive passes, and C1's points and judgment.
+// S0, C1's scene: a point light under a tilted rectangular mirror, above a diffuse floor at z = 0,
+// with the exact irradiance of the mirror's caustic on the floor; and what every S0 mode shares:
+// the floor's pixels, the photon walk, the emission, the lookup, the progressive passes, and C1's
+// points and judgment.
 #pragma once
 
 #include <algorithm>
@@ -80,11 +80,10 @@ inline std::vector<Vec3f> pixels() {
     return x;
 }
 
-// The photon walk, to be copied (PLAN.md 4.5). A photon bounces off specular surfaces and
-// is stored at the first diffuse one it reaches after one or more: the caustic map's LS+D
-// paths [Jen01c 2.1.5], which the host's path tracer then leaves to the map (PLAN.md 4.6).
-// beta is the photon's flux and cell its guide cell; at most kMaxBounces bounces. out takes
-// the deposit as a Pass::Block does.
+// The photon walk, to be copied. A photon bounces off specular surfaces and is stored at the first
+// diffuse one it reaches after one or more: the caustic map's LS+D paths [Jen01c 2.1.5], which the
+// host's path tracer then leaves to the map. beta is the photon's flux and cell its guide cell; at
+// most kMaxBounces bounces. out takes the deposit as a Pass::Block does.
 template <class Out>
 inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, uint32_t cell, Rng& rng,
                         Out& out) {
@@ -180,9 +179,9 @@ inline Pass trace(csk::Device const& dev, csk::guide::GuideView const& g, Scene 
 // Progressive photon mapping with one global radius [KZ11 Fig. 13]: pass k traces new photons
 // from the guide into a new map whose radius shrinks by KZ11 eq. 15 (alpha = 2/3 [KD13]; 1
 // keeps r0), and `lookup(k, view)` reads it. Before pass k >= 1 the guide folds in the credits
-// so far (Pairs [CK20 eq. 7]; Power learns nothing). A pass that fails is not counted, as
-// PLAN.md 7 has a standalone host do: refused memory, it is traced again, its photons the
-// same; past its capacity, with n x capacity / needed photons, needed the deposits it offered.
+// so far (Pairs [CK20 eq. 7]; Power learns nothing). A pass that fails is not counted: refused
+// memory, it is traced again, its photons the same; past its capacity, with
+// n x capacity / needed photons, needed the deposits it offered.
 // Any other failure fails the render.
 template <class F>
 bool ppm(csk::Device const& dev, csk::Guide& guide, Scene const& s, float r0, float alpha,
@@ -206,7 +205,7 @@ bool ppm(csk::Device const& dev, csk::Guide& guide, Scene const& s, float r0, fl
                 n = static_cast<uint32_t>(
                     n * std::min<uint64_t>(static_cast<uint64_t>(pass.capacity()), UINT32_MAX) /
                     needed);
-                if (n == 0) // no photon fits: a retry is pointless (PLAN.md 7)
+                if (n == 0) // no photon fits: a retry is pointless
                     return false;
             }
         }
@@ -232,11 +231,11 @@ bool progressive(csk::Device const& dev, csk::Guide& guide, Scene const& s,
         });
 }
 
-// C1 (PLAN.md 9): progressive estimates at points of the mirror's caustic against its exact
-// irradiance. With alpha = 2/3 [KD13] the variance and the squared bias of the passes' average
-// both fall as N^-2/3 [KZ11 eqs. 14, 19], so the RMSE falls as N^-1/3; with alpha = 1 the
-// radius stays r0, the variance falls as 1/N, and the RMSE settles at the kernel's bias. The
-// error is relative, its mean square taken over the points and the seeds.
+// C1: progressive estimates at points of the mirror's caustic against its exact irradiance. With
+// alpha = 2/3 [KD13] the variance and the squared bias of the passes' average both fall as N^-2/3
+// [KZ11 eqs. 14, 19], so the RMSE falls as N^-1/3; with alpha = 1 the radius stays r0, the variance
+// falls as 1/N, and the RMSE settles at the kernel's bias. The error is relative, its mean square
+// taken over the points and the seeds.
 struct C1 {
     static constexpr double r0 = 0.45;
     static constexpr uint32_t passes = 256, photons = 1u << 14;
@@ -286,7 +285,7 @@ struct C1 {
     }
 };
 
-// C1 on tier 2's passes from `guide(dev, s)`'s emission, a new guide for each run (tier12.cpp).
+// C1 on tier 2's passes from `guide(dev, s)`'s emission, a new guide for each run (c1.cpp).
 int c1(Args args, char const* name, csk::Guide (*guide)(csk::Device const&, Scene const&));
 
 } // namespace cskref

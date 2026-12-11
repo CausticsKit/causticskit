@@ -1,5 +1,5 @@
 // OptiX program bodies for lookups in a GPU photon map (optix::Photons): a host's own raygen,
-// intersection and any-hit programs call them, one line each (PLAN.md 6). Device code only,
+// intersection and any-hit programs call them, one line each. Device code only,
 // compiled by the host's nvcc or clang CUDA against its OptiX headers (7.0 or later).
 //
 // A lookup is a ray of length FLT_MIN at the query point, which each photon whose kernel holds
@@ -66,7 +66,7 @@ template <class H> __forceinline__ __device__ decltype(auto) host() {
 // the ray's object-space origin, reported at tmax as attribute 0 if positive and finite, as
 // csk::pick's walk weighs i (photon.h). Its record is loaded with its node, so that both loads
 // are issued before the radius test (driver 615.78 keeps that order; nothing forces it), and
-// weighed only inside its kernel radius (PLAN.md Q17; M3's ablation). M is a Photons<R>, or
+// weighed only inside its kernel radius. M is a Photons<R>, or
 // any map with its n, handle, times, node(i) and [i]. Seen, for a pick with seen (csk::pick):
 // photon i within its own radius reports, accept taking it, its weight at the clipped radius as
 // attribute 0, 0 beyond it, and at its own radius as attribute 1; the any-hit program tests
@@ -104,7 +104,7 @@ static_assert(std::is_standard_layout_v<Query>, "pointer-interconvertible with a
 // One photon chosen in proportion to kernel x weight x time kernel, as csk::pick, and its
 // scale: {index, sum / weight(m[index], host)}. Payload words 0-4 are the pick's sum, uniform
 // and index, q.r and q.time. `host` is what the weight and the intersection program's accept
-// read, an H, as photon_intersection<H> names it. The default, uint32_t, e.g. mr-sanders' hero
+// read, an H, as photon_intersection<H> names it. The default, uint32_t, e.g. a hero
 // channel, rides word 5, for 6 words in all. H is not deduced, so an int hero converts to the
 // word. Any other H, e.g. a hero channel and a query normal for a face-normal test (Kern et al.
 // 2023 sec. 3.6), is named (pick<Shading>), stays on the caller's stack and words 5-6 hold its
@@ -199,7 +199,7 @@ template <class V> __forceinline__ __device__ void gather_anyhit() {
 }
 
 // A beam gather's FixedSum<3> in payload words 0-5, two a channel, low word first. A host's beam
-// programs keep their own traversal (PLAN.md 6) and sum with these.
+// programs keep their own traversal and sum with these.
 __forceinline__ __device__ FixedSum<3> fixed_sum_payload() {
     FixedSum<3> s;
     s.fx[0] = uint64_t(optixGetPayload_0()) | uint64_t(optixGetPayload_1()) << 32;

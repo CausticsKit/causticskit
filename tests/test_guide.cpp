@@ -348,7 +348,7 @@ TEST(Guide, CreditOrderDoesNotMatter) {
 }
 
 // One credit saturates at 1e6 in 2^24 fixed point. A cell's sum stops at 2^64 - 1, about
-// 1.1e6 maximal credits (PLAN.md 6), and stays its pair's brightest through an update.
+// 1.1e6 maximal credits, and stays its pair's brightest through an update.
 TEST(Guide, CreditsAndSumsSaturate) {
     uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
     uint64_t constexpr one = 16777216, max_credit = 1000000 * one;
@@ -587,9 +587,9 @@ TEST(Guide, PairsWithoutMassAreLeftOut) {
     csk::guide::credit(g.feedback(), Channel::Surface, 21, 1.0f);
     ASSERT_TRUE(g.update(1));
     expect_mass(g);
-    // GH6-F3: a late update flushes t u, the tiny pair's prior per cell under FTZ, so its
-    // unseen cells lose their mass, and its first row is one without mass; sample() takes the
-    // first with mass at u = 0.
+    // A late update flushes t u, the tiny pair's prior per cell under FTZ, so its unseen cells lose
+    // their mass, and its first row is one without mass; sample() takes the first with mass
+    // at u = 0.
     ASSERT_TRUE(g.update(1u << 24));
     CSKGuideData const late = get(g);
     EXPECT_EQ(late.table_func[0], 0.0f);

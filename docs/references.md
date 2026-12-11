@@ -1,0 +1,28 @@
+# References
+
+The keys the code and docs cite in brackets, e.g. `[CK20 4.2]` for section 4.2. Citations by
+author and year name their work in place.
+
+| Key | Work |
+|---|---|
+| BMP77 | Breiman, Meisel, Purcell. *Variable Kernel Estimates of Multivariate Densities*. Technometrics 19(2), 1977 |
+| CJ02 | Cammarano, Jensen. *Time Dependent Photon Mapping*. EGWR 2002 |
+| CK20 | Conty, Kulla. *Adaptive Caustics Rendering in Production with Photon Guiding*. EGSR 2020, Industry Track |
+| Emb | Embree 4 API reference, by entry point (e.g. `[Emb rtcBuildBVH]`) |
+| FG+ | Kern, Brüll, Kastning, Grosch. *Guided ReSTIR FG+: Photon Resampling for Large Scenes and Many Lights*. EGSR 2026, doi:10.2312/sr.20261001 |
+| HJ09 | Hachisuka, Jensen. *Stochastic Progressive Photon Mapping*. TOG 28(5), 2009 |
+| HOJ08 | Hachisuka, Ogaki, Jensen. *Progressive Photon Mapping*. TOG 27(5), 2008 |
+| Ize13 | Ize. *Robust BVH Ray Traversal*. JCGT 2(2), 2013 |
+| Jar08 | Jarosz, Zwicker, Jensen. *The Beam Radiance Estimate for Volumetric Photon Mapping*. CGF 27(2), 2008 |
+| Jar11 | Jarosz, Nowrouzezahrai, Sadeghi, Jensen. *A Comprehensive Theory of Volumetric Radiance Estimation Using Photon Points and Beams*. TOG 30(1), 2011 |
+| Jen96 | Jensen. *Global Illumination Using Photon Maps*. EGWR 1996 |
+| Jen01c | Jensen, Christensen, Suykens. *A Practical Guide to Global Illumination Using Photon Mapping*. SIGGRAPH 2001 Course 38 |
+| JO20 | Jarzynski, Olano. *Hash Functions for GPU Rendering*. JCGT 9(3), 2020 |
+| KD13 | Kaplanyan, Dachsbacher. *Adaptive Progressive Photon Mapping*. TOG 32(2), 2013 |
+| Kern23 | Kern, Brüll, Grosch. *Accelerating Photon Mapping for Hardware-Based Ray Tracing*. JCGT 12(1), 2023 |
+| KZ11 | Knaus, Zwicker. *Progressive Photon Mapping: A Probabilistic Approach*. TOG 30(3), 2011 |
+| PPB11 | Jarosz, Nowrouzezahrai, Thomas, Sloan, Zwicker. *Progressive Photon Beams*. TOG 30(6), 2011 |
+| Sik19 | Šik, Křivánek. *Implementing One-Click Caustics in Corona Renderer*. EGSR 2019, Industry Track |
+| Sik25 | Šik. Chapter 3 of Herholz et al., *Path Guiding in Production and Recent Advancements*. SIGGRAPH 2025 Course |
+| Sil86 | Silverman. *Density Estimation for Statistics and Data Analysis*. Chapman and Hall, 1986 |
+| Vea97 | Veach. *Robust Monte Carlo Methods for Light Transport Simulation*. PhD thesis, Stanford University, 1997 |

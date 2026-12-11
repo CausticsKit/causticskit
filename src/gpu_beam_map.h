@@ -1,5 +1,5 @@
-// The GPU beam map: a CPU beam map's arrays, or a device store's beams (plan-gm GM1), on the
-// device and the acceleration structure over their pieces (plan-m3 2.3-2.5, GM4).
+// The GPU beam map: a CPU beam map's arrays, or a device store's beams, on the device and the
+// acceleration structure over their pieces.
 #pragma once
 
 #include <causticskit/beam.h>

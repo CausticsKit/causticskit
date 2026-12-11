@@ -1,5 +1,5 @@
 // test_gpu_guide.cpp's credits on the device: guide::credit, one a thread, in no set order, or
-// in its place plan-m5 GH10's compare-and-swap add.
+// in its place a compare-and-swap add.
 #include "gpu_credit.h"
 
 namespace {

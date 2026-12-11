@@ -34,10 +34,9 @@ constexpr std::size_t kChunk = std::size_t{32} << 20;
 // Made at load, so a pass fails on a refused allocation without allocating.
 Failure const kOutOfMemory(CSK_ERROR_OUT_OF_MEMORY, "deposits: out of memory");
 
-// PLAN.md 7: the headroom over a deposit's peak, 3 deposits' bytes: the pass holds under
-// twice its bytes (a segment's header), and its photon build adds the map it makes
-// (Taken::index). At most the 2^32 - 1 deposits take() takes, so a pass filled to it can
-// build.
+// The headroom over a deposit's peak, 3 deposits' bytes: the pass holds under twice its bytes
+// (a segment's header), and its photon build adds the map it makes (Taken::index). At most the
+// 2^32 - 1 deposits take() takes, so a pass filled to it can build.
 int64_t derived_capacity(CSKDeviceImpl const& d, CSKDepositsDesc const& desc,
                          uint32_t header_bytes) {
     int64_t const budget = d.budget();
@@ -244,8 +243,8 @@ void Pass::Taken::index() {
     std::size_t runs = 0;
     segments([&](uint8_t*, uint32_t) { ++runs; });
     std::size_t const dirs = (std::size_t{n} >> kDir) + 2;
-    // PLAN.md 7: read in place, the build holds the pass, the table and its own bytes a
-    // deposit: max(d, a node and the split's buffers, under a byte a deposit).
+    // Read in place, the build holds the pass, the table and its own bytes a deposit: max(d, a
+    // node and the split's buffers, under a byte a deposit).
     auto const d = static_cast<int64_t>(hb_ + tb_ + rb_);
     auto const own = std::max(d, static_cast<int64_t>(hb_) + 1);
     auto const table = [&] { return runs * (sizeof(uint8_t*) + 4) + 4 * (1 + dirs); };

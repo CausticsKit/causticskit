@@ -1,5 +1,5 @@
-// A wave's beam slots on a GPU device and the store they are compacted into (oc-work plan-gm D1,
-// D2): keyed appends, sorted once a wave into the CPU tracer's order, each part grown as it needs.
+// A wave's beam slots on a GPU device and the store they are compacted into: keyed appends,
+// sorted once a wave into the CPU tracer's order, each part grown as it needs.
 #pragma once
 
 #include <causticskit/causticskit.h>
@@ -49,7 +49,7 @@ struct GpuBeamDeposits final : CSKBeamDepositsImpl {
     DeviceMemory count_word_;
     uint32_t capacity_ = 0; // the store's
     uint32_t count_ = 0;
-    OverwriteBuffer<unsigned char> staging_; // the parent's (critic G15)
+    OverwriteBuffer<unsigned char> staging_; // the parent's
 };
 
 } // namespace detail

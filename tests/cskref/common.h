@@ -65,7 +65,7 @@ template <class F> void parallel_for(uint32_t n, F&& f) {
         t.join();
 }
 
-// PLAN.md 7's failures, made to happen so that the hosts' responses can be checked: main's
+// Memory and capacity failures, made to happen so that the hosts' responses can be checked: main's
 // options, and the passes that failed or were retried and the guides refused. The devices'
 // memory callback refuses every reservation while `refusing` is set.
 struct Faults {
@@ -89,8 +89,8 @@ struct Refusal {
     ~Refusal() { faults.refusing = false; }
 };
 
-// After a failed build: whether it was refused memory, so that PLAN.md 7's standalone host
-// does not count the pass (its index, and SPPM's iteration, stay put) and runs it again.
+// After a failed build: whether it was refused memory, so that a standalone host does not count the
+// pass (its index, and SPPM's iteration, stay put) and runs it again.
 inline bool not_counted(csk::Device const& dev) {
     if (dev.error() != CSK_ERROR_OUT_OF_MEMORY)
         return false;

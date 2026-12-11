@@ -1,4 +1,4 @@
-# Correctness only; performance and GPU tests run on fixed machines (PLAN.md §8).
+# Correctness only; performance and GPU tests run on fixed machines.
 # CI minutes cost money (GitHub Free: macOS minutes count 10x, Windows 2x): Linux and CUDA
 # run on pushes and pull requests to main; Windows and macOS only on a manual run with
 # all_platforms, which a release passes before it is tagged. cskref's statistical gates (ctest

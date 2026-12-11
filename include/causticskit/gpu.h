@@ -15,8 +15,7 @@ namespace optix {
 
 // One photon of a GPU photon map under an IAS or GAS: its record, then its node. For a
 // csk::RgbPhoton the bytes a lookup reads (flux, position, radius) lie in two 32 B sectors at
-// any alignment; M3's ablation measured this interleaving faster on the GPU than the split
-// (PLAN.md Q17).
+// any alignment; this interleaving measured faster on the GPU than separate arrays.
 template <class R> struct Photon {
     R record;
     PhotonNode node;
