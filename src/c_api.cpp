@@ -1033,58 +1033,6 @@ CSK_API bool cskGpuBeamsClear(CSKGpuBeams) CSK_NOEXCEPT {
 }
 #endif
 
-/* ---------------------------------------------------------- gpu cull masks */
-
-#if CSK_ENABLE_GPU
-CSK_API CSKGpuCullMask cskNewGpuCullMask(CSKDevice d, float radius) CSK_NOEXCEPT {
-    if (!d)
-        return nullptr;
-    return guarded(d, CSKGpuCullMask{}, [&] {
-        check(d->gpu != nullptr, "cskNewGpuCullMask: not a GPU device");
-        check(cull_radius(radius),
-              "cskNewGpuCullMask: radius not finite and > 0, or too small to invert");
-        return new CSKGpuCullMaskImpl(d, radius);
-    });
-}
-
-CSK_API void cskRetainGpuCullMask(CSKGpuCullMask m) CSK_NOEXCEPT {
-    retain(m);
-}
-CSK_API void cskReleaseGpuCullMask(CSKGpuCullMask m) CSK_NOEXCEPT {
-    csk::detail::release_object(m);
-}
-
-CSK_API bool cskGpuCullMaskClear(CSKGpuCullMask m) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        m->clear();
-        return true;
-    });
-}
-
-CSK_API bool cskGpuCullMaskGetData(CSKGpuCullMask m, CSKCullMaskData* data) CSK_NOEXCEPT {
-    if (!m || !data)
-        return false;
-    *data = {static_cast<uint32_t*>(m->bits.get()), m->inv_cell};
-    return true;
-}
-#else
-CSK_API CSKGpuCullMask cskNewGpuCullMask(CSKDevice d, float) CSK_NOEXCEPT {
-    if (d)
-        d->record(CSK_ERROR_UNSUPPORTED, "this build has no GPU runtime (CAUSTICSKIT_ENABLE_GPU)");
-    return nullptr;
-}
-CSK_API void cskRetainGpuCullMask(CSKGpuCullMask) CSK_NOEXCEPT {}
-CSK_API void cskReleaseGpuCullMask(CSKGpuCullMask) CSK_NOEXCEPT {}
-CSK_API bool cskGpuCullMaskClear(CSKGpuCullMask) CSK_NOEXCEPT {
-    return false;
-}
-CSK_API bool cskGpuCullMaskGetData(CSKGpuCullMask, CSKCullMaskData*) CSK_NOEXCEPT {
-    return false;
-}
-#endif
-
 /* ------------------------------------------------------------------ passes */
 
 CSK_API CSKPass cskNewPass(CSKDevice d, CSKPassDesc const* desc) CSK_NOEXCEPT {
@@ -1214,11 +1162,14 @@ CSK_API bool cskPhotonMapGather(CSKPhotonMap m, CSKQuery const* q, CSKKernel k,
 CSK_API CSKCullMask cskNewCullMask(CSKDevice d, float radius) CSK_NOEXCEPT {
     if (!d)
         return nullptr;
-    return guarded(d, CSKCullMask{}, [&] {
-        check_cpu(d, "cskNewCullMask: a GPU device");
+    return guarded(d, CSKCullMask{}, [&]() -> CSKCullMask {
         check(cull_radius(radius),
               "cskNewCullMask: radius not finite and > 0, or too small to invert");
-        return new CSKCullMaskImpl(d, radius);
+#if CSK_ENABLE_GPU
+        if (d->gpu)
+            return new csk::detail::GpuCullMask(d, radius);
+#endif
+        return new csk::detail::CpuCullMask(d, radius);
     });
 }
 
@@ -1232,34 +1183,17 @@ CSK_API void cskReleaseCullMask(CSKCullMask m) CSK_NOEXCEPT {
 CSK_API bool cskCullMaskClear(CSKCullMask m) CSK_NOEXCEPT {
     if (!m)
         return false;
-    m->clear();
-    return true;
+    return guarded(m->device, false, [&] {
+        m->clear();
+        return true;
+    });
 }
 
 CSK_API bool cskCullMaskGetData(CSKCullMask m, CSKCullMaskData* data) CSK_NOEXCEPT {
     if (!m || !data)
         return false;
-    *data = {m->bits.data(), m->inv_cell};
+    *data = {m->bits, m->inv_cell};
     return true;
-}
-
-CSK_API bool cskCullMaskMark(CSKCullMask m, float const x[3], float r) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        check(x != nullptr, "cskCullMaskMark: null point");
-        csk::CullMaskView{m->bits.data(), m->inv_cell}.mark({x[0], x[1], x[2]}, r);
-        return true;
-    });
-}
-
-CSK_API bool cskCullMaskKeeps(CSKCullMask m, float const x[3]) CSK_NOEXCEPT {
-    if (!m)
-        return true;
-    return guarded(m->device, true, [&] {
-        check(x != nullptr, "cskCullMaskKeeps: null point");
-        return csk::CullMaskView{m->bits.data(), m->inv_cell}.keeps({x[0], x[1], x[2]});
-    });
 }
 
 /* ------------------------------------------------------------------ guides */

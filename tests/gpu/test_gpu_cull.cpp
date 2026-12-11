@@ -29,7 +29,7 @@ constexpr std::size_t kWords = csk::detail::kCullCells / 32;
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 
 // The mask's bits once the stream's work is done.
-std::vector<uint32_t> bits(csk::gpu::CullMask const& m, cudaStream_t stream) {
+std::vector<uint32_t> bits(csk::CullMask const& m, cudaStream_t stream) {
     std::vector<uint32_t> v(kWords);
     EXPECT_EQ(cudaMemcpyAsync(v.data(), m.view().bits, kWords * sizeof(uint32_t),
                               cudaMemcpyDeviceToHost, stream),
@@ -65,9 +65,9 @@ TEST(GpuCullMask, MarksAndKeepsAsTheCpuMask) {
         ASSERT_TRUE(gd);
         csk::Device const cpu(csk::DeviceDesc::defaults());
         csk::CullMask host(cpu, radius);
-        csk::gpu::CullMask mask(gd, radius);
+        csk::CullMask mask(gd, radius);
         ASSERT_TRUE(mask);
-        csk::gpu::CullMask const copy = mask; // retained: the same bits
+        csk::CullMask const copy = mask; // retained: the same bits
         EXPECT_EQ(copy.view().bits, mask.view().bits);
         EXPECT_EQ(mask.view().inv_cell, host.view().inv_cell);
         EXPECT_TRUE(bits(mask, stream.s) == none);
@@ -118,10 +118,10 @@ TEST(GpuCullMask, MarksAndKeepsAsTheCpuMask) {
     }
 }
 
-// The mask holds 512 KiB of the device's memory, from its allocator and against its budget,
-// until its release. A CPU device, a radius that is not finite and positive or whose cells'
-// edge does not invert, and an allocation the host or the budget refuses make none, with the
-// error on the device asked; without a mask, clear fails and the view keeps every photon.
+// The mask holds 512 KiB of the device's memory, from its allocator and against its budget, until
+// its release. A radius that is not finite and positive or whose cells' edge does not invert, and
+// an allocation the host or the budget refuses make none, with the error on the device asked;
+// without a mask, clear fails and the view keeps every photon.
 TEST(GpuCullMask, HoldsItsBitsAndRefuses) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -131,45 +131,41 @@ TEST(GpuCullMask, HoldsItsBitsAndRefuses) {
     ASSERT_TRUE(gd);
     int64_t const bytes = csk::detail::kCullCells / 8;
     {
-        csk::gpu::CullMask const mask(gd, 0.5f);
+        csk::CullMask const mask(gd, 0.5f);
         ASSERT_TRUE(mask);
         EXPECT_EQ(h.held, bytes);
         EXPECT_EQ(gd.stat("memory.bytes"), static_cast<double>(bytes));
         CSKCullMaskData d{};
-        EXPECT_TRUE(cskGpuCullMaskGetData(mask.get(), &d));
+        EXPECT_TRUE(cskCullMaskGetData(mask.get(), &d));
         EXPECT_NE(d.bits, nullptr);
         EXPECT_EQ(d.inv_cell, 1.0f);
-        EXPECT_FALSE(cskGpuCullMaskGetData(mask.get(), nullptr));
+        EXPECT_FALSE(cskCullMaskGetData(mask.get(), nullptr));
     }
     EXPECT_EQ(h.held, 0);
     EXPECT_EQ(h.allocs, h.frees);
     EXPECT_EQ(gd.stat("memory.bytes"), 0.0);
 
-    csk::Device const cpu(csk::DeviceDesc::defaults());
-    EXPECT_EQ(cskNewGpuCullMask(cpu.get(), 0.5f), nullptr);
     std::string m;
-    EXPECT_EQ(cpu.error(&m), CSK_ERROR_INVALID_ARGUMENT);
-    EXPECT_NE(m.find("not a GPU device"), std::string::npos) << m;
     for (float r : {0.0f, -1.0f, std::numeric_limits<float>::infinity(), kNaN, 1e-39f}) {
-        EXPECT_FALSE(csk::gpu::CullMask(gd, r)) << r;
+        EXPECT_FALSE(csk::CullMask(gd, r)) << r;
         EXPECT_EQ(gd.error(&m), CSK_ERROR_INVALID_ARGUMENT) << r;
         EXPECT_NE(m.find("radius"), std::string::npos) << m;
     }
     h.refuse = 1;
-    EXPECT_FALSE(csk::gpu::CullMask(gd, 0.5f));
+    EXPECT_FALSE(csk::CullMask(gd, 0.5f));
     EXPECT_EQ(gd.error(), CSK_ERROR_OUT_OF_MEMORY);
     ASSERT_TRUE(gd.set_memory_budget(bytes - 1));
-    EXPECT_FALSE(csk::gpu::CullMask(gd, 0.5f));
+    EXPECT_FALSE(csk::CullMask(gd, 0.5f));
     EXPECT_EQ(gd.error(&m), CSK_ERROR_OUT_OF_MEMORY);
     EXPECT_NE(m.find("budget"), std::string::npos) << m;
     ASSERT_TRUE(gd.set_memory_budget(0));
     EXPECT_EQ(h.held, 0);
 
-    csk::gpu::CullMask none;
+    csk::CullMask none;
     EXPECT_FALSE(none.clear());
     EXPECT_EQ(none.view().bits, nullptr);
     EXPECT_TRUE(none.view().keeps({0.0f, 0.0f, 0.0f}));
-    EXPECT_FALSE(cskGpuCullMaskGetData(nullptr, nullptr));
+    EXPECT_FALSE(cskCullMaskGetData(nullptr, nullptr));
 }
 
 // With a CUDA error of the host's pending, a clear leaves every mark and a creation allocates
@@ -181,7 +177,7 @@ TEST(GpuCullMask, LeavesAnErrorNotItsOwn) {
     Refuser h;
     csk::gpu::Device const gd = on(0, stream.s, nullptr, &h);
     ASSERT_TRUE(gd);
-    csk::gpu::CullMask mask(gd, 0.5f);
+    csk::CullMask mask(gd, 0.5f);
     ASSERT_TRUE(mask);
     DeviceArray<Ball> const all(std::vector<Ball>{{{0.0f, 0.0f, 0.0f}, kNaN}});
     queue_marks(mask.view(), all.get(), 1, stream.s);
@@ -194,7 +190,7 @@ TEST(GpuCullMask, LeavesAnErrorNotItsOwn) {
     EXPECT_FALSE(mask.clear());
     EXPECT_EQ(gd.error(&m), CSK_ERROR_DEVICE);
     EXPECT_NE(m.find("pending"), std::string::npos) << m;
-    EXPECT_FALSE(csk::gpu::CullMask(gd, 0.5f));
+    EXPECT_FALSE(csk::CullMask(gd, 0.5f));
     EXPECT_EQ(gd.error(), CSK_ERROR_DEVICE);
     EXPECT_EQ(h.allocs, allocs);
     EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);

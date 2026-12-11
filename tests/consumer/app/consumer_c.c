@@ -28,7 +28,7 @@ int main(void) {
     CSKGpuPhotonMapData gdata, gbuilt_data;
     CSKGpuDepositsDesc store_desc;
     CSKGpuDeposits store;
-    CSKGpuCullMask gcull;
+    CSKCullMask cull;
     CSKGpuDepositArrays arrays;
     CSKPhotonMap map;
     CSKPhotonMapData data;
@@ -153,11 +153,10 @@ int main(void) {
         (g && (!cskGpuPhotonMapGetData(gbuilt, &gbuilt_data) || gbuilt_data.count != 0)))
         return 1;
     cskReleaseGpuDeposits(store);
-    /* A GPU cull mask: device memory for the host's device code, or refused. */
-    gcull = cskNewGpuCullMask(g ? g : d, 1.0f);
-    if (!gcull != !g)
+    cull = cskNewCullMask(g ? g : d, 1.0f);
+    if (!cull || !cskCullMaskClear(cull))
         return 1;
-    cskReleaseGpuCullMask(gcull);
+    cskReleaseCullMask(cull);
     cskReleaseGpuPhotonMap(gbuilt);
     cskRetainGpuPhotonMap(gmap);
     cskReleaseGpuPhotonMap(gmap);

@@ -420,24 +420,6 @@ template <class R> class Beams : public Handle<CSKGpuBeams, cskRetainGpuBeams, c
     }
 };
 
-// csk::CullMask with its bits on the device: view() marks and tests in the host's device code.
-class CullMask : public Handle<CSKGpuCullMask, cskRetainGpuCullMask, cskReleaseGpuCullMask> {
-  public:
-    CullMask() = default;
-    CullMask(Device const& d, float radius) : Handle(cskNewGpuCullMask(d.get(), radius)) {}
-
-    // Unmarks every cell, queued on the device's stream: before the pass's marks there.
-    bool clear() { return cskGpuCullMaskClear(get()); }
-    // Device pointers, valid while the mask lives; without a mask, the default view, which
-    // keeps every photon.
-    CullMaskView view() const {
-        CSKCullMaskData d{};
-        if (!cskGpuCullMaskGetData(get(), &d))
-            return {};
-        return {d.bits, d.inv_cell};
-    }
-};
-
 } // namespace gpu
 CSK_NAMESPACE_END
 

@@ -362,32 +362,26 @@ CSK_API bool cskPhotonMapGather(CSKPhotonMap map, const CSKQuery* query, CSKKern
 
 /* -------------------------------------------------------------- cull masks */
 
-/* Photon culling [Kern et al. 2023 sec. 3.7]: 2^22 hash cells, a bit each, marked around
-   the points where photons will be collected, before the photons are stored, so a pass
-   keeps only those a lookup can find; cull.h says where that is valid. It leaves the
-   estimate unchanged only for radii the stored set does not set (PerQuery, Global,
-   Deposited), never for Knn. The bits are 512 KiB against the budget. */
+/* Photon culling [Kern et al. 2023 sec. 3.7]: 2^22 hash cells, a bit each, marked around the
+   points where photons will be collected, so a pass keeps only those a lookup can find (cull.h).
+   The estimate is unchanged only for radii the stored set does not set (PerQuery, Global,
+   Deposited), never for Knn. 512 KiB against the budget, in the device's memory. */
 typedef struct CSKCullMaskImpl* CSKCullMask;
 
-/* What the core's csk::CullMaskView reads. */
+/* What csk::CullMaskView reads, valid while the mask lives. */
 typedef struct CSKCullMaskData {
     uint32_t* bits; /* 2^22, set by relaxed atomic ORs */
     float inv_cell; /* 1 / the cells' edge */
 } CSKCullMaskData;
 
-/* Cells of edge 2 x radius, Kern's for lookups of radius up to `radius`, which is finite
-   and > 0 (a wider ball marks more cells); none marked. */
+/* Cells of edge 2 x radius, for lookups of radius up to `radius` (finite, > 0); none marked.
+   On a GPU device it syncs. */
 CSK_API CSKCullMask cskNewCullMask(CSKDevice device, float radius) CSK_NOEXCEPT;
 CSK_API void cskRetainCullMask(CSKCullMask mask) CSK_NOEXCEPT;
 CSK_API void cskReleaseCullMask(CSKCullMask mask) CSK_NOEXCEPT;
-/* Unmarks every cell; between passes, as builds run. */
+/* Unmarks every cell, between passes; on a GPU device, queued on its stream. */
 CSK_API bool cskCullMaskClear(CSKCullMask mask) CSK_NOEXCEPT;
-/* Valid while the mask lives. */
 CSK_API bool cskCullMaskGetData(CSKCullMask mask, CSKCullMaskData* data) CSK_NOEXCEPT;
-/* csk::CullMaskView's mark, from any thread, and keeps, not inlined: for bindings and tests.
-   Without a mask, keeps is true, as the default view's. */
-CSK_API bool cskCullMaskMark(CSKCullMask mask, const float x[3], float r) CSK_NOEXCEPT;
-CSK_API bool cskCullMaskKeeps(CSKCullMask mask, const float x[3]) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------ guides */
 

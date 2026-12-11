@@ -25,10 +25,11 @@ inline void release(CSKDeviceImpl* d) noexcept {
         delete d;
 }
 
-// An object of the C ABI; it keeps its device alive.
+// An object of the C ABI; it keeps its device alive. Virtual: a concept's CPU and GPU classes
+// are deleted through its handle type.
 struct Object {
     explicit Object(CSKDeviceImpl* d) : device(d) { retain(d); }
-    ~Object() { release(device); }
+    virtual ~Object() { release(device); }
     Object(Object const&) = delete;
     Object& operator=(Object const&) = delete;
 

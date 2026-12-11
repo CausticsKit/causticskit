@@ -298,10 +298,10 @@ class CullMask : public Handle<CSKCullMask, cskRetainCullMask, cskReleaseCullMas
     CullMask() = default;
     CullMask(Device const& d, float radius) : Handle(cskNewCullMask(d.get(), radius)) {}
 
-    // Unmarks every cell, between passes.
+    // Unmarks every cell, between passes; on a GPU device, queued on its stream.
     bool clear() { return cskCullMaskClear(get()); }
-    // Marks and tests, valid while the mask lives; without a mask, the default view, which
-    // keeps every photon.
+    // Marks and tests, in the device's memory; without a mask, the default view, which keeps
+    // every photon.
     CullMaskView view() const {
         CSKCullMaskData d{};
         if (!cskCullMaskGetData(get(), &d))

@@ -67,7 +67,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
         csk::gpu::BeamMap bm;
         csk::gpu::Guide guide;
         csk::gpu::Deposits<RgbPhoton> dep;
-        csk::gpu::CullMask cull;
+        csk::CullMask cull;
         csk::gpu::Beams<csk::RgbBeam> beams;
         csk::gpu::Pairs pairs;
         csk::gpu::Queries queries; // the store's deposits, taken before the fault
@@ -97,7 +97,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
         ASSERT_TRUE(o[i].dep.compact(8)); // a store for the Download after the fault
         o[i].queries = csk::gpu::Queries(o[i].dep.arrays());
         ASSERT_EQ(o[i].queries.count, 8u);
-        o[i].cull = csk::gpu::CullMask(gdev[i], 1.0f);
+        o[i].cull = csk::CullMask(gdev[i], 1.0f);
         ASSERT_TRUE(o[i].cull);
         o[i].pairs = csk::gpu::Pairs(gdev[i], 8);
         ASSERT_TRUE(o[i].pairs);

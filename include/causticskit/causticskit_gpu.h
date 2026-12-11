@@ -696,21 +696,6 @@ CSK_API bool cskGpuBeamMapFindPairs(CSKGpuBeamMap map, const CSKGpuBeamQueries* 
                                     CSKGpuPairs pairs, CSKPhotonRangeFunction use,
                                     void* user) CSK_NOEXCEPT;
 
-/* -------------------------------------------------------------- cull masks */
-
-/* A cull mask (cskNewCullMask) whose bits are on the GPU device, for the host's device code:
-   csk::CullMaskView marks and tests there as on the CPU. 512 KiB against the device's budget. */
-typedef struct CSKGpuCullMaskImpl* CSKGpuCullMask;
-
-/* cskNewCullMask's cells and radius, none marked. Syncs. */
-CSK_API CSKGpuCullMask cskNewGpuCullMask(CSKDevice gpu, float radius) CSK_NOEXCEPT;
-CSK_API void cskRetainGpuCullMask(CSKGpuCullMask mask) CSK_NOEXCEPT;
-CSK_API void cskReleaseGpuCullMask(CSKGpuCullMask mask) CSK_NOEXCEPT;
-/* Unmarks every cell, on the stream; no sync. */
-CSK_API bool cskGpuCullMaskClear(CSKGpuCullMask mask) CSK_NOEXCEPT;
-/* Device memory, valid while the mask lives. No CUDA call. */
-CSK_API bool cskGpuCullMaskGetData(CSKGpuCullMask mask, CSKCullMaskData* data) CSK_NOEXCEPT;
-
 CSK_API_NAMESPACE_END
 #if defined(__cplusplus) && !defined(CAUSTICSKIT_API_NAMESPACE)
 }
