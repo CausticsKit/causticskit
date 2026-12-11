@@ -784,6 +784,76 @@ TEST(PhotonMap, PickAveragesToTheGather) {
         }
 }
 
+// CK20 6.1 picks in proportion to energy / r^2, the Uniform kernel's weight, and estimates with a
+// smooth kernel, here by the Cone over Uniform ratio at the pick; Kernel::Cone picks in
+// proportion to the Cone's weight itself. Over RGB photons both average to the Cone's gather, and
+// the Cone's pick has the lower variance (PLAN.md 44).
+TEST(PhotonMap, TheConesPickHasLessVarianceThanCK20s) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Pass p = fill(d.get(), caustic_photons(5000, 5));
+    CSKRadiusDesc const r = knn(16, 10.f);
+    ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
+    csk::PhotonMapView<Payload> const m = view(data(map.get()));
+    // Colours of their own: under grey flux the Cone's pick is its gather at every u.
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> c(0.05f, 1.f);
+    std::vector<csk::Vec3f> rgb(m.n);
+    for (uint32_t i = 0; i < m.n; ++i)
+        rgb[i] = m[i].flux.x * csk::Vec3f{c(rng), c(rng), c(rng)};
+    auto const lum = [&](uint32_t i) { return kLum(rgb[i]); };
+    // The focus, its flank and the sparse plane at the photons' own radii, and the first two
+    // clipped, as at a pixel footprint, to radii that still hold photons.
+    struct Case {
+        csk::Vec3f x;
+        float r_g;
+    };
+    for (Case const cs : {Case{{0.52f, 0.49f, 0.f}, 0.f}, Case{{0.52f, 0.49f, 0.f}, 0.004f},
+                          Case{{0.6f, 0.45f, 0.f}, 0.f}, Case{{0.6f, 0.45f, 0.f}, 0.01f},
+                          Case{{0.2f, 0.8f, 0.f}, 0.f}}) {
+        csk::Query q;
+        q.x = cs.x;
+        q.r = cs.r_g;
+        double full[3] = {};
+        int found = 0;
+        csk::gather(m, q, csk::Kernel::Cone, [&](uint32_t i, float w) {
+            ++found;
+            for (int ch = 0; ch < 3; ++ch)
+                full[ch] += double(w * rgb[i][ch]);
+        });
+        double var[2] = {};
+        for (int ck20 = 0; ck20 < 2; ++ck20) {
+            double mean[3] = {}, sq[3] = {};
+            int const S = 100000;
+            for (int s = 0; s < S; ++s) {
+                q.u = (static_cast<float>(s) + 0.5f) / static_cast<float>(S);
+                csk::Picked const pk =
+                    csk::pick(m, q, ck20 ? csk::Kernel::Uniform : csk::Kernel::Cone, lum);
+                ASSERT_TRUE(pk);
+                float f = pk.scale;
+                if (ck20) {
+                    float const d2 = length_squared(m.nodes[pk.index].pos - q.x);
+                    float const rr = csk::kernel_radius(m.nodes[pk.index].radius, q.r);
+                    f *= csk::kernel(csk::Kernel::Cone, 1.f, d2, rr) /
+                         csk::kernel(csk::Kernel::Uniform, 1.f, d2, rr);
+                }
+                for (int ch = 0; ch < 3; ++ch) {
+                    double const e = double(rgb[pk.index][ch] * f);
+                    mean[ch] += e / S;
+                    sq[ch] += e * e / S;
+                }
+            }
+            for (int ch = 0; ch < 3; ++ch) {
+                EXPECT_NEAR(mean[ch], full[ch], 1e-3 * full[ch]) << ck20 << " " << ch;
+                var[ck20] += sq[ch] - mean[ch] * mean[ch];
+            }
+        }
+        EXPECT_LT(var[0], var[1]) << "x " << cs.x.x << " r_g " << cs.r_g;
+        std::printf("x (%.2f, %.2f) r_g %.3f, %d photons: variance Cone / CK20 %.3f\n",
+                    double(cs.x.x), double(cs.x.y), double(cs.r_g), found, var[0] / var[1]);
+    }
+}
+
 namespace {
 
 using Pairs = std::vector<std::pair<uint32_t, float>>;

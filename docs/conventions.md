@@ -218,7 +218,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   integral), `cskGpuPhotonMapDownload` and `CopyFrom`, both stores' Compact and Download, and
   each search of `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its pairs'
   count. `cskGpuGuideDiscard`, both stores' Clear, `cskGpuCullMaskClear` and
-  `cskGpuPhotonMapPick` queue their work and return. A map's clear queues none, though its
+  `cskGpuPhotonMapPick` queue their work and return, but for a picks object's first pick
+  under an IAS or GAS, whose pipeline waits. A map's clear queues none, though its
   free may wait for the device (below).
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload, download
   or copy at the map's generation, a guide upload with nothing to copy, a deposits' Compact
@@ -294,7 +295,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 
 - The hit programs read the words as the caller wrote them: `photon_intersection<H>`
   names pick's H, and `gather_anyhit<V>` the visitor's type. Attribute 0 holds a
-  photon's weight.
+  photon's weight; `photon_intersection_seen` adds its weight at its own radius as
+  attribute 1.
 - Hit group: the map's GAS has one SBT record, so OptiX's SBT index is the instance's
   offset plus `Trace::sbt_offset`. Under `CSK_GPU_ACCEL_IAS` the instance's offset and
   visibility mask are `CSKGpuMapDesc`'s `sbt_offset` and `visibility_mask` (by default 0
@@ -326,7 +328,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - `numPayloadValues` at least the lookup's words, or, with payload types
   (`OptixModuleCompileOptions::payloadTypes`, `numPayloadValues` 0), a type whose
   semantics let the lookup's programs read and write those words; `numAttributeValues`
-  at least 1 (attribute 0), which OptiX's minimum of 2 covers.
+  at least 1 (attribute 0), or 2 with `photon_intersection_seen`, which OptiX's minimum
+  of 2 covers.
 - A miss program, which may be empty; `maxTraceDepth` 2 where a closest-hit looks up.
   Direct callables cannot trace, so a host that shades there or in plain kernels walks
   `view<R>()`, credits a find's pairs (`find_pairs`), takes the library's picks (`pick`) or

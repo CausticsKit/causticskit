@@ -113,9 +113,9 @@ struct PickParams {
     uint32_t first;
 };
 
-// Stores the params where a launch reads them, in a kernel queued on `stream`. A cudaError_t.
-int store_params(PairParams* to, PairParams const& p, void* stream) noexcept;
-int store_params(PickParams* to, PickParams const& p, void* stream) noexcept;
+// Stores the params, PairParams or PickParams, where a launch reads them, in a kernel queued on
+// `stream`. A cudaError_t.
+template <class P> int store_params(P* to, P const& p, void* stream) noexcept;
 
 // Queues on `stream` the picks of queries [first, first + n), n > 0, over a NONE map's kd walk
 // (csk::pick) of records `record_bytes` apart. A cudaError_t.

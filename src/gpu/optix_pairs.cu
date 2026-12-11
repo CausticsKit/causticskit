@@ -14,7 +14,8 @@
 CSK_NAMESPACE_USE
 using csk::detail::PairParams;
 
-// Defined, as a PTX module's are (mr-sanders march.cu): whole-program PTX has no externs.
+// Defined: whole-program compilation, as a PTX module's, refuses extern __constant__ (CUDA C++
+// Programming Guide, device memory space specifiers).
 extern "C" {
 __constant__ PairParams params;
 }

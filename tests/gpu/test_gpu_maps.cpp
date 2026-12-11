@@ -3008,8 +3008,8 @@ struct PickOut {
     bool operator==(PickOut const& o) const { return index == o.index && scale == o.scale; }
 };
 
-// The CPU's picks of the first `live` queries with seen's credits (csk::guide::credit), and the
-// deposits each could pick.
+// The CPU's picks of the first `live` queries, the deposits each could pick, and their credits
+// (csk::guide::credit) by brute force: each deposit within its own radius.
 struct CpuPicks {
     std::vector<Picked> picks;
     std::vector<std::vector<uint32_t>> could;
@@ -3022,11 +3022,14 @@ CpuPicks cpu_picks(csk::PhotonMap const& m, std::vector<Query> const& qs,
     c.credits.assign(cells, 0);
     guide::FeedbackView const fb{c.credits.data(), nullptr, cells};
     for (uint32_t i = 0; i < live; ++i) {
-        c.picks.push_back(pick(
-            v, qs[i], k, [&](uint32_t d) { return flux_energy(v[d]); }, AcceptAll{},
-            [&](uint32_t d, float w) {
-                guide::credit(fb, guide::Channel::Surface, v[d].guide, credit[i] * w);
-            }));
+        c.picks.push_back(pick(v, qs[i], k, [&](uint32_t d) { return flux_energy(v[d]); }));
+        for (uint32_t d = 0; d < v.n; ++d) {
+            float const own = v.nodes[d].radius, d2 = length_squared(v.nodes[d].pos - qs[i].x);
+            float const t = time_kernel(v.times ? v.times + d : nullptr, qs[i].time);
+            if (d2 < own * own)
+                guide::credit(fb, guide::Channel::Surface, v[d].guide,
+                              credit[i] * (kernel(k, flux_energy(v[d]), d2, own) * t));
+        }
         std::vector<uint32_t> could;
         gather(v, qs[i], k, [&](uint32_t d, float w) {
             if (w > 0.0f)
@@ -3053,7 +3056,8 @@ csk::Guide pairs_guide(csk::Device const& d) {
 // deposit within its own radius: a Knn map at clipped queries under the Uniform kernel, and a
 // timed one with times under the Cone. The kd walk picks the CPU's deposit and scale; OptiX,
 // whose any-hit order is its own, a deposit the CPU's could pick, its scale times its energy the
-// CPU's sum. Queries from the device's count on keep their outputs, and credit nothing.
+// CPU's sum. Queries from the device's count on keep their outputs, and credit nothing; nor
+// does a pick without credit weights or a guide.
 TEST(GpuPicks, AreTheCpuPicks) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -3097,7 +3101,6 @@ TEST(GpuPicks, AreTheCpuPicks) {
         d.kernel = timed ? CSK_KERNEL_CONE : CSK_KERNEL_UNIFORM;
         d.energy = kFluxEnergy;
         d.u = du.get();
-        d.credit = dc.get();
         d.guide_offset = offsetof(RgbPhoton, guide);
         d.count = dcount.get();
         PickOut const untouched{0xDEADBEEFu, -1.0f};
@@ -3105,29 +3108,37 @@ TEST(GpuPicks, AreTheCpuPicks) {
             SCOPED_TRACE(testing::Message() << "timed " << timed << " accel " << accel);
             csk::gpu::PhotonMap g(gd, with(accel));
             ASSERT_TRUE(g.upload(m));
-            DeviceArray<PickOut> const out(std::vector<PickOut>(nq, untouched));
-            d.index = &out.get()->index;
-            d.scale = &out.get()->scale;
-            d.index_stride = d.scale_stride = sizeof(PickOut);
-            ASSERT_TRUE(g.pick(strided(dq.get(), nq, timed), d, picks, &gg));
-            std::vector<PickOut> const got = download(out.get(), nq);
-            for (uint32_t i = 0; i < nq; ++i) {
-                if (i >= live) {
-                    EXPECT_EQ(got[i], untouched) << i;
-                    continue;
+            // Credited; without credit weights; with them but no guide.
+            for (int mode = 0; mode < 3; ++mode) {
+                SCOPED_TRACE(testing::Message() << "mode " << mode);
+                DeviceArray<PickOut> const out(std::vector<PickOut>(nq, untouched));
+                d.index = &out.get()->index;
+                d.scale = &out.get()->scale;
+                d.index_stride = d.scale_stride = sizeof(PickOut);
+                d.credit = mode == 1 ? nullptr : dc.get();
+                ASSERT_TRUE(
+                    g.pick(strided(dq.get(), nq, timed), d, picks, mode == 2 ? nullptr : &gg));
+                std::vector<PickOut> const got = download(out.get(), nq);
+                for (uint32_t i = 0; i < nq; ++i) {
+                    if (i >= live) {
+                        EXPECT_EQ(got[i], untouched) << i;
+                        continue;
+                    }
+                    Picked const& p = want.picks[i];
+                    if (accel == CSK_GPU_ACCEL_NONE || !p) {
+                        EXPECT_EQ(got[i], (PickOut{p.index, p.scale})) << i;
+                        continue;
+                    }
+                    std::vector<uint32_t> const& could = want.could[i];
+                    ASSERT_NE(std::find(could.begin(), could.end(), got[i].index), could.end())
+                        << i;
+                    float const sum = p.scale * flux_energy(v[p.index]);
+                    EXPECT_NEAR(got[i].scale * flux_energy(v[got[i].index]), sum, 1e-5f * sum) << i;
                 }
-                Picked const& p = want.picks[i];
-                if (accel == CSK_GPU_ACCEL_NONE || !p) {
-                    EXPECT_EQ(got[i], (PickOut{p.index, p.scale})) << i;
-                    continue;
-                }
-                std::vector<uint32_t> const& could = want.could[i];
-                ASSERT_NE(std::find(could.begin(), could.end(), got[i].index), could.end()) << i;
-                float const sum = p.scale * flux_energy(v[p.index]);
-                EXPECT_NEAR(got[i].scale * flux_energy(v[got[i].index]), sum, 1e-5f * sum) << i;
+                EXPECT_EQ(download(gg.feedback().surface, cells),
+                          mode ? std::vector<uint64_t>(cells, 0) : want.credits);
+                ASSERT_TRUE(gg.discard());
             }
-            EXPECT_EQ(download(gg.feedback().surface, cells), want.credits);
-            ASSERT_TRUE(gg.discard());
         }
     }
     EXPECT_EQ(gd.error(), CSK_ERROR_NONE);

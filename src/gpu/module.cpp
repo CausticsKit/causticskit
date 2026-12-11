@@ -53,7 +53,7 @@ CUdeviceptr ptr(DeviceMemory const& m) {
 // The photon find: gather's pointer in two payload words, report's weight in one attribute. The
 // beam find: the beam in one attribute, and as many payload words, since OptiX checks every
 // program of the module against them (OPTIX_ERROR_INVALID_PAYLOAD_ACCESS). The pick: optix::pick's
-// six words, report_seen's two attributes.
+// six words, photon_intersection_seen's two attributes.
 Module::Layout const Module::kPairs{
     pairs_ptx, &pairs_ptx_size,   sizeof(PairParams),      2,
     1,         "__raygen__pairs", "__intersection__pairs", "__anyhit__pairs"};
@@ -77,20 +77,15 @@ Module::~Module() {
     destroy();
 }
 
-void Module::launch(PairParams const& p, uint32_t n) {
-    run(p, n);
-}
-void Module::launch(PickParams const& p, uint32_t n) {
-    run(p, n);
-}
-
-template <class P> void Module::run(P const& p, uint32_t n) {
+template <class P> void Module::launch(P const& p, uint32_t n) {
     auto const s = stream(*device->gpu);
     check_cuda(store_params(static_cast<P*>(params.get()), p, s), "the launch params' store");
     check_optix(table(device),
                 table(device).optixLaunch(pipeline, s, ptr(params), sizeof(p), &sbt, n, 1, 1),
                 "optixLaunch");
 }
+template void Module::launch(PairParams const&, uint32_t);
+template void Module::launch(PickParams const&, uint32_t);
 
 void Module::create(Layout const& l) {
     auto const& t = table(device);

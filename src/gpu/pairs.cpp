@@ -43,6 +43,25 @@ csk::detail::QueryArrays query_arrays(CSKGpuQueries const& q) {
 }
 
 // A find's map, which must call each primitive's any-hit once (optix_programs.h).
+csk::PhotonMapView<unsigned char> kd_view(CSKGpuPhotonMapData const& m) {
+    return {reinterpret_cast<csk::PhotonNode const*>(m.nodes),
+            static_cast<unsigned char const*>(m.records),
+            reinterpret_cast<csk::PhotonTime const*>(m.times),
+            m.count,
+            {m.lo[0], m.lo[1], m.lo[2]},
+            {m.hi[0], m.hi[1], m.hi[2]}};
+}
+
+csk::detail::NodeMap node_map(CSKGpuPhotonMapImpl const& map, CSKGpuPhotonMapData const& m) {
+    auto const pitch = static_cast<uint32_t>(map.pitch());
+    return {static_cast<unsigned char const*>(m.photons),
+            reinterpret_cast<csk::PhotonTime const*>(m.times),
+            map.gas(),
+            m.count,
+            pitch,
+            pitch - static_cast<uint32_t>(sizeof(csk::PhotonNode))};
+}
+
 void check_any_hit(CSKGpuMapDesc const& d, char const* what) {
     if (d.accel != CSK_GPU_ACCEL_NONE &&
         ((d.geometry_flags & OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT) ||
@@ -155,26 +174,12 @@ void CSKGpuPairsImpl::find(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& 
             [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
                 auto const s = stream(*device->gpu);
                 if (walk) {
-                    csk::PhotonMapView<unsigned char> const v{
-                        reinterpret_cast<csk::PhotonNode const*>(m.nodes),
-                        static_cast<unsigned char const*>(m.records),
-                        reinterpret_cast<csk::PhotonTime const*>(m.times),
-                        m.count,
-                        {m.lo[0], m.lo[1], m.lo[2]},
-                        {m.hi[0], m.hi[1], m.hi[2]}};
-                    check_cuda(csk::detail::find_pairs_kd(v, queries, first, n, sink, s),
+                    check_cuda(csk::detail::find_pairs_kd(kd_view(m), queries, first, n, sink, s),
                                "cskGpuPhotonMapFindPairs: the kd walk");
                     return;
                 }
-                auto const pitch = static_cast<uint32_t>(map.pitch());
-                csk::detail::NodeMap const nodes{
-                    static_cast<unsigned char const*>(m.photons),
-                    reinterpret_cast<csk::PhotonTime const*>(m.times),
-                    map.gas(),
-                    m.count,
-                    pitch,
-                    pitch - static_cast<uint32_t>(sizeof(csk::PhotonNode))};
-                photons_->launch({nodes, queries, {}, sink, first}, n);
+                photons_->launch(
+                    csk::detail::PairParams{node_map(map, m), queries, {}, sink, first}, n);
             });
 }
 
@@ -194,13 +199,17 @@ void CSKGpuPairsImpl::find(CSKGpuBeamMapImpl const& map, CSKGpuBeamQueries const
                                       q.stride ? q.stride : uint32_t{sizeof(CSKBeamQuery)}};
     batches("cskGpuBeamMapFindPairs", q.count, m.count, &beams_, csk::detail::Module::kBeamPairs,
             use, user, [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
-                beams_->launch({{}, {}, beams, sink, first}, n);
+                beams_->launch(csk::detail::PairParams{{}, {}, beams, sink, first}, n);
             });
 }
 
 CSKGpuPicksImpl::CSKGpuPicksImpl(CSKDeviceImpl* d) : Object(d) {}
 
-CSKGpuPicksImpl::~CSKGpuPicksImpl() = default;
+// OptiX does not promise that destroying a pipeline waits for its launches.
+CSKGpuPicksImpl::~CSKGpuPicksImpl() {
+    if (pipeline_)
+        (void)cudaStreamSynchronize(stream(*device->gpu));
+}
 
 void CSKGpuPicksImpl::pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& q,
                            CSKGpuPickDesc const& d, CSKGpuGuideImpl const* guide) {
@@ -236,27 +245,11 @@ void CSKGpuPicksImpl::pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& 
         auto const f = static_cast<uint32_t>(first);
         auto const n =
             static_cast<uint32_t>((std::min)(uint64_t{q.count} - first, uint64_t{1} << 30));
-        if (walk) {
-            csk::PhotonMapView<unsigned char> const v{
-                reinterpret_cast<csk::PhotonNode const*>(m.nodes),
-                static_cast<unsigned char const*>(m.records),
-                reinterpret_cast<csk::PhotonTime const*>(m.times),
-                m.count,
-                {m.lo[0], m.lo[1], m.lo[2]},
-                {m.hi[0], m.hi[1], m.hi[2]}};
-            check_cuda(csk::detail::pick_kd(v, m.record_bytes, queries, a, e, k, f, n, s),
+        if (walk)
+            check_cuda(csk::detail::pick_kd(kd_view(m), m.record_bytes, queries, a, e, k, f, n, s),
                        "cskGpuPhotonMapPick: the kd walk");
-        } else {
-            auto const pitch = static_cast<uint32_t>(map.pitch());
-            csk::detail::NodeMap const nodes{bytes(m.photons),
-                                             reinterpret_cast<csk::PhotonTime const*>(m.times),
-                                             map.gas(),
-                                             m.count,
-                                             pitch,
-                                             pitch -
-                                                 static_cast<uint32_t>(sizeof(csk::PhotonNode))};
-            pipeline_->launch(csk::detail::PickParams{nodes, queries, a, e, k, f}, n);
-        }
+        else
+            pipeline_->launch(csk::detail::PickParams{node_map(map, m), queries, a, e, k, f}, n);
         first += n;
     }
 }

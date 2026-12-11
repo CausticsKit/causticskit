@@ -498,7 +498,11 @@ typedef struct CSKRecordEnergy {
    4. */
 typedef struct CSKGpuPickDesc {
     uint32_t size;
-    CSKKernel kernel;       /* the pick's and the credits' (CK20's 1/r^2: UNIFORM, the default) */
+    /* The pick's and the credits'. UNIFORM, the default, is CK20 6.1's CDF, energy / r^2, and its
+       credits, but a box estimate: CK20 estimates with a smooth kernel, which a host gets by
+       multiplying the pick by csk::kernel's CONE over UNIFORM weight at the deposit. CONE picks
+       in proportion to the cone's estimate itself, lower in variance (PLAN.md 44). */
+    CSKKernel kernel;
     CSKRecordEnergy energy; /* the pick's weight */
     const float* u;         /* each query's uniform in [0, 1) (csk::Query::u) */
     uint32_t u_stride;
@@ -509,12 +513,14 @@ typedef struct CSKGpuPickDesc {
     /* Visibility [CK20 5]: with credit and a guide's feedback, each query credits each deposit
        within its own radius, unclipped, credit times its weight there (the kernel at that radius,
        energy and time kernel) to the guide's Surface cell named by the uint32_t `guide_offset`
-       bytes into its record (csk::guide::credit). NULL: no credits. */
+       bytes into its record (csk::guide::credit). Over the queries a deposit reaches, that totals
+       its flux per unit query density, eq. 6's term, whatever the radii. NULL: no credits. */
     const float* credit;
     uint32_t credit_stride;
     uint32_t guide_offset;
     /* NULL, or a count in device memory: queries from *count on pick nothing and their outputs
-       are not written, for a host whose queue's length is on the device. */
+       are not written, for a host whose queue's length is on the device; none from the queries'
+       count on is read. */
     const uint32_t* count;
 } CSKGpuPickDesc;
 
@@ -527,7 +533,7 @@ static inline void cskGpuPickDescInit(CSKGpuPickDesc* d) {
 typedef struct CSKGpuPicksImpl* CSKGpuPicks;
 
 /* What a thread's picks need: made at its first pick in a map with an IAS or GAS, the library's
-   OptiX pipeline (about 280 B against the device's budget). */
+   OptiX pipeline (about 280 B against the device's budget). Its release waits for the stream. */
 CSK_API CSKGpuPicks cskNewGpuPicks(CSKDevice gpu) CSK_NOEXCEPT;
 CSK_API void cskRetainGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;
 CSK_API void cskReleaseGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;
@@ -535,12 +541,15 @@ CSK_API void cskReleaseGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;
 /* For each of queries [0, count), the Query of its x, r, time and u, csk::pick's one deposit, in
    proportion to the kernel at its clipped radius times its energy and time kernel [CK20 6.1], with
    the scale that turns its flux into the estimate; with credits, the visibility of every deposit
-   within its own radius (csk::pick's seen). Queued on the device's stream without waiting, so work
-   the host queues after it reads the outputs, and the guide's feedback stays the host's to collect
-   after the work. Under NONE, or in an empty map, a kernel picks by the kd walk; under an IAS or
-   GAS, the library's OptiX module over the map's GAS (csk::optix::pick), which needs the device's
-   OptiX context. The walk's pick is the CPU's; OptiX's any-hit order may pick another deposit for
-   the same u, from the same distribution, and the credits are the same.
+   within its own radius (csk::pick's seen). Every deposit in the radius is a candidate, as in
+   CK20; a host that tests candidates (csk::Query) traces csk::optix::pick in its own programs.
+   Queued on the device's stream without waiting, but for the first pick of a picks object in a
+   map with an IAS or GAS, whose pipeline waits for the stream; so work the host queues after it
+   reads the outputs, and the guide's feedback stays the host's to collect after the work. Under
+   NONE, or in an empty map, a kernel picks by the kd walk; under an IAS or GAS, the library's
+   OptiX module over the map's GAS (csk::optix::pick), which needs the device's OptiX context.
+   The walk's pick is the CPU's; OptiX's any-hit order may pick another deposit for the same u,
+   from the same distribution, and the credits are the same.
    Refused, changing nothing: null queries, desc or picks; picks or a guide of another device;
    queries as cskGpuPhotonMapFindPairs refuses them; a desc whose size is short, kernel unknown,
    channels not 1 to 4, or u, index or scale null where count > 0; energy or, with credits, the

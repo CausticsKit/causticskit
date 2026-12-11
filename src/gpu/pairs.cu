@@ -56,14 +56,12 @@ int pick_kd(PhotonMapView<unsigned char> const& m, uint32_t record_bytes, QueryA
     return cudaPeekAtLastError();
 }
 
-int store_params(PairParams* to, PairParams const& p, void* stream) noexcept {
+template <class P> int store_params(P* to, P const& p, void* stream) noexcept {
     store_kernel<<<1, 1, 0, static_cast<cudaStream_t>(stream)>>>(to, p);
     return cudaPeekAtLastError();
 }
-int store_params(PickParams* to, PickParams const& p, void* stream) noexcept {
-    store_kernel<<<1, 1, 0, static_cast<cudaStream_t>(stream)>>>(to, p);
-    return cudaPeekAtLastError();
-}
+template int store_params(PairParams*, PairParams const&, void*) noexcept;
+template int store_params(PickParams*, PickParams const&, void*) noexcept;
 
 } // namespace detail
 CSK_NAMESPACE_END

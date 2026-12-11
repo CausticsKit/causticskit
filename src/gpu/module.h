@@ -37,11 +37,10 @@ class Module {
 
     // Queues the launch over n indices on the device's stream, after a kernel that stores the
     // params there: its arguments are copied when it is queued, so neither waits.
-    void launch(PairParams const& p, uint32_t n);
-    void launch(PickParams const& p, uint32_t n);
+    // P is PairParams or PickParams.
+    template <class P> void launch(P const& p, uint32_t n);
 
   private:
-    template <class P> void run(P const& p, uint32_t n);
     void create(Layout const& l);
     void destroy() noexcept;
 

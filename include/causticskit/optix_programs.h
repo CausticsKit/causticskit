@@ -3,15 +3,15 @@
 // compiled by the host's nvcc or clang CUDA against its OptiX headers (7.0 or later).
 //
 // A lookup is a ray of length FLT_MIN at the query point, which each photon whose kernel holds
-// it reports (Evangelou et al. 2021's inverse radius search, as Kern et al. 2023 sec. 3.6 and
-// mr-sanders shade.cu:349-391 collect photons). Its any-hit ignores every hit, so tmax never
-// shrinks and traversal visits every box that holds the point. Only an any-hit is promised one
-// call a primitive, so the GAS needs OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL. The
-// pipeline needs custom primitives, one attribute word, the payload words below, a miss
-// program, which may be empty, and a trace depth of 2 where a closest-hit looks up. Launch
-// params that hold a Photons are declared extern __constant__, as the OptiX Programming Guide
-// (sec. 6.6) and mr-sanders (shade.cu:38) declare them; a definition initializes every
-// member, or Photons' initializers make its initialization dynamic, which CUDA refuses.
+// it reports (Evangelou et al. 2021's inverse radius search, as Kern et al. 2023 sec. 3.6
+// collect photons; mr-sanders' call sites are shade.cu:351-372). Its any-hit ignores every hit, so
+// tmax never shrinks and traversal visits every box that holds the point. Only an any-hit is
+// promised one call a primitive, so the GAS needs OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL.
+// The pipeline needs custom primitives, one attribute word (two for photon_intersection_seen), the
+// payload words below, a miss program, which may be empty, and a trace depth of 2 where a
+// closest-hit looks up. Launch params that hold a Photons are declared extern __constant__, as the
+// OptiX Programming Guide (sec. 6.6) declares them; a definition initializes every member, or
+// Photons' initializers make its initialization dynamic, which CUDA refuses.
 #pragma once
 
 #include <causticskit/gpu.h>
@@ -33,8 +33,7 @@ struct Trace {
 
 namespace detail {
 
-// The lookup ray: from x along +z over [0, FLT_MIN], at time 0, with no flags
-// (mr-sanders shade.cu:353-355).
+// The lookup ray: from x along +z over [0, FLT_MIN], at time 0, with no flags.
 template <class... Payload>
 __forceinline__ __device__ void trace(uint64_t handle, Vec3f x, Trace t, Payload&... p) {
     optixTrace(handle, {x.x, x.y, x.z}, {0.0f, 0.0f, 1.0f}, 0.0f, FLT_MIN, 0.0f,
@@ -43,7 +42,7 @@ __forceinline__ __device__ void trace(uint64_t handle, Vec3f x, Trace t, Payload
 }
 
 // The same ray with a pointer to the caller's stack in its last two payload words, low word
-// first (pbrt-v4's packPointer; mr-sanders march.cu's BeamGather).
+// first (pbrt-v4's packPointer).
 template <class T, class... Payload>
 __forceinline__ __device__ void trace_pointer(uint64_t handle, Vec3f x, Trace t, T const* data,
                                               Payload&... p) {
@@ -68,41 +67,28 @@ template <class H> __forceinline__ __device__ decltype(auto) host() {
 // csk::pick's walk weighs i (photon.h). Its record is loaded with its node, so that both loads
 // are issued before the radius test (driver 615.78 keeps that order; nothing forces it), and
 // weighed only inside its kernel radius (PLAN.md Q17; M3's ablation). M is a Photons<R>, or
-// any map with its n, handle, times, node(i) and [i].
-template <class M, class W, class A>
+// any map with its n, handle, times, node(i) and [i]. Seen, for a pick with seen (csk::pick):
+// photon i within its own radius reports, accept taking it, its weight at the clipped radius as
+// attribute 0, 0 beyond it, and at its own radius as attribute 1; the any-hit program tests
+// what it adds, as csk::pick does.
+template <bool Seen = false, class M, class W, class A>
 __forceinline__ __device__ void report(M const& m, Kernel k, float qr, float qt, W const& weight,
                                        A const& accept) {
     uint32_t const i = optixGetPrimitiveIndex();
     float3 const o = optixGetObjectRayOrigin();
     auto const record = m[i];
-    float const r = kernel_radius(m.node(i).radius, qr);
-    float const d2 = length_squared(m.node(i).pos - Vec3f{o.x, o.y, o.z});
-    if (!(d2 < r * r) || !accept(i))
-        return;
-    float const w =
-        kernel(k, weight(record), d2, r) * time_kernel(m.times ? m.times + i : nullptr, qt);
-    if (w > 0.0f && csk::detail::is_finite(w))
-        optixReportIntersection(optixGetRayTmax(), 0, __float_as_uint(w));
-}
-
-// report's for a pick with seen (csk::pick): photon i within its own radius reports, accept
-// taking it, its weight at the clipped radius as attribute 0, 0 beyond it, and at its own
-// radius as attribute 1. The any-hit program tests what it adds, as csk::pick does.
-template <class M, class W, class A>
-__forceinline__ __device__ void report_seen(M const& m, Kernel k, float qr, float qt,
-                                            W const& weight, A const& accept) {
-    uint32_t const i = optixGetPrimitiveIndex();
-    float3 const o = optixGetObjectRayOrigin();
-    auto const record = m[i];
     float const own = m.node(i).radius, r = kernel_radius(own, qr);
     float const d2 = length_squared(m.node(i).pos - Vec3f{o.x, o.y, o.z});
-    if (!(d2 < own * own) || !accept(i))
+    if (!(d2 < (Seen ? own * own : r * r)) || !accept(i))
         return;
     float const hw = weight(record);
     float const t = time_kernel(m.times ? m.times + i : nullptr, qt);
-    float const w = d2 < r * r ? kernel(k, hw, d2, r) * t : 0.0f;
-    optixReportIntersection(optixGetRayTmax(), 0, __float_as_uint(w),
-                            __float_as_uint(kernel(k, hw, d2, own) * t));
+    float const w = Seen && !(d2 < r * r) ? 0.0f : kernel(k, hw, d2, r) * t;
+    if constexpr (Seen)
+        optixReportIntersection(optixGetRayTmax(), 0, __float_as_uint(w),
+                                __float_as_uint(kernel(k, hw, d2, own) * t));
+    else if (w > 0.0f && csk::detail::is_finite(w))
+        optixReportIntersection(optixGetRayTmax(), 0, __float_as_uint(w));
 }
 
 // What a gather's payload points to. The query comes first, so its intersection program
@@ -116,15 +102,13 @@ static_assert(std::is_standard_layout_v<Query>, "pointer-interconvertible with a
 } // namespace detail
 
 // One photon chosen in proportion to kernel x weight x time kernel, as csk::pick, and its
-// scale: {index, sum / weight(m[index], host)} (mr-sanders photon_picked,
-// photon_tree.h:103-117). Payload words 0-4 are the pick's sum, uniform and index, q.r and
-// q.time (mr-sanders' order, shade.cu:351-355). `host` is what the weight and the
-// intersection program's accept read, an H, as photon_intersection<H> names it. The default,
-// uint32_t, e.g. mr-sanders' hero channel, rides word 5, for 6 words in all. H is not
-// deduced, so an int hero converts to the word. Any other H, e.g. a hero channel and a query
-// normal for a face-normal test (Kern et al. 2023 sec. 3.6), is named (pick<Shading>), stays
-// on the caller's stack and words 5-6 hold its address, for 7. A map with n = 0 traces
-// nothing. M as report's.
+// scale: {index, sum / weight(m[index], host)}. Payload words 0-4 are the pick's sum, uniform
+// and index, q.r and q.time. `host` is what the weight and the intersection program's accept
+// read, an H, as photon_intersection<H> names it. The default, uint32_t, e.g. mr-sanders' hero
+// channel, rides word 5, for 6 words in all. H is not deduced, so an int hero converts to the
+// word. Any other H, e.g. a hero channel and a query normal for a face-normal test (Kern et al.
+// 2023 sec. 3.6), is named (pick<Shading>), stays on the caller's stack and words 5-6 hold its
+// address, for 7. A map with n = 0 traces nothing. M as report's.
 template <class H = uint32_t, class M, class W>
 __forceinline__ __device__ Picked pick(M const& m, Query const& q,
                                        csk::detail::identity_t<H> const& host, W const& weight,
@@ -146,7 +130,7 @@ __forceinline__ __device__ Picked pick(M const& m, Query const& q,
 }
 
 // pick's intersection program, for its H: weight(m[i], H const&) and accept(uint32_t, H const&)
-// (mr-sanders __intersection__photon, shade.cu:370-380). M as report's.
+// (mr-sanders __intersection__photon, shade.cu:369-371). M as report's.
 template <class H = uint32_t, class M, class W, class A = AcceptAll>
 __forceinline__ __device__ void photon_intersection(M const& m, Kernel k, W const& weight,
                                                     A const& accept = {}) {
@@ -163,13 +147,13 @@ template <class H = uint32_t, class M, class W, class A = AcceptAll>
 __forceinline__ __device__ void photon_intersection_seen(M const& m, Kernel k, W const& weight,
                                                          A const& accept = {}) {
     decltype(auto) h = detail::host<H>();
-    detail::report_seen(
+    detail::report<true>(
         m, k, __uint_as_float(optixGetPayload_3()), __uint_as_float(optixGetPayload_4()),
         [&](auto const& record) { return weight(record, h); },
         [&](uint32_t i) { return accept(i, h); });
 }
 
-// pick's any-hit program (mr-sanders __anyhit__photon, shade.cu:384-391); with seen, that of a
+// pick's any-hit program (mr-sanders __anyhit__photon, shade.cu:372); with seen, that of a
 // pick with seen, which calls seen(i, weight at the own radius, host data) first.
 template <class H = uint32_t, class S = SeeNone>
 __forceinline__ __device__ void photon_anyhit(S const& seen = {}) {
@@ -214,8 +198,7 @@ template <class V> __forceinline__ __device__ void gather_anyhit() {
     optixIgnoreIntersection();
 }
 
-// A beam gather's FixedSum<3> in payload words 0-5, two a channel, low word first
-// (mr-sanders beam_payload and intersect_beam, trace.cu:751-758, 790-797). A host's beam
+// A beam gather's FixedSum<3> in payload words 0-5, two a channel, low word first. A host's beam
 // programs keep their own traversal (PLAN.md 6) and sum with these.
 __forceinline__ __device__ FixedSum<3> fixed_sum_payload() {
     FixedSum<3> s;
