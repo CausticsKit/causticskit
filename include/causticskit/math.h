@@ -250,7 +250,7 @@ CSK_HD inline int upper_bound_index(float const* v, int n, float x) {
     return lo;
 }
 
-// Continuous offset in [0,1), its pdf and the bucket it landed in.
+// Continuous offset in [0,1] (1 in a heavy last bucket), its pdf and the bucket it landed in.
 CSK_HD inline float sample_cdf_1d(float const* f, float const* cdf, int n, float func_int, float u,
                                   float& pdf_out, int& off) {
     // u > 0 lands only in a bucket with mass; u = 0 (or NaN) takes the first with mass, as
@@ -279,8 +279,8 @@ struct Distribution2DView {
     CSK_HD float const* row_cdf(int v) const {
         return cdf + static_cast<size_t>(v) * static_cast<size_t>(nu + 1);
     }
-    // UV in [0,1]^2 (1 in a heavy last cell), the joint pdf over [0,1]^2 and its cell row * nu +
-    // col.
+    // UV in [0,1]^2 (1 in a heavy last cell), the joint pdf over [0,1]^2 and its cell
+    // row * nu + col.
     CSK_HD Vec2f sample(Vec2f u, float& pdf_out, int& cell) const {
         float pdf_v, pdf_u;
         int r, col;

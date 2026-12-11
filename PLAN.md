@@ -1466,7 +1466,7 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
   - Lights picked by power, and `u_dir` uniform (χ²); each sample's density the light's power share.
   - The pair's radius infinite and its `u_dir` uniform per light (χ²).
   - A kNone or infinite caster beside another refused (`Guide.RefusesInvalidDescs`).
-- **Not done.** One float `u_dir.y` both picks the row among n_pairs × res and places the point in it, so a row has at most about 2^24 / (n_pairs × res) distinct values: 5 to 8 at 10^5 lights of 16 × 16 cells (105 over the tile). `u_dir` is clamped below 1. A pair drawn from a uniform of its own would lift the limit, but change mr-sanders' samples; for the user.
+- **Not done.** One float `u_dir.y` both picks the row among n_pairs × res and places the point in it, so a row in the table's upper half has at most about 2^24 / (n_pairs × res) distinct values, lower rows more: 5 to 8 at 10^5 lights of 16 × 16 cells (105 over the tile). `u_dir` is clamped below 1. A pair drawn from a uniform of its own would lift the limit, but change mr-sanders' samples; for the user.
 
 **The guide's update on the device** (`cskGpuGuideUpdate`).
 - **Why.** A host whose credits stay on the GPU, as the fork's hybrid does, learns with no host round trip. Before this, the credits were collected to the CPU, folded there, and the table uploaded every pass.

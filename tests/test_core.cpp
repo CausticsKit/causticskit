@@ -1157,7 +1157,9 @@ TEST(Guide, UDirStaysBelowOne) {
     Vec2f const top{detail::one_minus_epsilon, detail::one_minus_epsilon};
     float pdf;
     int cell;
-    ASSERT_EQ(g.table.sample(top, pdf, cell).x, 1.0f); // rounded up
+    Vec2f const raw = g.table.sample(top, pdf, cell);
+    ASSERT_EQ(raw.x, 1.0f); // rounded up
+    ASSERT_EQ(raw.y, 1.0f);
     guide::Sample const s = guide::sample(g, 0, {0.5f, 0.5f}, top);
     EXPECT_EQ(s.u_dir.x, detail::one_minus_epsilon);
     EXPECT_EQ(s.u_dir.y, detail::one_minus_epsilon);
@@ -1185,7 +1187,7 @@ TEST(Guide, Ck20PriorMatchesMrs) {
 // rounding, where float's 1 - cos would lose all of it past about 5800 radii.
 TEST(Guide, AFarSpheresSolidAngleKeepsItsPrecision) {
     for (float const d : {40.0f, 1000.0f, 4000.0f, 1e4f, 1e6f}) {
-        double const sin2 = 1.0 / (double{d} * d);
+        double const sin2 = 1.0 / (double{d} * double{d});
         double const exact = 2.0 * 3.141592653589793 * sin2 / (1.0 + std::sqrt(1.0 - sin2));
         EXPECT_NEAR(guide::sphere_solid_angle({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, d}, 1.0f), exact,
                     2e-4 * exact)
