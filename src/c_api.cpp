@@ -63,7 +63,7 @@ template <class T> void check_desc(T const* desc, char const* message) {
 }
 
 // Objects given to one call must share a device.
-void check_device(csk::detail::Object const* a, csk::detail::Object const* b) {
+[[maybe_unused]] void check_device(csk::detail::Object const* a, csk::detail::Object const* b) {
     check(a->device == b->device, "the objects belong to different devices");
 }
 
@@ -101,7 +101,7 @@ template <> struct Gpu<CSKGuideImpl> {
 #endif
 
 // A GPU-only call: f(o as its GPU class). f is generic, so a build without the GPU never
-// instantiates it.
+// instantiates it, and the checks that only f calls are [[maybe_unused]].
 template <class H, class F> bool on_gpu(H* o, char const* call, F&& f) {
     if (!o)
         return false;
@@ -121,7 +121,7 @@ bool aligned(void const* a, uint32_t stride) {
     return reinterpret_cast<std::uintptr_t>(a) % 4 == 0 && stride % 4 == 0;
 }
 
-void check_queries(CSKGpuQueries const* q) {
+[[maybe_unused]] void check_queries(CSKGpuQueries const* q) {
     check_desc(q, "CSKGpuQueries: size < sizeof(CSKGpuQueries)");
     check(!q->count || q->x, "CSKGpuQueries: null positions");
     check(aligned(q->x, q->x_stride) && aligned(q->r, q->r_stride) &&
