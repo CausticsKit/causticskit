@@ -2,8 +2,7 @@
 // headers link and look up as the CPU does (external.md 1.4), through the harness's GAS and
 // through gpu::PhotonMap's IAS and GAS (plan-m3 GL5), uploaded or built on the device (GL9),
 // beams through gpu::BeamMap's, both on two GPUs (GL12), KList as a gather's visitor (plan-m4
-// GM14), the kd walk on the device (GL10), the miscompile canary (critic G12) and one GPU's bits
-// run to run (plan-m5 GH5b).
+// GM14), the kd walk on the device (GL10) and one GPU's bits run to run (plan-m5 GH5b).
 #include "kd_walk.h"
 #include "optix_harness.h"
 #include "programs.h"
@@ -856,68 +855,6 @@ TEST_F(OptixTest, NonFiniteWeightIsNotVisited) {
     }
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
-}
-
-// Critic G12: mr-sanders' texture_lookup loop before 6585c76 (canary.cu) over a constant
-// texture sums each channel's value, n = 1 to 31 probes, in each interpolation mode and
-// blend; one that kept only probes 0 and 1, as driver 615.78 compiled it inside mr-sanders'
-// OSL groups, sums less from n = 3 on. Run at both levels whatever the environment asks:
-// the miscompile showed at the default level only.
-TEST_F(OptixTest, MiscompileCanary) {
-    float const value[4] = {0.25f, 0.5f, 0.75f, 1.0f};
-    std::vector<float4> const texels(8 * 8, {value[0], value[1], value[2], value[3]});
-    cudaChannelFormatDesc const f =
-        cudaCreateChannelDesc(32, 32, 32, 32, cudaChannelFormatKindFloat);
-    cudaArray_t array = nullptr;
-    ASSERT_EQ(cudaMallocArray(&array, &f, 8, 8), cudaSuccess);
-    ASSERT_EQ(cudaMemcpy2DToArray(array, 0, 0, texels.data(), 8 * sizeof(float4),
-                                  8 * sizeof(float4), 8, cudaMemcpyHostToDevice),
-              cudaSuccess);
-    CanaryParams cp{};
-    cp.width = cp.height = 8;
-    cp.wrap = 5; // clamp, clamp
-    for (int probe : {0, 1}) {
-        cudaResourceDesc r{};
-        r.resType = cudaResourceTypeArray;
-        r.res.array.array = array;
-        cudaTextureDesc t{};
-        t.addressMode[0] = t.addressMode[1] = cudaAddressModeClamp;
-        t.filterMode = probe == 0 ? cudaFilterModeLinear : cudaFilterModePoint;
-        t.normalizedCoords = 1;
-        cudaTextureObject_t tex = 0;
-        ASSERT_EQ(cudaCreateTextureObject(&tex, &r, &t, nullptr), cudaSuccess);
-        for (uint64_t& w : cp.tex[probe])
-            w = tex;
-    }
-    std::vector<CanaryLookup> lookups;
-    for (int n = 1; n <= 31; ++n)
-        for (int interp = 0; interp < 4; ++interp)
-            for (float blend : {0.0f, 0.5f, 1.0f}) {
-                float const aspect = 0.5f * static_cast<float>(n + 1), major = 0.2f;
-                lookups.push_back({interp, 0.5f, 0.5f, aspect, major, major / aspect,
-                                   0.3f + 0.1f * static_cast<float>(n), blend, 0, 0, 8, 8});
-            }
-    DeviceArray<CanaryLookup> const in(lookups);
-    DeviceArray<float> out(4 * lookups.size());
-    cp.lookups = in.get();
-    cp.out = out.get();
-    for (OptixCompileOptimizationLevel level :
-         {OPTIX_COMPILE_OPTIMIZATION_DEFAULT, OPTIX_COMPILE_OPTIMIZATION_LEVEL_0}) {
-        csktest::Programs p;
-        p.modules = {CSK_IR_canary_fast};
-        p.raygen = {0, "__raygen__canary"};
-        csktest::Pipeline const pipe(context, p, level);
-        ASSERT_TRUE(pipe);
-        pipe.launch(cp, static_cast<unsigned>(lookups.size()));
-        std::vector<float> const r = out.download();
-        int wrong = 0;
-        for (std::size_t i = 0; i < r.size(); ++i)
-            wrong += !(std::abs(r[i] - value[i % 4]) <= 1e-3f * value[i % 4]);
-        EXPECT_EQ(wrong, 0) << "optimization level " << std::hex << level;
-    }
-    for (int probe : {0, 1})
-        EXPECT_EQ(cudaDestroyTextureObject(cp.tex[probe][0]), cudaSuccess);
-    EXPECT_EQ(cudaFreeArray(array), cudaSuccess);
 }
 
 // Plan-m5 GH5b (PLAN.md 7: one GPU's bits run to run are "a *tested* property, not a

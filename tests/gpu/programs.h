@@ -59,20 +59,6 @@ struct BeamParams {
     uint32_t words;
 };
 
-// The canary (canary.cu): one lookup's inputs to mr-sanders' texture_lookup loop.
-struct CanaryLookup {
-    int interp; // OIIO's InterpMode: Closest, Bilinear, Bicubic, SmartBicubic
-    float s, t, aspect, major, minor, theta, blend;
-    int lo, hi, nat_s, nat_t;
-};
-struct CanaryParams {
-    uint64_t tex[2][16]; // mr-sanders' DeviceTexture::tex: [bilinear, closest][swrap * 4 + twrap]
-    int32_t width, height;
-    int wrap;
-    CanaryLookup const* lookups;
-    float* out; // 4 a lookup
-};
-
 // test_optix_guide.cpp's photons (guide.cu): photon i's guide::sample and aim.
 struct GuideInput {
     csk::Vec2f u_point, u_dir;

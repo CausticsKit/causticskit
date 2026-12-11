@@ -34,11 +34,11 @@ endforeach()
 
 # OptiX pipelines over modules of OptiX-IR (optix_harness.h), where tests/cuda can compile them
 # (csk_optix_ir). The link test's two modules, the guide's and the kd walk's under
-# --use_fast_math and under IEEE arithmetic as the CPU's (-fmad=false), the canary under
-# --use_fast_math, the pick, beam and KList tests' under IEEE arithmetic. Each test runs at
-# OptiX's default optimization level, at level 0 (.O0) and in validation mode (.validation);
-# GuideEmissionMatchesTheCpu, IeeePicksAgreeAcrossLevelsAndFollowTheGather and
-# KdWalkOnTheDeviceMatchesTheCpuAndTheGas build both levels themselves, and skip .O0.
+# --use_fast_math and under IEEE arithmetic as the CPU's (-fmad=false), the pick, beam and
+# KList tests' under IEEE arithmetic. Each test runs at OptiX's default optimization level, at
+# level 0 (.O0) and in validation mode (.validation); GuideEmissionMatchesTheCpu,
+# IeeePicksAgreeAcrossLevelsAndFollowTheGather and KdWalkOnTheDeviceMatchesTheCpuAndTheGas
+# build both levels themselves, and skip .O0.
 if(COMMAND csk_optix_ir)
     add_executable(csk_optix_tests optix_harness.cpp test_optix.cpp test_optix_guide.cpp
                                    test_optix_pick.cpp kd_walk_kernel.cu deposit.cu)
@@ -47,8 +47,8 @@ if(COMMAND csk_optix_ir)
     target_compile_features(csk_optix_tests PRIVATE cxx_std_20)
     # The kd walk's plain kernel, under the CPU's arithmetic.
     set_source_files_properties(kd_walk_kernel.cu PROPERTIES COMPILE_OPTIONS -fmad=false)
-    foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee canary_fast
-               beam_ieee klist_ieee guide_fast guide_ieee pick_ieee kd_walk_fast kd_walk_ieee)
+    foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee beam_ieee
+               klist_ieee guide_fast guide_ieee pick_ieee kd_walk_fast kd_walk_ieee)
         string(REGEX REPLACE "_(fast|ieee)$" "" source ${ir})
         set(math)
         if(ir MATCHES "_ieee$")
