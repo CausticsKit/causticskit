@@ -155,7 +155,8 @@ void gather_matches_brute_force(csk::Device const& d) {
         auto q = query(point() * 3.f - Vec3f(1.f), normalize(point() - Vec3f(0.5f)), 3.f);
         q.u_width = u(rng);
         q.t_near = 0.5f * u(rng);
-        // unknown twice (0.05 of a beam's radius), among the radii, past them all
+        // unknown twice (the footprint at the hit; 0.05 w on the timed map, which has none),
+        // among the radii, past them all
         float const w_pixel[] = {-1.f, 0.f, 0.04f * u(rng), 0.1f};
         q.w_pixel = w_pixel[k % 4];
         auto const all_v = gather(untimed, q);
@@ -445,6 +446,25 @@ TEST(PhotonBeams, ParallelAndMissedBeamsAddNothing) {
     ASSERT_TRUE(m.build(fill(d, {{{-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.1f}}), kInf));
     EXPECT_TRUE(gather(m, query({-2.f, -0.05f, 0.f}, {1.f, 0.f, 0.f}, 4.f)).empty());
     EXPECT_TRUE(gather(m, query({0.f, -2.f, 1.f}, {0.f, 1.f, 0.f}, 4.f)).empty());
+}
+
+// CK20 6.2.1's pixel minimum, where the query gives none: the footprint at the hit (2 from
+// the eye: 0.02), else 0.05 w.
+TEST(PhotonBeams, UnknownPixelWidthIsTheFootprintAtTheHit) {
+    Header const b{{-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.1f};
+    csk::beam::Query q;
+    q.dir = {0.f, 1.f, 0.f};
+    q.t_far = 4.f;
+    csk::beam::Hit h;
+    auto const hits = [&](float z, csk::beam::PixelFootprint const& f) {
+        q.origin = {0.f, -2.f, z};
+        return csk::beam::hit(b, q, h, f);
+    };
+    csk::beam::PixelFootprint const f{{0.f, -2.f, 0.f}, 0.01f};
+    EXPECT_TRUE(hits(0.019f, f));
+    EXPECT_FALSE(hits(0.021f, f));
+    EXPECT_TRUE(hits(0.0049f, {}));
+    EXPECT_FALSE(hits(0.0051f, {}));
 }
 
 // A NaN u_width makes wr NaN, which counts as no width (PLAN.md 7: non-finite values become 0;

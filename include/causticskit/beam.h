@@ -64,7 +64,7 @@ struct Query {
     float t_near = 0.0f;  // >= 0, as Embree's ray segments and MRS's windows
     float t_far = 0.0f;   // at the culling distance or the window's end
     float u_width = 0.0f; // one width draw for every beam [CK20 6.2.1]
-    float w_pixel = 0.0f; // the pixel's footprint; <= 0: unknown
+    float w_pixel = 0.0f; // the pixel's footprint; <= 0: the map's at the hit
     float time = -1.0f;   // the camera path's, a fraction of the shutter; < 0 for none
 };
 
@@ -113,11 +113,13 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h, PixelFootprint c
     if (tc < q.t_near || tc > q.t_far)
         return false;
 
-    // A width between the pixel's and the beam's own [CK20 6.2.1, Appendix A]; an unknown
-    // pixel width is 0.05 w (unsourced, mr-sanders).
+    // A width between the pixel's and the beam's own [CK20 6.2.1, Appendix A]. An unknown
+    // pixel width is the footprint's at the hit, or where that is 0, 0.05 w (unsourced).
     Vec3f const x = b.p0 + v * s;
     float const w = width(b, f, x, s);
-    float const wp = (detail::min)(q.w_pixel > 0.0f ? q.w_pixel : 0.05f * w, w);
+    float const foot = f.angle * length(x - f.eye);
+    float const wp =
+        (detail::min)(q.w_pixel > 0.0f ? q.w_pixel : foot > 0.0f ? foot : 0.05f * w, w);
     float const wr = wp + (w - wp) * std::sqrt(detail::clamp(q.u_width, 0.0f, 1.0f));
     if (!(wr > 1e-7f)) // a NaN u_width too, which clamp keeps: no width
         return false;
