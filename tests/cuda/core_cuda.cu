@@ -90,8 +90,7 @@ __global__ void csk_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* 
     // The math substrate.
     Frame const fr(Vec3f{0.0f, 0.0f, 1.0f});
     Vec2f const d = detail::concentric_disk_sample({0.3f, 0.7f}) * 2.0f;
-    Vec2f const e = detail::uniform_disk_sample({0.3f, 0.7f});
-    s += fr.to_world(fr.to_local({d.x, e.y, 1.0f})).x;
+    s += fr.to_world(fr.to_local({d.x, d.y, 1.0f})).x;
     detail::Bounds3f b;
     b = detail::expand(b, Vec3f{1.0f, 2.0f, 3.0f});
     s += static_cast<float>(b.max_extent());

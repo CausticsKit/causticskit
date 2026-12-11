@@ -161,13 +161,6 @@ CSK_HD inline Bounds3f expand(Bounds3f b, Vec3f p) {
     return {(csk::min)(b.lo, p), (csk::max)(b.hi, p)};
 }
 
-// pbrt-v4 SampleUniformDiskPolar.
-CSK_HD inline Vec2f uniform_disk_sample(Vec2f u) {
-    float r = std::sqrt(u.x);
-    float phi = two_pi<float> * u.y;
-    return {r * std::cos(phi), r * std::sin(phi)};
-}
-
 // Shirley and Chiu 1997's concentric map (pbrt-v4 SampleUniformDiskConcentric).
 CSK_HD inline Vec2f concentric_disk_sample(Vec2f u) {
     float a = 2.0f * u.x - 1.0f;
