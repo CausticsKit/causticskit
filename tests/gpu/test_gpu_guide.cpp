@@ -908,7 +908,7 @@ TEST(GpuGuide, TimesSaturatingCredits) {
         EXPECT_EQ(cudaEventSynchronize(e[1]), cudaSuccess);
         float t = 0.0f;
         EXPECT_EQ(cudaEventElapsedTime(&t, e[0], e[1]), cudaSuccess);
-        return double{t};
+        return static_cast<double>(t);
     };
     // One discarded A, B pair first: a process's first timed B arm has run about 10% slow.
     ms(false);
