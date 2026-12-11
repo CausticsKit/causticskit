@@ -14,7 +14,7 @@ Image hybrid_image(csk::Device const& dev, S1 const& s, Component c, Sizes z, ui
         Refusal const refusal(refused(seed)); // the seed's pass
         return photon_map(dev, s, z.photons, seed);
     }();
-    if (!map) { // PLAN.md 7: without photons, path tracing's MIS weight is 1 (MRS caustic_held)
+    if (!map) { // PLAN.md 7: without photons, path tracing's MIS weight is 1 [Vea97 9.2]
         if (CSKError const e = dev.error(); e != CSK_ERROR_OUT_OF_MEMORY && e != CSK_ERROR_CAPACITY)
             return {};
         ++faults.failed;
@@ -90,8 +90,7 @@ int c3(Args args) {
 }
 
 // C2: an IOR-1 sphere changes nothing: the hybrid's image with it equals next-event
-// estimation's without it (MRS ec10db5), only if W_l and W_p sum to 1 where it blocks the
-// light.
+// estimation's without it, only if W_l and W_p sum to 1 where it blocks the light.
 int c2(Args args) {
     S1 const s = S1::c2();
     std::vector<stats::Region> regions = stats::grid(S1::kRes, 8);

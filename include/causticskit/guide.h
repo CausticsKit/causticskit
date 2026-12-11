@@ -165,15 +165,15 @@ CSK_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, V
     return a;
 }
 
-// The solid angle of a sphere seen from `eye`, 2 pi (1 - cos theta_max), the latter sin^2 / 2
-// below sin^2(1.5 deg) (pbrt-v4 Sphere::PDF): 2 pi, a hemisphere, from inside it, which is
-// CK20 4.2's clamp to the camera plane.
+// The solid angle of a sphere seen from `eye`, 2 pi (1 - cos theta_max), or pi sin^2 theta_max
+// below 1.5 deg (pbrt-v4 Sphere::PDF): 2 pi, a hemisphere, from inside it, which is CK20 4.2's
+// clamp to the camera plane.
 CSK_HD inline float sphere_solid_angle(Vec3f eye, Vec3f center, float radius) {
     float const d = length(center - eye);
     float const sin_t = d > radius ? radius / d : 1.0f;
     float const sin2 = sin_t * sin_t;
     if (sin2 < 0.00068523f)
-        return two_pi<float> * 0.5f * sin2;
+        return pi<float> * sin2;
     return two_pi<float> * (1.0f - std::sqrt((detail::max)(0.f, 1.f - sin2)));
 }
 

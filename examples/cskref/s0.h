@@ -99,11 +99,10 @@ inline void walk_photon(Scene const& s, Vec3f o, Vec3f d, Vec3f beta, uint32_t c
                 out.push({p}, {-d, beta, cell});
             return;
         }
-        // The mirror: wi is d reflected about the shading normal ns, as BSDFs sample in the
-        // shading frame (pbrt-v4 ConductorBxDF, mr-sanders photon_kernel.h), f cos / pdf the
-        // reflectance. A photon scatters by the adjoint BSDF [Vea97 3.7.6]: with ns other
-        // than ng it takes csk::adjoint_shading_factor, and through a refraction
-        // csk::adjoint_refraction_scale.
+        // The mirror: wi is d reflected about the shading normal ns, as BSDFs sample in the shading
+        // frame (pbrt-v4 ConductorBxDF), f cos / pdf the reflectance. A photon scatters by the
+        // adjoint BSDF [Vea97 3.7.6]: with ns other than ng it takes csk::adjoint_shading_factor,
+        // and through a refraction csk::adjoint_refraction_scale.
         Vec3f const ng = s.normal, ns = ng;
         Vec3f const wi = d - ns * (2.0f * dot(d, ns));
         Vec3f const scattered =

@@ -40,13 +40,12 @@ template <class Heap, class Index> CSK_HD inline void sift_up(Heap heap, Index n
     heap[i] = x;
 }
 
-// The squared distance from node i to its Np-th neighbour, capped [Jar08 5, BMP77], by
-// Jensen's heap search [Jen01c 2.3.4] in d2's min(N, n) floats; the N = Np + 1 nearest count
-// the deposit itself. It is the N-th smallest d2, whatever order the walk
-// finds them in, so every caller's is the same bit for bit where none contracts a product
-// and a sum (CausticsKitOptions.cmake; CMakeLists.txt for gpu/knn.cu) and no squared
-// coordinate difference is subnormal, which the CPU's builds flush to zero (fp_env.h) and a
-// kernel keeps.
+// The squared distance from node i to its Np-th neighbour, capped [Jar08 5, BMP77], by Jensen's
+// heap search [Jen01c 2.3.4] in d2's min(N, n) floats; the N = Np + 1 nearest count the deposit
+// itself. It is the N-th smallest d2, whatever order the walk finds them in, so every caller's is
+// the same bit for bit where none contracts a product and a sum (CausticsKitOptions.cmake;
+// CMakeLists.txt for gpu/knn.cu) and no squared coordinate difference is subnormal, which the CPU's
+// builds flush to zero (fp_env.h) and a kernel keeps.
 template <class Index>
 CSK_HD inline float knn_radius2(PhotonNode const* p, uint32_t n, uint32_t i, Index N, float cap2,
                                 float* d2) {
@@ -103,14 +102,14 @@ CSK_HD inline void add_images(Images images, Index kept, Index& m, float t, Time
         add_image(images, kept, m, TimeImage{x, e.d2});
 }
 
-// A timed deposit's Np + 1 nearest in time among its M + 1 nearest timed ones (itself
-// included) set both its radius and its half width [CJ02 7.1, where M = 2 Np], a
-// neighbour counted with its mirror images at the shutter's ends [Sil86 2.10]. For node i, its
-// N = M + 1 nearest timed (timed(j)) in nb, as knn_radius2's, and their kept = Np + 1 nearest
-// images in time in a heap, so that a tie in time keeps the nearer. False with fewer than kept
-// found: h = 1 and r2 unset. Callers that walk the same node order get the same widths bit for
-// bit, under knn_radius2's conditions and with no subnormal time or time difference; neighbours
-// tied in distance at the N-th are kept by the order they are met in.
+// A timed deposit's Np + 1 nearest in time among its M + 1 nearest timed ones (itself included) set
+// both its radius and its half width [CJ02 7.1, where M = 2 Np], a neighbour counted with its
+// mirror images at the shutter's ends [Sil86 2.10]. For node i, its N = M + 1 nearest timed
+// (timed(j)) in nb, as knn_radius2's, and their kept = Np + 1 nearest images in time in a heap, so
+// that a tie in time keeps the nearer. False with fewer than kept found: h = 1 and r2 unset.
+// Callers that walk the same node order get the same widths bit for bit, under knn_radius2's
+// conditions and with no subnormal time or time difference; neighbours tied in distance at the N-th
+// are kept by the order they are met in.
 template <class Index, class Timed, class Neighbours, class Images>
 CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, PhotonTime const* times,
                               Timed&& timed, Index N, Index kept, float cap2, Neighbours nb,

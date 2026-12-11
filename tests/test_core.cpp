@@ -1182,7 +1182,7 @@ TEST(Guide, Ck20PriorMatchesMrs) {
 }
 
 // Far away, 2 pi sin^2 / (1 + cos) in double, the exact form, to the series' 1.7e-4 and float's
-// rounding, where float's 1 - cos would lose all of it past about 5000 radii.
+// rounding, where float's 1 - cos would lose all of it past about 5800 radii.
 TEST(Guide, AFarSpheresSolidAngleKeepsItsPrecision) {
     for (float const d : {40.0f, 1000.0f, 4000.0f, 1e4f, 1e6f}) {
         double const sin2 = 1.0 / (double{d} * d);

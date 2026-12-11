@@ -128,8 +128,8 @@ struct PairsView {
 } // namespace gpu
 
 // Launch params are copied as bytes, and a host binds a field as an OptiX bound value by its
-// offsetof (OptixModuleCompileOptions::boundValues), e.g. Photons' n without surface caustics
-// and times in an untimed render.
+// offsetof (OptixModuleCompileOptions::boundValues), e.g. Photons' n as 0 without surface caustics,
+// times as null in an untimed render.
 static_assert(std::is_standard_layout_v<optix::Photons<RgbPhoton>> &&
                   std::is_trivially_copyable_v<optix::Photons<RgbPhoton>>,
               "a launch param");

@@ -266,22 +266,21 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   Guide §4.3; its API reference says only that it may), and a host's free is
   stream-ordered (`CSKGpuFreeFunction`).
 - `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
-  Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two
-  32 B sectors at any alignment, and `report` (`optix_programs.h`) loads them before its
-  radius test. `m[i]` (the record), `node(i)`
-  and `host_bits(i)` read photon i. A record for a GPU map is aligned to at most 8 B
-  (`gpu.h` asserts it). A NONE map, the kd walk's, holds two arrays as a CPU map's, uploaded or
-  built on the device, whose nodes the walk reads 24 B apart.
+  Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two 32 B
+  sectors at any alignment, and `report` (`optix_programs.h`) loads them before its radius
+  test. `m[i]` (the record), `node(i)` and `host_bits(i)` read photon i. A record for a GPU
+  map is aligned to at most 8 B (`gpu.h` asserts it). A NONE map, the kd walk's, holds two
+  arrays as a CPU map's, uploaded or built on the device, whose nodes the walk reads 24 B
+  apart.
 - Each view is standard layout and trivially copyable (`gpu.h`:132-157 asserts it for all
   but `PhotonMapView`, whose members are plain: `photon.h`:90-100), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values
-  (`OptixModuleCompileOptions::boundValues`). A host may bind a map's count to 0
-  without surface caustics and its times to null in an untimed render: `Photons`' `n`
-  and `times`.
+  (`OptixModuleCompileOptions::boundValues`). A host may bind a map's count to 0 without
+  surface caustics and its times to null in an untimed render: `Photons`' `n` and `times`.
 - Declare params that hold a view, as the OptiX Programming Guide (6.6) does:
-  `extern "C" __constant__ Params params;`. The views' default
-  member initializers make a definition's initialization dynamic, which nvcc and clang
-  refuse for `__constant__`, unless every member of `Params` has an initializer.
+  `extern "C" __constant__ Params params;`. The views' default member initializers make a
+  definition's initialization dynamic, which nvcc and clang refuse for `__constant__`,
+  unless every member of `Params` has an initializer.
 
 ### Lookups: rays, payload, hit groups
 

@@ -109,8 +109,7 @@ inline csk::Device new_device() {
     return csk::Device(d);
 }
 
-// A photon walk's bounces, and S1's path tracer's after the floor (MRS bounce_kernel.h:148
-// kMaxCausticBounces).
+// A photon walk's bounces, and S1's path tracer's after the floor (16: unsourced).
 inline constexpr int kMaxBounces = 16;
 
 using Pass = csk::PhotonPass<csk::RgbPhoton>;
