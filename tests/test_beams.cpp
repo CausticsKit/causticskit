@@ -695,8 +695,7 @@ TEST(Beams, HitIsTheClosestApproach) {
 
 // Time widths, bit for bit alike, with M past 2 Np (the cube root of the timed count) and
 // isolated beams that see too few, on the library's arena at any width and on host dispatchers,
-// in any order (causticskit.h, CSKDispatchFunction). Their values are checked only against the
-// device's, which runs beam_widths.h too (GpuBeamMap.BuildsTimeWidthsOnTheDevice).
+// in any order (causticskit.h, CSKDispatchFunction). TimeWidthsAreBruteForce checks their values.
 TEST(Beams, TimeWidthsAreTheSameOnAnyThreads) {
     Beams b = random_beams(24000, 0.02f, 5);
     for (int i = 0; i < 200; ++i) {
@@ -734,6 +733,67 @@ TEST(Beams, TimeWidthsAreTheSameOnAnyThreads) {
     }
     EXPECT_GT(narrowed, 10000);
     EXPECT_GE(too_few, 200);
+}
+
+// Time widths against their rule by sorting: a timed beam's photon's images and those of the M
+// nearest timed beams of other photons, by segment distance from its midpoint within max_radius,
+// M = max(2 Np, cbrt(timed)); the Np + 1 nearest in time set h, 1 where fewer than Np are found.
+TEST(Beams, TimeWidthsAreBruteForce) {
+    uint32_t const np = csk::BeamMapDesc().np;
+    int narrowed = 0, too_few = 0;
+    for (uint32_t const photons : {2000u, 24000u})
+        for (float const max_radius : {kInf, 0.03f}) {
+            SCOPED_TRACE(testing::Message() << photons << " photons, radius " << max_radius);
+            Beams const b = random_beams(photons, 0.02f, 9);
+            csk::Device d{csk::DeviceDesc()};
+            csk::BeamMap m(d);
+            ASSERT_TRUE(m.build(fill(d, b.h, &b.t), max_radius));
+            auto const v = m.view<RgbBeam>();
+            ASSERT_EQ(v.n, b.h.size());
+            auto const timed = [&](std::size_t j) { return b.t[j].h < 1.f; };
+            std::size_t n_timed = 0;
+            for (std::size_t j = 0; j < v.n; ++j)
+                n_timed += timed(j);
+            std::size_t const M =
+                std::max<std::size_t>(2 * np, static_cast<std::size_t>(std::cbrt(double(n_timed))));
+            for (std::size_t i = 0; i < v.n; i += v.n / 400 + 1) {
+                ASSERT_EQ(v.times[i].t, b.t[i].t);
+                if (!timed(i)) {
+                    EXPECT_EQ(v.times[i].h, 1.f) << i;
+                    continue;
+                }
+                using V = csk::Vec3<double>;
+                auto const dv = [](Vec3f a) { return V{double(a.x), double(a.y), double(a.z)}; };
+                V const at = (dv(b.h[i].p0) + dv(b.h[i].p1)) * 0.5;
+                std::vector<std::pair<double, float>> nb; // d2, t
+                for (std::size_t j = 0; j < v.n; ++j) {
+                    if (!timed(j) || b.t[j].t == b.t[i].t)
+                        continue;
+                    V const p0 = dv(b.h[j].p0), e = dv(b.h[j].p1) - p0;
+                    double const s = std::clamp(dot(at - p0, e) / dot(e, e), 0.0, 1.0);
+                    double const d2 = length_squared(p0 + e * s - at);
+                    if (d2 < double(max_radius) * double(max_radius))
+                        nb.push_back({d2, b.t[j].t});
+                }
+                std::sort(nb.begin(), nb.end());
+                nb.resize(std::min(nb.size(), M));
+                if (nb.size() < np) {
+                    EXPECT_EQ(v.times[i].h, 1.f) << i;
+                    ++too_few;
+                    continue;
+                }
+                float const ti = b.t[i].t;
+                std::vector<float> dt{0.f, 2.f * ti, 2.f - 2.f * ti};
+                for (auto const& [d2, t] : nb)
+                    for (float const x : {std::abs(t - ti), t + ti, 2.f - t - ti})
+                        dt.push_back(x);
+                std::sort(dt.begin(), dt.end());
+                EXPECT_EQ(v.times[i].h, std::min(dt[np], 1.f)) << i;
+                narrowed += v.times[i].h < 1.f;
+            }
+        }
+    EXPECT_GT(narrowed, 400);
+    EXPECT_GT(too_few, 100);
 }
 
 // A timed pass whose every h is 1 is static: its map and gathers are the untimed pass's bits. As in
