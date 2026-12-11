@@ -49,7 +49,6 @@ struct MapDesc : CSKGpuMapDesc {
 template <class R> struct DepositArrays;
 template <class R> class Deposits;
 class Pairs;
-class Picks;
 
 // The points of a find (CSKGpuQueries), filled by the host, or a store's deposits, each clipped
 // at its radius (0: unclipped).
@@ -120,7 +119,7 @@ class PhotonMap : public Handle<CSKGpuPhotonMap, cskRetainGpuPhotonMap, cskRelea
     template <class U> bool find_pairs(Queries const& q, Pairs& p, U&& use) const;
     // One deposit a query, as csk::pick, crediting the guide's feedback where the desc asks,
     // queued without waiting (cskGpuPhotonMapPick).
-    bool pick(Queries const& q, PickDesc const& d, Picks& p, csk::Guide const* g = nullptr) const;
+    bool pick(Queries const& q, PickDesc const& d, csk::Guide const* g = nullptr) const;
     void clear() { cskGpuPhotonMapClear(get()); }
     // A pair's deposit, its record and host bits, under any accel; empty if R is not the map's
     // record.
@@ -189,13 +188,6 @@ class Pairs : public Handle<CSKGpuPairs, cskRetainGpuPairs, cskReleaseGpuPairs> 
     }
 };
 
-// What a thread's picks need (cskNewGpuPicks).
-class Picks : public Handle<CSKGpuPicks, cskRetainGpuPicks, cskReleaseGpuPicks> {
-  public:
-    Picks() = default;
-    explicit Picks(Device const& d) : Handle(cskNewGpuPicks(d.get())) {}
-};
-
 template <class U> bool PhotonMap::find_pairs(Queries const& q, Pairs& p, U&& use) const {
     struct F {
         U& use;
@@ -260,9 +252,8 @@ class BeamMap : public Handle<CSKGpuBeamMap, cskRetainGpuBeamMap, cskReleaseGpuB
     }
 };
 
-inline bool PhotonMap::pick(Queries const& q, PickDesc const& d, Picks& p,
-                            csk::Guide const* g) const {
-    return cskGpuPhotonMapPick(get(), &q, &d, g ? g->get() : nullptr, p.get());
+inline bool PhotonMap::pick(Queries const& q, PickDesc const& d, csk::Guide const* g) const {
+    return cskGpuPhotonMapPick(get(), &q, &d, g ? g->get() : nullptr);
 }
 
 // A gpu::Deposits<R>'s store: count deposits in compaction order. Device pointers.

@@ -210,16 +210,12 @@ void CSKGpuPairsImpl::find(CSKGpuBeamMapImpl const& map, CSKGpuBeamQueries const
             });
 }
 
-CSKGpuPicksImpl::CSKGpuPicksImpl(CSKDeviceImpl* d) : Object(d) {}
-
-CSKGpuPicksImpl::~CSKGpuPicksImpl() = default;
-
-void CSKGpuPicksImpl::pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& q,
-                           CSKGpuPickDesc const& d, CSKGuideImpl const* guide) {
-    check_any_hit(map.desc(), "cskGpuPhotonMapPick");
-    CSKGpuPhotonMapData const m = map.data();
+void CSKGpuPhotonMapImpl::pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d,
+                               CSKGuideImpl const* guide) const {
+    check_any_hit(desc_, "cskGpuPhotonMapPick");
+    CSKGpuPhotonMapData const m = data_;
     // An empty map's picks, none, need no pipeline.
-    bool const walk = map.desc().accel == CSK_GPU_ACCEL_NONE || !m.count;
+    bool const walk = desc_.accel == CSK_GPU_ACCEL_NONE || !m.count;
     CSKGuideData const g = guide ? guide->data() : CSKGuideData{};
     auto const bytes = [](void const* p) { return static_cast<unsigned char const*>(p); };
     csk::detail::PickArrays const a{bytes(d.u),
@@ -240,8 +236,9 @@ void CSKGpuPicksImpl::pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& 
         {d.energy.coeffs[0], d.energy.coeffs[1], d.energy.coeffs[2], d.energy.coeffs[3]}};
     auto const k = static_cast<csk::Kernel>(d.kernel);
     csk::detail::QueryArrays const queries = query_arrays(q);
-    if (!walk && !pipeline_)
-        pipeline_ = std::make_unique<csk::detail::Module>(device, csk::detail::Module::kPicks);
+    std::lock_guard<std::mutex> const lock(pick_mutex_);
+    if (!walk && !pick_)
+        pick_ = std::make_unique<csk::detail::Module>(device, csk::detail::Module::kPicks);
     auto const s = stream(*device->gpu);
     // An OptiX launch has at most 2^30 indices (Programming Guide, Limits).
     for (uint64_t first = 0; first < q.count;) {
@@ -252,7 +249,7 @@ void CSKGpuPicksImpl::pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& 
             check_cuda(csk::detail::pick_kd(kd_view(m), m.record_bytes, queries, a, e, k, f, n, s),
                        "cskGpuPhotonMapPick: the kd walk");
         else
-            pipeline_->launch(csk::detail::PickParams{node_map(map, m), queries, a, e, k, f}, n);
+            pick_->launch(csk::detail::PickParams{node_map(*this, m), queries, a, e, k, f}, n);
         first += n;
     }
 }

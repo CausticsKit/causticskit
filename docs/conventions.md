@@ -207,22 +207,22 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   (`cudaDeviceProp::uuid`, `nvidia-smi -L`, `CUDA_VISIBLE_DEVICES=GPU-<uuid>`).
 - The optional parent is a CPU device. It is retained, its error callback serves when the
   desc gives none, and its budget accounts for the host copies GPU objects keep
-  (`cskGpuGuideCollect`'s, `cskGpuDepositsDownload`'s, `cskGpuBeamsDownload`'s). The GPU
+  (`cskGuideCollect`'s, `cskGpuDepositsDownload`'s, `cskGpuBeamsDownload`'s). The GPU
   device's own budget counts device memory; `CSK_MEMORY_BUDGET_AUTO` is the free memory
   less 256 MiB, plus what the device holds, so that its room is the free memory less
   256 MiB. The CPU's entry points refuse a GPU device, except `cskPhotonMapBuildWith`,
   which finds a `Knn` map's radii on one; CPU maps, guides and passes of any CPU device go
   to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
-  return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
-  builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuGuideUpdate` and `Reset` (for
+  return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewCullMask`, the uploads, the
+  builds, `cskPhotonMapBuildWith`, `cskGuideCollect`, `cskGuideUpdate` and `Reset` (for
   the table's integral), `cskGpuPhotonMapDownload` and `CopyFrom`, both stores' Compact and
   Download, and each search of `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its
-  pairs' count. `cskGpuGuideDiscard`, both stores' Clear, `cskGpuCullMaskClear` and
-  `cskGpuPhotonMapPick` queue their work and return, but for a picks object's first pick
-  under an IAS or GAS, whose pipeline waits. A map's clear queues none, though its
-  free may wait for the device (below). A pairs or picks object that has made an OptiX
-  pipeline waits for the stream at its release, so it may be released with work queued.
+  pairs' count. `cskGuideDiscard`, both stores' Clear, `cskCullMaskClear` and
+  `cskGpuPhotonMapPick` queue their work and return, but for a map's first OptiX pick,
+  whose pipeline waits. A map's clear queues none, though its free may wait for the device
+  (below). A pairs object, or a map that has picked under an IAS or GAS, waits for the
+  stream at its release, so it may be released with work queued.
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload, download
   or copy at the map's generation, a guide upload with nothing to copy, a deposits' Compact
   of 0, an empty store's Download, a Collect or Discard without feedback tables. A beams'
@@ -239,8 +239,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   `GpuFault.ReleasesEveryObjectAfterAStickyFault`). The library links CUDA's shared runtime,
   so the rule sees the host's errors where the host's CUDA code links it too (CMake's default
   is the static one).
-- Calls on one object must not overlap; separate objects may be used from separate
-  threads (`causticskit_gpu.h`:18-19).
+- Calls on one object must not overlap, but for picks in one map, whose launches a lock
+  orders; separate objects may be used from separate threads (`causticskit_gpu.h`:18-19).
 
 ### Views and launch params
 
@@ -249,12 +249,12 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `csk::optix::pick`, `gather`; empty for a NONE map |
 | `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded, copied or built on the device |
 | `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()`: primitive p is a piece of beam `beam(p)`, which `hit(p, q, h)` tests; or a beam find's pairs, whose beam b `visit(b, q, h)` tests whole, returning the visit's time weight |
-| `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
+| `guide::GuideView`, `FeedbackView` | a GPU device's `Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
 | `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
 | `gpu::BeamSlots<R>` | `gpu::Beams<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
 | `gpu::PairsView` | `gpu::Pairs::view()` | a find's batch, in `use`'s kernels: pair k is `query(k)` and `deposit(k)`, a beam after a beam find |
 | `gpu::Records<R>` | `gpu::PhotonMap::records<R>()`, `gpu::records(DepositArrays)` | a pair's deposit, `[deposit(k)]` and `host_bits(deposit(k))`, under any accel; or a store's deposit, a query, `[query(k)]` and `host_bits(query(k))`: a kd-order build reorders the map's, so never `[deposit(k)]` |
-| `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
+| `CullMaskView` | a GPU device's `CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
 - A map's and a guide's pointers stay valid until their next upload, copy, build or clear,
   and a guide's view until its next update or reset too, a beam store's slots until a Compact grows

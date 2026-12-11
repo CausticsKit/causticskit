@@ -45,7 +45,9 @@ typedef struct CSKGpuDeviceDesc {
     /* A CUcontext on cuda_device that the host made, or NULL for the device's primary
        context, the CUDA runtime's. */
     void* cuda_context;
-    void* stream; /* a cudaStream_t of that context; NULL: its legacy default stream */
+    /* A cudaStream_t of that context, which every thread's calls use (so not cudaStreamPerThread);
+       NULL: its legacy default stream. */
+    void* stream;
     /* An OptixDeviceContext on that context, or NULL for none. With one,
        optix_function_table is the host's table (&OPTIX_FUNCTION_TABLE_SYMBOL, before OptiX 9
        &g_optixFunctionTable), and optix_abi_version its OPTIX_ABI_VERSION, which must be the
@@ -195,9 +197,9 @@ CSK_API bool cskGpuPhotonMapDownload(CSKGpuPhotonMap map, CSKPhotonMap cpu) CSK_
    not be built, uploaded, copied into or cleared meanwhile. xpu builds on one GPU and copies
    the map to the others and to the CPU. */
 CSK_API bool cskGpuPhotonMapCopyFrom(CSKGpuPhotonMap map, CSKGpuPhotonMap from) CSK_NOEXCEPT;
-/* Frees what the map holds and forgets its generation. It queues no work and does not wait
-   itself; the free it calls may (cudaFree, the default, "may perform implicit
-   synchronization"). */
+/* Frees what the map holds but its pick's pipeline, and forgets its generation. It queues no
+   work and does not wait itself; the free it calls may (cudaFree, the default, "may perform
+   implicit synchronization"). */
 CSK_API void cskGpuPhotonMapClear(CSKGpuPhotonMap map) CSK_NOEXCEPT;
 /* No CUDA call; valid until the next upload, copy, build or clear. */
 CSK_API bool cskGpuPhotonMapGetData(CSKGpuPhotonMap map, CSKGpuPhotonMapData* data) CSK_NOEXCEPT;
@@ -485,37 +487,29 @@ static inline void cskGpuPickDescInit(CSKGpuPickDesc* d) {
     d->kernel = CSK_KERNEL_UNIFORM;
 }
 
-typedef struct CSKGpuPicksImpl* CSKGpuPicks;
-
-/* What a thread's picks need: made at its first pick in a map with an IAS or GAS, the library's
-   OptiX pipeline (about 280 B against the device's budget). It may be released while its work
-   is queued. */
-CSK_API CSKGpuPicks cskNewGpuPicks(CSKDevice gpu) CSK_NOEXCEPT;
-CSK_API void cskRetainGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;
-CSK_API void cskReleaseGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;
-
 /* For each of queries [0, count), the Query of its x, r, time and u, csk::pick's one deposit, in
    proportion to the kernel at its clipped radius times its energy and time kernel [CK20 6.1], with
    the scale that turns its flux into the estimate; with credits, the visibility of every deposit
    within its own radius (csk::pick's seen). Every deposit in the radius is a candidate, as in
    CK20; a host that tests candidates (csk::Query) traces csk::optix::pick in its own programs.
-   Queued on the device's stream without waiting, but for the first pick of a picks object in a
-   map with an IAS or GAS, whose pipeline waits for the stream; so work the host queues after it
-   reads the outputs, and the guide's feedback stays the host's to collect after the work. Under
-   NONE, or in an empty map, a kernel picks by the kd walk; under an IAS or GAS, the library's
-   OptiX module over the map's GAS (csk::optix::pick), which needs the device's OptiX context.
-   The walk's pick is the CPU's; OptiX's any-hit order may pick another deposit for the same u,
-   from the same distribution, and the credits are the same.
-   Refused, changing nothing: null queries, desc or picks; picks or a guide of another device;
-   queries as cskGpuPhotonMapFindPairs refuses them; a desc whose size is short, kernel unknown,
-   channels not 1 to 4, or u, index or scale null where count > 0; energy or, with credits, the
-   guide's cell beyond the record or not at a multiple of 4, and records whose size is not a
-   multiple of 4, in a map with deposits; and an IAS or GAS map whose geometry_flags disable its
-   any-hit or lack REQUIRE_SINGLE_ANYHIT_CALL (CSK_ERROR_UNSUPPORTED). The map, guide and arrays
-   must stay as they are until the work is done. */
+   Queued on the device's stream without waiting, but for a map's first OptiX pick, which makes
+   its pipeline and waits for the stream; the map holds the pipeline, about 280 B of the budget,
+   until its release, which waits too. Work the host queues after a pick reads the outputs, and
+   the guide's feedback stays the host's to collect after the work. Under NONE, or in an empty
+   map, a kernel picks by the kd walk; under an IAS or GAS, the library's OptiX module over the
+   map's GAS (csk::optix::pick), which needs the device's OptiX context. The walk's pick is the
+   CPU's; OptiX's any-hit order may pick another deposit for the same u, from the same
+   distribution, and the credits are the same. Any thread; picks in one map may overlap, a lock
+   ordering their launches.
+   Refused, changing nothing: null queries or desc; a guide of another device; queries as
+   cskGpuPhotonMapFindPairs refuses them; a desc whose size is short, kernel unknown, channels
+   not 1 to 4, or u, index or scale null where count > 0; energy or, with credits, the guide's
+   cell beyond the record or not at a multiple of 4, and records whose size is not a multiple of
+   4, in a map with deposits; and an IAS or GAS map whose geometry_flags disable its any-hit or
+   lack REQUIRE_SINGLE_ANYHIT_CALL (CSK_ERROR_UNSUPPORTED). The map, guide and arrays must stay
+   as they are until the work is done. */
 CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap map, const CSKGpuQueries* queries,
-                                 const CSKGpuPickDesc* desc, CSKGuide guide,
-                                 CSKGpuPicks picks) CSK_NOEXCEPT;
+                                 const CSKGpuPickDesc* desc, CSKGuide guide) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------- beams */
 

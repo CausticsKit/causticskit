@@ -742,30 +742,12 @@ CSK_API bool cskGpuPhotonMapFindPairs(CSKGpuPhotonMap m, CSKGpuQueries const* q,
     });
 }
 
-CSK_API CSKGpuPicks cskNewGpuPicks(CSKDevice d) CSK_NOEXCEPT {
-    if (!d)
-        return nullptr;
-    return guarded(d, CSKGpuPicks{}, [&] {
-        check(d->gpu != nullptr, "cskNewGpuPicks: not a GPU device");
-        return new CSKGpuPicksImpl(d);
-    });
-}
-
-CSK_API void cskRetainGpuPicks(CSKGpuPicks p) CSK_NOEXCEPT {
-    retain(p);
-}
-CSK_API void cskReleaseGpuPicks(CSKGpuPicks p) CSK_NOEXCEPT {
-    csk::detail::release_object(p);
-}
-
 CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap m, CSKGpuQueries const* q, CSKGpuPickDesc const* d,
-                                 CSKGuide g, CSKGpuPicks p) CSK_NOEXCEPT {
+                                 CSKGuide g) CSK_NOEXCEPT {
     if (!m)
         return false;
     return guarded(m->device, false, [&] {
         csk::detail::Scope const s(*m->device->gpu);
-        check(p != nullptr, "cskGpuPhotonMapPick: null picks");
-        check_device(m, p);
         if (g)
             check_device(m, g);
         check_queries(q);
@@ -790,7 +772,7 @@ CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap m, CSKGpuQueries const* q, CSKG
                   (rb % 4 == 0 && within(d->energy.offset, 4 * uint64_t{d->energy.channels}) &&
                    (!d->credit || !g || within(d->guide_offset, 4))),
               "CSKGpuPickDesc: energy or guide cell beyond the record, or not at a multiple of 4");
-        p->pick(*m, *q, *d, g);
+        m->pick(*q, *d, g);
         return true;
     });
 }
@@ -809,15 +791,8 @@ CSK_API bool cskGpuPhotonMapFindPairs(CSKGpuPhotonMap, CSKGpuQueries const*, CSK
                                       CSKPhotonRangeFunction, void*) CSK_NOEXCEPT {
     return false;
 }
-CSK_API CSKGpuPicks cskNewGpuPicks(CSKDevice d) CSK_NOEXCEPT {
-    if (d)
-        d->record(CSK_ERROR_UNSUPPORTED, "this build has no GPU runtime (CAUSTICSKIT_ENABLE_GPU)");
-    return nullptr;
-}
-CSK_API void cskRetainGpuPicks(CSKGpuPicks) CSK_NOEXCEPT {}
-CSK_API void cskReleaseGpuPicks(CSKGpuPicks) CSK_NOEXCEPT {}
 CSK_API bool cskGpuPhotonMapPick(CSKGpuPhotonMap, CSKGpuQueries const*, CSKGpuPickDesc const*,
-                                 CSKGuide, CSKGpuPicks) CSK_NOEXCEPT {
+                                 CSKGuide) CSK_NOEXCEPT {
     return false;
 }
 #endif

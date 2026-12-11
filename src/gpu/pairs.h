@@ -1,5 +1,5 @@
-// The buffer of cskGpuPhotonMapFindPairs and cskGpuBeamMapFindPairs, cskGpuPhotonMapPick's
-// object, and the library's OptiX pipelines each holds for a map with an IAS or GAS (module.h).
+// The buffer of cskGpuPhotonMapFindPairs and cskGpuBeamMapFindPairs, and the library's OptiX
+// pipelines it holds for a map with an IAS or GAS (module.h).
 #pragma once
 
 #include <causticskit/causticskit_gpu.h>
@@ -15,7 +15,6 @@
 CSK_API_NAMESPACE_BEGIN
 
 struct CSKGpuBeamMapImpl;
-struct CSKGuideImpl;
 
 struct CSKGpuPairsImpl : csk::detail::Object {
     // Throws a Failure.
@@ -51,18 +50,6 @@ struct CSKGpuPairsImpl : csk::detail::Object {
                                 // refusals (run_passes)
     // Each made at its first find over deposits or beams.
     std::unique_ptr<csk::detail::Module> photons_, beams_;
-};
-
-struct CSKGpuPicksImpl : csk::detail::Object {
-    explicit CSKGpuPicksImpl(CSKDeviceImpl* d);
-    ~CSKGpuPicksImpl();
-
-    // cskGpuPhotonMapPick after its argument checks; throws a Failure.
-    void pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& q, CSKGpuPickDesc const& d,
-              CSKGuideImpl const* guide);
-
-  private:
-    std::unique_ptr<csk::detail::Module> pipeline_; // made at its first OptiX pick
 };
 
 CSK_API_NAMESPACE_END

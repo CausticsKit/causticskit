@@ -5,12 +5,18 @@
 
 #include <causticskit/causticskit_gpu.h>
 
+#include <memory>
+#include <mutex>
+
 #include "../object.h"
 #include "../photon_map.h"
 #include "accel.h"
 #include "deposits.h"
+#include "module.h"
 
 CSK_API_NAMESPACE_BEGIN
+
+struct CSKGuideImpl;
 
 struct CSKGpuPhotonMapImpl : csk::detail::Object {
     CSKGpuPhotonMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc);
@@ -27,6 +33,8 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     // Empties the map, keeping its photons' memory for the next upload, copy or build.
     void empty() noexcept;
     void clear() noexcept;
+    // cskGpuPhotonMapPick after its argument checks, from any thread; defined in pairs.cpp.
+    void pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d, CSKGuideImpl const* guide) const;
     CSKGpuPhotonMapData data() const { return data_; }
     CSKGpuMapDesc const& desc() const { return desc_; }
     // Under an IAS or GAS: its GAS, and a photon's bytes.
@@ -70,6 +78,10 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     CSKGpuPhotonMapData data_;
     CSKRadiusPolicy policy_ = CSK_RADIUS_KNN; // as CSKPhotonMapImpl's
     bool kd_ = false;                         // whether the photons are in kd order
+    // The pick's OptiX pipeline, made at the first OptiX pick; the lock keeps each launch's params
+    // with its launch.
+    mutable std::mutex pick_mutex_;
+    mutable std::unique_ptr<csk::detail::Module> pick_;
 };
 
 CSK_API_NAMESPACE_END

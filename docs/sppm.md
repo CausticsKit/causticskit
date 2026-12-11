@@ -56,7 +56,7 @@ for (i : pixels)                              // any threads
 The mask is Kern23 §3.7's: photons no visible point can reach are never stored. Size it
 for r0, since radii only shrink.
 
-On a GPU, `csk::gpu::CullMask mask(gpu, r0)` holds the same bits on the device, and
+On a GPU, `csk::CullMask mask(gpu, r0)` holds the same bits on the device, and
 `mask.view()` is the same view for the host's device code: the launch that finds the
 visible points marks, and the launch that fills the deposit slots stores only where the
 mask keeps. `mask.clear()` is queued on the device's stream and does not wait, so it goes

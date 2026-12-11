@@ -3076,8 +3076,8 @@ csk::Guide pairs_guide(csk::Device const& d) {
 // timed one with times under the Cone. The kd walk picks the CPU's deposit and scale; OptiX,
 // whose any-hit order is its own, a deposit the CPU's could pick, its scale times its energy the
 // CPU's sum. Queries from the device's count on keep their outputs, and credit nothing; nor
-// does a pick without credit weights or a guide. Released on a thread without a context, the
-// picks leave it none.
+// does a pick without credit weights or a guide. Released on a thread without a context, a map
+// with the pick's pipeline leaves it none.
 TEST(GpuPicks, AreTheCpuPicks) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -3104,7 +3104,7 @@ TEST(GpuPicks, AreTheCpuPicks) {
     ASSERT_TRUE(gg.upload(cpu_guide, CSK_GPU_GUIDE_FEEDBACK));
     uint32_t const cells = gg.feedback().n;
     ASSERT_GE(cells, n);
-    csk::gpu::Picks picks(gd);
+    csk::gpu::PhotonMap last; // the last with the pick's pipeline
     for (bool timed : {false, true}) {
         Kernel const k = timed ? Kernel::Cone : Kernel::Uniform;
         csk::PhotonMap const m = cpu_map(dev, w, csk::Radius::knn(8, 0.1f), timed);
@@ -3128,6 +3128,8 @@ TEST(GpuPicks, AreTheCpuPicks) {
             SCOPED_TRACE(testing::Message() << "timed " << timed << " accel " << accel);
             csk::gpu::PhotonMap g(gd, with(accel));
             ASSERT_TRUE(g.upload(m));
+            if (accel != CSK_GPU_ACCEL_NONE)
+                last = g;
             // Credited; without credit weights; with them but no guide.
             for (int mode = 0; mode < 3; ++mode) {
                 SCOPED_TRACE(testing::Message() << "mode " << mode);
@@ -3136,8 +3138,7 @@ TEST(GpuPicks, AreTheCpuPicks) {
                 d.scale = &out.get()->scale;
                 d.index_stride = d.scale_stride = sizeof(PickOut);
                 d.credit = mode == 1 ? nullptr : dc.get();
-                ASSERT_TRUE(
-                    g.pick(strided(dq.get(), nq, timed), d, picks, mode == 2 ? nullptr : &gg));
+                ASSERT_TRUE(g.pick(strided(dq.get(), nq, timed), d, mode == 2 ? nullptr : &gg));
                 std::vector<PickOut> const got = download(out.get(), nq);
                 for (uint32_t i = 0; i < nq; ++i) {
                     if (i >= live) {
@@ -3162,18 +3163,18 @@ TEST(GpuPicks, AreTheCpuPicks) {
         }
     }
     std::thread([&] {
-        picks = {}; // with its pipeline
+        last = {};
         EXPECT_EQ(current(), nullptr);
     }).join();
     EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Refused, changing nothing: null picks, queries or desc; picks or a guide of another device; a
-// short desc, an unknown kernel, energy channels not 1 to 4, null or misaligned arrays; energy or
-// a credited guide cell beyond the record or between its floats; and an OptiX map whose geometry
-// flags skip its any-hit or may call it twice. An empty map picks none, under every accel; no
-// queries, nothing.
+// Refused, changing nothing: null queries or desc; a guide of another device; a short desc, an
+// unknown kernel, energy channels not 1 to 4, null or misaligned arrays; energy or a credited
+// guide cell beyond the record or between its floats; and an OptiX map whose geometry flags skip
+// its any-hit or may call it twice. An empty map picks none, under every accel; no queries,
+// nothing.
 TEST(GpuPicks, RefuseWhatTheyCannotPick) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -3201,19 +3202,16 @@ TEST(GpuPicks, RefuseWhatTheyCannotPick) {
     ASSERT_TRUE(elsewhere_guide.upload(cpu_guide, CSK_GPU_GUIDE_FEEDBACK));
     csk::gpu::PhotonMap g(gd, with(CSK_GPU_ACCEL_GAS));
     ASSERT_TRUE(g.upload(m));
-    csk::gpu::Picks picks(gd), elsewhere(other);
     auto const refused = [&](csk::gpu::PhotonMap const& map, CSKGpuQueries const* qs,
-                             CSKGpuPickDesc const* desc, CSKGuide guide, CSKGpuPicks p,
-                             CSKError code) {
-        EXPECT_FALSE(cskGpuPhotonMapPick(map.get(), qs, desc, guide, p));
+                             CSKGpuPickDesc const* desc, CSKGuide guide, CSKError code) {
+        EXPECT_FALSE(cskGpuPhotonMapPick(map.get(), qs, desc, guide));
         EXPECT_EQ(gd.error(), code);
         EXPECT_EQ(download(out.get(), nq), std::vector<PickOut>(nq, untouched));
     };
-    refused(g, &q, &d, gg.get(), nullptr, CSK_ERROR_INVALID_ARGUMENT);
-    refused(g, nullptr, &d, gg.get(), picks.get(), CSK_ERROR_INVALID_ARGUMENT);
-    refused(g, &q, nullptr, gg.get(), picks.get(), CSK_ERROR_INVALID_ARGUMENT);
-    refused(g, &q, &d, gg.get(), elsewhere.get(), CSK_ERROR_INVALID_ARGUMENT);
-    refused(g, &q, &d, elsewhere_guide.get(), picks.get(), CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, nullptr, &d, gg.get(), CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, &q, nullptr, gg.get(), CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, &q, &d, elsewhere_guide.get(), CSK_ERROR_INVALID_ARGUMENT);
+    refused(g, &q, &d, cpu_guide.get(), CSK_ERROR_INVALID_ARGUMENT);
     for (int k = 0; k < 11; ++k) {
         csk::gpu::PickDesc bad = d;
         if (k == 0)
@@ -3239,7 +3237,7 @@ TEST(GpuPicks, RefuseWhatTheyCannotPick) {
         else
             bad.guide_offset = sizeof(RgbPhoton);
         SCOPED_TRACE(testing::Message() << "desc " << k);
-        refused(g, &q, &bad, gg.get(), picks.get(), CSK_ERROR_INVALID_ARGUMENT);
+        refused(g, &q, &bad, gg.get(), CSK_ERROR_INVALID_ARGUMENT);
     }
     for (unsigned flags : {unsigned{OPTIX_GEOMETRY_FLAG_NONE},
                            unsigned{OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT |
@@ -3248,23 +3246,60 @@ TEST(GpuPicks, RefuseWhatTheyCannotPick) {
         md.geometry_flags = flags;
         csk::gpu::PhotonMap f(gd, md);
         ASSERT_TRUE(f.upload(m));
-        refused(f, &q, &d, gg.get(), picks.get(), CSK_ERROR_UNSUPPORTED);
+        refused(f, &q, &d, gg.get(), CSK_ERROR_UNSUPPORTED);
     }
 
     csk::gpu::Queries none = q;
     none.count = 0;
-    EXPECT_TRUE(g.pick(none, d, picks, &gg));
+    EXPECT_TRUE(g.pick(none, d, &gg));
     EXPECT_EQ(download(out.get(), nq), std::vector<PickOut>(nq, untouched));
     for (CSKGpuAccel accel : kAccels) {
         SCOPED_TRACE(testing::Message() << "accel " << accel);
         csk::gpu::PhotonMap empty(gd, with(accel));
-        EXPECT_TRUE(empty.pick(q, d, picks, &gg));
+        EXPECT_TRUE(empty.pick(q, d, &gg));
         EXPECT_EQ(download(out.get(), nq), std::vector<PickOut>(nq, PickOut{kNone, 0.0f}));
     }
     std::vector<uint64_t> const credits = download(gg.feedback().surface, gg.feedback().n);
     EXPECT_EQ(credits, std::vector<uint64_t>(credits.size(), 0));
     EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// Two threads pick in one fresh GAS map, each with its own count and an output array a round, so
+// a launch given the other's params leaves a round unwritten or writes past its count.
+TEST(GpuPicks, OverlapInOneMap) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::gpu::Device const gd = gpu_device(optix.context);
+    csk::gpu::PhotonMap g(gd, with(CSK_GPU_ACCEL_GAS));
+    ASSERT_TRUE(g.upload(cpu_map(dev, deposits(500), csk::Radius::deposited())));
+    uint32_t const nq = 100, rounds = 100;
+    DeviceArray<QueryRecord> const dq(query_records(nq));
+    DeviceArray<float> const du(std::vector<float>(nq, 0.5f));
+    PickOut const untouched{0xDEADBEEFu, -1.0f};
+    auto const run = [&](uint32_t n) {
+        DeviceArray<PickOut> const out(std::vector<PickOut>(rounds * nq, untouched));
+        csk::gpu::PickDesc d;
+        d.energy = kFluxEnergy;
+        d.u = du.get();
+        d.index_stride = d.scale_stride = sizeof(PickOut);
+        for (uint32_t r = 0; r < rounds; ++r) {
+            d.index = &out.get()[r * nq].index;
+            d.scale = &out.get()[r * nq].scale;
+            EXPECT_TRUE(g.pick(strided(dq.get(), n, false), d));
+        }
+        std::vector<PickOut> const got = download(out.get(), rounds * nq);
+        uint32_t wrong = 0;
+        for (uint32_t i = 0; i < rounds * nq; ++i)
+            wrong += (got[i].index == untouched.index) != (i % nq >= n);
+        EXPECT_EQ(wrong, 0u) << n;
+    };
+    std::thread a(run, 60u);
+    run(nq);
+    a.join();
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
 }
 
 namespace {
