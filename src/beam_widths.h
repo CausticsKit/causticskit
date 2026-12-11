@@ -1,6 +1,6 @@
 // A timed beam's time width on a GPU (gpu/knn.cu), as the CPU build's stage sets it
-// (beam_map.cpp set_time_radii), and the segment distance both take: the library's public
-// headers only, as a .cu takes.
+// (beam_map.cpp set_time_radii), the segment distance both take, and the walk of a GPU tree of
+// beams or pieces: the library's public headers only, as a .cu takes.
 #pragma once
 
 #include <causticskit/beam.h>
@@ -17,24 +17,23 @@ CSK_HD inline float segment_distance2(beam::Header const& b, Vec3f x) {
     return length_squared(b.p0 + d * s - x);
 }
 
-// The beams near x, a shrinking-radius walk over a tree of beams in kd order (kd.cu, of their
-// midpoints), each range's box at its middle (kd_beam_boxes): cuBQL's binary-BVH walk
-// (shrinkingRadiusQuery.h forEachLeaf at 6bd4a51, Copyright (c) 2025 NVIDIA CORPORATION &
-// AFFILIATES. All rights reserved. Apache-2.0; NOTICE), changed to these ranges, with Embree's
-// rtcPointQuery contract: visit(i) for kd position i may lower bound2(), and a range whose
-// box's squared distance from x is not below it is skipped. A range's median is visited on
-// entering it, a leaf's positions in turn. The tree is balanced, at most 29 deep below 2^32
-// nodes, so one entry a level fits.
-template <class Bound2, class Visit>
-CSK_HD inline void beam_walk(Bounds3f const* boxes, uint32_t n, Vec3f x, Bound2&& bound2,
-                             Visit&& visit) {
+// A walk over a tree of beams or pieces in kd order (kd.cu), each range's box at its middle
+// (kd_beam_boxes, kd_piece_boxes): cuBQL's binary-BVH walk (shrinkingRadiusQuery.h forEachLeaf
+// at 6bd4a51, Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Apache-2.0; NOTICE), changed to these ranges and to a box's key (its squared distance from a
+// point, or 0 where a ray meets it), with Embree's rtcPointQuery contract: visit(i) for kd
+// position i may lower bound(), and a range whose box's key is not below it is skipped. A range's
+// median is visited on entering it, a leaf's positions in turn. The tree is balanced, at most 29
+// deep below 2^32 nodes, so one entry a level fits.
+template <class Key, class Bound, class Visit>
+CSK_HD inline void range_walk(Bounds3f const* boxes, uint32_t n, Key&& key, Bound&& bound,
+                              Visit&& visit) {
     struct Range {
         uint32_t lo, hi;
-        float d2;
+        float key;
     };
     auto const at = [&](uint32_t lo, uint32_t hi) {
-        Bounds3f const& b = boxes[lo + (hi - lo) / 2];
-        return Range{lo, hi, length_squared(box_offset(x, b.lo, b.hi))};
+        return Range{lo, hi, key(boxes[lo + (hi - lo) / 2])};
     };
     Range todo[32];
     int top = 0;
@@ -42,7 +41,7 @@ CSK_HD inline void beam_walk(Bounds3f const* boxes, uint32_t n, Vec3f x, Bound2&
         todo[top++] = at(0, n);
     while (top > 0) {
         Range r = todo[--top];
-        while (r.d2 < bound2()) {
+        while (r.key < bound()) {
             if (r.hi - r.lo <= kLeaf) {
                 for (uint32_t i = r.lo; i < r.hi; ++i)
                     visit(i);
@@ -52,12 +51,12 @@ CSK_HD inline void beam_walk(Bounds3f const* boxes, uint32_t n, Vec3f x, Bound2&
             visit(mid);
             // The nearer side next (<windows.h> defines near and far).
             Range a = at(r.lo, mid), b = at(mid + 1, r.hi);
-            if (b.d2 < a.d2) {
+            if (b.key < a.key) {
                 Range const t = a;
                 a = b;
                 b = t;
             }
-            if (b.d2 < bound2())
+            if (b.key < bound())
                 todo[top++] = b;
             r = a;
         }
@@ -84,8 +83,10 @@ CSK_HD inline float beam_time_width(beam::Header const* beams, PhotonTime const*
     Vec3f const at = 0.5f * (b.p0 + b.p1);
     float radius = max_radius;
     Index k = 0;
-    beam_walk(
-        boxes, n, at, [&] { return radius * radius; },
+    range_walk(
+        boxes, n,
+        [&](Bounds3f const& box) { return length_squared(box_offset(at, box.lo, box.hi)); },
+        [&] { return radius * radius; },
         [&](uint32_t p) {
             uint32_t const j = index[p];
             if (times[j].t == t || !(times[j].h < 1.0f))

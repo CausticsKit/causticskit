@@ -2277,11 +2277,12 @@ TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
             EXPECT_EQ(g.size(), m.size());
             EXPECT_EQ(cudaGetLastError(), cudaSuccess);
         }
-        // headers, records, times; with an accel the cut's counts, offsets and scratch, the
-        // pieces and their boxes, the IAS's instance, and each build's temp, output and,
-        // compacting, its size word (a refused compacted buffer warns)
+        // headers, records, times; the cut's counts, offsets and scratch, the pieces and their
+        // boxes; NONE's centres, kd order, tree and pieces in that order, or the IAS's instance,
+        // and each build's temp, output and, compacting, its size word (a refused compacted
+        // buffer warns)
         int const build = compact ? 3 : 2;
-        EXPECT_EQ(refused, accel == CSK_GPU_ACCEL_NONE  ? 3
+        EXPECT_EQ(refused, accel == CSK_GPU_ACCEL_NONE  ? 12
                            : accel == CSK_GPU_ACCEL_GAS ? 8 + build
                                                         : 9 + 2 * build + (h.persistent && compact))
             << accel << " compact " << compact << " persistent " << h.persistent;
@@ -2567,14 +2568,22 @@ TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
                         same(g.view<RgbBeam>());
                         if (accel != CSK_GPU_ACCEL_NONE)
                             continue;
-                        // the map; then the check's flags, or the midpoints, the kd order and its
-                        // scratch, the tree and the heaps
+                        // the map and its pieces' tree (piece_tree: a piece 48 B, its box 24 B, at
+                        // least one a beam); then the check's flags, or the midpoints, the kd
+                        // order and its scratch, the tree and the heaps; then the cut pieces and
+                        // their boxes, centres and kd order
                         int64_t const map = n * int64_t{sizeof(beam::Header) + sizeof(RgbBeam) +
                                                         sizeof(PhotonTime)},
-                                      heaps = (n + 127) / 128 * 128 * int64_t{M + np + 1} * 8;
-                        EXPECT_EQ(h.held - before, map);
-                        EXPECT_LE(h.peak - before,
-                                  map + (n_timed ? n * int64_t{24 + 31 + 24} + kCub + heaps : 8));
+                                      heaps = (n + 127) / 128 * 128 * int64_t{M + np + 1} * 8,
+                                      tree = h.held - before - map, pieces = tree / 72;
+                        EXPECT_EQ(tree % 72, 0);
+                        EXPECT_GE(pieces, n);
+                        EXPECT_LE(
+                            h.peak - before,
+                            map + std::max(n_timed ? n * int64_t{24 + 31 + 24} + kCub + heaps
+                                                   : int64_t{8},
+                                           tree + pieces * (72 + int64_t{sizeof(PhotonNode)} + 31) +
+                                               kCub));
                         if (n != 3375 || c.timed != Timed::All)
                             continue;
                         csk::gpu::Beams<RgbBeam> store(gd, n, true);
@@ -2662,9 +2671,10 @@ TEST(GpuBeamMap, EachBuildRefusalCanBeRetried) {
             SCOPED_TRACE(testing::Message() << "timed " << timed << " accel " << accel
                                             << " persistent " << h.persistent);
             csk::gpu::BeamMap g(gd, with(accel, false));
-            // the cut's counts, offsets and scratch, the pieces and their boxes; each
-            // structure's temp and output; an IAS's instance and its own
-            int const sites = (accel == CSK_GPU_ACCEL_NONE  ? 0
+            // the cut's counts, offsets and scratch, the pieces and their boxes; NONE's
+            // centres, kd order, tree and pieces in that order, or each structure's temp and
+            // output; an IAS's instance and its own
+            int const sites = (accel == CSK_GPU_ACCEL_NONE  ? 9
                                : accel == CSK_GPU_ACCEL_GAS ? 7
                                                             : 10) +
                               (timed ? 5 : 0);
@@ -2789,7 +2799,8 @@ csk::gpu::BeamQueries beam_queries(void const* q, uint32_t stride, uint32_t n) {
 
 } // namespace
 
-// A beam find's pairs are those the CPU's gather visits, each once, under the IAS and the GAS:
+// A beam find's pairs are those the CPU's gather visits, each once, under the IAS, the GAS and
+// NONE's walk, on a device without OptiX too:
 // untimed beams at packed windows; timed beams, and beams under a pixel footprint, at strided
 // ones. BeamMapView::visit gives each pair the CPU visit's hit and time weight. Windows the gather
 // refuses find none, one of them through beams with a NaN end, and so does one that ends before
@@ -2804,7 +2815,7 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
     if (!dev.supports("beams"))
         GTEST_SKIP() << "no beams";
     Hook h;
-    csk::gpu::Device const gd = gpu_device(optix.context, &h);
+    csk::gpu::Device const gd = gpu_device(optix.context, &h), bare = gpu_device(nullptr);
     uint32_t const n = 2000, nq = 400;
     std::vector<BeamQueryRecord> qr = beam_query_records(nq);
     float const nan = std::numeric_limits<float>::quiet_NaN();
@@ -2869,7 +2880,7 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
         csk::gpu::BeamQueries const q =
             packed_queries ? beam_queries(dp.get(), 0, nq)
                            : beam_queries(&dq.get()->q, sizeof(BeamQueryRecord), nq);
-        for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS}) {
+        for (CSKGpuAccel accel : kAccels) {
             SCOPED_TRACE(testing::Message() << "timed " << c.timed << " footprint " << c.f.angle
                                             << " accel " << accel);
             csk::gpu::BeamMap g(gd, with(accel));
@@ -2884,7 +2895,8 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
             csk::gpu::Pairs halved(gd, 1);
             csk::gpu::BeamQueries none = q;
             none.count = 0;
-            ASSERT_TRUE(find(g, none, halved).ok); // the pipeline, before the refusal
+            // the pipeline (but under NONE), before the refusal
+            ASSERT_TRUE(find(g, none, halved).ok);
             int const warnings = h.warnings;
             h.refuse = 1;
             Found const f = find(g, q, halved);
@@ -2902,7 +2914,17 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
                                      find(g, q, held).ok;
                           },
                           [&] { EXPECT_EQ(held.view().count, 0u); }),
-                      4); // the count, the buffer, the pipeline's records and params
+                      // the count, the buffer and, but under NONE, the pipeline's records and
+                      // params
+                      accel == CSK_GPU_ACCEL_NONE ? 2 : 4);
+            if (accel == CSK_GPU_ACCEL_NONE) {
+                csk::gpu::BeamMap b(bare, with(accel));
+                ASSERT_TRUE(b.upload(m));
+                csk::gpu::Pairs bp(bare, 1);
+                Found const found = find(b, q, bp);
+                ASSERT_TRUE(found.ok);
+                EXPECT_EQ(found.pairs, want);
+            }
         }
     }
     EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
@@ -2910,9 +2932,9 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
 }
 
 // As GpuPairs.RefuseWhatTheyCannotFind: null pairs, function or windows, a misaligned window, a
-// stride not a multiple of 4 or below a window's, a short desc, the pairs of another device, a
-// map without an IAS or GAS, and one whose geometry flags skip its any-hit or may call it twice.
-// An empty map's batches have no pairs; no windows, no batch.
+// stride not a multiple of 4 or below a window's, a short desc, the pairs of another device, and
+// a map whose geometry flags skip its any-hit or may call it twice. An empty map's batches have no
+// pairs; no windows, no batch.
 TEST(GpuBeamPairs, RefuseWhatTheyCannotFind) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2959,9 +2981,6 @@ TEST(GpuBeamPairs, RefuseWhatTheyCannotFind) {
         SCOPED_TRACE(testing::Message() << "queries " << k);
         refused(g, &bad, p.get(), use, CSK_ERROR_INVALID_ARGUMENT);
     }
-    csk::gpu::BeamMap none(gd, with(CSK_GPU_ACCEL_NONE));
-    ASSERT_TRUE(none.upload(m));
-    refused(none, &q, p.get(), use, CSK_ERROR_UNSUPPORTED);
     for (unsigned flags : {unsigned{OPTIX_GEOMETRY_FLAG_NONE},
                            unsigned{OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT |
                                     OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL}}) {
@@ -2973,7 +2992,7 @@ TEST(GpuBeamPairs, RefuseWhatTheyCannotFind) {
     }
     EXPECT_EQ(used, 0);
 
-    for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS}) {
+    for (CSKGpuAccel accel : kAccels) {
         SCOPED_TRACE(testing::Message() << "accel " << accel);
         csk::gpu::BeamMap empty(gd, with(accel));
         Found const f = find(empty, q, p);

@@ -222,13 +222,14 @@ typedef struct CSKGpuBeamMapData {
 CSK_API CSKGpuBeamMap cskNewGpuBeamMap(CSKDevice gpu, const CSKGpuMapDesc* desc) CSK_NOEXCEPT;
 CSK_API void cskRetainGpuBeamMap(CSKGpuBeamMap map) CSK_NOEXCEPT;
 CSK_API void cskReleaseGpuBeamMap(CSKGpuBeamMap map) CSK_NOEXCEPT;
-/* Copies a CPU beam map (any CPU device's) to the device and, but with NONE, cuts its beams
-   there under its pixel footprint into pieces 8 widths long (CSKGpuBeamMapData.pieces, 48 B a
-   piece) and builds the acceleration structure over their boxes; it waits for the work.
-   Generations, failures, an empty map and OptiX's GAS limit, on the pieces, as
-   cskGpuPhotonMapUpload's. Until the structure is built it holds the pieces' boxes (24 B a
-   piece), two counts a beam (16 B) and CUB's scratch. The CPU map must not be built or cleared
-   meanwhile. */
+/* Copies a CPU beam map (any CPU device's) to the device, cuts its beams there under its pixel
+   footprint into pieces 8 widths long (48 B a piece) and builds the acceleration structure over
+   their boxes, or under NONE a kd tree of them for cskGpuBeamMapFindPairs (24 B a piece); it
+   waits for the work. Generations, failures, an empty map and OptiX's GAS limit, on the pieces,
+   as cskGpuPhotonMapUpload's (under NONE, INT_MAX). Until the structure is built it holds
+   the pieces' boxes (24 B a piece), two counts a beam (16 B) and CUB's scratch, and under NONE
+   the pieces a second time, their centres (24 B a piece) and their kd order's scratch (about
+   31 B a piece, and CUB's own). The CPU map must not be built or cleared meanwhile. */
 CSK_API bool cskGpuBeamMapUpload(CSKGpuBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
 /* As cskGpuPhotonMapClear. */
 CSK_API void cskGpuBeamMapClear(CSKGpuBeamMap map) CSK_NOEXCEPT;
@@ -673,10 +674,10 @@ static inline void cskGpuBeamQueriesInit(CSKGpuBeamQueries* q) {
    beam the query's window meets (csk::beam::hit) whose time kernel is > 0, once, a pair's second
    word the beam's index in CSKGpuBeamMapData's order; a host's kernel takes the visit's hit and
    time weight from csk::BeamMapView::visit. A query cskBeamMapGather refuses finds none.
-   The library's OptiX module finds them over the map's GAS, which needs an IAS or GAS map and
-   the device's OptiX context. Refused before use runs, changing nothing: as
-   cskGpuPhotonMapFindPairs' refusals, for queries whose pointer is null where count > 0 or
-   whose stride is below sizeof(CSKBeamQuery) but 0; and a NONE map (CSK_ERROR_UNSUPPORTED). */
+   The library finds them by a walk of the pieces' kd tree under NONE, else by its OptiX module,
+   which needs the device's OptiX context. Refused before use runs, changing nothing: as
+   cskGpuPhotonMapFindPairs' refusals, for queries whose pointer is null where count > 0 or whose
+   stride is below sizeof(CSKBeamQuery) but 0. */
 CSK_API bool cskGpuBeamMapFindPairs(CSKGpuBeamMap map, const CSKGpuBeamQueries* queries,
                                     CSKGpuPairs pairs, CSKPhotonRangeFunction use,
                                     void* user) CSK_NOEXCEPT;

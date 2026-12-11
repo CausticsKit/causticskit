@@ -51,9 +51,10 @@ int cut_write(void const* beams, uint32_t n, beam::PixelFootprint f, float k, ui
 // launch's cudaError_t.
 int beam_check(void* beams, uint32_t n, beam::PixelFootprint f, void const* times, uint32_t* found,
                void* stream) noexcept;
-// Queues n > 0 beams' midpoints as PhotonNodes into `nodes` on `stream`, for their kd order.
-// The launch's cudaError_t.
+// Queues n > 0 beams' midpoints, or boxes' centres, as PhotonNodes into `nodes` on `stream`, for
+// their kd order. The launch's cudaError_t.
 int beam_nodes(void const* beams, uint32_t n, void* nodes, void* stream) noexcept;
+int box_nodes(Box const* boxes, uint32_t n, void* nodes, void* stream) noexcept;
 // Queues a device build's radii for n > 0 deposits' PhotonNodes on `stream`: `radius` for each
 // (Global's) or, if it is negative, each one's own (Deposited's), and their reserved fields
 // zeroed; found[0] = 1 where a radius is NaN or negative or a position or, of the PhotonTimes
@@ -114,9 +115,12 @@ int kd_rows(void const* from, uint32_t bytes, KdOrder const& order, uint32_t n, 
 // Queues reach (photon_map.cpp reach_range) over n > 0 nodes in kd order, their radii set.
 int kd_reach(void* nodes, uint32_t n, void* stream) noexcept;
 // Queues the boxes of the beams' tree in their kd order into n boxes, a range's at its middle
-// (beam_widths.h beam_walk).
+// (beam_widths.h range_walk).
 int kd_beam_boxes(void const* beams, KdOrder const& order, uint32_t n, Bounds3f* boxes,
                   void* stream) noexcept;
+// As kd_beam_boxes, of n pieces' boxes (cut_write's) in their kd order.
+int kd_piece_boxes(Box const* pieces, KdOrder const& order, uint32_t n, Bounds3f* boxes,
+                   void* stream) noexcept;
 // A GPU deposits' or beams' slots or store (deposits.cu): headers (PhotonNodes or
 // beam::Headers), records of record_bytes, times if timed, and a photon store's slots' flags.
 struct DepositArrays {

@@ -1,6 +1,6 @@
 // cskGpuPhotonMapFindPairs (oc-work GN8m's B3): every (query, deposit) pair csk::gather visits,
 // appended to a buffer the host's kernels read, by the kd walk or the library's OptiX module;
-// cskGpuBeamMapFindPairs, every (query, beam) pair cskBeamMapGather visits, by the module; and
+// cskGpuBeamMapFindPairs, every (query, beam) pair cskBeamMapGather visits, by either; and
 // cskGpuPhotonMapPick, a query's csk::pick [CK20 6.1], by either.
 #include "pairs.h"
 
@@ -185,20 +185,27 @@ void CSKGpuPairsImpl::find(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& 
 
 void CSKGpuPairsImpl::find(CSKGpuBeamMapImpl const& map, CSKGpuBeamQueries const& q,
                            CSKPhotonRangeFunction use, void* user) {
-    if (map.desc().accel == CSK_GPU_ACCEL_NONE)
-        throw Failure(CSK_ERROR_UNSUPPORTED, "cskGpuBeamMapFindPairs: a map without an IAS or GAS");
     check_any_hit(map.desc(), "cskGpuBeamMapFindPairs");
+    bool const walk = map.desc().accel == CSK_GPU_ACCEL_NONE;
     CSKGpuBeamMapData const m = map.data();
     CSKPixelFootprint const& f = m.pixel_footprint;
-    csk::detail::BeamFind const beams{static_cast<csk::beam::GpuPiece const*>(m.pieces),
+    csk::detail::BeamFind const beams{map.pieces(),
                                       reinterpret_cast<csk::PhotonTime const*>(m.times),
                                       reinterpret_cast<unsigned char const*>(q.queries),
                                       map.gas(),
                                       {f.eye[0], f.eye[1], f.eye[2]},
                                       f.angle,
                                       q.stride ? q.stride : uint32_t{sizeof(CSKBeamQuery)}};
-    batches("cskGpuBeamMapFindPairs", q.count, m.count, &beams_, csk::detail::Module::kBeamPairs,
-            use, user, [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
+    batches("cskGpuBeamMapFindPairs", q.count, m.count, walk ? nullptr : &beams_,
+            csk::detail::Module::kBeamPairs, use, user,
+            [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
+                if (walk) {
+                    check_cuda(csk::detail::find_beam_pairs_kd(beams, map.tree(), map.n_pieces(),
+                                                               first, n, sink,
+                                                               stream(*device->gpu)),
+                               "cskGpuBeamMapFindPairs: the kd walk");
+                    return;
+                }
                 beams_->launch(csk::detail::PairParams{{}, {}, beams, sink, first}, n);
             });
 }

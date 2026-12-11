@@ -178,28 +178,51 @@ __global__ void reach_kernel(PhotonNode* nodes, uint32_t n, uint32_t depth) {
     nodes[mid].csk_reach = r;
 }
 
-// The boxes of `depth`'s ranges in the beams' tree (beam_widths.h beam_walk), those below it
-// done, each at its range's middle as reach_kernel keeps reach: a leaf's its beams' bounds, a
-// split range's its median's and its two sides'.
-__global__ void beam_tree_kernel(beam::Header const* beams, uint32_t const* index, uint32_t n,
-                                 uint32_t depth, Bounds3f* boxes) {
+// The boxes of `depth`'s ranges in a tree of beams or pieces (beam_widths.h range_walk), those
+// below it done, each at its range's middle as reach_kernel keeps reach: a leaf's its items'
+// boxes, a split range's its median's and its two sides'. box(i) is kd position i's.
+template <class BoxAt>
+__global__ void range_box_kernel(BoxAt box, uint32_t n, uint32_t depth, Bounds3f* boxes) {
     uint32_t const code = blockIdx.x * blockDim.x + threadIdx.x;
     uint32_t lo, hi;
     if (code >> depth || !level_range(n, depth, code, lo, hi))
         return;
     uint32_t const mid = lo + (hi - lo) / 2;
-    Bounds3f b = beam::bounds(beams[index[mid]]);
+    Bounds3f b = box(mid);
     auto const add = [&b](Bounds3f const& c) {
         b = {(csk::min)(b.lo, c.lo), (csk::max)(b.hi, c.hi)};
     };
     if (hi - lo <= kLeaf) {
         for (uint32_t i = lo; i < hi; ++i)
-            add(beam::bounds(beams[index[i]]));
+            add(box(i));
     } else {
         add(boxes[lo + (mid - lo) / 2]);
         add(boxes[mid + 1 + (hi - mid - 1) / 2]);
     }
     boxes[mid] = b;
+}
+
+struct BeamBoxAt {
+    beam::Header const* beams;
+    uint32_t const* index;
+    __device__ Bounds3f operator()(uint32_t i) const { return beam::bounds(beams[index[i]]); }
+};
+
+struct PieceBoxAt {
+    Box const* boxes;
+    uint32_t const* index;
+    __device__ Bounds3f operator()(uint32_t i) const {
+        Box const& b = boxes[index[i]];
+        return {{b.lo[0], b.lo[1], b.lo[2]}, {b.hi[0], b.hi[1], b.hi[2]}};
+    }
+};
+
+template <class BoxAt>
+cudaError_t range_boxes(BoxAt box, uint32_t n, Bounds3f* boxes, void* stream) {
+    for (uint32_t depth = split_levels(n) + 1; depth-- > 0;)
+        range_box_kernel<<<blocks(uint64_t{1} << depth), kBlock, 0,
+                           static_cast<cudaStream_t>(stream)>>>(box, n, depth, boxes);
+    return cudaPeekAtLastError();
 }
 
 // kd_order's scratch for n deposits, as offsets: two buffers of keys and two of indices for the
@@ -319,11 +342,13 @@ int kd_reach(void* nodes, uint32_t n, void* stream) noexcept {
 
 int kd_beam_boxes(void const* beams, KdOrder const& order, uint32_t n, Bounds3f* boxes,
                   void* stream) noexcept {
-    for (uint32_t depth = split_levels(n) + 1; depth-- > 0;)
-        beam_tree_kernel<<<blocks(uint64_t{1} << depth), kBlock, 0,
-                           static_cast<cudaStream_t>(stream)>>>(
-            static_cast<beam::Header const*>(beams), order.index, n, depth, boxes);
-    return cudaPeekAtLastError();
+    return range_boxes(BeamBoxAt{static_cast<beam::Header const*>(beams), order.index}, n, boxes,
+                       stream);
+}
+
+int kd_piece_boxes(Box const* pieces, KdOrder const& order, uint32_t n, Bounds3f* boxes,
+                   void* stream) noexcept {
+    return range_boxes(PieceBoxAt{pieces, order.index}, n, boxes, stream);
 }
 
 } // namespace detail

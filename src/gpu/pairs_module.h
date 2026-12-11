@@ -1,6 +1,6 @@
 // The launch params of the library's OptiX modules, filled by pairs.cpp: a photon map's find or a
-// beam map's (optix_pairs.cu), and a photon map's pick (optix_picks.cu), whose NONE route shares
-// them.
+// beam map's (optix_pairs.cu), and a photon map's pick (optix_picks.cu); the pick's and the beam
+// find's NONE routes share them.
 #pragma once
 
 #include <causticskit/guide.h>
@@ -27,8 +27,7 @@ struct NodeMap {
     }
 };
 
-// An IAS or GAS beam map's pieces and its windows (cskGpuBeamMapFindPairs), plain fields as
-// NodeMap's.
+// A beam map's pieces and its windows (cskGpuBeamMapFindPairs), plain fields as NodeMap's.
 struct BeamFind {
     beam::GpuPiece const* pieces;
     PhotonTime const* times;
@@ -50,6 +49,11 @@ struct BeamFind {
                time_kernel(times ? times + g.piece.beam : nullptr, q.time) > 0.0f;
     }
 };
+
+// Queues on `stream` the pairs of queries [first, first + n), n > 0, over a NONE beam map's tree
+// of its pieces in kd order (kd_piece_boxes). A cudaError_t.
+int find_beam_pairs_kd(BeamFind const& b, Bounds3f const* tree, uint32_t n_pieces, uint32_t first,
+                       uint32_t n, PairSink const& sink, void* stream) noexcept;
 
 struct PairParams {
     NodeMap map;

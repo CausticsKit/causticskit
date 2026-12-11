@@ -45,18 +45,19 @@ void CSKGpuBeamMapImpl::upload(CSKBeamMapData const& m) {
              m.record_bytes,
              m.generation,
              map_.accel.handle(),
-             pieces_.get(),
+             desc_.accel == CSK_GPU_ACCEL_NONE ? nullptr : pieces_.get(),
              m.pixel_footprint};
 }
 
-// The structure over the n beams' pieces, cut on the device (beam_cut.h) 8 widths long, none
-// under NONE; then, with beams, waits for the stream, so for the build's copies too. Until it is
-// built it holds the pieces' boxes (24 B a piece), two counts a beam (16 B) and CUB's scratch.
+// The structure over the n beams' pieces, cut on the device (beam_cut.h) 8 widths long: the
+// GAS, or under NONE the pieces' tree (piece_tree); then, with beams, waits for the stream, so
+// for the build's copies too. Until it is built it holds the pieces' boxes (24 B a piece), two
+// counts a beam (16 B) and CUB's scratch.
 void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const& f,
                                      char const* what) {
     using namespace csk::detail;
     auto* const s = device->gpu->desc.stream;
-    if (desc_.accel != CSK_GPU_ACCEL_NONE && n) {
+    if (n) {
         std::string const w = std::string(what) + ": ", at = w + "the pieces";
         std::size_t scratch_bytes = 0;
         check_cuda(piece_offsets(nullptr, scratch_bytes, nullptr, nullptr, n + 1, nullptr),
@@ -75,6 +76,9 @@ void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const
         read_back(device, &total, f0 + n, sizeof(total));
         if (total > UINT32_MAX)
             throw Failure(CSK_ERROR_CAPACITY, w + "more than 2^32 - 1 pieces");
+        if (desc_.accel == CSK_GPU_ACCEL_NONE && total > INT_MAX)
+            throw Failure(CSK_ERROR_CAPACITY,
+                          w + "more pieces than the kd order's sort counts (INT_MAX)");
         GpuMap::check_capacity(*device->gpu, desc_, what, "pieces", static_cast<uint32_t>(total));
         counts.reset();
         scratch.reset();
@@ -88,10 +92,39 @@ void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const
                              static_cast<Box*>(boxes.get()), s),
                    at.c_str());
         first.reset();
-        map_.accel.build(device, std::move(boxes), static_cast<uint32_t>(total), desc_);
-    }
-    if (n) // critic G9: only a call that copies waits
+        if (desc_.accel == CSK_GPU_ACCEL_NONE)
+            piece_tree(static_cast<Box const*>(boxes.get()), static_cast<uint32_t>(total), at);
+        else
+            map_.accel.build(device, std::move(boxes), static_cast<uint32_t>(total), desc_);
+        // critic G9: only a call that copies waits
         check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(s)), "cudaStreamSynchronize");
+    }
+}
+
+// A NONE map's n pieces in the kd order of their boxes' centres, and the boxes of that tree's
+// ranges (beam_widths.h range_walk), 24 B a piece; meanwhile also the cut-order pieces, a 24 B
+// node a piece and the kd order's scratch.
+void CSKGpuBeamMapImpl::piece_tree(csk::detail::Box const* boxes, uint32_t n,
+                                   std::string const& at) {
+    using namespace csk::detail;
+    auto* const s = device->gpu->desc.stream;
+    n_pieces_ = n;
+    std::size_t bytes = 0;
+    check_cuda(kd_order_bytes(n, bytes), at.c_str());
+    DeviceMemory nodes, scratch, cut = std::move(pieces_);
+    nodes.allocate(device, n * sizeof(csk::PhotonNode), 16, at.c_str());
+    scratch.allocate(device, bytes, 16, at.c_str());
+    check_cuda(box_nodes(boxes, n, nodes.get(), s), at.c_str());
+    KdOrder order;
+    check_cuda(kd_order(nodes.get(), n, scratch.get(), order, s), at.c_str());
+    tree_.allocate(device, n * sizeof(Bounds3f), 16, at.c_str());
+    check_cuda(kd_piece_boxes(boxes, order, n, static_cast<Bounds3f*>(tree_.get()), s), at.c_str());
+    pieces_.allocate(device, n * sizeof(csk::beam::GpuPiece), alignof(csk::beam::GpuPiece),
+                     at.c_str());
+    check_cuda(kd_rows(cut.get(), sizeof(csk::beam::GpuPiece), order, n, pieces_.get(),
+                       sizeof(csk::beam::GpuPiece), s),
+               at.c_str());
+    check_cuda(cudaStreamSynchronize(static_cast<cudaStream_t>(s)), "cudaStreamSynchronize");
 }
 
 // cskBeamMapBuild on the device: the beams copied in their order and checked, a timed pass's
@@ -151,7 +184,7 @@ void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, float max_radius, char 
              a.record_bytes,
              csk::detail::next_generation(),
              map_.accel.handle(),
-             pieces_.get(),
+             desc_.accel == CSK_GPU_ACCEL_NONE ? nullptr : pieces_.get(),
              desc_.pixel_footprint};
 }
 
@@ -188,6 +221,8 @@ void CSKGpuBeamMapImpl::widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_t
 void CSKGpuBeamMapImpl::clear() noexcept {
     map_.reset();
     pieces_.reset();
+    tree_.reset();
+    n_pieces_ = 0;
     data_ = {};
 }
 

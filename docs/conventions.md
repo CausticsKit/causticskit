@@ -366,7 +366,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - A device beam build's time widths (`cskGpuBeamMapBuild`) are `cskBeamMapBuild`'s bit for bit
   under the same terms (`GpuBeamMap.BuildsTimeWidthsOnTheDevice`): both take the segment
   distance from `src/beam_widths.h` and settle a tie in time the same, but the CPU's Embree
-  query and the device's walk (`beam_walk`) meet beams in different orders, and the search's
+  query and the device's walk (`range_walk`) meet beams in different orders, and the search's
   radius is the square root of the M-th distance, squared again for its test, so where a
   further timed beam lies as near as an ulp or two of the M-th, either may keep it. The
   computed closest point of a beam may lie outside its segment's box by its coordinates'
