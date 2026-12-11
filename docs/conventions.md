@@ -238,7 +238,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   so the rule sees the host's errors where the host's CUDA code links it too (CMake's default
   is the static one).
 - Calls on one object must not overlap, but for picks in one map, whose launches a lock
-  orders; separate objects may be used from separate threads (`causticskit.h`:10-11).
+  orders; separate objects may be used from separate threads (`causticskit.h`'s head).
 
 ### Views and launch params
 

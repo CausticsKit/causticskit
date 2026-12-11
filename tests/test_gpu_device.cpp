@@ -282,7 +282,7 @@ TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     EXPECT_EQ(g.stat("memory.budget"), 1000.0);
     expect_auto_budget(g, 0, [&] { EXPECT_TRUE(g.set_memory_budget(CSK_MEMORY_BUDGET_AUTO)); });
     // A store of 2^24 deposits of 28 B, 448 MiB held, which is not free and counts once.
-    csk::PhotonDeposits<float> const held(g, gpu_desc(uint32_t{1} << 24, false, 1));
+    csk::PhotonDeposits<float> const held(g, gpu_desc(1, false, int64_t{1} << 24));
     ASSERT_GE(g.stat("memory.bytes"), 448.0 * (1 << 20));
     expect_auto_budget(g, 0, [&] { EXPECT_TRUE(g.set_memory_budget(CSK_MEMORY_BUDGET_AUTO)); });
     csk::GpuDeviceDesc gd;

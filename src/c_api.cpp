@@ -156,10 +156,12 @@ void check_accel(CSKDeviceImpl* d, CSKGpuAccelDesc const& a, char const* desc) {
 }
 #endif
 
+#if CSK_ENABLE_GPU || CSK_ENABLE_BEAMS
 void check_quality(CSKBuildQuality q, char const* desc) {
     check(static_cast<uint32_t>(q) <= CSK_BUILD_QUALITY_HIGH,
           (std::string(desc) + ": build_quality not LOW, MEDIUM or HIGH").c_str());
 }
+#endif
 
 template <class T> void retain(T* o) noexcept {
     if (o)
@@ -498,9 +500,9 @@ CSK_API CSKPhotonMap cskNewPhotonMap(CSKDevice d, CSKPhotonMapDesc const* desc) 
             check_desc(desc, "CSKPhotonMapDesc: not initialized by cskPhotonMapDescInit");
             md = *desc;
         }
-        check_quality(md.build_quality, "CSKPhotonMapDesc");
 #if CSK_ENABLE_GPU
         if (d->gpu) {
+            check_quality(md.build_quality, "CSKPhotonMapDesc");
             check_accel(d, md.gpu, "CSKPhotonMapDesc");
             return new csk::detail::GpuPhotonMap(d, md);
         }
