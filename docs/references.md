@@ -10,6 +10,7 @@ author and year name their work in place.
 | CK20 | Conty, Kulla. *Adaptive Caustics Rendering in Production with Photon Guiding*. EGSR 2020, Industry Track |
 | Emb | Embree 4 API reference, by entry point (e.g. `[Emb rtcBuildBVH]`) |
 | FG+ | Kern, Brüll, Kastning, Grosch. *Guided ReSTIR FG+: Photon Resampling for Large Scenes and Many Lights*. EGSR 2026, doi:10.2312/sr.20261001 |
+| GeoTR | Georgiev. *Implementing Vertex Connection and Merging*. Technical report, Saarland University, 2012 |
 | HJ09 | Hachisuka, Jensen. *Stochastic Progressive Photon Mapping*. TOG 28(5), 2009 |
 | HOJ08 | Hachisuka, Ogaki, Jensen. *Progressive Photon Mapping*. TOG 27(5), 2008 |
 | Ize13 | Ize. *Robust BVH Ray Traversal*. JCGT 2(2), 2013 |

@@ -19,6 +19,8 @@ if(CAUSTICSKIT_BUILD_TESTS)
         set_tests_properties(example_${t} PROPERTIES LABELS examples)
     endforeach()
     if(CAUSTICSKIT_ENABLE_GPU)
-        set_tests_properties(example_gpu PROPERTIES LABELS "examples;gpu")
+        # Skipped without a CUDA device or driver, as the GPU tests are.
+        set_tests_properties(example_gpu PROPERTIES LABELS "examples;gpu"
+                             SKIP_REGULAR_EXPRESSION "cudaGetDeviceCount: ")
     endif()
 endif()

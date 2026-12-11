@@ -1,5 +1,4 @@
-// Tier 3 on S0: a Pairs guide aims the light's photons at the mirror and learns from the
-// lookups which of its directions reach the caustic [CK20 4-5]; and C1 under it.
+// The Pairs guide on S0 [CK20 4.1], and C1 under it.
 #include <cstdint>
 #include <cstdio>
 #include <vector>

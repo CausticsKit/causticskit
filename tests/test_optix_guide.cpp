@@ -1,6 +1,6 @@
 // csk::Guide's emission in an OptiX raygen (optix_guide.cu): guide::sample and aim without fast
 // math as the CPU's, and with and without fast math at OptiX's level 0 as at its default
-// (Distribution2DView's binary searches have data-dependent trip counts).
+// (Distribution2DView's binary searches, data-dependent loops the levels compile differently).
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>

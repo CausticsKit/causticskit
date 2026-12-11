@@ -1,6 +1,6 @@
-// The CPU photon map, a balanced kd-tree [Jen01c 2.2.2] over the split layout. The recursion runs
-// level by level through parallel_for; disjoint ranges are independent, so every schedule gives
-// the same tree.
+// The CPU photon map, a balanced kd-tree [Jen01c 2.2.2] over nodes apart from records. The
+// recursion runs level by level through parallel_for; disjoint ranges are independent, so every
+// schedule gives the same tree.
 #include "photon_map.h"
 
 #include <causticskit/radius.h>

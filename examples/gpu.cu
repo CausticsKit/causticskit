@@ -31,7 +31,8 @@ __global__ void lookup(scene::Scene s, csk::PhotonMapView<csk::RgbPhoton> view, 
 int main() {
     scene::Scene const s;
     uint32_t const n = 1u << 18;
-    csk::Device const gpu{csk::GpuDeviceDesc()}; // CUDA device 0: its primary context and stream
+    csk::Device const gpu{csk::GpuDeviceDesc()}; // CUDA device 0: its primary context and the
+                                                 // legacy stream, which the launches share
     if (!gpu)
         return scene::fail(csk::Device());
     csk::DepositsDesc dd;
@@ -47,10 +48,13 @@ int main() {
 
     std::vector<csk::Vec3f> out(scene::kPixels);
     csk::Vec3f* img = nullptr;
-    cudaMalloc(&img, out.size() * sizeof(csk::Vec3f));
+    if (cudaMalloc(&img, out.size() * sizeof(csk::Vec3f)) != cudaSuccess)
+        return 1;
     lookup<<<(scene::kPixels + 255) / 256, 256>>>(s, map.view<csk::RgbPhoton>(), img);
     cudaMemcpy(out.data(), img, out.size() * sizeof(csk::Vec3f), cudaMemcpyDeviceToHost);
     cudaFree(img);
     std::printf("%u photons stored: gpu.pfm\n", map.size());
-    return cudaGetLastError() == cudaSuccess && scene::write_pfm("gpu.pfm", out) ? 0 : 1;
+    return cudaGetLastError() == cudaSuccess && map.size() > 0 && scene::write_pfm("gpu.pfm", out)
+               ? 0
+               : 1;
 }

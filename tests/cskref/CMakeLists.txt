@@ -59,6 +59,7 @@ set_tests_properties(cskref_c1_refused cskref_c1_capacity cskref_c1_pairs_refuse
 
 add_test(NAME cskref_tier1_knn COMMAND cskref tier1 knn tier1_knn.pfm
          WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(cskref_tier1_knn PROPERTIES LABELS consistency)
 add_test(NAME cskref_c1_klist COMMAND cskref c1 klist ${_csk_seeds})
 set_tests_properties(cskref_c1_klist PROPERTIES LABELS consistency)
 

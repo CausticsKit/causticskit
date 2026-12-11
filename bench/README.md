@@ -168,5 +168,5 @@ minimum time against its threads' times summed and aims at 1.4 times it (1.10
 `benchmark_runner.cc`), so a repetition lasts at least min_time / T, about 1.4 min_time
 / T. `credit` therefore scales both times by T = 20, a thread a CPU. The discarded
 `credit-soak` run heats the package first. An A1 that starts cooler than the runs after
-it (44-65 °C at M1, against 100 °C) runs its first minute at a higher clock, a step that
+it (44-65 °C, against 100 °C) runs its first minute at a higher clock, a step that
 ABBA does not cancel.

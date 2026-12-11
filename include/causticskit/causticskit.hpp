@@ -166,7 +166,8 @@ using StoreHandle = Handle<typename StoreApi<H>::C, StoreApi<H>::retain, StoreAp
 // A store of the host's record R and headers H, which a map's build takes. A CPU store's blocks
 // are filled from any threads, each by one thread at a time, and taken in block order; a block
 // buffers and appends when it is flushed or destroyed, so every block is flushed or destroyed
-// before the build. A GPU store's slots are filled by the host's device code (the derived
+// before the build. A store past its capacity or budget drops what is pushed, and its build
+// fails with that error. A GPU store's slots are filled by the host's device code (the derived
 // classes).
 template <class R, class H> class Deposits : public StoreHandle<H> {
     static_assert(is_record<R>());

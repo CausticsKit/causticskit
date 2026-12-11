@@ -572,11 +572,11 @@ TEST_F(OptixLink, TwoGpusTraceOneMap) {
 
 // csk::pick and csk::gather on a NONE PhotonMap's view<R>() (kd_walk.h), in a plain CUDA kernel and
 // in an OptiX raygen, find what the CPU finds, bitwise under its arithmetic (-fmad=false); the
-// raygen at OptiX's level 0 as at its default, since the walk's leaf loop has a data-dependent trip
-// count. Under fast math, whose contractions and approximate sqrtf and division move pairs near
-// the boundary, the raygen finds the CPU's photons at both levels but pairs whose d^2 is within
-// 24 * 2^-24 r^2 of r^2. Through an IAS map, the GAS
-// bodies (optix_link_raygen.cu, optix_link_hit.cu) find the same. Every route's picks follow the
+// raygen at OptiX's level 0 as at its default, which compile the walk's data-dependent leaf loop
+// differently: a miscompile check. Under fast math, whose contractions and approximate sqrtf and
+// division move pairs near the boundary, the raygen finds the CPU's photons at both levels but
+// pairs whose d^2 is within 24 * 2^-24 r^2 of r^2. Through an IAS map, the GAS bodies
+// (optix_link_raygen.cu, optix_link_hit.cu) find the same. Every route's picks follow the
 // gather's weights x luminance (chi-squared).
 TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
     if (csktest::optimization_level() == OPTIX_COMPILE_OPTIMIZATION_LEVEL_0)

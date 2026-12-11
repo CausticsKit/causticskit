@@ -102,7 +102,7 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
   `CSKPhotonMapData`, as `PhotonMap::view` does. The default infinite box gave 25 times
   the candidates (2¹⁸ uniform photons, r = 0.01, rays over [0, +inf)).
 - `gather_ray` finds every photon only under IEEE compares and correctly rounded division
-  [Ize13 §3]: not with `-ffast-math` or `-ffinite-math-only`, nor nvcc's `--use_fast_math`
+  [Ize13 §3]: not with `-ffast-math` or `-ffinite-math-only`, nor nvcc's `--use_fast_math`,
   whose `--prec-div=false` approximates 1 / d.
 
 ## Adjoint scattering
@@ -114,15 +114,15 @@ does, and then:
 - where the shading normal differs from the geometric one, times
   `csk::adjoint_shading_factor(wo, wi, ng, ns)` [Vea97 5.3; pbrt-v3 `CorrectShadingNormal`],
   wo pointing back along the incoming ray and wi along the scattered one;
-- through a refraction, a BSDF written for radiance divides by η², which flux must not:
-  multiply its value by `csk::adjoint_refraction_scale(eta)` = η², η the relative index
+- through a refraction, where the host's BSDF divides radiance by η² (pbrt-v4's does), flux
+  must not: multiply its value by `csk::adjoint_refraction_scale(eta)` = η², η the relative index
   along the scattered direction [Vea97 5.2; pbrt-v4 `bxdfs.cpp`];
 - Russian roulette: the photon survives with probability
   `csk::roulette_survival(before, after)`, a scalar of its throughput before and after
   the scatter (the largest channel, or the luminance), and a survivor divides its
   throughput by it [Jen01c 2.1.2].
 
-`examples/scene.h`'s `walk` shows the first and the last at a mirror.
+`tests/cskref/s0.h`'s `walk_photon` shows the first and the last at a mirror.
 
 ## Determinism
 
@@ -260,12 +260,12 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   have finished: `cudaFree`, the default free, synchronizes the device (CUDA Programming
   Guide §4.3; its API reference says only that it may), and a host's free is
   stream-ordered (`CSKGpuFreeFunction`).
-- `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node. For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two 32 B
-  sectors at any alignment, and `report` (`optix_programs.h`) loads them before its radius
-  test. `m[i]` (the record), `node(i)` and `host_bits(i)` read photon i. A record for a GPU
-  map is aligned to at most 8 B (`gpu.h` asserts it). A NONE map, the kd walk's, holds two
-  arrays as a CPU map's, uploaded or built on the device, whose nodes the walk reads 24 B
-  apart.
+- `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node. For an
+  `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two 32 B sectors at
+  any alignment, and `report` (`optix_programs.h`) loads them before its radius test. `m[i]`
+  (the record), `node(i)` and `host_bits(i)` read photon i. A record for a GPU map is
+  aligned to at most 8 B (`gpu.h` asserts it). A NONE map, the kd walk's, holds two arrays
+  as a CPU map's, uploaded or built on the device, whose nodes the walk reads 24 B apart.
 - Each view is standard layout and trivially copyable (`gpu.h`:132-157 asserts it for all
   but `PhotonMapView`, whose members are plain: `photon.h`:90-100), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values

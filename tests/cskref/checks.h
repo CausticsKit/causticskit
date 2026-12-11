@@ -16,7 +16,7 @@ namespace cskref {
 using stats::Estimator;
 using stats::Image;
 
-// CI's samples a seed; the milestone runs multiply them, for power.
+// CI's samples a seed; longer runs multiply them, for power.
 struct Sizes {
     uint32_t spp_direct = 16, spp_caustic = 64, photons = 1u << 18;
     Sizes scaled(uint32_t k) const { return {spp_direct * k, spp_caustic * k, photons * k}; }

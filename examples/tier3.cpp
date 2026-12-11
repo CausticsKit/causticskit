@@ -10,7 +10,7 @@
 
 int main() {
     scene::Scene const s;
-    uint32_t const n = 1u << 16, passes = 32;
+    uint32_t const n = 1u << 16, passes = 16;
     csk::Device const dev{csk::DeviceDesc()};
 
     // One pair [CK20 4.1]: the light and the mirror's bounding sphere. A lone pair's prior is 1.
@@ -49,15 +49,15 @@ int main() {
             return scene::fail(dev);
         auto const view = map.view<csk::RgbPhoton>();
         csk::guide::FeedbackView const feedback = guide.feedback();
-        float const f = s.albedo / (csk::pi<float> * static_cast<float>(passes));
+        float const f = s.albedo / csk::pi<float>;
         csk::Luminance const rec709{{0.2126f, 0.7152f, 0.0722f}};
         for (uint32_t i = 0; i < scene::kPixels; ++i)
             csk::gather(view, csk::Query{s.pixel(i)}, csk::Kernel::Uniform,
                         [&](uint32_t j, float w) {
-                            csk::Vec3f const c = view[j].flux * (w * f);
+                            csk::Vec3f const c = view[j].flux * (w * f); // this pass's
                             csk::guide::credit(feedback, csk::guide::Channel::Surface,
                                                view[j].guide, rec709(c));
-                            img[i] = img[i] + c;
+                            img[i] = img[i] + c / static_cast<float>(passes);
                         });
         if (k == 0)
             first = map.size();

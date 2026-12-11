@@ -23,6 +23,7 @@ int main() {
                     block.push({x}, {wi, flux});
                 });
         }
+        // r0 = 0.45, the scene's choice: larger is smoother at first, smaller sharper.
         if (!map.build(photons, csk::Radius::global(0.45f, 2.0f / 3.0f, k)))
             return scene::fail(dev);
         auto const view = map.view<csk::RgbPhoton>();

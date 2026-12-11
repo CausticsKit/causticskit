@@ -14,7 +14,7 @@ int main() {
     csk::Device const dev{csk::DeviceDesc()};
     csk::PhotonDeposits<csk::RgbPhoton> photons(dev);
     {
-        auto block = photons.block(0); // one block a thread; this host has one
+        auto block = photons.block(0); // a block a work item, one thread at a time
         for (uint32_t i = 0; i < n; ++i)
             s.emit(0, i, n, [&](csk::Vec3f x, csk::Vec3f wi, csk::Vec3f flux) {
                 block.push({x}, {wi, flux});
@@ -32,5 +32,5 @@ int main() {
             img[i] = img[i] + view[j].flux * (w * s.albedo / csk::pi<float>);
         });
     std::printf("%u photons stored: tier1.pfm\n", map.size());
-    return scene::write_pfm("tier1.pfm", img) ? 0 : 1;
+    return map.size() > 0 && scene::write_pfm("tier1.pfm", img) ? 0 : 1;
 }

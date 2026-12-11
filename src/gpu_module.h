@@ -23,8 +23,7 @@ class Module {
         char const *raygen, *intersection, *anyhit;
     };
 
-    // A photon map's find and a beam map's, each in a pipeline of its own, so the photon find's
-    // is the one timed (optix_pairs.cu).
+    // A photon map's find and a beam map's, each in a pipeline of its own.
     static Layout const kPairs, kBeamPairs;
     // A photon map's pick, as optix::pick with seen.
     static Layout const kPicks;

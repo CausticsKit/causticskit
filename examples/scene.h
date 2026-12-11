@@ -1,4 +1,4 @@
-// The examples' scene: a point light under a tilted mirror, above a diffuse floor at z = 0. The
+// The examples' scene, S0: a point light under a tilted mirror, above a diffuse floor at z = 0. The
 // mirror throws a caustic on the floor, seen from above: a pixel is a point of the floor. The
 // host's part, which the library leaves to it: the scene, the photon walk and the image.
 #pragma once
@@ -94,7 +94,8 @@ inline bool write_pfm(char const* path, std::vector<Vec3f> const& img) {
     f << "PF\n" << kRes << ' ' << kRes << "\n-1.0\n";
     f.write(reinterpret_cast<char const*>(img.data()),
             static_cast<std::streamsize>(img.size() * sizeof(Vec3f)));
-    return f.good();
+    f.close();
+    return !f.fail();
 }
 
 } // namespace scene

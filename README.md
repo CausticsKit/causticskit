@@ -31,7 +31,7 @@ Store photons where your light paths land, build a map, and gather at camera ver
 csk::Device const dev{csk::DeviceDesc()};            // automatic memory budget, all threads
 csk::PhotonDeposits<csk::RgbPhoton> photons(dev);
 {
-    auto block = photons.block(b);                   // one block a thread
+    auto block = photons.block(b);                   // b: a work item; one thread at a time
     block.push({hit}, {-dir, flux});                 // at a diffuse hit after a specular one
 }                                                    // appended when the block is destroyed
 csk::PhotonMap map(dev);
@@ -54,9 +54,9 @@ csk::gather(view, csk::Query{x}, csk::Kernel::Cone, [&](uint32_t i, float w) {
 - `tier3.cpp`: guided emission, a `Pairs` guide learning from the lookups;
 - `gpu.cu`: tier 1 on the GPU, with no photon on the host.
 
-The pages cover the rest: [tier 3, guided emission](docs/tier3-guided.md); [tier 4, the
-hybrid with path tracing](docs/tier4-hybrid.md); [SPPM](docs/sppm.md); [tier 5, volumes,
-motion blur and the GPU](docs/tier5-extras.md). [Conventions](docs/conventions.md) says what
+The pages cover the rest: [caustics in a path tracer](docs/path-tracer.md); [tier 3, guided
+emission](docs/tier3-guided.md); [tier 4, the hybrid with path tracing](docs/tier4-hybrid.md);
+[SPPM](docs/sppm.md); [tier 5, volumes, motion blur and the GPU](docs/tier5-extras.md). [Conventions](docs/conventions.md) says what
 the numbers mean and what a host owes; [references](docs/references.md) lists the cited
 sources. `tests/cskref` gates each tier statistically against exact caustics or path tracing
 (`ctest -L consistency`).
@@ -80,8 +80,8 @@ cmake --install build --prefix <dir>
 | `BUILD_SHARED_LIBS` | `OFF` | a shared runtime instead of a static one |
 | `CAUSTICSKIT_TASKING` | `TBB` | `HOST`: tasks run on the host's dispatcher (`CSKDeviceDesc.dispatch`), or serially; needs no oneTBB |
 | `CAUSTICSKIT_ENABLE_BEAMS` | `ON` | photon beams on the CPU (Embree 4); an installed package's component `beams` |
-| `CAUSTICSKIT_ISA_DISPATCH` | `ON` | a second object of the SIMD kernels for x86-64-v3 (AVX2), picked at run time; where it cannot be built the configure says why (`cmake/CausticsKitIsa.cmake`). Set `OFF` under a compiler launcher such as ccache |
-| `CAUSTICSKIT_ENABLE_GPU` | `OFF` | the GPU runtime (CUDA 12 or later) and the target `CausticsKit::gpu`; an installed package's component `gpu` |
+| `CAUSTICSKIT_ISA_DISPATCH` | `ON` | a second object of the SIMD kernels for x86-64-v3 (AVX2), picked at run time; where it cannot be built the configure says why (`cmake/CausticsKitIsa.cmake`). Set `OFF` where `CXX` holds a launcher (`"ccache g++"`) or Clang needs `--target`; on macOS a build whose objects fail the variant's check stops, naming this option |
+| `CAUSTICSKIT_ENABLE_GPU` | `OFF` | the GPU runtime (CUDA 12 or later) and the target `CausticsKit::gpu`; an installed package's component `gpu`, whose hosts all need its CUDA major |
 | `CAUSTICSKIT_CUDA_ARCHITECTURES` | `75-virtual` | the GPU runtime's `CUDA_ARCHITECTURES` |
 | `CAUSTICSKIT_OPTIX_INCLUDE` | NVIDIA/optix-dev v9.1.0, fetched | the host's OptiX headers (7.1 or later), never installed |
 | `CAUSTICSKIT_API_NAMESPACE` | empty | puts every exported symbol in this namespace, so two builds can share a process (C++ hosts, `CSK_NAMESPACE_USE`) |

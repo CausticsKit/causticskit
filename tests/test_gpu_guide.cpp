@@ -175,7 +175,7 @@ TEST(GpuGuide, CollectsWhatTheDeviceCredits) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// A discard adds nothing (a restart's), and the tables take credits after it.
+// A discard, as at a render's restart, adds nothing, and the tables take credits after it.
 TEST(GpuGuide, DiscardAddsNothing) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

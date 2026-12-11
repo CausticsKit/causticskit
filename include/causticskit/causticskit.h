@@ -431,7 +431,8 @@ CSK_API void cskRetainPhotonMap(CSKPhotonMap map) CSK_NOEXCEPT;
 CSK_API void cskReleasePhotonMap(CSKPhotonMap map) CSK_NOEXCEPT;
 
 /* Builds over a store of the map's device, taking its deposits. Every build first empties the
-   map, so a refused or failed one leaves it empty. Refused arguments leave the store as it was:
+   map, so a refused or failed one leaves it empty. A failed store fails the build with its error
+   and is emptied. Refused arguments leave the store as it was:
    timed deposits take Knn only (CSK_ERROR_UNSUPPORTED). On a GPU: Knn of at most 64 neighbours,
    PerQuery only under NONE, and the map's kd order (under NONE or for Knn) differs from the
    CPU's within leaves and at ties. A host retries CSK_ERROR_CAPACITY or OUT_OF_MEMORY over
