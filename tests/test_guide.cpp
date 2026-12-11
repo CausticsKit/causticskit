@@ -296,6 +296,57 @@ TEST(Guide, AimFollowsTheConeAndKeepsThePower) {
     }
 }
 
+// A caster of infinite radius and no id, each light's power its weight: a pair a light, whose
+// share of the table picks it as Power would. A local light's directions are the whole sphere in
+// one world frame, the same from every point of the light; an infinite light's disk is the
+// scene's sphere, behind which the photon starts. Over all photons, E[power_scale] is each local
+// light's 4 pi and the disk's area.
+TEST(Guide, AnInfiniteCasterIsEachLightsSphere) {
+    Rng rng(5);
+    std::vector<CSKEmitter> const em{{1, 0}, {2, 1}, {3, 0}};
+    CSKCaster const sphere{csk::kNone, {0.0f, 0.0f, 0.0f}, std::numeric_limits<float>::infinity()};
+    std::vector<float> const power{1.0f, 2.0f, 5.0f};
+    csk::Device dev(csk::DeviceDesc::defaults());
+    csk::Guide g(dev);
+    ASSERT_TRUE(g.build(csk::GuideDesc::pairs(em.data(), 3, &sphere, 1, power.data(), 8)));
+    CSKGuideData const d = get(g);
+    ASSERT_EQ(d.n_pairs, 3u);
+    for (uint32_t p = 0; p < 3; ++p) {
+        EXPECT_EQ(d.pairs[p].light, em[p].light);
+        EXPECT_EQ(d.pairs[p].target, csk::kNone);
+        EXPECT_EQ(d.pairs[p].prior, power[p] / 8.0f);
+    }
+    csk::guide::GuideView const v = g.view();
+    csk::Vec3f const scene{1.0f, 2.0f, 3.0f};
+    float const scene_radius = 4.0f;
+    std::vector<double> obs(3);
+    double sum_local = 0.0, sum2_local = 0.0, sum_inf = 0.0, sum2_inf = 0.0;
+    constexpr int n = 200000;
+    for (int i = 0; i < n; ++i) {
+        csk::guide::Sample const s = csk::guide::sample(v, 0, rng.u2(), rng.u2());
+        ASSERT_TRUE(s);
+        obs[s.light - 1] += 1.0;
+        if (s.infinite) {
+            csk::guide::Aim const a =
+                csk::guide::aim_infinite(v, s, {0.0f, 0.6f, -0.8f}, scene, scene_radius);
+            ASSERT_GE(csk::length(a.origin - scene), scene_radius * (1.0f - 1e-5f));
+            double const ps = static_cast<double>(a.power_scale);
+            sum_inf += ps;
+            sum2_inf += ps * ps;
+            continue;
+        }
+        csk::guide::Aim const a = csk::guide::aim(v, s, {0.5f, 0.0f, 0.0f});
+        csk::guide::Aim const b = csk::guide::aim(v, s, {-3.0f, 7.0f, 2.0f});
+        ASSERT_EQ(std::memcmp(&a.dir, &b.dir, sizeof a.dir), 0);
+        double const ps = static_cast<double>(a.power_scale);
+        sum_local += ps;
+        sum2_local += ps * ps;
+    }
+    EXPECT_TRUE(chi2_test(obs, {n * 1.0 / 8.0, n * 2.0 / 8.0, n * 5.0 / 8.0}));
+    EXPECT_TRUE(mean_test(sum_local, sum2_local, n, 2.0 * 4.0 * csk::pi<double>, 3.0));
+    EXPECT_TRUE(mean_test(sum_inf, sum2_inf, n, csk::pi<double> * 16.0, 3.0));
+}
+
 // Power [Jen96]: lights in proportion to their powers, u_point.x remapped within the
 // chosen light.
 TEST(Guide, PowerPicksLightsByPower) {
@@ -779,8 +830,8 @@ TEST(Guide, RefusesInvalidDescs) {
     refused([](Scene& s, D&) { std::fill(s.weights.begin(), s.weights.end(), 0.0f); });
     refused([](Scene& s, D&) { std::fill(s.weights.begin(), s.weights.end(), 3e38f); });
     refused([](Scene& s, D&) { s.emitters[1].light = csk::kNone; });
-    refused([](Scene& s, D&) { s.casters[0].id = csk::kNone; });
     refused([](Scene& s, D&) { s.casters[1].radius = -1.0f; });
+    refused([nan](Scene& s, D&) { s.casters[1].radius = nan; });
     refused([nan](Scene& s, D&) { s.casters[1].center[2] = nan; });
     refused([](Scene&, D& d) { d.tile_res = 1u << 16; }, CSK_ERROR_OUT_OF_MEMORY);
     refused([](Scene&, D& d) { d.tile_res = 32768; }, CSK_ERROR_OUT_OF_MEMORY);

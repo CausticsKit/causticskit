@@ -24,6 +24,8 @@ struct CSKGuideImpl : csk::detail::Object {
     void reset();
     void add_feedback(CSKChannel channel, void const* fixed, uint32_t n);
     CSKGuideData data() const;
+    // A Pairs guide's every-pass visibility of `channel`, data().n_feedback cells [CK20 eq. 6].
+    double const* visibility(CSKChannel channel) const;
     std::size_t store(void* buffer, std::size_t size) const;
     void load(void const* buffer, std::size_t size);
     void debug_image(float* out, uint32_t* width, uint32_t* height) const;

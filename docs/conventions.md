@@ -214,11 +214,12 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
   return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
-  builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuPhotonMapDownload` and
-  `CopyFrom`, both stores' Compact and Download, and each search of
-  `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its pairs' count.
-  `cskGpuGuideDiscard`, both stores' Clear, `cskGpuCullMaskClear` and `cskGpuPhotonMapPick`
-  queue their work and return. A map's clear queues none, though its free may wait for the device (below).
+  builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuGuideUpdate` (for the table's
+  integral), `cskGpuPhotonMapDownload` and `CopyFrom`, both stores' Compact and Download, and
+  each search of `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its pairs'
+  count. `cskGpuGuideDiscard`, both stores' Clear, `cskGpuCullMaskClear` and
+  `cskGpuPhotonMapPick` queue their work and return. A map's clear queues none, though its
+  free may wait for the device (below).
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload, download
   or copy at the map's generation, a guide upload with nothing to copy, a deposits' Compact
   of 0, an empty store's Download, a Collect or Discard without feedback tables. A beams'

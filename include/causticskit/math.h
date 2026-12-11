@@ -183,7 +183,7 @@ CSK_HD inline Vec2f concentric_disk_sample(Vec2f u) {
 }
 
 // One piecewise-constant row over caller storage; `cdf` has n + 1 entries.
-inline void build_cdf_1d(float const* f, int n, float* cdf, float& func_int) {
+CSK_HD inline void build_cdf_1d(float const* f, int n, float* cdf, float& func_int) {
     cdf[0] = 0.0f;
     for (int i = 0; i < n; ++i)
         cdf[i + 1] = cdf[i] + f[i] / static_cast<float>(n);

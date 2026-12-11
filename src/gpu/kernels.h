@@ -5,6 +5,7 @@
 #pragma once
 
 #include <causticskit/beam.h>
+#include <causticskit/guide.h>
 #include <causticskit/photon.h>
 
 #include <cstddef>
@@ -190,6 +191,22 @@ struct PairSink {
 // (csk::gather). A cudaError_t.
 int find_pairs_kd(PhotonMapView<unsigned char> const& m, QueryArrays const& q, uint32_t first,
                   uint32_t n, PairSink const& sink, void* stream) noexcept;
+
+// A Pairs guide's table and learning on a GPU device (cskGpuGuideUpdate): n cells, `cells` a
+// pair, in nv rows of nu.
+struct GuideFold {
+    uint64_t* feedback; // 2n: the surface channel's cells, then the beam's
+    double* seen;       // 2n, as feedback: every pass's visibility [CK20 eq. 6]
+    double* sums;       // 3: each channel's maximum, then the visibility's sum
+    float *func, *cdf, *row_int, *marg_cdf, *marg_int;
+    guide::Pair const* pairs;
+    uint32_t n, cells, nu, nv;
+};
+// Queues on `stream` CSKGuideImpl's fold with t (guiding.cpp), each cell's arithmetic the CPU's:
+// the feedback added to `seen` and zeroed, the table's func eq. 7's blend, and its CDFs. With
+// scratch null, only CUB's scratch bytes. A cudaError_t.
+int guide_fold(GuideFold const& f, float t, void* scratch, std::size_t& bytes,
+               void* stream) noexcept;
 
 } // namespace detail
 CSK_NAMESPACE_END

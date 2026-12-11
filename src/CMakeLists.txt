@@ -49,7 +49,7 @@ endif()
 if(CAUSTICSKIT_ENABLE_GPU)
     target_sources(causticskit PRIVATE gpu/accel.cpp gpu/beam_map.cpp gpu/beams.cpp
                                        gpu/cull_mask.cpp gpu/deposits.cpp gpu/deposits.cu gpu/device.cpp
-                                       gpu/device.cu gpu/guide.cpp gpu/kd.cu gpu/knn.cu
+                                       gpu/device.cu gpu/guide.cpp gpu/guide.cu gpu/kd.cu gpu/knn.cu
                                        gpu/module.cpp gpu/pairs.cpp gpu/pairs.cu gpu/photon_map.cpp
                                        gpu/store.cpp)
     # No fused multiply-add: knn.cu's radii, device.cu's beam refusals and pieces, and the pairs a
@@ -57,6 +57,9 @@ if(CAUSTICSKIT_ENABLE_GPU)
     set(_csk_no_fma "$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-fmad=false,-ffp-contract=off>")
     set_source_files_properties(gpu/knn.cu gpu/device.cu gpu/pairs.cu PROPERTIES COMPILE_OPTIONS
         "${_csk_no_fma}")
+    # The guide's fold as the CPU's, which runs under FTZ and DAZ (fp_env.h).
+    set_source_files_properties(gpu/guide.cu PROPERTIES COMPILE_OPTIONS
+        "${_csk_no_fma};$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-ftz=true,-fgpu-flush-denormals-to-zero>")
     # The library's OptiX modules, PTX for the lowest architecture's virtual one, embedded
     # (mr-sanders cmake/Gpu.cmake): CMake emits OptiX-IR only from 3.27. Pairs and picks are
     # separate modules, since OptiX checks each program against its pipeline's payload words.

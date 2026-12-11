@@ -240,6 +240,9 @@ CSK_API bool cskGpuBeamMapGetData(CSKGpuBeamMap map, CSKGpuBeamMapData* data) CS
 /* cskGpuGuideUpload's parts */
 #define CSK_GPU_GUIDE_EMISSION 1u /* what csk::guide::sample and aim read */
 #define CSK_GPU_GUIDE_FEEDBACK 2u /* the cells csk::guide::credit adds to, a table a channel */
+/* With the emission, a Pairs guide's visibility [CK20 eq. 6], for cskGpuGuideUpdate: 16 B a cell
+   and the fold's scratch */
+#define CSK_GPU_GUIDE_VISIBILITY 4u
 
 typedef struct CSKGpuGuideImpl* CSKGpuGuide;
 
@@ -251,9 +254,10 @@ CSK_API void cskReleaseGpuGuide(CSKGpuGuide guide) CSK_NOEXCEPT;
    not the one it copied last; the feedback tables are allocated and zeroed when cpu's
    n_feedback is not theirs, with a host copy of both for cskGpuGuideCollect, which the
    device's parent, if any, accounts for; after a build, reset or load of cpu that keeps the
-   count, cskGpuGuideDiscard drops the credits made before it. An upload with nothing to copy
-   makes no CUDA call. A failed one leaves the parts it was copying empty, so a retry copies
-   them. */
+   count, cskGpuGuideDiscard drops the credits made before it. The visibility is copied with the
+   emission, or alone where the copy has the emission of cpu's generation and none; an emission
+   copied without it drops the copy's. An upload with nothing to copy makes no CUDA call. A failed
+   one leaves the parts it was copying empty, so a retry copies them. */
 CSK_API bool cskGpuGuideUpload(CSKGpuGuide guide, CSKGuide cpu, uint32_t parts) CSK_NOEXCEPT;
 /* The copy as CSKGuideData, every pointer a device pointer; its generation is the emission's
    (0: none). No CUDA call. */
@@ -268,6 +272,15 @@ CSK_API bool cskGpuGuideCollect(CSKGpuGuide guide, CSKGuide cpu, uint32_t channe
 /* Zeroes the feedback tables on the stream, adding nothing (a restart's); no sync. With no
    tables, no CUDA call. */
 CSK_API bool cskGpuGuideDiscard(CSKGpuGuide guide) CSK_NOEXCEPT;
+/* cskGuideUpdate on the copy, for a host whose credits stay on the device: after the work queued
+   on the stream before it, folds the feedback tables into the visibility and the table [CK20
+   eqs. 6-7] and zeroes them, then syncs to read the table's integral, which the views take by
+   value. The copy's generation is then its own, which a later upload of the CPU guide replaces.
+   The table is the CPU's fold of the same credits but for the order of one sum, in its last
+   bits. Refused (CSK_ERROR_INVALID_OPERATION) without a Pairs emission, its visibility, and
+   feedback tables of its cells. A failed update leaves the copy without emission and
+   visibility. */
+CSK_API bool cskGpuGuideUpdate(CSKGpuGuide guide, uint32_t pass) CSK_NOEXCEPT;
 
 /* ---------------------------------------------------------------- deposits */
 
@@ -489,7 +502,7 @@ typedef struct CSKGpuPickDesc {
     CSKRecordEnergy energy; /* the pick's weight */
     const float* u;         /* each query's uniform in [0, 1) (csk::Query::u) */
     uint32_t u_stride;
-    uint32_t* index; /* out: the deposit picked (CSKGpuPhotonMapData's order), or CSK_NONE */
+    uint32_t* index; /* out: the deposit picked (CSKGpuPhotonMapData's order), or 0xFFFFFFFF */
     uint32_t index_stride;
     float* scale; /* out: its scale (csk::Picked), 0 with none */
     uint32_t scale_stride;

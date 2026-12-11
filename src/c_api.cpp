@@ -549,7 +549,8 @@ CSK_API bool cskGpuGuideUpload(CSKGpuGuide g, CSKGuide cpu, uint32_t parts) CSK_
         return false;
     return guarded(g->device, false, [&] {
         check(cpu != nullptr, "cskGpuGuideUpload: null guide");
-        check((parts & ~(CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK)) == 0,
+        check((parts &
+               ~(CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK | CSK_GPU_GUIDE_VISIBILITY)) == 0,
               "cskGpuGuideUpload: unknown parts");
         g->upload(*cpu, parts);
         return true;
@@ -583,6 +584,14 @@ CSK_API bool cskGpuGuideDiscard(CSKGpuGuide g) CSK_NOEXCEPT {
         return true;
     });
 }
+CSK_API bool cskGpuGuideUpdate(CSKGpuGuide g, uint32_t pass) CSK_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        g->update(pass);
+        return true;
+    });
+}
 #else
 CSK_API CSKGpuGuide cskNewGpuGuide(CSKDevice d) CSK_NOEXCEPT {
     if (d)
@@ -601,6 +610,9 @@ CSK_API bool cskGpuGuideCollect(CSKGpuGuide, CSKGuide, uint32_t) CSK_NOEXCEPT {
     return false;
 }
 CSK_API bool cskGpuGuideDiscard(CSKGpuGuide) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuGuideUpdate(CSKGpuGuide, uint32_t) CSK_NOEXCEPT {
     return false;
 }
 #endif

@@ -1,5 +1,6 @@
 // A CPU guide's copy on a GPU device: its emission arrays in one allocation, and its feedback
-// tables, drained as mr-sanders drains them (path_pool.cpp:1870-1877): read, then cleared.
+// tables, drained as mr-sanders drains them (path_pool.cpp:1870-1877): read, then cleared; or,
+// with its visibility, folded into its table on the device.
 #include "guide.h"
 
 #include <cuda_runtime_api.h>
@@ -39,6 +40,12 @@ cudaStream_t stream(Gpu const& g) {
     return static_cast<cudaStream_t>(g.desc.stream);
 }
 
+// The visibility's allocation for n cells: 2n sums, the fold's three and its integral, then
+// CUB's scratch.
+std::size_t scratch_at(std::size_t n) {
+    return aligned((2 * n + 4) * sizeof(double));
+}
+
 } // namespace
 
 void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
@@ -46,11 +53,17 @@ void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
     bool const emission =
         (parts & CSK_GPU_GUIDE_EMISSION) && h.generation != emission_data_.generation;
     bool const feedback = (parts & CSK_GPU_GUIDE_FEEDBACK) && h.n_feedback != n_;
-    if (!emission && !feedback)
+    // The visibility goes with the emission it was learned for.
+    bool const visibility =
+        (parts & CSK_GPU_GUIDE_VISIBILITY) && h.kind == CSK_GUIDE_PAIRS &&
+        (emission || (!visibility_.get() && h.generation == emission_data_.generation));
+    if (!emission && !feedback && !visibility)
         return; // critic G9: no CUDA call, so none of the stream's work is waited for
     Gpu const& g = *device->gpu;
     csk::detail::Scope const s(g);
     try {
+        if (emission && !visibility)
+            visibility_.reset();
         CSKGuideData d = h;
         if (emission) {
             std::size_t bytes = 0;
@@ -85,6 +98,22 @@ void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
                 check_cuda(cudaMemsetAsync(feedback_.get(), 0, feedback_.bytes(), stream(g)),
                            "cudaMemsetAsync");
         }
+        if (visibility) {
+            std::size_t const n = h.n_feedback, bytes = n * sizeof(double);
+            csk::detail::GuideFold f{};
+            f.n = h.n_feedback;
+            check_cuda(csk::detail::guide_fold(f, 0.0f, nullptr, scratch_bytes_, stream(g)),
+                       "a GPU guide's fold");
+            visibility_.allocate(device, scratch_at(n) + scratch_bytes_, kAlign,
+                                 "a GPU guide's visibility");
+            auto* const seen = static_cast<unsigned char*>(visibility_.get());
+            for (CSKChannel c : {CSK_CHANNEL_SURFACE, CSK_CHANNEL_BEAM})
+                if (n)
+                    check_cuda(cudaMemcpyAsync(seen + static_cast<std::size_t>(c) * bytes,
+                                               cpu.visibility(c), bytes, cudaMemcpyHostToDevice,
+                                               stream(g)),
+                               "cudaMemcpyAsync");
+        }
         check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
         if (emission)
             emission_data_ = d;
@@ -92,6 +121,8 @@ void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
             n_ = h.n_feedback;
     } catch (...) {
         csk::detail::drain(device);
+        if (emission || visibility)
+            visibility_.reset();
         if (emission) {
             emission_.reset();
             emission_data_ = {};
@@ -137,6 +168,58 @@ void CSKGpuGuideImpl::discard() {
     csk::detail::Scope const s(g);
     check_cuda(cudaMemsetAsync(feedback_.get(), 0, feedback_.bytes(), stream(g)),
                "cudaMemsetAsync");
+}
+
+csk::detail::GuideFold CSKGpuGuideImpl::fold() const {
+    CSKGuideData const& d = emission_data_;
+    auto* const seen = static_cast<double*>(visibility_.get());
+    std::size_t const n = std::size_t{d.n_pairs} * d.cells;
+    auto const writable = [](float const* p) { return const_cast<float*>(p); };
+    csk::detail::GuideFold f;
+    f.feedback = static_cast<uint64_t*>(feedback_.get());
+    f.seen = seen;
+    f.sums = seen + 2 * n;
+    f.func = writable(d.table_func);
+    f.cdf = writable(d.table_cdf);
+    f.row_int = writable(d.table_row_int);
+    f.marg_cdf = writable(d.table_marg_cdf);
+    f.marg_int = reinterpret_cast<float*>(f.sums + 3);
+    f.pairs = reinterpret_cast<csk::guide::Pair const*>(d.pairs);
+    f.n = static_cast<uint32_t>(n);
+    f.cells = d.cells;
+    f.nu = static_cast<uint32_t>(d.table_nu);
+    f.nv = static_cast<uint32_t>(d.table_nv);
+    return f;
+}
+
+// The table's integral is read back for the views, which take it by value.
+void CSKGpuGuideImpl::update(uint32_t pass) {
+    CSKGuideData const& d = emission_data_;
+    if (d.kind != CSK_GUIDE_PAIRS || !visibility_.get() || n_ != d.n_pairs * d.cells)
+        throw csk::detail::Failure(CSK_ERROR_INVALID_OPERATION,
+                                   "cskGpuGuideUpdate: no Pairs emission with its visibility, or "
+                                   "no feedback tables of its cells");
+    Gpu const& g = *device->gpu;
+    csk::detail::Scope const s(g);
+    csk::detail::GuideFold const f = fold();
+    try {
+        void* const scratch = static_cast<unsigned char*>(visibility_.get()) + scratch_at(f.n);
+        std::size_t bytes = scratch_bytes_;
+        // CSKGuideImpl::update's t [CK20 5: 1/n].
+        check_cuda(csk::detail::guide_fold(f, 1.0f / static_cast<float>(uint64_t{pass} + 1),
+                                           scratch, bytes, stream(g)),
+                   "cskGpuGuideUpdate: the fold");
+        float marg_int;
+        csk::detail::read_back(device, &marg_int, f.marg_int, sizeof marg_int);
+        emission_data_.table_marg_int = marg_int;
+        emission_data_.generation = csk::detail::next_generation();
+    } catch (...) {
+        csk::detail::drain(device);
+        visibility_.reset();
+        emission_.reset();
+        emission_data_ = {};
+        throw;
+    }
 }
 
 CSKGuideData CSKGpuGuideImpl::data() const {

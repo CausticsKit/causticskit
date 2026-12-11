@@ -157,11 +157,9 @@ void CSKGuideImpl::build(CSKGuideDesc const& desc) {
             check(desc.emitters[e].light != csk::kNone, "CSKGuideDesc: an emitter's id is kNone");
         for (uint32_t c = 0; is_pairs && c < desc.n_casters; ++c) {
             CSKCaster const& k = desc.casters[c];
-            check(k.id != csk::kNone, "CSKGuideDesc: a caster's id is kNone");
             check(csk::detail::is_finite(k.center[0]) && csk::detail::is_finite(k.center[1]) &&
-                      csk::detail::is_finite(k.center[2]) && csk::detail::is_finite(k.radius) &&
-                      k.radius >= 0.0f,
-                  "CSKGuideDesc: a caster's sphere is not finite");
+                      csk::detail::is_finite(k.center[2]) && k.radius >= 0.0f,
+                  "CSKGuideDesc: a caster's center is not finite, or its radius not >= 0");
         }
         for (uint64_t i = 0; i < n; ++i)
             check(csk::detail::is_finite(desc.weights[i]) && desc.weights[i] >= 0.0f,
@@ -294,6 +292,10 @@ CSKGuideData CSKGuideImpl::data() const {
         d.n_lights = static_cast<uint32_t>(s.lights.size());
     }
     return d;
+}
+
+double const* CSKGuideImpl::visibility(CSKChannel channel) const {
+    return (channel == CSK_CHANNEL_BEAM ? s_->seen_beam : s_->seen).data();
 }
 
 std::size_t CSKGuideImpl::store(void* buffer, std::size_t size) const {

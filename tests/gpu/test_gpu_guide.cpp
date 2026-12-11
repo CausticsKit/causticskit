@@ -481,7 +481,7 @@ TEST(GpuGuide, RefusesWhatItCannotCollect) {
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(cskGpuGuideCollect(gg.get(), nullptr, kSurface));
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
-    EXPECT_FALSE(gg.upload(g, 4u));
+    EXPECT_FALSE(gg.upload(g, 8u));
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(cskGpuGuideUpload(gg.get(), nullptr, CSK_GPU_GUIDE_EMISSION));
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
@@ -490,6 +490,123 @@ TEST(GpuGuide, RefusesWhatItCannotCollect) {
     ASSERT_NE(beam, nullptr);
     EXPECT_EQ(beam[9], csk::guide::quantize(2.0f));
     EXPECT_TRUE(csk::gpu::Guide(gdev).collect(g)); // no tables: nothing to add
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// The arrays of a guide's table on the device, as a CPU guide's data gives them.
+struct Table {
+    std::vector<float> func, cdf, row_int, marg_cdf;
+    float marg_int;
+};
+Table table(CSKGuideData const& d, bool device) {
+    auto const nu = static_cast<std::size_t>(d.table_nu), nv = static_cast<std::size_t>(d.table_nv);
+    auto const get = [&](float const* p, std::size_t n) {
+        std::vector<float> v(n);
+        if (device)
+            EXPECT_EQ(cudaMemcpy(v.data(), p, n * sizeof(float), cudaMemcpyDeviceToHost),
+                      cudaSuccess);
+        else
+            std::copy(p, p + n, v.begin());
+        return v;
+    };
+    return {get(d.table_func, nu * nv), get(d.table_cdf, (nu + 1) * nv), get(d.table_row_int, nv),
+            get(d.table_marg_cdf, nv + 1), d.table_marg_int};
+}
+
+// The largest relative difference of two tables' values.
+float differs(Table const& a, Table const& b) {
+    float most = std::abs(a.marg_int - b.marg_int) / b.marg_int;
+    auto const each = [&](std::vector<float> const& x, std::vector<float> const& y) {
+        EXPECT_EQ(x.size(), y.size());
+        for (std::size_t i = 0; i < x.size(); ++i)
+            if (x[i] != y[i])
+                most = (std::max)(most, std::abs(x[i] - y[i]) / std::abs(y[i]));
+    };
+    each(a.func, b.func);
+    each(a.cdf, b.cdf);
+    each(a.row_int, b.row_int);
+    each(a.marg_cdf, b.marg_cdf);
+    return most;
+}
+
+// cskGpuGuideUpdate is cskGuideUpdate of the same credits [CK20 eqs. 6-7]: from a fresh guide
+// with none, the priors; then with the visibility a CPU pass learned, over passes with credits
+// and one without. The tables agree but for one sum's order (within 1e-6), the feedback tables
+// are zeroed, the generation is new, and an update allocates nothing. Each of the visibility's
+// upload's allocations refused leaves the guide empty. Refused: no visibility (or one an emission
+// upload dropped), a Power guide, feedback tables of other cells.
+TEST(GpuGuide, UpdatesAsTheCpuDoes) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    constexpr uint32_t kAll =
+        CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK | CSK_GPU_GUIDE_VISIBILITY;
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    Refuser r;
+    csk::Device const parent = r.parent();
+    Stream s;
+    csk::gpu::Device const gdev = on(s, &parent, &r);
+    {
+        csk::Guide want = built(cpu);
+        csk::gpu::Guide gg(gdev);
+        ASSERT_TRUE(gg.upload(want, kAll));
+        ASSERT_TRUE(gg.update(1));
+        ASSERT_TRUE(want.update(1));
+        EXPECT_EQ(differs(table(data(gg), true), table(data(want), false)), 0.0f);
+    }
+    csk::Guide want = built(cpu);
+    uint32_t const n = want.feedback().n;
+    add(want, credits(n, 1u << 12, 11));
+    ASSERT_TRUE(want.update(1));
+    csk::gpu::Guide gg(gdev);
+    auto const empty = [&] {
+        EXPECT_EQ(data(gg).generation, 0u);
+        EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
+    };
+    // The emission, the tables' host copy, the parent's, the tables and the visibility.
+    EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.upload(want, kAll); }, empty), 4);
+    for (uint32_t pass = 2; pass < 5; ++pass) {
+        SCOPED_TRACE(testing::Message() << "pass " << pass);
+        uint32_t const generation = data(gg).generation;
+        std::vector<Credit> const c =
+            pass == 3 ? std::vector<Credit>{} : credits(n, 1u << 14, pass);
+        if (!c.empty()) {
+            Credited const on_device(gg, c, s);
+            EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.update(pass); }, [] {}), 0);
+        } else {
+            EXPECT_TRUE(gg.update(pass));
+        }
+        add(want, c);
+        ASSERT_TRUE(want.update(pass));
+        EXPECT_GT(data(gg).generation, generation);
+        EXPECT_LE(differs(table(data(gg), true), table(data(want), false)), 1e-6f);
+        std::vector<uint64_t> fb(2 * std::size_t{n});
+        ASSERT_EQ(cudaMemcpy(fb.data(), gg.feedback().surface, fb.size() * sizeof(uint64_t),
+                             cudaMemcpyDeviceToHost),
+                  cudaSuccess);
+        EXPECT_EQ(fb, std::vector<uint64_t>(fb.size(), 0));
+    }
+
+    auto const refused = [&](csk::gpu::Guide& g) {
+        EXPECT_FALSE(g.update(5));
+        EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_OPERATION);
+    };
+    ASSERT_TRUE(want.update(5));
+    ASSERT_TRUE(gg.upload(want, CSK_GPU_GUIDE_EMISSION)); // drops the visibility
+    refused(gg);
+    ASSERT_TRUE(gg.upload(want, CSK_GPU_GUIDE_VISIBILITY)); // of the emission's generation
+    EXPECT_TRUE(gg.update(6));
+    ASSERT_TRUE(gg.upload(built(cpu, 8), CSK_GPU_GUIDE_FEEDBACK));
+    refused(gg);
+    csk::gpu::Guide plain(gdev);
+    ASSERT_TRUE(plain.upload(want));
+    refused(plain);
+    std::vector<CSKEmitter> const em{{7, 0}};
+    float const one = 1.0f;
+    csk::Guide power(cpu);
+    ASSERT_TRUE(power.build(csk::GuideDesc::power(em.data(), 1, &one)));
+    csk::gpu::Guide powered(gdev);
+    ASSERT_TRUE(powered.upload(power, kAll));
+    refused(powered);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 

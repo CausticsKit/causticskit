@@ -286,6 +286,7 @@ class Guide : public Handle<CSKGpuGuide, cskRetainGpuGuide, cskReleaseGpuGuide> 
         return cskGpuGuideCollect(get(), g.get(), channels);
     }
     bool discard() { return cskGpuGuideDiscard(get()); }
+    bool update(uint32_t pass) { return cskGpuGuideUpdate(get(), pass); }
 };
 
 inline bool PhotonMap::pick(Queries const& q, PickDesc const& d, Picks& p, Guide const* g) const {

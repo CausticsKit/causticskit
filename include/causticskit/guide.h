@@ -125,8 +125,9 @@ struct Aim {
 };
 
 // A local light's photon from light_point: a direction uniform in solid angle over the
-// cone to the caster's bounds, or the whole sphere from inside them [CK20 4.3]. The host
-// offsets the origin off its emitter.
+// cone to the caster's bounds, or the whole sphere from inside them [CK20 4.3]. An infinite
+// caster's sphere is in a fixed world frame, so that a cell is one set of directions from
+// every point of the light. The host offsets the origin off its emitter.
 CSK_HD inline Aim aim(GuideView const& g, Sample const& s, Vec3f light_point) {
     Pair const& pr = g.pairs[s.id / g.cells];
     Vec3f const to_c = pr.center - light_point;
@@ -136,31 +137,35 @@ CSK_HD inline Aim aim(GuideView const& g, Sample const& s, Vec3f light_point) {
         float const s2 = (pr.radius / dist) * (pr.radius / dist);
         cone = s2 / (1.f + std::sqrt(1.f - s2));
     }
+    bool const fixed = !(dist > 0.f) || !detail::is_finite(pr.radius);
     float const cos_t = 1.f - s.u_dir.x * cone;
     float const sin_t = std::sqrt((detail::max)(0.f, 1.f - cos_t * cos_t));
     float const phi = two_pi<float> * s.u_dir.y;
     Aim a;
     a.origin = light_point;
-    a.dir = Frame(dist > 0.f ? to_c / dist : Vec3f{0.f, 0.f, 1.f})
+    a.dir = Frame(fixed ? Vec3f{0.f, 0.f, 1.f} : to_c / dist)
                 .to_world({sin_t * std::cos(phi), sin_t * std::sin(phi), cos_t});
     a.power_scale = two_pi<float> * cone / s.density;
     a.cone_spread = std::sqrt(2.f * cone / s.density);
     return a;
 }
 
-// An infinite light's photon along `dir`: through a disk over the caster, from outside
-// the scene's bounding sphere.
+// An infinite light's photon along `dir`: through a disk over the caster, or over the scene's
+// bounding sphere for an infinite caster, from outside that sphere.
 CSK_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, Vec3f scene_center,
                                float scene_radius) {
     Pair const& pr = g.pairs[s.id / g.cells];
-    Vec2f const d = detail::concentric_disk_sample(s.u_dir) * pr.radius;
-    Vec3f const disk = pr.center + Frame(dir).to_world({d.x, d.y, 0.f});
+    bool const scene = !detail::is_finite(pr.radius);
+    Vec3f const center = scene ? scene_center : pr.center;
+    float const radius = scene ? scene_radius : pr.radius;
+    Vec2f const d = detail::concentric_disk_sample(s.u_dir) * radius;
+    Vec3f const disk = center + Frame(dir).to_world({d.x, d.y, 0.f});
     float const back = (detail::max)(0.f, dot(disk - scene_center, dir) + scene_radius);
     Aim a;
     a.origin = disk - dir * back;
     a.dir = dir;
-    a.power_scale = pi<float> * pr.radius * pr.radius / s.density;
-    a.cone_radius = pr.radius / std::sqrt(s.density);
+    a.power_scale = pi<float> * radius * radius / s.density;
+    a.cone_radius = radius / std::sqrt(s.density);
     return a;
 }
 
