@@ -37,9 +37,6 @@ include(CheckLanguage)
 check_language(CUDA)
 if(CMAKE_CUDA_COMPILER)
     enable_language(CUDA)
-    set(CMAKE_CUDA_STANDARD 17)
-    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-    set(CMAKE_CUDA_EXTENSIONS OFF)
 
     add_library(csk_cuda_core OBJECT core_cuda.cu)
     set(_csk_device_targets csk_cuda_core)
@@ -84,6 +81,8 @@ if(CMAKE_CUDA_COMPILER)
     endif()
 
     foreach(t IN LISTS _csk_device_targets)
+        set_target_properties(${t} PROPERTIES
+            CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF)
         target_link_libraries(${t} PRIVATE causticskit_core)
         if(NOT t STREQUAL "csk_cuda_core")
             target_include_directories(${t} SYSTEM PRIVATE "${CSK_OPTIX_INCLUDE}")

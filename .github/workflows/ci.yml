@@ -57,8 +57,8 @@ jobs:
       - run: ctest --test-dir build --output-on-failure ${{ matrix.ctest }}
 
   # The GPU runtime built by nvcc, tested and packaged without a GPU, and the core and the
-  # csk::optix programs compiled for the device by nvcc and by clang CUDA (tests/core_cuda.cu, tests/optix_programs.cu): one job,
-  # as CI minutes cost money.
+  # csk::optix programs compiled for the device by nvcc and by clang CUDA
+  # (tests/core_cuda.cu, tests/optix_programs.cu): one job, as CI minutes cost money.
   cuda:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
