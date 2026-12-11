@@ -1489,8 +1489,9 @@ TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
 // A build over a store of deposits on the map's device copies them and empties the store,
 // which keeps its arrays for the next Compact: the map holds the deposits in the store's order
 // or, under NONE and for Knn's radii, in kd order. Refused arguments leave the store as it was:
-// Knn of more than 64 neighbours, a timed store but for Knn, another device's deposits, a
-// store that has failed (CSK_ERROR_CAPACITY); so does a failed build, of a NaN Deposited radius.
+// Knn of more than 64 neighbours, a timed store but for Knn, another device's deposits; so does a
+// failed build, of a NaN Deposited radius. A failed store fails the build with its error
+// (CSK_ERROR_CAPACITY), which empties it.
 TEST(GpuPhotonMap, BuildEmptiesTheStore) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1525,8 +1526,8 @@ TEST(GpuPhotonMap, BuildEmptiesTheStore) {
     EXPECT_EQ(gd.error(), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(timed.arrays().count, n);
     EXPECT_EQ(others.arrays().count, n);
-    EXPECT_FALSE(small.compact(0)); // failed still, its error already reported
-    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+    EXPECT_FALSE(small.failed());
+    EXPECT_EQ(small.count(), 0);
     csk::PhotonArrays<RgbPhoton> const a = dep.arrays();
     ASSERT_EQ(a.count, n);
 

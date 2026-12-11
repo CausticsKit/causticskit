@@ -9,8 +9,8 @@ estimation reaches too, are tier 4's ([tier4-hybrid.md](tier4-hybrid.md)).
 1. **Photons.** Trace them from the lights as `examples/tier2.cpp` does. A photon that has
    scattered by S alone (L S+) is stored wherever the surface has a non-delta lobe, and walks
    on only by S.
-2. **Camera paths.** Where the surface has a non-delta lobe, add the gather with that lobe's
-   BSDF (without its cosine), times each photon's flux and weight. After a D scatter,
+2. **Camera paths.** Where the surface has a non-delta lobe, add the gather with its non-delta
+   lobes' BSDF (without its cosine), times each photon's flux and weight. After a D scatter,
    emission reached through S alone (D S+ L) is not counted: the photons carry it.
    Next-event estimation, which samples no delta lobe, and emission reached through S alone
    from the camera (E S* L) are unchanged.

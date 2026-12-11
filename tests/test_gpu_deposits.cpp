@@ -423,8 +423,7 @@ TEST(GpuDeposits, TwoGpusDownloadIntoOnePass) {
 
 // A compact past the capacity fails the store as a whole, its wave's flags zeroed; Compact (with
 // the error once, as an Append), Download and GetArrays fail until Clear or a build (below)
-// empties it. A store
-// filled to exactly its capacity has not failed.
+// empties it. A store filled to exactly its capacity has not failed.
 TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -473,7 +472,7 @@ TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
 }
 
 // A build over a failed store fails with its error and takes it, as a CPU store's does: the store
-// is empty and fills again without a Clear.
+// is empty and fills again without a Clear. A refused build leaves it failed.
 TEST(GpuDeposits, BuildTakesAFailedStore) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -489,6 +488,10 @@ TEST(GpuDeposits, BuildTakesAFailedStore) {
         ASSERT_EQ(dep.compact(8), fits);
     }
     ASSERT_TRUE(dep.failed());
+    EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY); // the compact's
+    EXPECT_FALSE(map.build(dep, csk::Radius::knn(65)));
+    EXPECT_EQ(gdev.error(), CSK_ERROR_UNSUPPORTED);
+    EXPECT_TRUE(dep.failed());
     EXPECT_FALSE(map.build(dep, csk::Radius::deposited()));
     EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
     EXPECT_FALSE(dep.failed());

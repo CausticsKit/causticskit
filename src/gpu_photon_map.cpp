@@ -386,6 +386,7 @@ void GpuPhotonMap::build(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* r) {
     empty();
     check_build(*this, store, r, what);
     auto& g = static_cast<GpuPhotonDeposits&>(*store);
+    check(what, 0, g.desc().timed, *r); // refused arguments leave a failed store as it was
     g.take_failure();
     CSKGpuPhotonArrays const a = g.arrays();
     check(what, a.count, g.desc().timed, *r);
