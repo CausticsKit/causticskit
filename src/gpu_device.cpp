@@ -130,7 +130,9 @@ int64_t automatic_gpu_budget(Gpu const& g) {
 CSKDeviceImpl* new_gpu_device(CSKDeviceImpl* parent, CSKGpuDeviceDesc const& gd, CSKDeviceDesc d) {
     if (gd.optix_context && !gd.optix_function_table)
         throw Failure(CSK_ERROR_INVALID_ARGUMENT,
-                      "CSKGpuDeviceDesc: an OptiX context without its function table");
+                      "CSKGpuDeviceDesc: an OptiX context without its function table "
+                      "(csk::GpuDeviceDesc sets it where OptiX 9's <optix_function_table.h> "
+                      "comes before causticskit.hpp)");
     // The table's layout is the one this file was compiled with.
     if (gd.optix_context && gd.optix_abi_version != OPTIX_ABI_VERSION)
         throw Failure(CSK_ERROR_VERSION_MISMATCH,
