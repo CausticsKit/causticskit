@@ -29,7 +29,7 @@ __global__ void lookup(scene::Scene s, csk::PhotonMapView<csk::RgbPhoton> view, 
 }
 
 int main() {
-    scene::Scene const s;
+    scene::Scene const s{};
     uint32_t const n = 1u << 18;
     csk::Device const gpu{csk::GpuDeviceDesc()}; // CUDA device 0: its primary context and the
                                                  // legacy stream, which the launches share

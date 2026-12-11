@@ -9,7 +9,7 @@
 #include "scene.h"
 
 int main() {
-    scene::Scene const s;
+    scene::Scene const s{};
     uint32_t const n = 1u << 18;
     csk::Device const dev{csk::DeviceDesc()};
     csk::PhotonDeposits<csk::RgbPhoton> photons(dev);

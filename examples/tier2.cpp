@@ -9,7 +9,7 @@
 #include "scene.h"
 
 int main() {
-    scene::Scene const s;
+    scene::Scene const s{};
     uint32_t const n = 1u << 16, passes = 32;
     csk::Device const dev{csk::DeviceDesc()};
     csk::PhotonDeposits<csk::RgbPhoton> photons(dev); // each build takes its deposits
