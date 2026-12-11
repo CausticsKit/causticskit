@@ -12,7 +12,7 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// The build's Knn radius stage on a GPU device (gpu/photon_map.cpp), for n > 0 nodes and
+// The build's Knn radius stage on a GPU device (gpu_photon_map.cpp), for n > 0 nodes and
 // knn < kKnnHeap neighbours (knn.h): it holds 28 B a deposit meanwhile and waits for its
 // stream, and radii[i] is node i's, the CPU stage's (knn_radius2). Throws a Failure.
 void gpu_knn_radii(CSKDeviceImpl* gpu, PhotonNode const* nodes, uint32_t n, uint32_t knn,

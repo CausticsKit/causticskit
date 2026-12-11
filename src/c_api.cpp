@@ -21,15 +21,15 @@
 #endif
 #include <causticskit/causticskit.h>
 #if CSK_ENABLE_GPU
-#include "gpu/beams.h"
-#include "gpu/cull_mask.h"
-#include "gpu/deposits.h"
-#include "gpu/guide.h"
-#include "gpu/pairs.h"
-#include "gpu/photon_map.h"
+#include "gpu_beams.h"
+#include "gpu_cull_mask.h"
+#include "gpu_deposits.h"
+#include "gpu_guide.h"
+#include "gpu_pairs.h"
+#include "gpu_photon_map.h"
 #include "run_passes.h"
 #if CSK_ENABLE_BEAMS
-#include "gpu/beam_map.h"
+#include "gpu_beam_map.h"
 #endif
 #endif
 

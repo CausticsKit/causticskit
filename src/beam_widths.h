@@ -1,4 +1,4 @@
-// A timed beam's time width on a GPU (gpu/knn.cu), as the CPU build's stage sets it
+// A timed beam's time width on a GPU (gpu_knn.cu), as the CPU build's stage sets it
 // (beam_map.cpp set_time_radii), the segment distance both take, and the walk of a GPU tree of
 // beams or pieces: the library's public headers only, as a .cu takes.
 #pragma once
@@ -17,7 +17,7 @@ CSK_HD inline float segment_distance2(beam::Header const& b, Vec3f x) {
     return length_squared(b.p0 + d * s - x);
 }
 
-// A walk over a tree of beams or pieces in kd order (kd.cu), each range's box at its middle
+// A walk over a tree of beams or pieces in kd order (gpu_kd.cu), each range's box at its middle
 // (kd_beam_boxes, kd_piece_boxes): cuBQL's binary-BVH walk (shrinkingRadiusQuery.h forEachLeaf
 // at 6bd4a51, Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // Apache-2.0; NOTICE), changed to these ranges and to a box's key (its squared distance from a

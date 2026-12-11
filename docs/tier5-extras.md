@@ -93,11 +93,11 @@ or the beams it appends to a GPU `csk::BeamDeposits`, each with a key that order
 tracer would (`gbeams.build(beams, max_radius)`; a wave that outgrows its slots is appended
 anew), and builds an OptiX acceleration structure over it; the host's own OptiX programs call
 `csk::optix`'s bodies, one line each. `cskref` is CPU only, so the examples are the library's
-GPU tests in `tests/gpu/` (PLAN.md 18). `docs/conventions.md`'s GPU section gives the
+GPU tests in `tests/` (PLAN.md 18). `docs/conventions.md`'s GPU section gives the
 runtime's rules: devices and calls, views, the rays' payload words and hit groups, what the
 pipeline needs, and the bits a module's flags give its lookups.
 
-**Host side** (`tests/gpu/test_optix.cpp`):
+**Host side** (`tests/test_optix.cpp`):
 
 ```cpp
 #include <optix.h>                                    // first: DeviceDesc takes OptiX's table
@@ -121,7 +121,7 @@ other_gmap.copy_from(gmap);                           // another GPU device's ma
 gmap.download(map);                                   // as a CPU build of it
 ```
 
-**Device side** (`tests/gpu/link_raygen.cu`, `link_hit.cu`, `klist.cu`):
+**Device side** (`tests/optix_link_raygen.cu`, `optix_link_hit.cu`, `optix_klist.cu`):
 
 ```cpp
 extern "C" __constant__ Params params;
@@ -142,15 +142,15 @@ extern "C" __global__ void __anyhit__gather() { csk::optix::gather_anyhit<Sum>()
 ```
 
 - A gather's visitor is a named type, since `gather_anyhit<V>` instantiates it in another
-  program. It sums in fixed point (`tests/gpu/kd_walk.h`'s `LinkVisit`, a `FixedSum<1>`),
-  or is `csk::KList<K>`, unbiased in any order (`klist.cu`).
+  program. It sums in fixed point (`tests/kd_walk.h`'s `LinkVisit`, a `FixedSum<1>`),
+  or is `csk::KList<K>`, unbiased in any order (`optix_klist.cu`).
 - Beam programs keep their own traversal. A beam map's primitive is a piece: the
   intersection program tests `view.hit(p, q, h)` and only then reads beam `view.beam(p)`'s
   record, a load after the piece's (read first, it cost mr-sanders 3-7 % on the RTX 3090,
   PLAN.md §41), credits the beam and sums through `csk::optix::fixed_sum_payload` and
   `set_fixed_sum_payload`; the raygen packs the six payload words itself
-  (`tests/gpu/beam.cu`).
+  (`tests/optix_beam.cu`).
 - Without a ray-tracing pipeline, a map uploaded or built with
   `MapDesc::accel = CSK_GPU_ACCEL_NONE` gives a `PhotonMapView` over device memory through
   `view<R>()`, and `csk::pick` and `csk::gather` run in a plain CUDA kernel
-  (`tests/gpu/kd_walk_kernel.cu`).
+  (`tests/kd_walk_kernel.cu`).
