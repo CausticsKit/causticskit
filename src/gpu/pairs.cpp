@@ -42,7 +42,6 @@ csk::detail::QueryArrays query_arrays(CSKGpuQueries const& q) {
     return a;
 }
 
-// A find's map, which must call each primitive's any-hit once (optix_programs.h).
 csk::PhotonMapView<unsigned char> kd_view(CSKGpuPhotonMapData const& m) {
     return {reinterpret_cast<csk::PhotonNode const*>(m.nodes),
             static_cast<unsigned char const*>(m.records),
@@ -62,6 +61,7 @@ csk::detail::NodeMap node_map(CSKGpuPhotonMapImpl const& map, CSKGpuPhotonMapDat
             pitch - static_cast<uint32_t>(sizeof(csk::PhotonNode))};
 }
 
+// A find's map, which must call each primitive's any-hit once (optix_programs.h).
 void check_any_hit(CSKGpuMapDesc const& d, char const* what) {
     if (d.accel != CSK_GPU_ACCEL_NONE &&
         ((d.geometry_flags & OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT) ||
@@ -205,11 +205,7 @@ void CSKGpuPairsImpl::find(CSKGpuBeamMapImpl const& map, CSKGpuBeamQueries const
 
 CSKGpuPicksImpl::CSKGpuPicksImpl(CSKDeviceImpl* d) : Object(d) {}
 
-// OptiX does not promise that destroying a pipeline waits for its launches.
-CSKGpuPicksImpl::~CSKGpuPicksImpl() {
-    if (pipeline_)
-        (void)cudaStreamSynchronize(stream(*device->gpu));
-}
+CSKGpuPicksImpl::~CSKGpuPicksImpl() = default;
 
 void CSKGpuPicksImpl::pick(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& q,
                            CSKGpuPickDesc const& d, CSKGpuGuideImpl const* guide) {

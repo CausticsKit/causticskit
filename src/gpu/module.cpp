@@ -142,8 +142,11 @@ void Module::destroy() noexcept {
     try {
         Scope const s(*device->gpu, false);
         auto const& t = table(device);
-        if (pipeline)
+        // OptiX does not promise that destroying a pipeline waits for its launches.
+        if (pipeline) {
+            (void)cudaStreamSynchronize(stream(*device->gpu));
             t.optixPipelineDestroy(pipeline);
+        }
         for (OptixProgramGroup g : groups)
             if (g)
                 t.optixProgramGroupDestroy(g);

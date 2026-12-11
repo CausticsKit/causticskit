@@ -501,8 +501,9 @@ typedef struct CSKGpuPickDesc {
     uint32_t size;
     /* The pick's and the credits'. UNIFORM, the default, is CK20 6.1's CDF, energy / r^2, and its
        credits, but a box estimate: CK20 estimates with a smooth kernel, which a host gets by
-       multiplying the pick by csk::kernel's CONE over UNIFORM weight at the deposit. CONE picks
-       in proportion to the cone's estimate itself, lower in variance (PLAN.md 44). */
+       multiplying the pick by csk::kernel's CONE over UNIFORM weight at the deposit's clipped
+       radius. CONE picks in proportion to the cone's estimate of the energy itself, so its
+       variance there is 0, and over colours lower where the deposits' are alike (PLAN.md 44). */
     CSKKernel kernel;
     CSKRecordEnergy energy; /* the pick's weight */
     const float* u;         /* each query's uniform in [0, 1) (csk::Query::u) */
@@ -515,7 +516,7 @@ typedef struct CSKGpuPickDesc {
        within its own radius, unclipped, credit times its weight there (the kernel at that radius,
        energy and time kernel) to the guide's Surface cell named by the uint32_t `guide_offset`
        bytes into its record (csk::guide::credit). Over the queries a deposit reaches, that totals
-       its flux per unit query density, eq. 6's term, whatever the radii. NULL: no credits. */
+       its energy per unit query density, eq. 6's term, whatever the radii. NULL: no credits. */
     const float* credit;
     uint32_t credit_stride;
     uint32_t guide_offset;
@@ -534,7 +535,8 @@ static inline void cskGpuPickDescInit(CSKGpuPickDesc* d) {
 typedef struct CSKGpuPicksImpl* CSKGpuPicks;
 
 /* What a thread's picks need: made at its first pick in a map with an IAS or GAS, the library's
-   OptiX pipeline (about 280 B against the device's budget). Its release waits for the stream. */
+   OptiX pipeline (about 280 B against the device's budget). It may be released while its work
+   is queued. */
 CSK_API CSKGpuPicks cskNewGpuPicks(CSKDevice gpu) CSK_NOEXCEPT;
 CSK_API void cskRetainGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;
 CSK_API void cskReleaseGpuPicks(CSKGpuPicks picks) CSK_NOEXCEPT;

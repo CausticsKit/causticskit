@@ -3057,7 +3057,8 @@ csk::Guide pairs_guide(csk::Device const& d) {
 // timed one with times under the Cone. The kd walk picks the CPU's deposit and scale; OptiX,
 // whose any-hit order is its own, a deposit the CPU's could pick, its scale times its energy the
 // CPU's sum. Queries from the device's count on keep their outputs, and credit nothing; nor
-// does a pick without credit weights or a guide.
+// does a pick without credit weights or a guide. Released on a thread without a context, the
+// picks leave it none.
 TEST(GpuPicks, AreTheCpuPicks) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -3141,6 +3142,10 @@ TEST(GpuPicks, AreTheCpuPicks) {
             }
         }
     }
+    std::thread([&] {
+        picks = {}; // with its pipeline
+        EXPECT_EQ(current(), nullptr);
+    }).join();
     EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
