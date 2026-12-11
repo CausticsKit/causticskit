@@ -1169,6 +1169,8 @@ TEST(Guide, Ck20PriorMatchesMrs) {
         Vec3f const center = rng.box(-3.0f, 3.0f), eye = rng.box(-3.0f, 3.0f);
         float const radius = rng.in(0.05f, 2.0f), power = rng.log_in(-5.0f, 10.0f);
         float const p_avg = rng.log_in(-12.0f, 12.0f);
+        if (radius * radius < 0.00068523f * length_squared(center - eye))
+            continue; // below sin^2(1.5 deg), mr-sanders' 1 - cos cancels
         float const omega = guide::sphere_solid_angle(eye, center, radius);
         ASSERT_TRUE(same(guide::ck20_prior(omega, p_avg, power / p_avg),
                          mrs::pair_importance(M(center), radius, M(eye), power, p_avg)));
@@ -1177,6 +1179,18 @@ TEST(Guide, Ck20PriorMatchesMrs) {
     for (float const z : {0.0f, 0.5f, 1.0f})
         EXPECT_EQ(guide::sphere_solid_angle({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, z}, 1.0f),
                   two_pi<float>);
+}
+
+// Far away, 2 pi sin^2 / (1 + cos) in double, the exact form, to the series' 1.7e-4 and float's
+// rounding, where float's 1 - cos would lose all of it past about 5000 radii.
+TEST(Guide, AFarSpheresSolidAngleKeepsItsPrecision) {
+    for (float const d : {40.0f, 1000.0f, 4000.0f, 1e4f, 1e6f}) {
+        double const sin2 = 1.0 / (double{d} * d);
+        double const exact = 2.0 * 3.141592653589793 * sin2 / (1.0 + std::sqrt(1.0 - sin2));
+        EXPECT_NEAR(guide::sphere_solid_angle({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, d}, 1.0f), exact,
+                    2e-4 * exact)
+            << d;
+    }
 }
 
 // ---- math substrate
