@@ -352,6 +352,8 @@ TEST(Guide, PowerPicksLightsByPower) {
     csk::detail::build_cdf_1d(power.data(), 5, cdf.data(), integral);
     EXPECT_TRUE(same(d.power_cdf, cdf.data(), 6));
     EXPECT_TRUE(same(&d.power_int, &integral, 1));
+    ASSERT_TRUE(g.update(1)); // learns nothing, so its views stay current
+    EXPECT_EQ(get(g).generation, d.generation);
 
     Rng rng(4);
     csk::guide::GuideView const v = g.view();

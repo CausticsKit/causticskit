@@ -411,7 +411,7 @@ typedef struct CSKCaster {
     uint32_t id; /* the host's id, which a Pairs photon's first hit must be; 0xFFFFFFFF: any, for
                     the only caster, as an infinite radius is */
     float center[3];
-    float radius; /* >= 0, or INFINITY */
+    float radius; /* >= 0, or INFINITY for the only caster */
 } CSKCaster;
 
 typedef struct CSKGuideDesc {

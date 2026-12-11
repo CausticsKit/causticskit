@@ -1432,7 +1432,7 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
   - The credits' sum: eq. 6 wants each photon's f / (N_n M_ij). A query adds Φ·K_own, and K_own integrates to 1 over the deposit's disc, so over the queries within its radius a deposit totals Φ = f / (N_n M_ij) per unit query density, whatever the radius policy. CK20 adds f a lookup and relies on r² ∝ 1 / (N_n M_ij) for the same total: "we adjust the accumulation to avoid double counting it". Under `CONE` the credits take the cone's shape too.
   - Credits are in fixed point (`guide::credit`), as CK20's.
   - The time kernel, 1 without times, is the library's motion blur, which CK20 does not treat.
-- **A departure: `CONE`.** It picks in proportion to the cone's weight times the energy, not to energy / r², and so its estimate is the cone's gather, unbiased. mr-sanders picks so (shade.cu:370). Measured (`PhotonMap.TheConesPickHasLessVarianceThanCK20s`, RGB photons of random colour over mr-sanders' caustic test input, 10^5 strata of the pick's uniform): its variance over the three channels is 0.13 to 0.32 of CK20's pick with the cone reweight, at 6 to 22 photons a lookup, both at the photons' own radii and clipped. Under grey flux, whose luminance is the pick's weight, it is 0. It is not lower everywhere: where deposits' colours differ, e.g. a green one at the centre and a blue one of equal luminance near the rim, CK20's can be lower (the fix check's case: 21.9 against 87.2). A host that follows CK20 to the letter picks `UNIFORM` and reweights. The user's decision (2026-12-10): the fork picks under `CONE`, with a comment saying why.
+- **A departure: `CONE`.** It picks in proportion to the cone's weight times the energy, not to energy / r², and so its estimate is the cone's gather, unbiased. mr-sanders picks so (shade.cu:370). Measured (`PhotonMap.TheConesPickHasLessVarianceThanCK20s`, RGB photons of random colour over mr-sanders' caustic test input, 10^5 strata of the pick's uniform): its variance over the three channels is 0.13 to 0.32 of CK20's pick with the cone reweight, at 6 to 22 photons a lookup, both at the photons' own radii and clipped. Under grey flux, whose luminance is the pick's weight, it is 0. It is not lower everywhere: where deposits' colours differ, e.g. a green one at the centre and a blue one of equal luminance near the rim, CK20's can be lower (fix check PK1's case: 21.9 against 87.2). A host that follows CK20 to the letter picks `UNIFORM` and reweights. The user's decision (2026-12-10): the fork picks under `CONE`, with a comment saying why.
 - **The device API.**
   - `csk::pick` takes an optional `seen(i, w)`; `SeeNone`, the default, compiles to the old walk.
   - `csk::optix::pick` and `photon_intersection` take any map with `node(i)` and `[i]`, so a record of any size is read in place.
@@ -1448,6 +1448,7 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
   - The credits equal a brute force's over every deposit within its own radius, in every case; without credit weights, or a guide, there are none and the picks are the same.
   - Queries from the device's count on keep their outputs.
   - The refusals change nothing; an empty map picks none and credits nothing.
+  - Picks released on a thread with no current context leave none current.
 
 **A guide without casters.**
 - **Why.** The fork's hybrid has no caster ids. The user (2026-12-10) accepted FG+'s structure, a light histogram then a direction histogram per light, ideally as CK20's pair table with each light's whole sphere of directions in place of a caster.
@@ -1465,7 +1466,7 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
   - Lights picked by power, and `u_dir` uniform (χ²); each sample's density the light's power share.
   - The pair's radius infinite and its `u_dir` uniform per light (χ²).
   - A kNone or infinite caster beside another refused (`Guide.RefusesInvalidDescs`).
-- **Not done.** One float `u_dir.y` both picks the row among n_pairs × res and places the point in it, so a row has about 2^24 / (n_pairs × res) distinct values: about 105 at 10^5 lights of 16 × 16 cells. It is clamped below 1. A pair drawn from a uniform of its own would lift the limit, but change mr-sanders' samples; for the user.
+- **Not done.** One float `u_dir.y` both picks the row among n_pairs × res and places the point in it, so a row has about 2^24 / (n_pairs × res) distinct values: 5 to 8 at 10^5 lights of 16 × 16 cells (105 over the tile). `u_dir` is clamped below 1. A pair drawn from a uniform of its own would lift the limit, but change mr-sanders' samples; for the user.
 
 **The guide's update on the device** (`cskGpuGuideUpdate`).
 - **Why.** A host whose credits stay on the GPU, as the fork's hybrid does, learns with no host round trip. Before this, the credits were collected to the CPU, folded there, and the table uploaded every pass.
