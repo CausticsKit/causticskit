@@ -2,7 +2,7 @@
 // (oc-work plan-m3 2.3 Deposits).
 #pragma once
 
-#include <causticskit/causticskit_gpu.h>
+#include <causticskit/causticskit.h>
 
 #include <atomic>
 #include <cstdint>
@@ -12,40 +12,46 @@
 #include "device.h"
 #include "store.h"
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
-struct CSKGpuDepositsImpl : csk::detail::Object {
-    // desc as cskNewGpuDeposits checked it, its capacity resolved; throws a Failure.
-    CSKGpuDepositsImpl(CSKDeviceImpl* d, CSKGpuDepositsDesc const& desc);
+struct GpuPhotonDeposits final : CSKPhotonDepositsImpl {
+    // desc as cskNewPhotonDeposits checked it, its capacity resolved; throws a Failure.
+    GpuPhotonDeposits(CSKDeviceImpl* d, CSKDepositsDesc const& desc);
 
     // Each throws a Failure, but for compact's false while a run retries its range or the
-    // store has failed; cskGpuDepositsCompact, Download and Clear say what they do.
-    bool compact(uint32_t count);
-    bool download(CSKPassImpl& pass, uint32_t block);
-    void clear();
+    // store has failed.
+    bool compact(uint32_t count) override;
+    bool download(Pass& pass, uint32_t block) override;
+    void clear() override;
+    int64_t count() const override { return count_; }
+    int64_t capacity() const override { return desc_.capacity; }
+    bool failed() const override { return failure_.has_value(); }
+    CSKDepositsDesc const& desc() const override { return desc_; }
     // After a device build over the store: empty, its arrays kept for the next compact.
     void empty() noexcept { count_ = 0; }
-    CSKGpuDepositSlots slots() const;
-    CSKGpuDepositArrays arrays() const;
+    CSKGpuPhotonSlots slots() const override;
+    CSKGpuPhotonArrays arrays() const override;
 
-    CSKGpuDepositsDesc const desc;
-    // The host's photons per build in cskGpuPhotonMapRunPasses, halved by its retries, and
-    // whether it traces a range it would retry (CSKPassImpl's).
+    CSKDepositsDesc const desc_;
+    // The host's photons per build in cskPhotonMapRunPasses, halved by its retries, and
+    // whether it traces a range it would retry (Pass's).
     uint64_t run_photons = UINT64_MAX;
     std::atomic<bool> retrying{false};
 
   private:
-    csk::detail::DepositArrays view(csk::detail::StoreArrays const& a) const;
+    DepositArrays view(StoreArrays const& a) const;
     void check_failed() const;
-    bool fail(csk::detail::Failure const& f);
+    bool fail(Failure const& f);
 
-    csk::detail::StoreArrays slots_, store_;
-    csk::detail::DeviceMemory stored_;
-    csk::detail::DeviceMemory index_; // the select's kept slots, then their count
-    csk::detail::DeviceMemory scratch_;
+    StoreArrays slots_, store_;
+    DeviceMemory stored_;
+    DeviceMemory index_; // the select's kept slots, then their count
+    DeviceMemory scratch_;
     uint32_t count_ = 0; // the store's
-    std::optional<csk::detail::Failure> failure_;
-    csk::detail::OverwriteBuffer<unsigned char> staging_; // the parent's (critic G15)
+    std::optional<Failure> failure_;
+    OverwriteBuffer<unsigned char> staging_; // the parent's (critic G15)
 };
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

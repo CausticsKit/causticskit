@@ -1,7 +1,7 @@
 // The GPU runtime's device (oc-work plan-m3 2.5), declared without CUDA's or OptiX's headers.
 #pragma once
 
-#include <causticskit/causticskit_gpu.h>
+#include <causticskit/causticskit.h>
 
 #include <cstddef>
 #include <cstdint>

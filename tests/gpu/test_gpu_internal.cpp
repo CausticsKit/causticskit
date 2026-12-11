@@ -15,8 +15,8 @@
 #include <string>
 #include <utility>
 #include <vector>
-// After OptiX's headers, so that gpu::DeviceDesc fills in their table.
-#include <causticskit/causticskit_gpu.hpp>
+// After OptiX's headers, so that GpuDeviceDesc fills in their table.
+#include <causticskit/causticskit.hpp>
 
 #include <gtest/gtest.h>
 
@@ -439,14 +439,14 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
     OptixDeviceContext optix = nullptr;
     ASSERT_EQ(optixDeviceContextCreate(nullptr, nullptr, &optix), OPTIX_SUCCESS);
     {
-        csk::gpu::DeviceDesc gd;
+        csk::GpuDeviceDesc gd;
         gd.optix_context = optix;
-        csk::gpu::Device const g(gd);
+        csk::Device const g(gd);
         ASSERT_TRUE(g);
         g.get()->gpu->max_primitives_per_gas = 3;
         csk::Device const dev(csk::DeviceDesc::defaults());
         auto const cpu = [&](uint32_t n) {
-            csk::PhotonPass<RgbPhoton> pass(dev);
+            csk::PhotonDeposits<RgbPhoton> pass(dev);
             {
                 auto b = pass.block(0);
                 for (uint32_t i = 0; i < n; ++i)
@@ -457,9 +457,9 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
             return m;
         };
         csk::PhotonMap const three = cpu(3), four = cpu(4);
-        csk::gpu::Deposits<RgbPhoton> dep(g, 4);
+        csk::PhotonDeposits<RgbPhoton> dep(g, 0, false, 4);
         {
-            gpu::DepositSlots<RgbPhoton> const s = dep.slots();
+            PhotonSlots<RgbPhoton> const s = dep.slots();
             std::vector<PhotonNode> nodes(4);
             for (uint32_t i = 0; i < 4; ++i)
                 nodes[i].pos.x = 0.1f * static_cast<float>(i);
@@ -473,9 +473,9 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
         }
         csk::Radius const deposited = csk::Radius::deposited();
         for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS, CSK_GPU_ACCEL_NONE}) {
-            csk::gpu::MapDesc md;
-            md.accel = accel;
-            csk::gpu::PhotonMap m(g, md);
+            csk::PhotonMapDesc md;
+            md.gpu.accel = accel;
+            csk::PhotonMap m(g, md);
             EXPECT_TRUE(m.upload(three));
             bool const none = accel == CSK_GPU_ACCEL_NONE;
             EXPECT_EQ(m.upload(four), none);
@@ -494,7 +494,7 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
         }
         if (dev.supports("beams")) {
             auto const beams = [&](uint32_t n) {
-                csk::BeamPass<RgbBeam> pass(dev);
+                csk::BeamDeposits<RgbBeam> pass(dev);
                 {
                     auto b = pass.block(0);
                     for (uint32_t i = 0; i < n; ++i) {
@@ -511,9 +511,9 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
             };
             csk::BeamMap const three_beams = beams(3), four_beams = beams(4);
             for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS, CSK_GPU_ACCEL_NONE}) {
-                csk::gpu::MapDesc md;
-                md.accel = accel;
-                csk::gpu::BeamMap m(g, md);
+                csk::BeamMapDesc md;
+                md.gpu.accel = accel;
+                csk::BeamMap m(g, md);
                 EXPECT_TRUE(m.upload(three_beams));
                 bool const none = accel == CSK_GPU_ACCEL_NONE;
                 EXPECT_EQ(m.upload(four_beams), none);

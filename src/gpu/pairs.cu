@@ -1,4 +1,4 @@
-// cskGpuPhotonMapFindPairs, cskGpuBeamMapFindPairs and cskGpuPhotonMapPick under NONE, each
+// cskPhotonMapFindPairs, cskBeamMapFindPairs and cskPhotonMapPick under NONE, each
 // query's csk::gather, walk of the pieces' tree or csk::pick in a plain kernel; and the store of
 // the library's OptiX launch params.
 #include <cfloat>

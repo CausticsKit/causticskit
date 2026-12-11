@@ -1,7 +1,7 @@
-// cskGpuPhotonMapFindPairs (oc-work GN8m's B3): every (query, deposit) pair csk::gather visits,
+// cskPhotonMapFindPairs (oc-work GN8m's B3): every (query, deposit) pair csk::gather visits,
 // appended to a buffer the host's kernels read, by the kd walk or the library's OptiX module;
-// cskGpuBeamMapFindPairs, every (query, beam) pair cskBeamMapGather visits, by either; and
-// cskGpuPhotonMapPick, a query's csk::pick [CK20 6.1], by either.
+// cskBeamMapFindPairs, every (query, beam) pair cskBeamMapGather visits, by either; and
+// cskPhotonMapPick, a query's csk::pick [CK20 6.1], by either.
 #include "pairs.h"
 
 #include <algorithm>
@@ -42,7 +42,7 @@ csk::detail::QueryArrays query_arrays(CSKGpuQueries const& q) {
     return a;
 }
 
-csk::PhotonMapView<unsigned char> kd_view(CSKGpuPhotonMapData const& m) {
+csk::PhotonMapView<unsigned char> kd_view(CSKPhotonMapData const& m) {
     return {reinterpret_cast<csk::PhotonNode const*>(m.nodes),
             static_cast<unsigned char const*>(m.records),
             reinterpret_cast<csk::PhotonTime const*>(m.times),
@@ -51,7 +51,7 @@ csk::PhotonMapView<unsigned char> kd_view(CSKGpuPhotonMapData const& m) {
             {m.hi[0], m.hi[1], m.hi[2]}};
 }
 
-csk::detail::NodeMap node_map(CSKGpuPhotonMapImpl const& map, CSKGpuPhotonMapData const& m) {
+csk::detail::NodeMap node_map(csk::detail::GpuPhotonMap const& map, CSKPhotonMapData const& m) {
     auto const pitch = static_cast<uint32_t>(map.pitch());
     return {static_cast<unsigned char const*>(m.photons),
             reinterpret_cast<csk::PhotonTime const*>(m.times),
@@ -62,7 +62,7 @@ csk::detail::NodeMap node_map(CSKGpuPhotonMapImpl const& map, CSKGpuPhotonMapDat
 }
 
 // A find's map, which must call each primitive's any-hit once (optix_programs.h).
-void check_any_hit(CSKGpuMapDesc const& d, char const* what) {
+void check_any_hit(csk::detail::MapDesc const& d, char const* what) {
     if (d.accel != CSK_GPU_ACCEL_NONE &&
         ((d.geometry_flags & OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT) ||
          !(d.geometry_flags & OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL)))
@@ -90,7 +90,7 @@ void CSKGpuPairsImpl::grow(uint64_t n, char const* what) {
     if (n > kMost)
         throw Failure(CSK_ERROR_CAPACITY,
                       std::string(what) + ": a batch of more than 2^32 - 1 pairs");
-    // At least doubling, as cskGpuBeamsCompact grows its slots, so that a count a little
+    // At least doubling, as cskBeamDepositsCompact grows its slots, so that a count a little
     // above the last one's is not searched twice every time. The old buffer is kept until the
     // new one is had, for the halved batch a refusal leads to.
     uint64_t const doubled = (std::min)((std::max)(n, 2 * capacity_), kMost);
@@ -111,7 +111,7 @@ void CSKGpuPairsImpl::grow(uint64_t n, char const* what) {
 template <class Launch>
 void CSKGpuPairsImpl::batches(char const* what, uint64_t count, uint32_t items,
                               std::unique_ptr<csk::detail::Module>* pipeline,
-                              csk::detail::Module::Layout const& layout, CSKPhotonRangeFunction use,
+                              csk::detail::Module::Layout const& layout, CSKRangeFunction use,
                               void* user, Launch&& launch) {
     count_ = 0;
     // Outside run_passes, whose halving a refused pipeline does not call for.
@@ -163,19 +163,19 @@ void CSKGpuPairsImpl::batches(char const* what, uint64_t count, uint32_t items,
     }
 }
 
-void CSKGpuPairsImpl::find(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& q,
-                           CSKPhotonRangeFunction use, void* user) {
-    check_any_hit(map.desc(), "cskGpuPhotonMapFindPairs");
+void CSKGpuPairsImpl::find(csk::detail::GpuPhotonMap const& map, CSKGpuQueries const& q,
+                           CSKRangeFunction use, void* user) {
+    check_any_hit(map.desc(), "cskPhotonMapFindPairs");
     bool const walk = map.desc().accel == CSK_GPU_ACCEL_NONE;
-    CSKGpuPhotonMapData const m = map.data();
+    CSKPhotonMapData const m = map.data();
     csk::detail::QueryArrays const queries = query_arrays(q);
-    batches("cskGpuPhotonMapFindPairs", q.count, m.count, walk ? nullptr : &photons_,
+    batches("cskPhotonMapFindPairs", q.count, m.count, walk ? nullptr : &photons_,
             csk::detail::Module::kPairs, use, user,
             [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
                 auto const s = stream(*device->gpu);
                 if (walk) {
                     check_cuda(csk::detail::find_pairs_kd(kd_view(m), queries, first, n, sink, s),
-                               "cskGpuPhotonMapFindPairs: the kd walk");
+                               "cskPhotonMapFindPairs: the kd walk");
                     return;
                 }
                 photons_->launch(
@@ -183,11 +183,11 @@ void CSKGpuPairsImpl::find(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& 
             });
 }
 
-void CSKGpuPairsImpl::find(CSKGpuBeamMapImpl const& map, CSKGpuBeamQueries const& q,
-                           CSKPhotonRangeFunction use, void* user) {
-    check_any_hit(map.desc(), "cskGpuBeamMapFindPairs");
+void CSKGpuPairsImpl::find(csk::detail::GpuBeamMap const& map, CSKGpuBeamQueries const& q,
+                           CSKRangeFunction use, void* user) {
+    check_any_hit(map.desc(), "cskBeamMapFindPairs");
     bool const walk = map.desc().accel == CSK_GPU_ACCEL_NONE;
-    CSKGpuBeamMapData const m = map.data();
+    CSKBeamMapData const m = map.data();
     CSKPixelFootprint const& f = m.pixel_footprint;
     csk::detail::BeamFind const beams{map.pieces(),
                                       reinterpret_cast<csk::PhotonTime const*>(m.times),
@@ -196,24 +196,30 @@ void CSKGpuPairsImpl::find(CSKGpuBeamMapImpl const& map, CSKGpuBeamQueries const
                                       {f.eye[0], f.eye[1], f.eye[2]},
                                       f.angle,
                                       q.stride ? q.stride : uint32_t{sizeof(CSKBeamQuery)}};
-    batches("cskGpuBeamMapFindPairs", q.count, m.count, walk ? nullptr : &beams_,
+    batches("cskBeamMapFindPairs", q.count, m.count, walk ? nullptr : &beams_,
             csk::detail::Module::kBeamPairs, use, user,
             [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
                 if (walk) {
                     check_cuda(csk::detail::find_beam_pairs_kd(beams, map.tree(), map.n_pieces(),
                                                                first, n, sink,
                                                                stream(*device->gpu)),
-                               "cskGpuBeamMapFindPairs: the kd walk");
+                               "cskBeamMapFindPairs: the kd walk");
                     return;
                 }
                 beams_->launch(csk::detail::PairParams{{}, {}, beams, sink, first}, n);
             });
 }
 
-void CSKGpuPhotonMapImpl::pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d,
-                               CSKGuideImpl const* guide) const {
-    check_any_hit(desc_, "cskGpuPhotonMapPick");
-    CSKGpuPhotonMapData const m = data_;
+CSK_API_NAMESPACE_END
+
+CSK_NAMESPACE_BEGIN
+namespace detail {
+
+void GpuPhotonMap::pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d,
+                        CSKGuideImpl const* guide) const {
+    Scope const scope(*device->gpu);
+    check_any_hit(desc_, "cskPhotonMapPick");
+    CSKPhotonMapData const m = data_;
     // An empty map's picks, none, need no pipeline.
     bool const walk = desc_.accel == CSK_GPU_ACCEL_NONE || !m.count;
     CSKGuideData const g = guide ? guide->data() : CSKGuideData{};
@@ -247,11 +253,12 @@ void CSKGpuPhotonMapImpl::pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d,
             static_cast<uint32_t>((std::min)(uint64_t{q.count} - first, uint64_t{1} << 30));
         if (walk)
             check_cuda(csk::detail::pick_kd(kd_view(m), m.record_bytes, queries, a, e, k, f, n, s),
-                       "cskGpuPhotonMapPick: the kd walk");
+                       "cskPhotonMapPick: the kd walk");
         else
             pick_->launch(csk::detail::PickParams{node_map(*this, m), queries, a, e, k, f}, n);
         first += n;
     }
 }
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

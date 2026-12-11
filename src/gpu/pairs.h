@@ -1,8 +1,8 @@
-// The buffer of cskGpuPhotonMapFindPairs and cskGpuBeamMapFindPairs, and the library's OptiX
+// The buffer of cskPhotonMapFindPairs and cskBeamMapFindPairs, and the library's OptiX
 // pipelines it holds for a map with an IAS or GAS (module.h).
 #pragma once
 
-#include <causticskit/causticskit_gpu.h>
+#include <causticskit/causticskit.h>
 
 #include <cstdint>
 #include <memory>
@@ -12,20 +12,23 @@
 #include "module.h"
 #include "photon_map.h"
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
+struct GpuBeamMap;
+} // namespace detail
+CSK_NAMESPACE_END
 
-struct CSKGpuBeamMapImpl;
+CSK_API_NAMESPACE_BEGIN
 
 struct CSKGpuPairsImpl : csk::detail::Object {
     // Throws a Failure.
     CSKGpuPairsImpl(CSKDeviceImpl* d, uint32_t capacity);
     ~CSKGpuPairsImpl();
 
-    // cskGpuPhotonMapFindPairs after its argument checks; throws a Failure.
-    void find(CSKGpuPhotonMapImpl const& map, CSKGpuQueries const& q, CSKPhotonRangeFunction use,
+    // cskPhotonMapFindPairs and cskBeamMapFindPairs after their argument checks; throw a Failure.
+    void find(csk::detail::GpuPhotonMap const& map, CSKGpuQueries const& q, CSKRangeFunction use,
               void* user);
-    // cskGpuBeamMapFindPairs after its argument checks; throws a Failure.
-    void find(CSKGpuBeamMapImpl const& map, CSKGpuBeamQueries const& q, CSKPhotonRangeFunction use,
+    void find(csk::detail::GpuBeamMap const& map, CSKGpuBeamQueries const& q, CSKRangeFunction use,
               void* user);
     CSKGpuPairsData data() const { return {static_cast<uint32_t const*>(pairs_.get()), count_}; }
 
@@ -37,7 +40,7 @@ struct CSKGpuPairsImpl : csk::detail::Object {
     template <class Launch>
     void batches(char const* what, uint64_t count, uint32_t items,
                  std::unique_ptr<csk::detail::Module>* pipeline,
-                 csk::detail::Module::Layout const& layout, CSKPhotonRangeFunction use, void* user,
+                 csk::detail::Module::Layout const& layout, CSKRangeFunction use, void* user,
                  Launch&& launch);
 
     // Grows the buffer to hold n pairs, at least doubling where the device allows it.

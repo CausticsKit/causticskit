@@ -2,8 +2,8 @@
 // The OptiX table is this host's, as pbrt-v4's is (gpu/optix/aggregate.cpp).
 #include <optix_function_table_definition.h>
 #include <optix_stubs.h>
-// After OptiX's headers, so that gpu::DeviceDesc fills in their table.
-#include <causticskit/causticskit_gpu.hpp>
+// After OptiX's headers, so that GpuDeviceDesc fills in their table.
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -120,11 +120,11 @@ TEST(GpuDevice, CreatesOnEveryCudaDevice) {
     EXPECT_EQ(parent.error(), CSK_ERROR_NONE);
     // The desc's callback, if set, replaces the parent's.
     Seen own;
-    csk::gpu::DeviceDesc gd;
+    csk::GpuDeviceDesc gd;
     gd.error = seen_error;
     gd.error_user = &own;
     seen = {};
-    csk::gpu::Device g(parent, gd);
+    csk::Device g(parent, gd);
     EXPECT_FALSE(g.set_memory_budget(-2));
     EXPECT_EQ(own.calls, 1);
     EXPECT_EQ(seen.calls, 0);
@@ -178,30 +178,26 @@ TEST(GpuDevice, RefusesWhatNamesNoCudaDevice) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Critic G18: the CPU's objects refuse it, and it is no parent.
+// Critic G18: its objects refuse the CPU-only calls, and it is no parent.
 TEST(GpuDevice, IsNoCpuDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Seen seen;
     csk::Device parent(watched(seen));
-    csk::gpu::Device g(parent, csk::gpu::DeviceDesc{});
+    csk::Device g(parent, csk::GpuDeviceDesc{});
     ASSERT_TRUE(g);
     std::string m;
-    CSKPassDesc pd;
-    cskPassDescInit(&pd);
-    EXPECT_EQ(cskNewPass(g.get(), &pd), nullptr);
-    EXPECT_EQ(g.error(&m), CSK_ERROR_INVALID_ARGUMENT) << m;
-    EXPECT_EQ(cskNewPhotonMap(g.get()), nullptr);
-    EXPECT_EQ(g.error(), CSK_ERROR_INVALID_ARGUMENT);
-    int calls = 2;
-#if CSK_ENABLE_BEAMS
-    CSKBeamMapDesc bd;
-    cskBeamMapDescInit(&bd);
-    EXPECT_EQ(cskNewBeamMap(g.get(), &bd), nullptr);
-    EXPECT_EQ(g.error(), CSK_ERROR_INVALID_ARGUMENT);
-    ++calls;
-#endif
-    EXPECT_FALSE(csk::gpu::Device(g, csk::gpu::DeviceDesc{}));
+    csk::PhotonDeposits<float> const photons(g, 0, false, 1);
+    CSKPhotonHeader const h{};
+    float const r = 0.0f;
+    EXPECT_FALSE(cskPhotonDepositsAppend(photons.get(), 0, &h, &r, nullptr, 1));
+    EXPECT_EQ(g.error(&m), CSK_ERROR_INVALID_OPERATION) << m;
+    csk::BeamDeposits<float> const beams(g, 0, false, 1);
+    CSKBeamHeader const b{};
+    EXPECT_FALSE(cskBeamDepositsAppend(beams.get(), 0, &b, &r, nullptr, 1));
+    EXPECT_EQ(g.error(), CSK_ERROR_INVALID_OPERATION);
+    int const calls = 2;
+    EXPECT_FALSE(csk::Device(g, csk::GpuDeviceDesc{}));
     EXPECT_EQ(csk::Device().error(&m), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_NE(m.find("parent"), std::string::npos) << m;
     EXPECT_EQ(seen.calls, calls + 1);
@@ -217,16 +213,16 @@ TEST(GpuDevice, RestoresTheCallersContext) {
     CUcontext const primary = current();
     OwnContext own;
     ASSERT_EQ(current(), own.ctx);
-    csk::gpu::DeviceDesc gd;
-    csk::gpu::Device on_primary(gd);
+    csk::GpuDeviceDesc gd;
+    csk::Device on_primary(gd);
     ASSERT_TRUE(on_primary);
     EXPECT_EQ(current(), own.ctx);
     gd.cuda_context = own.ctx;
-    csk::gpu::Device on_own(gd);
+    csk::Device on_own(gd);
     ASSERT_TRUE(on_own);
     for (CUcontext caller : {own.ctx, primary, CUcontext{}}) {
         make_current(caller);
-        for (csk::gpu::Device const* g : {&on_primary, &on_own}) {
+        for (csk::Device const* g : {&on_primary, &on_own}) {
             EXPECT_TRUE(cskDeviceSetMemoryBudget(g->get(), CSK_MEMORY_BUDGET_AUTO));
             EXPECT_EQ(current(), caller);
         }
@@ -235,7 +231,7 @@ TEST(GpuDevice, RestoresTheCallersContext) {
     ASSERT_EQ(cuCtxSetCurrent(own.ctx), CUDA_SUCCESS);
     if (cuda_devices() > 1) {
         gd.cuda_device = 1;
-        EXPECT_FALSE(csk::gpu::Device(gd));
+        EXPECT_FALSE(csk::Device(gd));
         EXPECT_EQ(csk::Device().error(), CSK_ERROR_INVALID_ARGUMENT);
     }
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
@@ -245,7 +241,7 @@ TEST(GpuDevice, RestoresTheCallersContext) {
 TEST(GpuDevice, LeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
-    csk::gpu::Device g{csk::gpu::DeviceDesc{}};
+    csk::Device g{csk::GpuDeviceDesc{}};
     ASSERT_TRUE(g);
     double const budget = g.stat("memory.budget");
     ASSERT_TRUE(host_error());
@@ -254,14 +250,14 @@ TEST(GpuDevice, LeavesAnErrorNotItsOwn) {
     EXPECT_EQ(g.error(&m), CSK_ERROR_DEVICE);
     EXPECT_NE(m.find("cudaErrorMemoryAllocation"), std::string::npos) << m;
     EXPECT_EQ(g.stat("memory.budget"), budget);
-    csk::gpu::DeviceDesc gd;
-    EXPECT_FALSE(csk::gpu::Device(gd));
+    csk::GpuDeviceDesc gd;
+    EXPECT_FALSE(csk::Device(gd));
     EXPECT_EQ(csk::Device().error(&m), CSK_ERROR_DEVICE);
     EXPECT_NE(m.find("pending"), std::string::npos) << m;
     EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation); // left to its owner
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
     EXPECT_TRUE(g.set_memory_budget(CSK_MEMORY_BUDGET_AUTO));
-    EXPECT_TRUE(csk::gpu::Device(gd));
+    EXPECT_TRUE(csk::Device(gd));
 }
 
 // PLAN.md 7: AUTO is cudaMemGetInfo's free bytes less 256 MiB, plus what the device holds, read at
@@ -270,19 +266,19 @@ TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
-    csk::gpu::Device g;
-    expect_auto_budget(g, 0, [&] { g = csk::gpu::Device(csk::gpu::DeviceDesc{}); });
+    csk::Device g;
+    expect_auto_budget(g, 0, [&] { g = csk::Device(csk::GpuDeviceDesc{}); });
     ASSERT_TRUE(g);
     EXPECT_TRUE(g.set_memory_budget(1000));
     EXPECT_EQ(g.stat("memory.budget"), 1000.0);
     expect_auto_budget(g, 0, [&] { EXPECT_TRUE(g.set_memory_budget(CSK_MEMORY_BUDGET_AUTO)); });
     // A store of 2^24 deposits of 28 B, 448 MiB held, which is not free and counts once.
-    csk::gpu::Deposits<float> const held(g, 1, false, uint64_t{1} << 24);
+    csk::PhotonDeposits<float> const held(g, 1, false, uint64_t{1} << 24);
     ASSERT_GE(g.stat("memory.bytes"), 448.0 * (1 << 20));
     expect_auto_budget(g, 0, [&] { EXPECT_TRUE(g.set_memory_budget(CSK_MEMORY_BUDGET_AUTO)); });
-    csk::gpu::DeviceDesc gd;
+    csk::GpuDeviceDesc gd;
     gd.memory_budget = 0;
-    EXPECT_EQ(csk::gpu::Device(gd).stat("memory.budget"), 0.0);
+    EXPECT_EQ(csk::Device(gd).stat("memory.budget"), 0.0);
 }
 
 // Plan-m5 GH3c: where no more than 256 MiB is free, AUTO refuses with CSK_ERROR_OUT_OF_MEMORY and
@@ -295,7 +291,7 @@ TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
-    csk::gpu::Device g{csk::gpu::DeviceDesc{}};
+    csk::Device g{csk::GpuDeviceDesc{}};
     ASSERT_TRUE(g);
     double const budget = g.stat("memory.budget");
     std::size_t constexpr MiB = std::size_t{1} << 20;
@@ -329,7 +325,7 @@ TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
     std::printf("%s\n", m.c_str());
     EXPECT_EQ(g.stat("memory.budget"), budget);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
-    EXPECT_FALSE(csk::gpu::Device(csk::gpu::DeviceDesc{}));
+    EXPECT_FALSE(csk::Device(csk::GpuDeviceDesc{}));
     EXPECT_EQ(csk::Device().error(&m), CSK_ERROR_OUT_OF_MEMORY);
     std::printf("%s\n", m.c_str());
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
@@ -347,13 +343,13 @@ TEST(GpuDevice, TwoGpusKeepTheirOwn) {
         ASSERT_EQ(cudaSetDevice(i), cudaSuccess);
         primary[i] = current();
     }
-    csk::gpu::Device g[2];
+    csk::Device g[2];
     for (int i = 0; i < 2; ++i) {
         make_current(primary[1 - i]);
-        csk::gpu::DeviceDesc gd;
+        csk::GpuDeviceDesc gd;
         gd.cuda_device = i;
         expect_auto_budget(g[i], i, [&] {
-            g[i] = csk::gpu::Device(gd);
+            g[i] = csk::Device(gd);
             EXPECT_EQ(current(), primary[1 - i]);
         });
         ASSERT_TRUE(g[i]);
@@ -368,7 +364,7 @@ TEST(GpuDevice, TwoGpusKeepTheirOwn) {
         }
     }
     std::thread([&] {
-        for (csk::gpu::Device& d : g)
+        for (csk::Device& d : g)
             EXPECT_TRUE(d.set_memory_budget(CSK_MEMORY_BUDGET_AUTO));
         int device = -1;
         EXPECT_EQ(cudaGetDevice(&device), cudaSuccess);
@@ -377,14 +373,14 @@ TEST(GpuDevice, TwoGpusKeepTheirOwn) {
     }).join();
     for (int i = 0; i < 2; ++i) {
         make_current(primary[1 - i]);
-        g[i] = csk::gpu::Device();
+        g[i] = csk::Device();
         EXPECT_EQ(current(), primary[1 - i]);
     }
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 // Critic G8: OptiX is called through the host's table, of the ABI the runtime was compiled
-// with; gpu::DeviceDesc names the table of a host that included OptiX's headers first.
+// with; GpuDeviceDesc names the table of a host that included OptiX's headers first.
 TEST(GpuDevice, TakesTheHostsOptixTable) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -392,24 +388,24 @@ TEST(GpuDevice, TakesTheHostsOptixTable) {
     ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
     OptixDeviceContext optix = nullptr;
     ASSERT_EQ(optixDeviceContextCreate(nullptr, nullptr, &optix), OPTIX_SUCCESS);
-    csk::gpu::DeviceDesc gd;
+    csk::GpuDeviceDesc gd;
     EXPECT_EQ(gd.optix_function_table, &OPTIX_FUNCTION_TABLE_SYMBOL);
     EXPECT_EQ(gd.optix_abi_version, uint32_t{OPTIX_ABI_VERSION});
     gd.optix_context = optix;
-    EXPECT_TRUE(csk::gpu::Device(gd));
+    EXPECT_TRUE(csk::Device(gd));
     std::string m;
     gd.optix_abi_version = OPTIX_ABI_VERSION + 1;
-    EXPECT_FALSE(csk::gpu::Device(gd));
+    EXPECT_FALSE(csk::Device(gd));
     EXPECT_EQ(csk::Device().error(&m), CSK_ERROR_VERSION_MISMATCH);
     EXPECT_NE(m.find(std::to_string(OPTIX_ABI_VERSION + 1)), std::string::npos) << m;
     gd.optix_abi_version = OPTIX_ABI_VERSION;
     gd.optix_function_table = nullptr;
-    EXPECT_FALSE(csk::gpu::Device(gd));
+    EXPECT_FALSE(csk::Device(gd));
     EXPECT_EQ(csk::Device().error(), CSK_ERROR_INVALID_ARGUMENT);
     // Without an OptiX context, the table and its ABI are not read.
     gd.optix_context = nullptr;
     gd.optix_abi_version = 0;
-    EXPECT_TRUE(csk::gpu::Device(gd));
+    EXPECT_TRUE(csk::Device(gd));
     EXPECT_EQ(optixDeviceContextDestroy(optix), OPTIX_SUCCESS);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }

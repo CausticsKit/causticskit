@@ -3,7 +3,7 @@
 // (plan-m3 2.3-2.5); under NONE, the kd walk's, two arrays as a CPU map's (PLAN.md Q17).
 #pragma once
 
-#include <causticskit/causticskit_gpu.h>
+#include <causticskit/causticskit.h>
 
 #include <memory>
 #include <mutex>
@@ -14,29 +14,31 @@
 #include "deposits.h"
 #include "module.h"
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
-struct CSKGuideImpl;
+struct GpuPhotonMap final : CSKPhotonMapImpl {
+    GpuPhotonMap(CSKDeviceImpl* d, MapDesc const& desc);
 
-struct CSKGpuPhotonMapImpl : csk::detail::Object {
-    CSKGpuPhotonMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc);
-
-    // cskGpuPhotonMapUpload, Download and CopyFrom after their argument checks. A failure
-    // leaves the map copied into empty, but for a copy's on the other map's device, which
-    // leaves both maps as they were.
-    void upload(CSKPhotonMapImpl const& cpu);
-    void download(CSKPhotonMapImpl& cpu) const;
-    void copy_from(CSKGpuPhotonMapImpl const& from);
-    // cskGpuPhotonMapBuild and BuildDeposits (`what`) after their argument checks, on the
-    // emptied map, over a's deposits, which it copies; a failure leaves the map empty.
-    void build(CSKGpuDepositArrays const& a, CSKRadiusDesc const& radius, char const* what);
+    void build(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* radius) override;
+    void build_arrays(CSKGpuPhotonArrays const* a, CSKRadiusDesc const* radius) override;
+    void run(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* radius, uint64_t count,
+             CSKRangeFunction trace, CSKRangeFunction use, void* user) override;
+    // After the C entry's argument checks. A failure leaves the map copied into empty, but for
+    // a copy's on the other map's device, which leaves both maps as they were.
+    void upload(CpuPhotonMap const& cpu) override;
+    void download(CpuPhotonMap& cpu) const override;
+    void copy_from(CSKPhotonMapImpl const& from) override;
+    void find_pairs(CSKGpuQueries const& q, CSKGpuPairsImpl& p, CSKRangeFunction use,
+                    void* user) const override;
+    // Any thread; defined in pairs.cpp.
+    void pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d,
+              CSKGuideImpl const* guide) const override;
     // Empties the map, keeping its photons' memory for the next upload, copy or build.
     void empty() noexcept;
-    void clear() noexcept;
-    // cskGpuPhotonMapPick after its argument checks, from any thread; defined in pairs.cpp.
-    void pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d, CSKGuideImpl const* guide) const;
-    CSKGpuPhotonMapData data() const { return data_; }
-    CSKGpuMapDesc const& desc() const { return desc_; }
+    void clear() noexcept override;
+    CSKPhotonMapData data() const override { return data_; }
+    MapDesc const& desc() const { return desc_; }
     // Under an IAS or GAS: its GAS, and a photon's bytes.
     uint64_t gas() const { return map_.accel.gas(); }
     std::size_t pitch() const { return pitch_; }
@@ -57,10 +59,14 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     // from its photons, which for a kd walk (`walk`) are put in kd order as build() orders
     // them, if they are in none, and given their reach; under an accel it waits for the stream.
     struct Layout {
-        csk::detail::DeviceMemory nodes, records;
+        DeviceMemory nodes, records;
         Source source;
     };
     Layout layout(char const* what, bool walk) const;
+    // The device build's own refusals of n deposits, timed or not (plan-m3 2.3).
+    void check(char const* what, uint32_t n, bool timed, CSKRadiusDesc const& r) const;
+    // Over a's deposits, which it copies, on the emptied map; a failure leaves it empty.
+    void make(CSKGpuPhotonArrays const& a, CSKRadiusDesc const& radius, char const* what);
     // upload's and copy_from's: copies `m` into the emptied map, then builds its structure.
     void take(Source const& m, char const* what);
     // photons_ for n photons of record_bytes; throws a Failure.
@@ -69,19 +75,20 @@ struct CSKGpuPhotonMapImpl : csk::detail::Object {
     // `offset` (record 0, node record_bytes rounded up to 4).
     void interleave(void const* from, std::size_t bytes, std::size_t offset, uint32_t n);
     // The accel over n nodes' boxes, which overwrite `nodes`, already interleaved; frees it.
-    void build_accel(csk::detail::DeviceMemory nodes, uint32_t n, char const* what);
+    void build_accel(DeviceMemory nodes, uint32_t n, char const* what);
 
-    CSKGpuMapDesc desc_;
-    csk::detail::GpuMap map_; // under NONE its arrays and times; else its times and structure
-    csk::detail::DeviceMemory photons_; // under an accel
+    MapDesc desc_;
+    GpuMap map_;           // under NONE its arrays and times; else its times and structure
+    DeviceMemory photons_; // under an accel
     std::size_t pitch_ = 0;             // a photon's bytes
-    CSKGpuPhotonMapData data_;
-    CSKRadiusPolicy policy_ = CSK_RADIUS_KNN; // as CSKPhotonMapImpl's
+    CSKPhotonMapData data_;
+    CSKRadiusPolicy policy_ = CSK_RADIUS_KNN; // as CpuPhotonMap's
     bool kd_ = false;                         // whether the photons are in kd order
     // The pick's OptiX pipeline, made at the first OptiX pick; the lock keeps each launch's params
     // with its launch.
     mutable std::mutex pick_mutex_;
-    mutable std::unique_ptr<csk::detail::Module> pick_;
+    mutable std::unique_ptr<Module> pick_;
 };
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

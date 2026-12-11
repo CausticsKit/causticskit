@@ -10,39 +10,34 @@
 #include <string>
 #include <utility>
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
 namespace {
 
-using csk::detail::check_cuda;
-using csk::detail::DeviceMemory;
-using csk::detail::Failure;
-using csk::detail::kStoreAlign;
-using csk::detail::product;
-using csk::detail::stream;
 // count_word_: the wave's appends (8 B), then the select's kept (4 B).
 constexpr std::size_t kKept = 8;
 
 } // namespace
 
-CSKGpuBeamsImpl::CSKGpuBeamsImpl(CSKDeviceImpl* d, CSKGpuBeamsDesc const& bd)
-    : Object(d), desc(bd), staging_(d->gpu->parent) {
-    csk::detail::Gpu const& g = *d->gpu;
-    csk::detail::Scope const s(g);
-    slots_ = make_slots(desc.slots);
+GpuBeamDeposits::GpuBeamDeposits(CSKDeviceImpl* d, CSKDepositsDesc const& bd)
+    : CSKBeamDepositsImpl(d), desc_(bd), staging_(d->gpu->parent) {
+    Gpu const& g = *d->gpu;
+    Scope const s(g);
+    slots_ = make_slots(desc_.slots);
     count_word_.allocate(device, kKept + sizeof(uint32_t), alignof(uint64_t), "GPU beam slots");
-    allocate(store_, desc.capacity, "a GPU beams' store");
-    capacity_ = static_cast<uint32_t>(desc.capacity);
+    allocate(store_, static_cast<uint64_t>(desc_.capacity), "a GPU beams' store");
+    capacity_ = static_cast<uint32_t>(desc_.capacity);
     check_cuda(cudaMemsetAsync(count_word_.get(), 0, count_word_.bytes(), stream(g)),
                "cudaMemsetAsync");
     check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
 }
 
-void CSKGpuBeamsImpl::allocate(csk::detail::StoreArrays& a, uint64_t n, char const* what) {
-    a.allocate(device, n, sizeof(csk::beam::Header), desc.record_bytes, desc.timed, what);
+void GpuBeamDeposits::allocate(StoreArrays& a, uint64_t n, char const* what) {
+    a.allocate(device, n, sizeof(csk::beam::Header), desc_.record_bytes, desc_.timed, what);
 }
 
-CSKGpuBeamsImpl::Slots CSKGpuBeamsImpl::make_slots(uint32_t n) {
+GpuBeamDeposits::Slots GpuBeamDeposits::make_slots(uint32_t n) {
     char const* const what = "GPU beam slots";
     Slots s;
     allocate(s.beams, n, what);
@@ -52,24 +47,23 @@ CSKGpuBeamsImpl::Slots CSKGpuBeamsImpl::make_slots(uint32_t n) {
     s.order.allocate(device, product(n, sizeof(uint32_t)), kStoreAlign, what);
     s.index.allocate(device, product(n, sizeof(uint32_t)), kStoreAlign, what);
     std::size_t bytes = 0;
-    check_cuda(csk::detail::order_beams_bytes(n, bytes), "the beams' sort");
+    check_cuda(order_beams_bytes(n, bytes), "the beams' sort");
     s.scratch.allocate(device, bytes, kStoreAlign, "GPU beam slots' sort");
-    check_cuda(
-        csk::detail::fill_iota(static_cast<uint32_t*>(s.iota.get()), n, device->gpu->desc.stream),
-        "the beams' sort");
+    check_cuda(fill_iota(static_cast<uint32_t*>(s.iota.get()), n, device->gpu->desc.stream),
+               "the beams' sort");
     s.n = n;
     return s;
 }
 
 // The store at least doubled to hold n beams, its own copied: a refusal leaves it as it was.
-void CSKGpuBeamsImpl::grow_store(uint64_t n) {
+void GpuBeamDeposits::grow_store(uint64_t n) {
     constexpr uint64_t kMost = std::numeric_limits<uint32_t>::max();
     if (n > kMost)
         throw Failure(CSK_ERROR_OUT_OF_MEMORY, "GPU beams: too large");
     uint64_t const c = std::min(std::max(n, 2 * uint64_t{capacity_}), kMost);
-    csk::detail::StoreArrays grown;
+    StoreArrays grown;
     allocate(grown, c, "a GPU beams' store");
-    csk::detail::Gpu const& g = *device->gpu;
+    Gpu const& g = *device->gpu;
     auto const copy = [&](DeviceMemory& to, DeviceMemory const& from, std::size_t bytes) {
         if (bytes)
             check_cuda(
@@ -77,18 +71,18 @@ void CSKGpuBeamsImpl::grow_store(uint64_t n) {
                 "cudaMemcpyAsync");
     };
     copy(grown.headers, store_.headers, product(count_, sizeof(csk::beam::Header)));
-    copy(grown.records, store_.records, product(count_, desc.record_bytes));
-    copy(grown.times, store_.times, desc.timed ? product(count_, sizeof(csk::PhotonTime)) : 0);
+    copy(grown.records, store_.records, product(count_, desc_.record_bytes));
+    copy(grown.times, store_.times, desc_.timed ? product(count_, sizeof(csk::PhotonTime)) : 0);
     store_ = std::move(grown);
     capacity_ = static_cast<uint32_t>(c);
 }
 
-void CSKGpuBeamsImpl::compact() {
-    csk::detail::Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g);
+void GpuBeamDeposits::compact() {
+    Gpu const& g = *device->gpu;
+    Scope const s(g);
     auto* const word = static_cast<unsigned char*>(count_word_.get());
     uint64_t appended = 0;
-    csk::detail::read_back(device, &appended, word, sizeof(appended));
+    read_back(device, &appended, word, sizeof(appended));
     if (appended == 0)
         return;
     auto const drop = [&] {
@@ -116,45 +110,43 @@ void CSKGpuBeamsImpl::compact() {
     // CUB's scratch, asked of the current device at every call (CUB device_wide.rst).
     auto const m = static_cast<uint32_t>(appended);
     std::size_t bytes = 0;
-    check_cuda(csk::detail::order_beams_bytes(m, bytes), "the beams' sort");
+    check_cuda(order_beams_bytes(m, bytes), "the beams' sort");
     if (bytes > slots_.scratch.bytes())
         slots_.scratch.allocate(device, bytes, kStoreAlign, "GPU beam slots' sort");
     auto* const index = static_cast<uint32_t*>(slots_.index.get());
     auto* const kept_word = reinterpret_cast<uint32_t*>(word + kKept);
-    check_cuda(csk::detail::order_beams(
-                   slots_.beams.view(), static_cast<uint64_t const*>(slots_.keys.get()),
-                   static_cast<uint64_t*>(slots_.sorted.get()),
-                   static_cast<uint32_t const*>(slots_.iota.get()),
-                   static_cast<uint32_t*>(slots_.order.get()), m, slots_.scratch.get(),
-                   slots_.scratch.bytes(), index, kept_word, stream(g)),
+    check_cuda(order_beams(slots_.beams.view(), static_cast<uint64_t const*>(slots_.keys.get()),
+                           static_cast<uint64_t*>(slots_.sorted.get()),
+                           static_cast<uint32_t const*>(slots_.iota.get()),
+                           static_cast<uint32_t*>(slots_.order.get()), m, slots_.scratch.get(),
+                           slots_.scratch.bytes(), index, kept_word, stream(g)),
                "the beams' sort");
     uint32_t kept = 0;
-    csk::detail::read_back(device, &kept, kept_word, sizeof(kept));
+    read_back(device, &kept, kept_word, sizeof(kept));
     if (kept > capacity_ - count_)
         grow_store(uint64_t{count_} + kept);
     if (kept)
-        check_cuda(csk::detail::gather_deposits(slots_.beams.view(), true, index, kept,
-                                                store_.view(), count_, desc.record_bytes,
-                                                stream(g)),
+        check_cuda(gather_deposits(slots_.beams.view(), true, index, kept, store_.view(), count_,
+                                   desc_.record_bytes, stream(g)),
                    "a GPU beams' gather");
     drop();
     count_ += kept;
 }
 
-bool CSKGpuBeamsImpl::download(CSKPassImpl& pass, uint32_t block) {
-    return store_.download(device, staging_, count_, sizeof(csk::beam::Header), desc.record_bytes,
-                           desc.timed, pass, block, "a GPU beams' download, on the host");
+bool GpuBeamDeposits::download(Pass& pass, uint32_t block) {
+    return store_.download(device, staging_, count_, sizeof(csk::beam::Header), desc_.record_bytes,
+                           desc_.timed, pass, block, "a GPU beams' download, on the host");
 }
 
-void CSKGpuBeamsImpl::clear() {
-    csk::detail::Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g);
+void GpuBeamDeposits::clear() {
+    Gpu const& g = *device->gpu;
+    Scope const s(g);
     check_cuda(cudaMemsetAsync(count_word_.get(), 0, sizeof(uint64_t), stream(g)),
                "cudaMemsetAsync");
     count_ = 0;
 }
 
-CSKGpuBeamSlots CSKGpuBeamsImpl::slots() const {
+CSKGpuBeamSlots GpuBeamDeposits::slots() const {
     return {static_cast<CSKBeamHeader*>(slots_.beams.headers.get()),
             slots_.beams.records.get(),
             static_cast<CSKPhotonTime*>(slots_.beams.times.get()),
@@ -163,13 +155,14 @@ CSKGpuBeamSlots CSKGpuBeamsImpl::slots() const {
             slots_.n};
 }
 
-CSKGpuBeamArrays CSKGpuBeamsImpl::arrays() const {
+CSKGpuBeamArrays GpuBeamDeposits::arrays() const {
     return {sizeof(CSKGpuBeamArrays),
             static_cast<CSKBeamHeader const*>(store_.headers.get()),
             store_.records.get(),
             static_cast<CSKPhotonTime const*>(store_.times.get()),
             count_,
-            desc.record_bytes};
+            desc_.record_bytes};
 }
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

@@ -50,7 +50,8 @@ std::vector<Header> beams(uint32_t n) {
 }
 
 // A timed pass's beams each meet something that moves, at a time of their own.
-void fill(csk::BeamPass<RgbBeam> const& pass, std::vector<Header> const& hs, bool timed = false) {
+void fill(csk::BeamDeposits<RgbBeam> const& pass, std::vector<Header> const& hs,
+          bool timed = false) {
     auto const n = static_cast<uint32_t>(hs.size());
     for (uint32_t b = 0; b * kBlock < n; ++b) {
         auto block = pass.block(b);
@@ -69,7 +70,7 @@ void build(benchmark::State& state, uint32_t n, uint32_t threads, bool timed,
     csk::DeviceDesc dd;
     dd.threads = threads;
     csk::Device const dev(dd);
-    csk::BeamPass<RgbBeam> const pass(dev, n, timed);
+    csk::BeamDeposits<RgbBeam> const pass(dev, n, timed);
     csk::BeamMapDesc bd;
     bd.build_quality = quality;
     csk::BeamMap map(dev, bd);
@@ -96,7 +97,7 @@ struct Scene {
     bool ok;
 
     explicit Scene(uint32_t n) : q(kQueries) {
-        csk::BeamPass<RgbBeam> const pass(dev, n);
+        csk::BeamDeposits<RgbBeam> const pass(dev, n);
         fill(pass, beams(n));
         ok = map.build(pass, 1.0f);
         view = map.view<RgbBeam>();

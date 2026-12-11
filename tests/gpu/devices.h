@@ -1,9 +1,9 @@
 // The GPU tests' CUDA devices, streams, GPU devices on them, the calling thread's context, a CUDA
 // error of the host's pending, and an allocator that refuses with its sweep. After OptiX's headers
-// where a test has them (causticskit_gpu.hpp).
+// where a test has them (causticskit.hpp).
 #pragma once
 
-#include <causticskit/causticskit_gpu.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -122,10 +122,10 @@ struct Refuser {
 };
 
 // A GPU device on a CUDA device that queues its work on `stream` (a cudaStream_t of it),
-// allocating through r if given. The C desc: gpu::DeviceDesc is each file's own
-// (causticskit_gpu.hpp).
-inline csk::gpu::Device on(int device, void* stream, csk::Device const* parent = nullptr,
-                           Refuser* r = nullptr) {
+// allocating through r if given. The C desc: GpuDeviceDesc is each file's own
+// (causticskit.hpp).
+inline csk::Device on(int device, void* stream, csk::Device const* parent = nullptr,
+                      Refuser* r = nullptr) {
     CSKGpuDeviceDesc gd;
     cskGpuDeviceDescInit(&gd);
     gd.cuda_device = device;
@@ -136,10 +136,9 @@ inline csk::gpu::Device on(int device, void* stream, csk::Device const* parent =
         gd.free = Refuser::free;
         gd.alloc_user = r;
     }
-    return parent ? csk::gpu::Device(*parent, gd) : csk::gpu::Device(gd);
+    return parent ? csk::Device(*parent, gd) : csk::Device(gd);
 }
-inline csk::gpu::Device on(Stream const& s, csk::Device const* parent = nullptr,
-                           Refuser* r = nullptr) {
+inline csk::Device on(Stream const& s, csk::Device const* parent = nullptr, Refuser* r = nullptr) {
     return on(s.device, s.s, parent, r);
 }
 

@@ -2,8 +2,8 @@
 #include "optix_harness.h"
 #include "programs.h"
 
-// After OptiX's headers, so that gpu::DeviceDesc fills in their table.
-#include <causticskit/causticskit_gpu.hpp>
+// After OptiX's headers, so that GpuDeviceDesc fills in their table.
+#include <causticskit/causticskit.hpp>
 
 #include <numeric>
 #include <vector>
@@ -22,7 +22,7 @@ namespace {
 // random normals.
 template <class F> void with_map(OptixDeviceContext context, Rng& rng, F&& f) {
     csk::Device dev(csk::DeviceDesc::defaults());
-    csk::PhotonPass<RgbPhoton> pass(dev, 0, false);
+    csk::PhotonDeposits<RgbPhoton> pass(dev, 0, false);
     {
         auto block = pass.block(0);
         std::vector<Vec3f> centers(16);
@@ -39,10 +39,10 @@ template <class F> void with_map(OptixDeviceContext context, Rng& rng, F&& f) {
     ASSERT_TRUE(map.build(pass, csk::Radius::deposited()));
     PhotonMapView<RgbPhoton> const v = map.view<RgbPhoton>();
 
-    csk::gpu::DeviceDesc gd;
+    csk::GpuDeviceDesc gd;
     gd.optix_context = context;
-    csk::gpu::Device const gdev(gd);
-    csk::gpu::PhotonMap gmap(gdev);
+    csk::Device const gdev(gd);
+    csk::PhotonMap gmap(gdev);
     ASSERT_TRUE(gmap.upload(map));
     std::vector<Vec3f> normals(v.n);
     for (Vec3f& n : normals)

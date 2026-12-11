@@ -7,129 +7,127 @@
 #include <new>
 #include <string>
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
 namespace {
 
-using csk::detail::check_cuda;
-using csk::detail::Failure;
-using csk::detail::kStoreAlign;
-using csk::detail::product;
-using csk::detail::stream;
 
 // Made at load, so a store fails on a refused allocation without allocating.
 Failure const kOutOfMemory(CSK_ERROR_OUT_OF_MEMORY, "GPU deposits: out of memory");
 
 } // namespace
 
-CSKGpuDepositsImpl::CSKGpuDepositsImpl(CSKDeviceImpl* d, CSKGpuDepositsDesc const& dd)
-    : Object(d), desc(dd), staging_(d->gpu->parent) {
-    csk::detail::Gpu const& g = *d->gpu;
-    csk::detail::Scope const s(g);
-    slots_.allocate(device, desc.slots, sizeof(csk::PhotonNode), desc.record_bytes, desc.timed,
+GpuPhotonDeposits::GpuPhotonDeposits(CSKDeviceImpl* d, CSKDepositsDesc const& dd)
+    : CSKPhotonDepositsImpl(d), desc_(dd), staging_(d->gpu->parent) {
+    Gpu const& g = *d->gpu;
+    Scope const s(g);
+    slots_.allocate(device, desc_.slots, sizeof(csk::PhotonNode), desc_.record_bytes, desc_.timed,
                     "GPU deposit slots");
-    stored_.allocate(device, desc.slots, kStoreAlign, "GPU deposit slots");
-    index_.allocate(device, product(uint64_t{desc.slots} + 1, sizeof(uint32_t)), kStoreAlign,
+    stored_.allocate(device, desc_.slots, kStoreAlign, "GPU deposit slots");
+    index_.allocate(device, product(uint64_t{desc_.slots} + 1, sizeof(uint32_t)), kStoreAlign,
                     "GPU deposit slots");
     std::size_t bytes = 0;
-    check_cuda(csk::detail::select_deposits_bytes(desc.slots, bytes), "cub::DeviceSelect::If");
+    check_cuda(select_deposits_bytes(desc_.slots, bytes), "cub::DeviceSelect::If");
     scratch_.allocate(device, bytes, kStoreAlign, "GPU deposit slots' select");
-    store_.allocate(device, desc.capacity, sizeof(csk::PhotonNode), desc.record_bytes, desc.timed,
-                    "a GPU deposits' store");
-    check_cuda(cudaMemsetAsync(stored_.get(), 0, desc.slots, stream(g)), "cudaMemsetAsync");
+    store_.allocate(device, static_cast<uint64_t>(desc_.capacity), sizeof(csk::PhotonNode),
+                    desc_.record_bytes, desc_.timed, "a GPU deposits' store");
+    check_cuda(cudaMemsetAsync(stored_.get(), 0, desc_.slots, stream(g)), "cudaMemsetAsync");
     check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
 }
 
-csk::detail::DepositArrays CSKGpuDepositsImpl::view(csk::detail::StoreArrays const& a) const {
-    csk::detail::DepositArrays v = a.view();
+DepositArrays GpuPhotonDeposits::view(StoreArrays const& a) const {
+    DepositArrays v = a.view();
     v.stored = static_cast<uint8_t*>(stored_.get());
     return v;
 }
 
-void CSKGpuDepositsImpl::check_failed() const {
+void GpuPhotonDeposits::check_failed() const {
     if (failure_)
         throw *failure_;
 }
 
-// As CSKPassImpl::fail: the store keeps its first failure, which a build over it throws, and
+// As Pass::fail: the store keeps its first failure, which a build over it throws, and
 // reports it once, unless a run would retry the range, whose failure is the run's to report.
-bool CSKGpuDepositsImpl::fail(Failure const& f) {
+bool GpuPhotonDeposits::fail(Failure const& f) {
     failure_ = f;
     if (retrying.load(std::memory_order_relaxed))
         return false;
     throw f;
 }
 
-bool CSKGpuDepositsImpl::compact(uint32_t count) {
+bool GpuPhotonDeposits::compact(uint32_t count) {
+    if (count > desc_.slots)
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, "cskPhotonDepositsCompact: count past the slots");
     if (failure_)
         return false;
     if (count == 0)
         return true;
-    csk::detail::Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g); // a CUDA error pending refuses the call, the store as it was
+    Gpu const& g = *device->gpu;
+    Scope const s(g); // a CUDA error pending refuses the call, the store as it was
     try {
         // CUB's scratch, asked of the current device at every call (CUB device_wide.rst).
         std::size_t bytes = 0;
-        check_cuda(csk::detail::select_deposits_bytes(count, bytes), "cub::DeviceSelect::If");
+        check_cuda(select_deposits_bytes(count, bytes), "cub::DeviceSelect::If");
         if (bytes > scratch_.bytes())
             scratch_.allocate(device, bytes, kStoreAlign, "GPU deposit slots' select");
         auto* const index = static_cast<uint32_t*>(index_.get());
-        check_cuda(csk::detail::select_deposits(view(slots_), count, scratch_.get(),
-                                                scratch_.bytes(), index, index + desc.slots,
-                                                stream(g)),
+        check_cuda(select_deposits(view(slots_), count, scratch_.get(), scratch_.bytes(), index,
+                                   index + desc_.slots, stream(g)),
                    "cub::DeviceSelect::If");
         check_cuda(cudaMemsetAsync(stored_.get(), 0, count, stream(g)), "cudaMemsetAsync");
         uint32_t kept = 0;
-        csk::detail::read_back(device, &kept, index + desc.slots, sizeof(kept));
-        if (kept > desc.capacity - count_)
+        read_back(device, &kept, index + desc_.slots, sizeof(kept));
+        if (kept > desc_.capacity - count_)
             throw Failure(CSK_ERROR_CAPACITY, "GPU deposits: the store outgrew its capacity of " +
-                                                  std::to_string(desc.capacity) + " deposits");
+                                                  std::to_string(desc_.capacity) + " deposits");
         if (kept) {
-            check_cuda(csk::detail::gather_deposits(view(slots_), false, index, kept, view(store_),
-                                                    count_, desc.record_bytes, stream(g)),
+            check_cuda(gather_deposits(view(slots_), false, index, kept, view(store_), count_,
+                                       desc_.record_bytes, stream(g)),
                        "a GPU deposits' gather");
             check_cuda(cudaStreamSynchronize(stream(g)), "cudaStreamSynchronize");
         }
         count_ += kept;
         return true;
     } catch (Failure const& f) {
-        csk::detail::drain(device);
+        drain(device);
         return fail(f);
     } catch (std::bad_alloc const&) {
-        csk::detail::drain(device);
+        drain(device);
         return fail(kOutOfMemory);
     }
 }
 
-bool CSKGpuDepositsImpl::download(CSKPassImpl& pass, uint32_t block) {
+bool GpuPhotonDeposits::download(Pass& pass, uint32_t block) {
     check_failed();
-    return store_.download(device, staging_, count_, sizeof(csk::PhotonNode), desc.record_bytes,
-                           desc.timed, pass, block, "a GPU deposits' download, on the host");
+    return store_.download(device, staging_, count_, sizeof(csk::PhotonNode), desc_.record_bytes,
+                           desc_.timed, pass, block, "a GPU deposits' download, on the host");
 }
 
-void CSKGpuDepositsImpl::clear() {
-    csk::detail::Gpu const& g = *device->gpu;
-    csk::detail::Scope const s(g);
-    check_cuda(cudaMemsetAsync(stored_.get(), 0, desc.slots, stream(g)), "cudaMemsetAsync");
+void GpuPhotonDeposits::clear() {
+    Gpu const& g = *device->gpu;
+    Scope const s(g);
+    check_cuda(cudaMemsetAsync(stored_.get(), 0, desc_.slots, stream(g)), "cudaMemsetAsync");
     count_ = 0;
     failure_.reset();
 }
 
-CSKGpuDepositSlots CSKGpuDepositsImpl::slots() const {
-    csk::detail::DepositArrays const v = view(slots_);
+CSKGpuPhotonSlots GpuPhotonDeposits::slots() const {
+    DepositArrays const v = view(slots_);
     return {reinterpret_cast<CSKPhotonHeader*>(v.headers), v.records,
-            reinterpret_cast<CSKPhotonTime*>(v.times), v.stored, desc.slots};
+            reinterpret_cast<CSKPhotonTime*>(v.times), v.stored, desc_.slots};
 }
 
-CSKGpuDepositArrays CSKGpuDepositsImpl::arrays() const {
+CSKGpuPhotonArrays GpuPhotonDeposits::arrays() const {
     check_failed();
-    csk::detail::DepositArrays const v = view(store_);
-    return {sizeof(CSKGpuDepositArrays),
+    DepositArrays const v = view(store_);
+    return {sizeof(CSKGpuPhotonArrays),
             reinterpret_cast<CSKPhotonHeader const*>(v.headers),
             v.records,
             reinterpret_cast<CSKPhotonTime const*>(v.times),
             count_,
-            desc.record_bytes};
+            desc_.record_bytes};
 }
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

@@ -1,5 +1,5 @@
+#include <causticskit/causticskit.h>
 #include <causticskit/causticskit.hpp>
-#include <causticskit/causticskit_gpu.h>
 
 #include <cstdlib>
 

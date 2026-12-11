@@ -1,4 +1,4 @@
-// Passes: dropped deposits, the failure contract, and (CSK_TEST_INTERNAL, which reaches
+// Deposits: dropped deposits, the failure contract, and (CSK_TEST_INTERNAL, which reaches
 // take()) the taken deposits in block order whatever the threads, as join() copies them.
 #include <causticskit/causticskit.h>
 
@@ -42,7 +42,6 @@ CSK_NAMESPACE_USE
 namespace {
 
 using Device = std::unique_ptr<CSKDeviceImpl, decltype(&cskReleaseDevice)>;
-using Pass = std::unique_ptr<CSKPassImpl, decltype(&cskReleasePass)>;
 
 struct Errors {
     std::atomic<int> n{0};
@@ -66,16 +65,58 @@ Device new_device(int64_t budget = 0, Errors* errors = nullptr) {
     return Device(cskNewDevice(&dd), cskReleaseDevice);
 }
 
-Pass new_pass(CSKDevice d, CSKPassKind kind, uint32_t record_bytes, bool timed,
-              int64_t capacity = 0) {
-    CSKPassDesc pd;
-    cskPassDescInit(&pd);
-    pd.kind = kind;
-    pd.record_bytes = record_bytes;
-    pd.timed = timed;
-    pd.capacity = capacity;
-    return Pass(cskNewPass(d, &pd), cskReleasePass);
-}
+enum Kind { kPhotons, kBeams };
+
+// A store of either kind behind one set of calls.
+class Store {
+  public:
+    Store(CSKDevice d, Kind k, uint32_t record_bytes, bool timed, int64_t capacity = 0) {
+        CSKDepositsDesc dd;
+        cskDepositsDescInit(&dd);
+        dd.record_bytes = record_bytes;
+        dd.timed = timed;
+        dd.capacity = capacity;
+        if (k == kBeams)
+            beams_ = cskNewBeamDeposits(d, &dd);
+        else
+            photons_ = cskNewPhotonDeposits(d, &dd);
+    }
+    Store(Store const&) = delete;
+    Store& operator=(Store const&) = delete;
+    ~Store() { reset(); }
+
+    void reset() {
+        cskReleasePhotonDeposits(std::exchange(photons_, nullptr));
+        cskReleaseBeamDeposits(std::exchange(beams_, nullptr));
+    }
+    bool append(uint32_t b, void const* h, void const* r, CSKPhotonTime const* t,
+                uint32_t n) const {
+        return beams_
+                   ? cskBeamDepositsAppend(beams_, b, static_cast<CSKBeamHeader const*>(h), r, t, n)
+                   : cskPhotonDepositsAppend(photons_, b, static_cast<CSKPhotonHeader const*>(h), r,
+                                             t, n);
+    }
+    int64_t count() const {
+        return beams_ ? cskBeamDepositsGetCount(beams_) : cskPhotonDepositsGetCount(photons_);
+    }
+    int64_t capacity() const {
+        return beams_ ? cskBeamDepositsGetCapacity(beams_) : cskPhotonDepositsGetCapacity(photons_);
+    }
+    bool failed() const {
+        return beams_ ? cskBeamDepositsHasFailed(beams_) : cskPhotonDepositsHasFailed(photons_);
+    }
+#if CSK_TEST_INTERNAL
+    csk::detail::Pass& pass() const {
+        if (beams_)
+            return static_cast<csk::detail::CpuStore<CSKBeamDepositsImpl>&>(*beams_).p;
+        return static_cast<csk::detail::CpuStore<CSKPhotonDepositsImpl>&>(*photons_).p;
+    }
+#endif
+
+  private:
+    CSKPhotonDeposits photons_ = nullptr;
+    CSKBeamDeposits beams_ = nullptr;
+};
 
 double memory_bytes(CSKDevice d) {
     double v = -1.0;
@@ -99,119 +140,119 @@ CSKPhotonHeader photon(float x, float y, float z) {
 
 #if !CSK_TEST_INTERNAL
 
-TEST(Pass, DropsNonFinitePositionsAndTimes) {
+TEST(Deposits, DropsNonFinitePositionsAndTimes) {
     Device d = new_device();
     {
-        Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, 0, false);
+        Store p(d.get(), kPhotons, 0, false);
         CSKPhotonHeader h[4] = {photon(0, 0, 0), photon(kNan, 0, 0), photon(0, 0, -kInf),
                                 photon(1, 2, 3)};
         h[3].radius = kNan; // the position decides
-        EXPECT_TRUE(cskPassAppend(p.get(), 0, h, nullptr, nullptr, 4));
-        EXPECT_EQ(cskPassCount(p.get()), 2);
+        EXPECT_TRUE(p.append(0, h, nullptr, nullptr, 4));
+        EXPECT_EQ(p.count(), 2);
     }
     {
-        Pass p = new_pass(d.get(), CSK_PASS_BEAMS, 0, false);
+        Store p(d.get(), kBeams, 0, false);
         CSKBeamHeader b[3] = {};
         b[1].p0[1] = kNan;
         b[2].p1[2] = kInf;
-        EXPECT_TRUE(cskPassAppend(p.get(), 0, b, nullptr, nullptr, 3));
-        EXPECT_EQ(cskPassCount(p.get()), 1);
+        EXPECT_TRUE(p.append(0, b, nullptr, nullptr, 3));
+        EXPECT_EQ(p.count(), 1);
     }
     {
-        Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, 0, true);
+        Store p(d.get(), kPhotons, 0, true);
         CSKPhotonHeader h[4] = {};
         CSKPhotonTime t[4] = {{0.5f, 1.0f}, {kNan, 1.0f}, {0.5f, -kInf}, {0.5f, 0.0f}};
-        EXPECT_TRUE(cskPassAppend(p.get(), 0, h, nullptr, t, 4));
-        EXPECT_EQ(cskPassCount(p.get()), 2);
+        EXPECT_TRUE(p.append(0, h, nullptr, t, 4));
+        EXPECT_EQ(p.count(), 2);
     }
     EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_NONE);
 }
 
-TEST(Pass, NullArrays) {
+TEST(Deposits, NullArrays) {
     Device d = new_device();
     CSKPhotonHeader h[2] = {};
     uint32_t r[2] = {};
     CSKPhotonTime t[2] = {};
-    EXPECT_FALSE(cskPassAppend(nullptr, 0, h, r, t, 2));
+    EXPECT_FALSE(cskPhotonDepositsAppend(nullptr, 0, h, r, t, 2));
 
-    Pass timed = new_pass(d.get(), CSK_PASS_PHOTONS, sizeof(uint32_t), true);
-    EXPECT_FALSE(cskPassAppend(timed.get(), 0, nullptr, r, t, 2));
+    Store timed(d.get(), kPhotons, sizeof(uint32_t), true);
+    EXPECT_FALSE(timed.append(0, nullptr, r, t, 2));
     EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
-    EXPECT_FALSE(cskPassAppend(timed.get(), 0, h, nullptr, t, 2));
+    EXPECT_FALSE(timed.append(0, h, nullptr, t, 2));
     EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
-    EXPECT_FALSE(cskPassAppend(timed.get(), 0, h, r, nullptr, 2));
+    EXPECT_FALSE(timed.append(0, h, r, nullptr, 2));
     EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
-    EXPECT_TRUE(cskPassAppend(timed.get(), 0, nullptr, nullptr, nullptr, 0));
-    EXPECT_FALSE(cskPassFailed(timed.get())); // a refused call does not fail the pass
-    EXPECT_EQ(cskPassCount(timed.get()), 0);
+    EXPECT_TRUE(timed.append(0, nullptr, nullptr, nullptr, 0));
+    EXPECT_FALSE(timed.failed()); // a refused call does not fail the store
+    EXPECT_EQ(timed.count(), 0);
 
     // No records, no times: those arrays may be null.
-    Pass bare = new_pass(d.get(), CSK_PASS_PHOTONS, 0, false);
-    EXPECT_TRUE(cskPassAppend(bare.get(), 0, h, nullptr, nullptr, 2));
-    EXPECT_EQ(cskPassCount(bare.get()), 2);
+    Store bare(d.get(), kPhotons, 0, false);
+    EXPECT_TRUE(bare.append(0, h, nullptr, nullptr, 2));
+    EXPECT_EQ(bare.count(), 2);
     EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_NONE);
 }
 
-TEST(Pass, CapacityFailsThePass) {
+TEST(Deposits, CapacityFailsTheStore) {
     Errors e;
     Device d = new_device(0, &e);
-    Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, sizeof(uint32_t), false, 10);
+    Store p(d.get(), kPhotons, sizeof(uint32_t), false, 10);
     std::vector<CSKPhotonHeader> h(8);
     std::vector<uint32_t> r(8);
-    EXPECT_TRUE(cskPassAppend(p.get(), 3, h.data(), r.data(), nullptr, 6));
-    EXPECT_TRUE(cskPassAppend(p.get(), 1, h.data(), r.data(), nullptr, 4)); // exactly full
+    EXPECT_TRUE(p.append(3, h.data(), r.data(), nullptr, 6));
+    EXPECT_TRUE(p.append(1, h.data(), r.data(), nullptr, 4)); // exactly full
     h[0].pos[0] = kNan;
-    EXPECT_TRUE(cskPassAppend(p.get(), 1, h.data(), r.data(), nullptr, 1)); // dropped: no room
+    EXPECT_TRUE(p.append(1, h.data(), r.data(), nullptr, 1)); // dropped: no room
     h[0].pos[0] = 0.0f;
-    EXPECT_EQ(cskPassCount(p.get()), 10);
-    EXPECT_FALSE(cskPassFailed(p.get()));
+    EXPECT_EQ(p.count(), 10);
+    EXPECT_FALSE(p.failed());
 
-    EXPECT_FALSE(cskPassAppend(p.get(), 2, h.data(), r.data(), nullptr, 1));
+    EXPECT_FALSE(p.append(2, h.data(), r.data(), nullptr, 1));
     char const* m = nullptr;
     EXPECT_EQ(cskDeviceGetError(d.get(), &m), CSK_ERROR_CAPACITY);
     EXPECT_NE(std::string(m).find("capacity"), std::string::npos);
-    EXPECT_TRUE(cskPassFailed(p.get()));
-    EXPECT_EQ(cskPassCount(p.get()), 10); // the failing append's are not held
+    EXPECT_TRUE(p.failed());
+    EXPECT_EQ(p.count(), 10); // the failing append's are not held
 
     // Every later append does nothing but return false: no error.
-    EXPECT_FALSE(cskPassAppend(p.get(), 4, h.data(), r.data(), nullptr, 1));
-    EXPECT_FALSE(cskPassAppend(p.get(), 4, nullptr, nullptr, nullptr, 0));
+    EXPECT_FALSE(p.append(4, h.data(), r.data(), nullptr, 1));
+    EXPECT_FALSE(p.append(4, nullptr, nullptr, nullptr, 0));
     EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_NONE);
     EXPECT_EQ(e.n.load(), 1);
-    EXPECT_EQ(cskPassCount(p.get()), 10);
+    EXPECT_EQ(p.count(), 10);
 }
 
-TEST(Pass, BudgetFailsThePass) {
+TEST(Deposits, BudgetFailsTheStore) {
     Errors e;
     int64_t const budget = 1 << 16;
     Device d = new_device(budget, &e);
     {
-        Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, 40, true, kNoCapacity);
+        Store p(d.get(), kPhotons, 40, true, kNoCapacity);
         std::vector<CSKPhotonHeader> h(100);
         std::vector<uint8_t> r(100 * 40);
         std::vector<CSKPhotonTime> t(100);
         int ok = 0;
-        while (ok < 1000 && cskPassAppend(p.get(), 7, h.data(), r.data(), t.data(), 100))
+        while (ok < 1000 && p.append(7, h.data(), r.data(), t.data(), 100))
             ++ok;
         ASSERT_LT(ok, 1000);
         EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_OUT_OF_MEMORY);
-        EXPECT_TRUE(cskPassFailed(p.get()));
-        EXPECT_EQ(cskPassCount(p.get()), ok * 100);
+        EXPECT_TRUE(p.failed());
+        EXPECT_EQ(p.count(), ok * 100);
         double const held = memory_bytes(d.get());
         EXPECT_GT(held, 0.0);
         EXPECT_LE(held, double(budget));
 
-        EXPECT_FALSE(cskPassAppend(p.get(), 8, h.data(), r.data(), t.data(), 1));
+        EXPECT_FALSE(p.append(8, h.data(), r.data(), t.data(), 1));
         EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_NONE);
         EXPECT_EQ(e.n.load(), 1);
         EXPECT_EQ(e.last.load(), CSK_ERROR_OUT_OF_MEMORY);
     }
-    EXPECT_EQ(memory_bytes(d.get()), 0.0); // the pass's deposits die with it
+    EXPECT_EQ(memory_bytes(d.get()), 0.0); // the deposits die with the store
 }
 
-TEST(Pass, ConcurrentAppends) {
+TEST(Deposits, ConcurrentAppends) {
     Device d = new_device();
-    Pass p = new_pass(d.get(), CSK_PASS_BEAMS, 8, true);
+    Store p(d.get(), kBeams, 8, true);
     constexpr uint32_t kThreads = 8, kBlocks = 64, kCalls = 10, kN = 10;
     std::vector<CSKBeamHeader> h(kN);
     std::vector<uint64_t> r(kN);
@@ -221,51 +262,48 @@ TEST(Pass, ConcurrentAppends) {
         ts.emplace_back([&, i] {
             for (uint32_t b = i; b < kBlocks; b += kThreads)
                 for (uint32_t c = 0; c < kCalls; ++c)
-                    EXPECT_TRUE(cskPassAppend(p.get(), b * 977u, h.data(), r.data(), t.data(), kN));
+                    EXPECT_TRUE(p.append(b * 977u, h.data(), r.data(), t.data(), kN));
         });
     for (auto& th : ts)
         th.join();
-    EXPECT_EQ(cskPassCount(p.get()), int64_t(kBlocks * kCalls * kN));
-    EXPECT_FALSE(cskPassFailed(p.get()));
+    EXPECT_EQ(p.count(), int64_t(kBlocks * kCalls * kN));
+    EXPECT_FALSE(p.failed());
 }
 
-// Capacity 0: the budget's headroom at cskNewPass over 3 deposits' bytes (CSKPassDesc), at most
-// the 2^32 - 1 deposits a build takes, kept when the budget changes; unlimited under an
-// unlimited budget.
-TEST(Pass, DerivedCapacity) {
+// Capacity 0: the budget's headroom at the store's creation over 3 deposits' bytes
+// (CSKDepositsDesc), at most the 2^32 - 1 deposits a build takes, kept when the budget changes;
+// unlimited under an unlimited budget.
+TEST(Deposits, DerivedCapacity) {
     int64_t const budget = 1 << 20;
     Device d = new_device(budget);
-    EXPECT_EQ(cskPassCapacity(new_pass(d.get(), CSK_PASS_PHOTONS, 4, false, 10).get()), 10);
-    for (CSKPassKind kind : {CSK_PASS_PHOTONS, CSK_PASS_BEAMS})
+    EXPECT_EQ(Store(d.get(), kPhotons, 4, false, 10).capacity(), 10);
+    for (Kind kind : {kPhotons, kBeams})
         for (uint32_t rb : {0u, 4u, 100u})
             for (bool timed : {false, true}) {
-                int64_t const deposit =
-                    (kind == CSK_PASS_BEAMS ? 36 : 24) + int64_t{rb} + (timed ? 8 : 0);
-                EXPECT_EQ(cskPassCapacity(new_pass(d.get(), kind, rb, timed).get()),
-                          budget / (3 * deposit));
+                int64_t const deposit = (kind == kBeams ? 36 : 24) + int64_t{rb} + (timed ? 8 : 0);
+                EXPECT_EQ(Store(d.get(), kind, rb, timed).capacity(), budget / (3 * deposit));
             }
 
-    Pass held = new_pass(d.get(), CSK_PASS_PHOTONS, 0, false, 1000);
+    Store held(d.get(), kPhotons, 0, false, 1000);
     std::vector<CSKPhotonHeader> h(1000);
-    ASSERT_TRUE(cskPassAppend(held.get(), 0, h.data(), nullptr, nullptr, 1000));
-    Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, 0, false);
+    ASSERT_TRUE(held.append(0, h.data(), nullptr, nullptr, 1000));
+    Store p(d.get(), kPhotons, 0, false);
     int64_t const capacity = (budget - 24000) / 72;
-    EXPECT_EQ(cskPassCapacity(p.get()), capacity);
+    EXPECT_EQ(p.capacity(), capacity);
     EXPECT_TRUE(cskDeviceSetMemoryBudget(d.get(), 0));
-    EXPECT_EQ(cskPassCapacity(p.get()), capacity);
-    EXPECT_EQ(cskPassCapacity(new_pass(d.get(), CSK_PASS_BEAMS, 0, false).get()),
-              std::numeric_limits<int64_t>::max());
+    EXPECT_EQ(p.capacity(), capacity);
+    EXPECT_EQ(Store(d.get(), kBeams, 0, false).capacity(), std::numeric_limits<int64_t>::max());
     EXPECT_TRUE(cskDeviceSetMemoryBudget(d.get(), int64_t{1} << 40)); // room for 1.5e10
-    EXPECT_EQ(cskPassCapacity(new_pass(d.get(), CSK_PASS_PHOTONS, 0, false).get()),
+    EXPECT_EQ(Store(d.get(), kPhotons, 0, false).capacity(),
               int64_t{std::numeric_limits<uint32_t>::max()});
-    EXPECT_EQ(cskPassCapacity(nullptr), 0);
+    EXPECT_EQ(cskPhotonDepositsGetCapacity(nullptr), 0);
 }
 
 // The budget changes from any thread while others append (TSan).
-TEST(Pass, BudgetSetDuringAppends) {
+TEST(Deposits, BudgetSetDuringAppends) {
     Errors e;
     Device d = new_device(0, &e);
-    Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, 4, false, kNoCapacity);
+    Store p(d.get(), kPhotons, 4, false, kNoCapacity);
     std::atomic<bool> done{false};
     std::thread setter([&] {
         int64_t const budgets[] = {CSK_MEMORY_BUDGET_AUTO, 0, 1 << 16};
@@ -277,39 +315,39 @@ TEST(Pass, BudgetSetDuringAppends) {
     std::vector<std::thread> ts;
     for (uint32_t i = 0; i < 4; ++i)
         ts.emplace_back([&, i] {
-            for (int c = 0; c < 200 && cskPassAppend(p.get(), i, h.data(), r.data(), nullptr, 50);)
+            for (int c = 0; c < 200 && p.append(i, h.data(), r.data(), nullptr, 50);)
                 ++c;
         });
     for (auto& t : ts)
         t.join();
     done = true;
     setter.join();
-    EXPECT_EQ(e.n.load(), int(cskPassFailed(p.get())));
-    EXPECT_EQ(e.last.load(), cskPassFailed(p.get()) ? CSK_ERROR_OUT_OF_MEMORY : CSK_ERROR_NONE);
+    EXPECT_EQ(e.n.load(), int(p.failed()));
+    EXPECT_EQ(e.last.load(), p.failed() ? CSK_ERROR_OUT_OF_MEMORY : CSK_ERROR_NONE);
     EXPECT_GT(memory_bytes(d.get()), 0.0);
     p.reset();
     EXPECT_EQ(memory_bytes(d.get()), 0.0);
 }
 
 // Threads that outgrow the capacity together: one failure, reported once.
-TEST(Pass, ConcurrentFailureReportedOnce) {
+TEST(Deposits, ConcurrentFailureReportedOnce) {
     Errors e;
     Device d = new_device(0, &e);
-    Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, 0, false, 1000);
+    Store p(d.get(), kPhotons, 0, false, 1000);
     std::vector<CSKPhotonHeader> h(50);
     std::atomic<int> errors{0};
     std::vector<std::thread> ts;
     for (uint32_t i = 0; i < 8; ++i)
         ts.emplace_back([&, i] {
             int c = 0;
-            while (c < 100 && cskPassAppend(p.get(), i, h.data(), nullptr, nullptr, 50))
+            while (c < 100 && p.append(i, h.data(), nullptr, nullptr, 50))
                 ++c;
             errors += cskDeviceGetError(d.get(), nullptr) != CSK_ERROR_NONE;
         });
     for (auto& th : ts)
         th.join();
-    EXPECT_TRUE(cskPassFailed(p.get()));
-    EXPECT_LE(cskPassCount(p.get()), 1000);
+    EXPECT_TRUE(p.failed());
+    EXPECT_LE(p.count(), 1000);
     EXPECT_EQ(errors.load(), 1);
     EXPECT_EQ(e.n.load(), 1);
     EXPECT_EQ(e.last.load(), CSK_ERROR_CAPACITY);
@@ -319,12 +357,12 @@ TEST(Pass, ConcurrentFailureReportedOnce) {
 
 namespace {
 
-uint32_t header_bytes(CSKPassKind k) {
-    return k == CSK_PASS_BEAMS ? sizeof(CSKBeamHeader) : sizeof(CSKPhotonHeader);
+uint32_t header_bytes(Kind k) {
+    return k == kBeams ? sizeof(CSKBeamHeader) : sizeof(CSKPhotonHeader);
 }
 
 struct Spec {
-    CSKPassKind kind;
+    Kind kind;
     uint32_t record_bytes;
     bool timed;
 };
@@ -351,7 +389,7 @@ Deposits make_block(Spec const& s, uint32_t key, uint32_t n, Deposits& kept) {
         float const f = float(key % 1000) + 0.25f * float(i);
         bool drop = false;
         uint8_t h[sizeof(CSKBeamHeader)];
-        if (s.kind == CSK_PASS_PHOTONS) {
+        if (s.kind == kPhotons) {
             CSKPhotonHeader p = photon(f, -f, 0.5f * f);
             p.radius = i % 5 == 1 ? kNan : f; // not a position: kept
             p.host_bits = uint16_t(i);
@@ -387,16 +425,16 @@ Deposits make_block(Spec const& s, uint32_t key, uint32_t n, Deposits& kept) {
 }
 
 // Appends deposits [i0, i1) of `all` to block `key` in batches of random sizes.
-bool append_range(CSKPass p, Spec const& s, uint32_t key, Deposits const& all, uint32_t i0,
+bool append_range(Store const& p, Spec const& s, uint32_t key, Deposits const& all, uint32_t i0,
                   uint32_t i1) {
     std::mt19937 rng(key ^ i0);
     std::size_t const hb = header_bytes(s.kind);
     bool ok = true;
     for (uint32_t i = i0; i < i1;) {
         uint32_t const m = std::min<uint32_t>(i1 - i, 1 + uint32_t(rng()) % 40);
-        ok &= cskPassAppend(p, key, all.headers.data() + i * hb,
-                            s.record_bytes ? all.records.data() + i * s.record_bytes : nullptr,
-                            s.timed ? all.times.data() + i : nullptr, m);
+        ok &= p.append(key, all.headers.data() + i * hb,
+                       s.record_bytes ? all.records.data() + i * s.record_bytes : nullptr,
+                       s.timed ? all.times.data() + i : nullptr, m);
         i += m;
     }
     return ok;
@@ -419,10 +457,8 @@ void expect_joined(csk::detail::Joined const& j, Deposits const& e, Spec const& 
 // Blocks appended in two halves, each by whichever thread a random schedule gives it,
 // join bytewise as appended in increasing key order.
 TEST(PassJoin, IndependentOfSchedule) {
-    Spec const specs[] = {{CSK_PASS_PHOTONS, 20, false},
-                          {CSK_PASS_PHOTONS, 0, true},
-                          {CSK_PASS_BEAMS, 12, true},
-                          {CSK_PASS_BEAMS, 0, false}};
+    Spec const specs[] = {
+        {kPhotons, 20, false}, {kPhotons, 0, true}, {kBeams, 12, true}, {kBeams, 0, false}};
     Device d = new_device();
     for (Spec const& s : specs) {
         SCOPED_TRACE(testing::Message() << "kind " << s.kind << " record_bytes " << s.record_bytes
@@ -441,7 +477,7 @@ TEST(PassJoin, IndependentOfSchedule) {
             blocks.push_back(make_block(s, k, sizes.back(), expected));
         }
 
-        Pass p = new_pass(d.get(), s.kind, s.record_bytes, s.timed);
+        Store p(d.get(), s.kind, s.record_bytes, s.timed);
         for (uint32_t threads : {1u, 3u, 8u}) {
             for (uint32_t half = 0; half < 2; ++half) {
                 std::vector<std::size_t> order(keys.size());
@@ -455,17 +491,16 @@ TEST(PassJoin, IndependentOfSchedule) {
                         for (std::size_t i; (i = next++) < order.size();) {
                             std::size_t const b = order[i];
                             uint32_t const mid = sizes[b] / 2;
-                            EXPECT_TRUE(append_range(p.get(), s, keys[b], blocks[b], half ? mid : 0,
+                            EXPECT_TRUE(append_range(p, s, keys[b], blocks[b], half ? mid : 0,
                                                      half ? sizes[b] : mid));
                         }
                     });
                 for (auto& t : ts)
                     t.join();
             }
-            EXPECT_EQ(cskPassCount(p.get()),
-                      int64_t(expected.headers.size() / header_bytes(s.kind)));
-            expect_joined(p->take().join(), expected, s);
-            EXPECT_EQ(cskPassCount(p.get()), 0);
+            EXPECT_EQ(p.count(), int64_t(expected.headers.size() / header_bytes(s.kind)));
+            expect_joined(p.pass().take().join(), expected, s);
+            EXPECT_EQ(p.count(), 0);
             EXPECT_EQ(memory_bytes(d.get()), 0.0);
         }
     }
@@ -473,10 +508,10 @@ TEST(PassJoin, IndependentOfSchedule) {
 
 TEST(PassJoin, ReuseAfterTake) {
     Device d = new_device();
-    Spec const s{CSK_PASS_PHOTONS, 8, true};
-    Pass p = new_pass(d.get(), s.kind, s.record_bytes, s.timed);
+    Spec const s{kPhotons, 8, true};
+    Store p(d.get(), s.kind, s.record_bytes, s.timed);
     {
-        csk::detail::Joined const j = p->take().join(); // empty
+        csk::detail::Joined const j = p.pass().take().join(); // empty
         EXPECT_EQ(j.n, 0u);
         EXPECT_TRUE(j.headers.empty() && j.records.empty() && j.times.empty());
     }
@@ -484,12 +519,12 @@ TEST(PassJoin, ReuseAfterTake) {
         Deposits expected;
         Deposits const a = make_block(s, 5 + round, 50, expected);
         Deposits const b = make_block(s, 9 + round, 30, expected);
-        EXPECT_TRUE(append_range(p.get(), s, 9 + round, b, 0, 30));
-        EXPECT_TRUE(append_range(p.get(), s, 5 + round, a, 0, 50));
+        EXPECT_TRUE(append_range(p, s, 9 + round, b, 0, 30));
+        EXPECT_TRUE(append_range(p, s, 5 + round, a, 0, 50));
         {
-            csk::detail::Joined const j = p->take().join();
+            csk::detail::Joined const j = p.pass().take().join();
             expect_joined(j, expected, s);
-            EXPECT_EQ(cskPassCount(p.get()), 0);
+            EXPECT_EQ(p.count(), 0);
             EXPECT_GT(memory_bytes(d.get()), 0.0); // the joined deposits are charged
         }
         EXPECT_EQ(memory_bytes(d.get()), 0.0);
@@ -500,11 +535,11 @@ TEST(PassJoin, ReuseAfterTake) {
 TEST(PassJoin, FailedPassThrowsAfterEmptying) {
     for (bool budget : {false, true}) {
         Device d = new_device(budget ? 4096 : 0);
-        Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, 0, false, budget ? kNoCapacity : 100);
+        Store p(d.get(), kPhotons, 0, false, budget ? kNoCapacity : 100);
         std::vector<CSKPhotonHeader> h(60);
         bool ok = true;
         for (uint32_t b = 0; b < 10 && ok; ++b)
-            ok = cskPassAppend(p.get(), b, h.data(), nullptr, nullptr, 60);
+            ok = p.append(b, h.data(), nullptr, nullptr, 60);
         ASSERT_FALSE(ok);
         char const* m = nullptr;
         CSKError const code = cskDeviceGetError(d.get(), &m);
@@ -512,18 +547,18 @@ TEST(PassJoin, FailedPassThrowsAfterEmptying) {
         EXPECT_EQ(code, budget ? CSK_ERROR_OUT_OF_MEMORY : CSK_ERROR_CAPACITY);
         EXPECT_GT(memory_bytes(d.get()), 0.0); // held until take()
         try {
-            p->take();
+            p.pass().take();
             ADD_FAILURE() << "a failed pass was taken";
         } catch (csk::detail::Failure const& f) {
             EXPECT_EQ(f.code, code);
             EXPECT_EQ(f.what(), message);
         }
-        EXPECT_FALSE(cskPassFailed(p.get()));
-        EXPECT_EQ(cskPassCount(p.get()), 0);
+        EXPECT_FALSE(p.failed());
+        EXPECT_EQ(p.count(), 0);
         EXPECT_EQ(memory_bytes(d.get()), 0.0);
 
-        EXPECT_TRUE(cskPassAppend(p.get(), 0, h.data(), nullptr, nullptr, 50));
-        EXPECT_EQ(p->take().n, 50u);
+        EXPECT_TRUE(p.append(0, h.data(), nullptr, nullptr, 50));
+        EXPECT_EQ(p.pass().take().n, 50u);
     }
 }
 
@@ -535,24 +570,24 @@ TEST(PassJoin, PeakIsThePassAndItsCopy) {
     int64_t const pass = held + 16 * kBlocks; // an append a block
     for (int64_t const budget : {pass + held, pass + held - 1}) {
         Device d = new_device(budget);
-        Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, kRecord, false, kNoCapacity);
+        Store p(d.get(), kPhotons, kRecord, false, kNoCapacity);
         std::vector<CSKPhotonHeader> h(kN);
         std::vector<uint8_t> r(kN * kRecord);
         for (uint32_t b = 0; b < kBlocks; ++b)
-            ASSERT_TRUE(cskPassAppend(p.get(), b, h.data(), r.data(), nullptr, kN));
+            ASSERT_TRUE(p.append(b, h.data(), r.data(), nullptr, kN));
         EXPECT_EQ(memory_bytes(d.get()), double(pass));
         if (budget == pass + held) {
-            csk::detail::Joined const j = p->take().join();
+            csk::detail::Joined const j = p.pass().take().join();
             EXPECT_EQ(j.n, kBlocks * kN);
             EXPECT_EQ(memory_bytes(d.get()), double(held));
         } else {
             try {
-                p->take().join();
+                p.pass().take().join();
                 ADD_FAILURE() << "joined over the budget";
             } catch (csk::detail::Failure const& f) {
                 EXPECT_EQ(f.code, CSK_ERROR_OUT_OF_MEMORY);
             }
-            EXPECT_EQ(cskPassCount(p.get()), 0);
+            EXPECT_EQ(p.count(), 0);
             EXPECT_EQ(memory_bytes(d.get()), 0.0);
         }
     }
@@ -565,7 +600,7 @@ TEST(PassJoin, PeakIsThePassAndItsCopy) {
 TEST(PassJoin, SegmentsSpanChunks) {
     constexpr uint32_t kRecord = 8192, kThreads = 4, kPerThread = 1000;
     Device d = new_device();
-    Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, kRecord, false);
+    Store p(d.get(), kPhotons, kRecord, false);
     // Deposit i of block b: its header's x and host bits, and its record's bytes, from (b, i).
     auto const fill = [](uint32_t b, uint32_t i, CSKPhotonHeader* h, uint8_t* r) {
         *h = photon(float(b), float(i % 4096), 0.5f);
@@ -580,7 +615,7 @@ TEST(PassJoin, SegmentsSpanChunks) {
         for (uint32_t i = 0; i < m; ++i)
             fill(b, sizes[b] + i, &h[i], &r[std::size_t{i} * kRecord]);
         sizes[b] += m;
-        return cskPassAppend(p.get(), b, h.data(), r.data(), nullptr, m);
+        return p.append(b, h.data(), r.data(), nullptr, m);
     };
     for (uint32_t k = 0; k < 9; ++k)
         ASSERT_TRUE(append(7, 200));
@@ -601,7 +636,7 @@ TEST(PassJoin, SegmentsSpanChunks) {
     for (auto& t : ts)
         t.join();
 
-    csk::detail::Joined const j = p->take().join();
+    csk::detail::Joined const j = p.pass().take().join();
     CSKPhotonHeader h;
     std::vector<uint8_t> r(kRecord);
     uint32_t at = 0;
@@ -643,7 +678,7 @@ int deposits_stay_out() {
     std::free(g_escape);
     constexpr uint32_t kBlocks = 64, kN = 4096, kBatch = 256, kRecord = 32;
     Device d = new_device();
-    Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, kRecord, false);
+    Store p(d.get(), kPhotons, kRecord, false);
     std::vector<CSKPhotonHeader> const h(kBatch, photon(1, 2, 3));
     std::vector<uint8_t> const r(kBatch * kRecord);
     auto const fill = [&] {
@@ -653,19 +688,19 @@ int deposits_stay_out() {
             ts.emplace_back([&] {
                 for (uint32_t b; (b = next++) < kBlocks;)
                     for (uint32_t i = 0; i < kN; i += kBatch)
-                        cskPassAppend(p.get(), b, h.data(), r.data(), nullptr, kBatch);
+                        p.append(b, h.data(), r.data(), nullptr, kBatch);
             });
         for (auto& t : ts)
             t.join();
-        return cskPassCount(p.get()) == int64_t{kBlocks} * kN;
+        return p.count() == int64_t{kBlocks} * kN;
     };
     struct mallinfo2 const before = mallinfo2();
     bool ok = fill();
     struct mallinfo2 const held = mallinfo2();
-    ok = p->take().n == kBlocks * kN && ok;
+    ok = p.pass().take().n == kBlocks * kN && ok;
     ok = fill() && ok;
     struct mallinfo2 const again = mallinfo2();
-    ok = p->take().n == kBlocks * kN && ok;
+    ok = p.pass().take().n == kBlocks * kN && ok;
     p.reset();
     struct mallinfo2 const after = mallinfo2();
     std::size_t const slack = std::size_t{256} << 10;
@@ -742,21 +777,21 @@ int claimed_pages_resident() {
     auto const page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
     auto const up = [](std::uintptr_t a, std::uintptr_t m) { return (a + m - 1) & ~(m - 1); };
     Device d = new_device();
-    Pass p = new_pass(d.get(), CSK_PASS_PHOTONS, 0, false);
+    Store p(d.get(), kPhotons, 0, false);
     // A segment is 16 B and its headers: 1398100 leave 16 B of the first chunk.
     std::vector<CSKPhotonHeader> const h(1398100, photon(1, 2, 3));
-    bool ok = cskPassAppend(p.get(), 0, h.data(), nullptr, nullptr, 1398100);
+    bool ok = p.append(0, h.data(), nullptr, nullptr, 1398100);
     if (prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) != 0)
         return 2;
     Ranges const before = mappings();
-    ok = ok && cskPassAppend(p.get(), 0, h.data(), nullptr, nullptr, 10);
+    ok = ok && p.append(0, h.data(), nullptr, nullptr, 10);
     auto const [m0, m1] = new_mapping(before, mappings(), std::uintptr_t{32} << 20);
     if (!ok || m0 == 0)
         return 3;
     std::uintptr_t const at = up(m0, kHuge) + kMiB;
     std::uintptr_t const next = m0 + 16 + 16 + 10 * sizeof(CSKPhotonHeader);
     auto const n = static_cast<uint32_t>((at - next - 16) / sizeof(CSKPhotonHeader));
-    if (!cskPassAppend(p.get(), 0, h.data(), nullptr, nullptr, n))
+    if (!p.append(0, h.data(), nullptr, nullptr, n))
         return 4;
     std::vector<unsigned char> in((m1 - m0) / page);
     if (mincore(reinterpret_cast<void*>(m0), m1 - m0, in.data()) != 0)

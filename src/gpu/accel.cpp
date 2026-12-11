@@ -79,7 +79,7 @@ void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, unsigned flags
 
 // The boxes are freed once the GAS is built: a build keeps no reference to its inputs (OptiX
 // Programming Guide, "Acceleration structures").
-void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMapDesc const& desc) {
+void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, MapDesc const& desc) {
     reset();
     // The desc's quality, LOW to HIGH.
     constexpr unsigned prefer[] = {OPTIX_BUILD_FLAG_PREFER_FAST_BUILD, OPTIX_BUILD_FLAG_NONE,
@@ -119,8 +119,8 @@ void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMap
     ias_.build(d, ii, flags);
 }
 
-void GpuMap::check_capacity(Gpu const& g, CSKGpuMapDesc const& desc, char const* what,
-                            char const* item, uint32_t n) {
+void GpuMap::check_capacity(Gpu const& g, MapDesc const& desc, char const* what, char const* item,
+                            uint32_t n) {
     if (desc.accel != CSK_GPU_ACCEL_NONE && n > g.max_primitives_per_gas)
         throw Failure(CSK_ERROR_CAPACITY, std::string(what) + ": " + std::to_string(n) + " " +
                                               item + ", more than OptiX's GAS holds (" +
@@ -129,7 +129,7 @@ void GpuMap::check_capacity(Gpu const& g, CSKGpuMapDesc const& desc, char const*
 
 // A map's arrays copied as the library holds them, after the caller's generation check, and its
 // structure built over boxes made on the device.
-void GpuMap::upload(CSKDeviceImpl* d, CSKGpuMapDesc const& desc, char const* what, char const* item,
+void GpuMap::upload(CSKDeviceImpl* d, MapDesc const& desc, char const* what, char const* item,
                     void const* from, std::size_t item_bytes, void const* records_from,
                     uint32_t record_bytes, void const* times_from, uint32_t n, Boxes boxes) {
     std::string const w = std::string(what) + ": ";
@@ -146,7 +146,7 @@ void GpuMap::upload(CSKDeviceImpl* d, CSKGpuMapDesc const& desc, char const* wha
     }
 }
 
-void GpuMap::build(CSKDeviceImpl* d, CSKGpuMapDesc const& desc, char const* what, uint32_t n,
+void GpuMap::build(CSKDeviceImpl* d, MapDesc const& desc, char const* what, uint32_t n,
                    Boxes boxes) {
     Gpu const& g = *d->gpu;
     if (desc.accel != CSK_GPU_ACCEL_NONE && n) {

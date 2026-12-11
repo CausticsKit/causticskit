@@ -1,5 +1,4 @@
 #include <causticskit/causticskit.h>
-#include <causticskit/causticskit_gpu.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,25 +9,26 @@ int main(void) {
     CSKDeviceDesc desc;
     CSKGpuDeviceDesc gpu_desc;
     CSKDevice d, g;
-    CSKGpuMapDesc map_desc;
-    CSKGpuPhotonMap gmap, gbuilt;
-    CSKGpuPhotonMapData gdata, gbuilt_data;
-    CSKGpuDepositsDesc store_desc;
-    CSKGpuDeposits store;
+    CSKPhotonMapDesc map_desc;
+    CSKPhotonMap gmap, gbuilt;
+    CSKPhotonMapData gdata, gbuilt_data;
+    CSKDepositsDesc store_desc;
+    CSKPhotonDeposits store;
     CSKCullMask cull;
-    CSKGpuDepositArrays arrays;
+    CSKGpuPhotonArrays arrays;
     CSKPhotonMap map;
     CSKPhotonMapData data;
     CSKPhotonHeader deposits[3];
     CSKRadiusDesc radius;
-    CSKGpuBeamMap gbeams;
-    CSKGpuBeamMapData gbdata;
-    CSKGpuBeamsDesc gbeam_store_desc;
-    CSKGpuBeams gbeam_store;
-    CSKBeamMapDesc beam_desc;
+    CSKBeamMap gbeams;
+    CSKBeamMapData gbdata;
+    CSKDepositsDesc gbeam_store_desc;
+    CSKBeamDeposits gbeam_store;
+    CSKBeamMapDesc gbeam_desc, beam_desc;
     CSKBeamMap beams;
-    CSKPassDesc pass_desc;
-    CSKPass pass;
+    CSKDepositsDesc cpu_desc;
+    CSKPhotonDeposits photons;
+    CSKBeamDeposits beam_store;
     CSKEmitter emitter = {7, 0};
     CSKCaster caster = {9, {0.0f, 0.0f, 0.0f}, 1.0f};
     float prior = 1.0f;
@@ -56,18 +56,18 @@ int main(void) {
     memset(deposits, 0, sizeof deposits);
     for (i = 0; i < 3; ++i)
         deposits[i].pos[0] = xs[i];
-    cskPassDescInit(&pass_desc);
-    pass = cskNewPass(d, &pass_desc);
+    cskDepositsDescInit(&cpu_desc);
+    photons = cskNewPhotonDeposits(d, &cpu_desc);
     cskRadiusDescInit(&radius);
     radius.policy = CSK_RADIUS_GLOBAL;
     radius.r0 = 1.0f;
-    map = cskNewPhotonMap(d);
-    if (!cskPassAppend(pass, 0, deposits, NULL, NULL, 3) || cskPassCount(pass) != 3 ||
-        !cskPhotonMapBuild(map, pass, &radius) || cskPassCount(pass) != 0 ||
-        !cskPhotonMapGetData(map, &data) || data.count != 3 || data.lo[0] != 0.0f ||
-        data.hi[0] != 2.0f)
+    map = cskNewPhotonMap(d, NULL);
+    if (!cskPhotonDepositsAppend(photons, 0, deposits, NULL, NULL, 3) ||
+        cskPhotonDepositsGetCount(photons) != 3 || !cskPhotonMapBuild(map, photons, &radius) ||
+        cskPhotonDepositsGetCount(photons) != 0 || !cskPhotonMapGetData(map, &data) ||
+        data.count != 3 || data.lo[0] != 0.0f || data.hi[0] != 2.0f)
         return 1;
-    cskReleasePass(pass);
+    cskReleasePhotonDeposits(photons);
 
     /* A Pairs guide of one pair's 2 x 2 cells. */
     cskGuideDescInit(&guide_desc);
@@ -92,72 +92,73 @@ int main(void) {
             : g ||
                   cskDeviceGetError(NULL, NULL) != (gpu ? CSK_ERROR_DEVICE : CSK_ERROR_UNSUPPORTED))
         return 1;
-    /* Arrays only: a device without OptiX makes no acceleration structure. */
-    cskGpuMapDescInit(&map_desc);
-    map_desc.accel = CSK_GPU_ACCEL_NONE;
-    gmap = cskNewGpuPhotonMap(g ? g : d, &map_desc);
-    if (!gmap != !g ||
-        (g && (!cskGpuPhotonMapUpload(gmap, map) || !cskGpuPhotonMapGetData(gmap, &gdata) ||
-               gdata.count != 3 || gdata.generation != data.generation)))
+    /* Arrays only: a device without OptiX makes no acceleration structure. Without a GPU
+       device, CPU objects, which refuse the GPU calls. */
+    cskPhotonMapDescInit(&map_desc);
+    map_desc.gpu.accel = CSK_GPU_ACCEL_NONE;
+    gmap = cskNewPhotonMap(g ? g : d, &map_desc);
+    if (!gmap || cskPhotonMapUpload(gmap, map) != !!g ||
+        (g && (!cskPhotonMapGetData(gmap, &gdata) || gdata.count != 3 ||
+               gdata.generation != data.generation)))
         return 1;
     /* The device builds: over the uploaded nodes, as device code could leave them, into kd
-       order, then over an empty store. Without a GPU device each object is refused and each
-       build false. */
-    gbuilt = cskNewGpuPhotonMap(g ? g : d, &map_desc);
-    cskGpuDepositsDescInit(&store_desc);
+       order, then over an empty store. */
+    gbuilt = cskNewPhotonMap(g ? g : d, &map_desc);
+    cskDepositsDescInit(&store_desc);
     store_desc.slots = 1;
-    store = cskNewGpuDeposits(g ? g : d, &store_desc);
+    store = cskNewPhotonDeposits(g ? g : d, &store_desc);
     memset(&arrays, 0, sizeof arrays);
     arrays.size = sizeof arrays;
     if (g) {
         arrays.nodes = gdata.nodes;
         arrays.count = gdata.count;
     }
-    if (!gbuilt != !g || !store != !g || cskGpuPhotonMapBuild(gbuilt, &arrays, &radius) != !!g ||
-        (g && (!cskGpuPhotonMapGetData(gbuilt, &gbuilt_data) || gbuilt_data.count != 3 ||
+    if (!gbuilt || !store || cskPhotonMapBuildArrays(gbuilt, &arrays, &radius) != !!g ||
+        (g && (!cskPhotonMapGetData(gbuilt, &gbuilt_data) || gbuilt_data.count != 3 ||
                gbuilt_data.generation <= gdata.generation)) ||
-        cskGpuPhotonMapBuildDeposits(gbuilt, store, &radius) != !!g ||
-        (g && (!cskGpuPhotonMapGetData(gbuilt, &gbuilt_data) || gbuilt_data.count != 0)))
+        !cskPhotonMapBuild(gbuilt, store, &radius) || !cskPhotonMapGetData(gbuilt, &gbuilt_data) ||
+        gbuilt_data.count != 0)
         return 1;
-    cskReleaseGpuDeposits(store);
+    cskReleasePhotonDeposits(store);
     cull = cskNewCullMask(g ? g : d, 1.0f);
     if (!cull || !cskCullMaskClear(cull))
         return 1;
     cskReleaseCullMask(cull);
-    cskReleaseGpuPhotonMap(gbuilt);
-    cskRetainGpuPhotonMap(gmap);
-    cskReleaseGpuPhotonMap(gmap);
-    cskGpuPhotonMapClear(gmap);
-    cskReleaseGpuPhotonMap(gmap);
+    cskReleasePhotonMap(gbuilt);
+    cskRetainPhotonMap(gmap);
+    cskReleasePhotonMap(gmap);
+    cskPhotonMapClear(gmap);
+    cskReleasePhotonMap(gmap);
     cskPhotonMapClear(map);
     cskReleasePhotonMap(map);
-    gbeams = cskNewGpuBeamMap(g ? g : d, &map_desc);
+    cskBeamMapDescInit(&gbeam_desc);
+    gbeam_desc.gpu.accel = CSK_GPU_ACCEL_NONE;
+    gbeams = cskNewBeamMap(g ? g : d, &gbeam_desc);
     /* Built empty, so that it has a generation and the upload copies. */
     cskBeamMapDescInit(&beam_desc);
     beams = cskNewBeamMap(d, &beam_desc);
-    cskPassDescInit(&pass_desc);
-    pass_desc.kind = CSK_PASS_BEAMS;
-    pass = cskNewPass(d, &pass_desc);
-    if (!gbeams != !(g && cskDeviceSupports(d, "beams")) ||
-        (gbeams && (!cskBeamMapBuild(beams, pass, 1.0f) || cskGpuBeamMapUpload(gbeams, NULL) ||
-                    !cskGpuBeamMapUpload(gbeams, beams) || !cskGpuBeamMapGetData(gbeams, &gbdata) ||
-                    gbdata.count != 0 || gbdata.generation == 0)))
+    beam_store = cskNewBeamDeposits(d, &cpu_desc);
+    if (!gbeams != !cskDeviceSupports(d, "beams") ||
+        (gbeams && (!cskBeamMapBuild(beams, beam_store, 1.0f) || cskBeamMapUpload(gbeams, NULL) ||
+                    cskBeamMapUpload(gbeams, beams) != !!g ||
+                    (g && (!cskBeamMapGetData(gbeams, &gbdata) || gbdata.count != 0 ||
+                           gbdata.generation == 0)))))
         return 1;
     /* A device beam store, empty, and the map built over it. */
-    cskGpuBeamsDescInit(&gbeam_store_desc);
+    cskDepositsDescInit(&gbeam_store_desc);
     gbeam_store_desc.slots = 1;
-    gbeam_store = cskNewGpuBeams(g ? g : d, &gbeam_store_desc);
-    if (!gbeam_store != !g || cskGpuBeamsCompact(gbeam_store) != !!g ||
-        (gbeams && (!cskGpuBeamMapBuildBeams(gbeams, gbeam_store, 1.0f) ||
-                    !cskGpuBeamMapGetData(gbeams, &gbdata) || gbdata.count != 0)))
+    gbeam_store = cskNewBeamDeposits(g ? g : d, &gbeam_store_desc);
+    if (!gbeam_store || cskBeamDepositsCompact(gbeam_store) != !!g ||
+        (gbeams && (!cskBeamMapBuild(gbeams, gbeam_store, 1.0f) ||
+                    !cskBeamMapGetData(gbeams, &gbdata) || gbdata.count != 0)))
         return 1;
-    cskReleaseGpuBeams(gbeam_store);
-    cskRetainGpuBeamMap(gbeams);
-    cskReleaseGpuBeamMap(gbeams);
-    cskGpuBeamMapClear(gbeams);
-    cskReleaseGpuBeamMap(gbeams);
+    cskReleaseBeamDeposits(gbeam_store);
+    cskRetainBeamMap(gbeams);
+    cskReleaseBeamMap(gbeams);
+    cskBeamMapClear(gbeams);
+    cskReleaseBeamMap(gbeams);
     cskBeamMapClear(beams);
-    cskReleasePass(pass);
+    cskReleaseBeamDeposits(beam_store);
     cskReleaseBeamMap(beams);
     cskReleaseDevice(g);
     cskReleaseDevice(d);

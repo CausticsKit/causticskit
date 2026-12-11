@@ -1,8 +1,11 @@
-// CausticsKit runtime: header-only C++ RAII over the C ABI.
+// CausticsKit runtime: header-only C++ RAII over the C ABI. A host that includes OptiX 9's
+// <optix_function_table.h> before this one (a host compiler's <optix.h> does) gets GpuDeviceDesc
+// with its function table; an earlier SDK's host sets it itself.
 #pragma once
 
 #include <causticskit/causticskit.h>
 #include <causticskit/core.h>
+#include <causticskit/gpu.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +13,14 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#if defined(OPTIX_FUNCTION_TABLE_SYMBOL)
+// optix_stubs.h's declaration of the table the host defines (optix_function_table_definition.h).
+extern "C" OptixFunctionTable OPTIX_FUNCTION_TABLE_SYMBOL;
+#define CSK_GPU_DESC_NAMESPACE OPTIX_CONCATENATE_ABI_VERSION(optix_abi, OPTIX_ABI_VERSION)
+#else
+#define CSK_GPU_DESC_NAMESPACE no_optix
+#endif
 
 CSK_NAMESPACE_BEGIN
 
@@ -43,10 +54,28 @@ struct DeviceDesc : CSKDeviceDesc {
     static DeviceDesc defaults() { return {}; }
 };
 
+// What GpuDeviceDesc fills depends on the headers included before this one, so each variant has
+// a name of its own: translation units that differ define no entity two ways [basic.def.odr].
+inline namespace CSK_GPU_DESC_NAMESPACE {
+struct GpuDeviceDesc : CSKGpuDeviceDesc {
+    GpuDeviceDesc() {
+        cskGpuDeviceDescInit(this);
+#if defined(OPTIX_FUNCTION_TABLE_SYMBOL)
+        optix_function_table = &OPTIX_FUNCTION_TABLE_SYMBOL;
+        optix_abi_version = OPTIX_ABI_VERSION;
+#endif
+    }
+};
+} // namespace CSK_GPU_DESC_NAMESPACE
+
 class Device : public Handle<CSKDevice, cskRetainDevice, cskReleaseDevice> {
   public:
     Device() = default;
     explicit Device(DeviceDesc const& d) : Handle(cskNewDevice(&d)) {}
+    // A GPU device, with a CPU parent or none.
+    explicit Device(CSKGpuDeviceDesc const& d) : Handle(cskNewGpuDevice(nullptr, &d)) {}
+    Device(Device const& parent, CSKGpuDeviceDesc const& d)
+        : Handle(cskNewGpuDevice(parent.get(), &d)) {}
 
     // The first error since the last call; clears it.
     CSKError error(std::string* message = nullptr) const {
@@ -63,9 +92,6 @@ class Device : public Handle<CSKDevice, cskRetainDevice, cskReleaseDevice> {
         double v = 0.0;
         return cskDeviceGetStat(get(), name, &v) ? v : 0.0;
     }
-
-  protected:
-    explicit Device(CSKDevice d) : Handle(d) {} // takes the reference (gpu::Device)
 };
 
 // The C ABI's structs are the core's types.
@@ -89,10 +115,8 @@ inline beam::PixelFootprint footprint(CSKPixelFootprint const& f) {
     return {{f.eye[0], f.eye[1], f.eye[2]}, f.angle};
 }
 
-using PassHandle = Handle<CSKPass, cskRetainPass, cskReleasePass>;
-
-// Records cross the C ABI as bytes, into the library's arrays, aligned as malloc's
-// (CSKPassDesc); the host's __STDCPP_DEFAULT_NEW_ALIGNMENT__ follows its own flags.
+// Records cross the C ABI as bytes, into the library's arrays, aligned as malloc's; the host's
+// __STDCPP_DEFAULT_NEW_ALIGNMENT__ follows its own flags.
 template <class R> constexpr bool is_record() {
     static_assert(std::is_trivially_copyable_v<R>, "records cross the C ABI as bytes");
     static_assert(alignof(R) <= alignof(std::max_align_t),
@@ -100,106 +124,206 @@ template <class R> constexpr bool is_record() {
     return true;
 }
 
-// One block's deposits, buffered on the host's thread and appended in batches; it keeps
-// its pass alive.
-template <class H, class R> class PassBlock {
-  public:
-    PassBlock(PassHandle pass, uint32_t block, bool timed)
-        : pass_(std::move(pass)), block_(block), timed_(timed) {}
-    PassBlock(PassBlock const&) = delete;
-    PassBlock& operator=(PassBlock const&) = delete;
-    PassBlock(PassBlock&&) = default;
-    ~PassBlock() { flush(); }
-
-    // False once the pass has failed.
-    bool flush() {
-        bool const ok =
-            h_.empty() ||
-            cskPassAppend(pass_.get(), block_, h_.data(), r_.data(),
-                          timed_ ? reinterpret_cast<CSKPhotonTime const*>(t_.data()) : nullptr,
-                          static_cast<uint32_t>(h_.size()));
-        h_.clear();
-        r_.clear();
-        t_.clear();
-        return ok;
-    }
-
-  protected:
-    void add(H const& h, R const& r, PhotonTime t) {
-        h_.push_back(h);
-        r_.push_back(r);
-        if (timed_)
-            t_.push_back(t);
-        if (h_.size() == kBatch)
-            flush();
-    }
-
-  private:
-    static constexpr std::size_t kBatch = 256;
-    PassHandle pass_;
-    uint32_t block_;
-    bool timed_;
-    std::vector<H> h_;
-    std::vector<R> r_;
-    std::vector<PhotonTime> t_;
+// The C calls of a store of headers H.
+template <class H> struct StoreApi;
+template <> struct StoreApi<PhotonNode> {
+    using C = CSKPhotonDeposits;
+    using Header = CSKPhotonHeader;
+    static constexpr auto make = cskNewPhotonDeposits;
+    static constexpr auto retain = cskRetainPhotonDeposits;
+    static constexpr auto release = cskReleasePhotonDeposits;
+    static constexpr auto append = cskPhotonDepositsAppend;
+    static constexpr auto clear = cskPhotonDepositsClear;
+    static constexpr auto count = cskPhotonDepositsGetCount;
+    static constexpr auto capacity = cskPhotonDepositsGetCapacity;
+    static constexpr auto failed = cskPhotonDepositsHasFailed;
+    static constexpr auto download = cskPhotonDepositsDownload;
+};
+template <> struct StoreApi<beam::Header> {
+    using C = CSKBeamDeposits;
+    using Header = CSKBeamHeader;
+    static constexpr auto make = cskNewBeamDeposits;
+    static constexpr auto retain = cskRetainBeamDeposits;
+    static constexpr auto release = cskReleaseBeamDeposits;
+    static constexpr auto append = cskBeamDepositsAppend;
+    static constexpr auto clear = cskBeamDepositsClear;
+    static constexpr auto count = cskBeamDepositsGetCount;
+    static constexpr auto capacity = cskBeamDepositsGetCapacity;
+    static constexpr auto failed = cskBeamDepositsHasFailed;
+    static constexpr auto download = cskBeamDepositsDownload;
 };
 
-inline CSKPass new_pass(Device const& d, CSKPassKind kind, std::size_t record_bytes,
-                        int64_t capacity, bool timed) {
-    CSKPassDesc pd;
-    cskPassDescInit(&pd);
-    pd.kind = kind;
-    pd.record_bytes = static_cast<uint32_t>(record_bytes);
-    pd.capacity = capacity;
-    pd.timed = timed;
-    return cskNewPass(d.get(), &pd);
-}
+template <class H>
+using StoreHandle = Handle<typename StoreApi<H>::C, StoreApi<H>::retain, StoreApi<H>::release>;
 
-} // namespace detail
-
-// A pass's deposits of the host's record R, which must be trivially copyable and need
-// no more alignment than malloc gives (std::max_align_t). Blocks are filled from any
-// threads, each by one thread at a time, and taken in block order. A block buffers its
-// deposits and appends them when it is flushed or destroyed, so every block must be
-// flushed or destroyed before the pass is built: what it still holds goes into the next
-// build.
-template <class R, CSKPassKind Kind, class H> class Pass : public detail::PassHandle {
-    static_assert(detail::is_record<R>());
+// A store of the host's record R and headers H, which a map's build takes. A CPU store's blocks
+// are filled from any threads, each by one thread at a time, and taken in block order; a block
+// buffers and appends when it is flushed or destroyed, so every block is flushed or destroyed
+// before the build. A GPU store's slots are filled by the host's device code (the derived
+// classes).
+template <class R, class H> class Deposits : public StoreHandle<H> {
+    static_assert(is_record<R>());
+    using Api = StoreApi<H>;
 
   public:
-    Pass() = default;
-    // capacity: deposits (beams: segments); 0: derived from the memory budget (CSKPassDesc).
-    explicit Pass(Device const& d, int64_t capacity = 0, bool timed = false)
-        : Handle(detail::new_pass(d, Kind, sizeof(R), capacity, timed)), timed_(timed) {}
+    Deposits() = default;
+    // capacity: deposits; 0 derives it from the budget (CPU) or takes slots (GPU). slots: a
+    // GPU wave's (CSKDepositsDesc).
+    explicit Deposits(Device const& d, int64_t capacity = 0, bool timed = false, uint32_t slots = 0)
+        : StoreHandle<H>(make(d, capacity, timed, slots)), timed_(timed) {}
 
-    class Block : public detail::PassBlock<H, R> {
+    // A CPU store's block.
+    class Block {
       public:
-        using detail::PassBlock<H, R>::PassBlock;
-        // Only the pass's own kind is taken, so a braced deposit is unambiguous.
-        void push(std::conditional_t<Kind == CSK_PASS_PHOTONS, Deposit, beam::Header> const& d,
+        Block(Deposits const& s, uint32_t block) : s_(s), block_(block) {}
+        Block(Block const&) = delete;
+        Block& operator=(Block const&) = delete;
+        Block(Block&&) = default;
+        ~Block() { flush(); }
+
+        // Only the store's own kind is taken, so a braced deposit is unambiguous.
+        void push(std::conditional_t<std::is_same_v<H, PhotonNode>, Deposit, beam::Header> const& d,
                   R const& rec, PhotonTime t = {}) {
-            if constexpr (Kind == CSK_PASS_PHOTONS) {
+            if constexpr (std::is_same_v<H, PhotonNode>) {
                 PhotonNode n;
                 n.pos = d.pos;
                 n.radius = d.radius;
                 n.host_bits = d.host_bits;
-                this->add(n, rec, t);
+                h_.push_back(n);
             } else {
-                this->add(d, rec, t);
+                h_.push_back(d);
             }
+            r_.push_back(rec);
+            if (s_.timed_)
+                t_.push_back(t);
+            if (h_.size() == kBatch)
+                flush();
         }
+        // False once the store has failed.
+        bool flush() {
+            bool const ok =
+                h_.empty() ||
+                Api::append(s_.get(), block_,
+                            reinterpret_cast<typename Api::Header const*>(h_.data()), r_.data(),
+                            s_.timed_ ? reinterpret_cast<CSKPhotonTime const*>(t_.data()) : nullptr,
+                            static_cast<uint32_t>(h_.size()));
+            h_.clear();
+            r_.clear();
+            t_.clear();
+            return ok;
+        }
+
+      private:
+        static constexpr std::size_t kBatch = 256;
+        Deposits s_;
+        uint32_t block_;
+        std::vector<H> h_;
+        std::vector<R> r_;
+        std::vector<PhotonTime> t_;
     };
-    Block block(uint32_t b) const { return Block(*this, b, timed_); }
-    int64_t count() const { return cskPassCount(get()); }
-    bool failed() const { return cskPassFailed(get()); }
-    int64_t capacity() const { return cskPassCapacity(get()); }
+    Block block(uint32_t b) const { return Block(*this, b); }
+
+    // Empties the store and ends its failure.
+    bool clear() { return Api::clear(this->get()); }
+    int64_t count() const { return Api::count(this->get()); }
+    int64_t capacity() const { return Api::capacity(this->get()); }
+    bool failed() const { return Api::failed(this->get()); }
+    // A GPU store into a CPU one's block: where the copy fails, kept for a retry; where `into`
+    // refuses, dropped.
+    bool download(Deposits const& into, uint32_t block) {
+        return Api::download(this->get(), into.get(), block);
+    }
 
   private:
+    static typename Api::C make(Device const& d, int64_t capacity, bool timed, uint32_t slots) {
+        CSKDepositsDesc dd;
+        cskDepositsDescInit(&dd);
+        dd.record_bytes = sizeof(R);
+        dd.capacity = capacity;
+        dd.timed = timed;
+        dd.slots = slots;
+        return Api::make(d.get(), &dd);
+    }
+
     bool timed_ = false;
 };
 
-template <class R> using PhotonPass = Pass<R, CSK_PASS_PHOTONS, PhotonNode>;
-template <class R> using BeamPass = Pass<R, CSK_PASS_BEAMS, beam::Header>;
+} // namespace detail
+
+// A GPU photon store's deposits, or the host's own: count in device memory.
+template <class R> struct PhotonArrays {
+    PhotonNode const* nodes = nullptr;
+    R const* records = nullptr;
+    PhotonTime const* times = nullptr; // timed
+    uint32_t count = 0;
+};
+
+// Deposits by index, as a map's records<R>() gives a pair's: a query's (query(k)).
+template <class R> Records<R> records(PhotonArrays<R> const& a) {
+    return {reinterpret_cast<unsigned char const*>(a.records),
+            reinterpret_cast<unsigned char const*>(a.nodes), sizeof(R), sizeof(PhotonNode)};
+}
+
+// A GPU beam store's beams, or the host's own: count in device memory.
+template <class R> struct BeamArrays {
+    beam::Header const* headers = nullptr;
+    R const* records = nullptr;
+    PhotonTime const* times = nullptr;
+    uint32_t count = 0;
+};
+
+// Photon deposits of the host's record R, which must be trivially copyable and need no more
+// alignment than malloc gives.
+template <class R> class PhotonDeposits : public detail::Deposits<R, PhotonNode> {
+  public:
+    using detail::Deposits<R, PhotonNode>::Deposits;
+
+    // GPU: the slots' device pointers, for the host's launch params.
+    PhotonSlots<R> slots() const {
+        CSKGpuPhotonSlots s{};
+        if (!cskPhotonDepositsGetSlots(this->get(), &s))
+            return {};
+        return {reinterpret_cast<PhotonNode*>(s.nodes), static_cast<R*>(s.records),
+                reinterpret_cast<PhotonTime*>(s.times), s.stored, s.n};
+    }
+    // GPU: appends the stored slots of [0, count).
+    bool compact(uint32_t count) { return cskPhotonDepositsCompact(this->get(), count); }
+    // GPU: the store; empty while it has failed.
+    PhotonArrays<R> arrays() const {
+        CSKGpuPhotonArrays a{};
+        cskPhotonDepositsGetArrays(this->get(), &a);
+        return {reinterpret_cast<PhotonNode const*>(a.nodes), static_cast<R const*>(a.records),
+                reinterpret_cast<PhotonTime const*>(a.times), a.count};
+    }
+};
+
+// Beams of the host's record R.
+template <class R> class BeamDeposits : public detail::Deposits<R, beam::Header> {
+  public:
+    using detail::Deposits<R, beam::Header>::Deposits;
+
+    // GPU: taken again after a compact that grew them.
+    BeamSlots<R> slots() const {
+        CSKGpuBeamSlots s{};
+        if (!cskBeamDepositsGetSlots(this->get(), &s))
+            return {};
+        return {reinterpret_cast<beam::Header*>(s.headers),
+                static_cast<R*>(s.records),
+                reinterpret_cast<PhotonTime*>(s.times),
+                s.keys,
+                s.count,
+                s.n};
+    }
+    // GPU: false with CSK_ERROR_CAPACITY where the wave outgrew its slots, which it grew: take
+    // slots() again and append the wave anew.
+    bool compact() { return cskBeamDepositsCompact(this->get()); }
+    BeamArrays<R> arrays() const {
+        CSKGpuBeamArrays a{};
+        cskBeamDepositsGetArrays(this->get(), &a);
+        return {reinterpret_cast<beam::Header const*>(a.headers), static_cast<R const*>(a.records),
+                reinterpret_cast<PhotonTime const*>(a.times), a.count};
+    }
+};
 
 // A radius policy; `desc` is what crosses the C ABI.
 struct Radius {
@@ -233,44 +357,107 @@ struct Radius {
     }
 };
 
+// The points of a find or pick, filled by the host, or a GPU store's deposits, each clipped at
+// its radius (0: unclipped).
+struct GpuQueries : CSKGpuQueries {
+    GpuQueries() { cskGpuQueriesInit(this); }
+    template <class R> explicit GpuQueries(PhotonArrays<R> const& a) : GpuQueries() {
+        x = a.nodes ? &a.nodes->pos.x : nullptr;
+        r = a.nodes ? &a.nodes->radius : nullptr;
+        x_stride = r_stride = sizeof(PhotonNode);
+        count = a.count;
+    }
+};
+struct GpuBeamQueries : CSKGpuBeamQueries {
+    GpuBeamQueries() { cskGpuBeamQueriesInit(this); }
+};
+struct GpuPickDesc : CSKGpuPickDesc {
+    GpuPickDesc() { cskGpuPickDescInit(this); }
+};
+
+// Where a find leaves its pairs, grown as finds need.
+class GpuPairs : public Handle<CSKGpuPairs, cskRetainGpuPairs, cskReleaseGpuPairs> {
+  public:
+    GpuPairs() = default;
+    explicit GpuPairs(Device const& d, uint32_t capacity = 0)
+        : Handle(cskNewGpuPairs(d.get(), capacity)) {}
+
+    // The last batch's, in device memory.
+    PairsView view() const {
+        CSKGpuPairsData d{};
+        cskGpuPairsGetData(get(), &d);
+        return {d.pairs, d.count};
+    }
+};
+
+namespace detail {
+// A C++ range function as the C ABI's: f(first, last).
+template <class F> void range(void* u, uint64_t a, uint64_t b) {
+    (*static_cast<F*>(u))(a, b);
+}
+} // namespace detail
+
+class Guide;
+
+struct PhotonMapDesc : CSKPhotonMapDesc {
+    PhotonMapDesc() { cskPhotonMapDescInit(this); }
+};
+
 class PhotonMap : public Handle<CSKPhotonMap, cskRetainPhotonMap, cskReleasePhotonMap> {
   public:
     PhotonMap() = default;
-    explicit PhotonMap(Device const& d) : Handle(cskNewPhotonMap(d.get())) {}
+    explicit PhotonMap(Device const& d, PhotonMapDesc const& desc = {})
+        : Handle(cskNewPhotonMap(d.get(), &desc)) {}
 
-    // Takes the pass's deposits, leaving it empty, but not those its blocks still buffer
-    // (Pass); on failure the map is empty and the device's error set, and refused
-    // arguments leave the pass as it was (cskPhotonMapBuild). With `gpu`, the same map, its
-    // Knn radii found on that GPU device where it takes them (cskPhotonMapBuildWith).
-    template <class R>
-    bool build(PhotonPass<R> const& pass, Radius const& r, Device const& gpu = {}) {
-        return cskPhotonMapBuildWith(get(), pass.get(), &r.desc, gpu.get());
+    // Takes the store's deposits, but not those its blocks still buffer; on failure the map is
+    // empty and the device's error set.
+    template <class R> bool build(PhotonDeposits<R> const& s, Radius const& r) {
+        return cskPhotonMapBuild(get(), s.get(), &r.desc);
     }
-    // Photons [0, count) in as many builds as the device's memory allows, each over a range
-    // of them in order: trace(first, last) deposits the range's photons in the pass's
-    // blocks, the map is built over them, and use(first, last) reads it, e.g. view() and
-    // gathers. A build out of room is retried over half its range, which the pass keeps,
-    // unless r is Knn: a Knn run is one build (cskPhotonMapRunPasses). Both run on the
-    // calling thread and must not throw.
+    // GPU: over the host's own arrays, which it copies.
+    template <class R> bool build(PhotonArrays<R> const& a, Radius const& r) {
+        CSKGpuPhotonArrays const c{sizeof(c), reinterpret_cast<CSKPhotonHeader const*>(a.nodes),
+                                   a.records, reinterpret_cast<CSKPhotonTime const*>(a.times),
+                                   a.count,   sizeof(R)};
+        return cskPhotonMapBuildArrays(get(), &c, &r.desc);
+    }
+    // Photons [0, count) in as many builds as memory allows: trace(first, last) deposits a range
+    // in the store, the map is built, and use(first, last) reads it (cskPhotonMapRunPasses).
     template <class R, class T, class U>
-    bool run_passes(PhotonPass<R> const& pass, uint64_t count, Radius const& r, T&& trace,
+    bool run_passes(PhotonDeposits<R> const& s, uint64_t count, Radius const& r, T&& trace,
                     U&& use) {
         struct F {
             T& trace;
             U& use;
         } f{trace, use};
         return cskPhotonMapRunPasses(
-            get(), pass.get(), &r.desc, count,
+            get(), s.get(), &r.desc, count,
             [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->trace(a, b); },
             [](void* u, uint64_t a, uint64_t b) { static_cast<F*>(u)->use(a, b); }, &f);
     }
-    // Empty, its memory freed, at a new generation, with no pass or radius (cskPhotonMapClear).
     void clear() { cskPhotonMapClear(get()); }
-    // Valid until the next build or clear; R must be the pass's record.
+
+    // GPU: a CPU map's copy (at its generation, no CUDA call), the map into a CPU one, or
+    // another GPU map's copy; each waits.
+    bool upload(PhotonMap const& cpu) { return cskPhotonMapUpload(get(), cpu.get()); }
+    bool download(PhotonMap& cpu) const { return cskPhotonMapDownload(get(), cpu.get()); }
+    bool copy_from(PhotonMap const& from) { return cskPhotonMapCopyFrom(get(), from.get()); }
+    // GPU: every (query, deposit) pair csk::gather visits, in batches: use(first, last) reads
+    // each batch's pairs (GpuPairs::view) in its device work.
+    template <class U> bool find_pairs(GpuQueries const& q, GpuPairs& p, U&& use) const {
+        using F = std::remove_reference_t<U>;
+        return cskPhotonMapFindPairs(get(), &q, p.get(), detail::range<F>,
+                                     const_cast<void*>(static_cast<void const*>(&use)));
+    }
+    // GPU: one deposit a query, as csk::pick, crediting the guide where the desc asks; queued.
+    bool pick(GpuQueries const& q, GpuPickDesc const& d, Guide const* g = nullptr) const;
+
+    // The core's kd walk (csk::gather, csk::pick): a CPU map's, or a GPU NONE map's in device
+    // memory; empty if R is not the map's record or the map has an accel.
     template <class R> PhotonMapView<R> view() const {
         static_assert(detail::is_record<R>());
         CSKPhotonMapData const d = data();
-        if (d.count && d.record_bytes != sizeof(R))
+        if (d.count && (!d.nodes || d.record_bytes != sizeof(R)))
             return {};
         return {reinterpret_cast<PhotonNode const*>(d.nodes),
                 static_cast<R const*>(d.records),
@@ -279,6 +466,33 @@ class PhotonMap : public Handle<CSKPhotonMap, cskRetainPhotonMap, cskReleasePhot
                 {d.lo[0], d.lo[1], d.lo[2]},
                 {d.hi[0], d.hi[1], d.hi[2]}};
     }
+    // A pair's deposit, its record and host bits, under any accel; empty if R is not the map's
+    // record.
+    template <class R> Records<R> records() const {
+        static_assert(detail::is_record<R>());
+        static_assert(alignof(R) <= 8, "a GPU map's record needs at most 8 B alignment");
+        CSKPhotonMapData const d = data();
+        if (d.record_bytes != sizeof(R))
+            return {};
+        if (d.photons) {
+            // CSKPhotonMapData's layout: the node at the record's size rounded up to 4 B
+            constexpr uint32_t node = (sizeof(R) + 3) / 4 * 4, stride = node + sizeof(PhotonNode);
+            auto const p = static_cast<unsigned char const*>(d.photons);
+            return {p, p + node, stride, stride};
+        }
+        return {static_cast<unsigned char const*>(d.records),
+                reinterpret_cast<unsigned char const*>(d.nodes), sizeof(R), sizeof(PhotonNode)};
+    }
+    // csk::optix's programs' map (IAS or GAS); empty if R is not the map's record, or under NONE.
+    template <class R> optix::Photons<R> photons() const {
+        static_assert(detail::is_record<R>());
+        CSKPhotonMapData const d = data();
+        if (d.count && (!d.photons || d.record_bytes != sizeof(R)))
+            return {};
+        return {static_cast<optix::Photon<R> const*>(d.photons),
+                reinterpret_cast<PhotonTime const*>(d.times), d.handle, d.count};
+    }
+    uint64_t handle() const { return data().handle; }
     uint32_t size() const { return data().count; }
     uint32_t generation() const { return data().generation; }
 
@@ -391,6 +605,10 @@ class Guide : public Handle<CSKGuide, cskRetainGuide, cskReleaseGuide> {
     }
 };
 
+inline bool PhotonMap::pick(GpuQueries const& q, GpuPickDesc const& d, Guide const* g) const {
+    return cskPhotonMapPick(get(), &q, &d, g ? g->get() : nullptr);
+}
+
 struct BeamMapDesc : CSKBeamMapDesc {
     BeamMapDesc() { cskBeamMapDescInit(this); }
 };
@@ -398,39 +616,44 @@ struct BeamMapDesc : CSKBeamMapDesc {
 class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
   public:
     BeamMap() = default;
-    // rtc_device: an RTCDevice whose memory monitor accounts for the library's; null for
-    // the library's own, which lifts a host's Embree thread cap while the map lives
-    // (CSKBeamMapDesc).
-    explicit BeamMap(Device const& d, void* rtc_device = nullptr, uint32_t np = 16)
-        : Handle(new_map(d, rtc_device, np)) {}
-    // With Embree's build quality and scene flags too (CSKBeamMapDesc).
-    explicit BeamMap(Device const& d, BeamMapDesc const& bd)
-        : Handle(cskNewBeamMap(d.get(), &bd)) {}
-    // A desc's address would pass for rtc_device: the desc goes by reference.
-    template <class T,
-              class = std::enable_if_t<std::is_convertible_v<T const*, CSKBeamMapDesc const*>>>
-    BeamMap(Device const&, T const*, uint32_t = 16) = delete;
+    explicit BeamMap(Device const& d, BeamMapDesc const& desc = {})
+        : Handle(cskNewBeamMap(d.get(), &desc)) {}
 
-    // As PhotonMap::build (cskBeamMapBuild).
-    template <class R> bool build(BeamPass<R> const& pass, float max_radius) {
-        return cskBeamMapBuild(get(), pass.get(), max_radius);
+    // As PhotonMap::build.
+    template <class R> bool build(BeamDeposits<R> const& s, float max_radius) {
+        return cskBeamMapBuild(get(), s.get(), max_radius);
+    }
+    // GPU: over the host's own arrays, which it copies.
+    template <class R> bool build(BeamArrays<R> const& a, float max_radius) {
+        CSKGpuBeamArrays const c{sizeof(c), reinterpret_cast<CSKBeamHeader const*>(a.headers),
+                                 a.records, reinterpret_cast<CSKPhotonTime const*>(a.times),
+                                 a.count,   sizeof(R)};
+        return cskBeamMapBuildArrays(get(), &c, max_radius);
     }
     void clear() { cskBeamMapClear(get()); }
+    // GPU: a CPU map's copy; at its generation, no CUDA call.
+    bool upload(BeamMap const& cpu) { return cskBeamMapUpload(get(), cpu.get()); }
+    // GPU: every (query, beam) pair gather would visit, in batches as PhotonMap::find_pairs'.
+    template <class U> bool find_pairs(GpuBeamQueries const& q, GpuPairs& p, U&& use) const {
+        using F = std::remove_reference_t<U>;
+        return cskBeamMapFindPairs(get(), &q, p.get(), detail::range<F>,
+                                   const_cast<void*>(static_cast<void const*>(&use)));
+    }
+    // In the map's device's memory; empty if R is not the map's record.
     template <class R> BeamMapView<R> view() const {
         static_assert(detail::is_record<R>());
         CSKBeamMapData const d = data();
         if (d.count && d.record_bytes != sizeof(R))
             return {};
-        return {reinterpret_cast<beam::Header const*>(d.headers),
-                static_cast<R const*>(d.records),
-                reinterpret_cast<PhotonTime const*>(d.times),
-                d.count,
-                nullptr,
-                detail::footprint(d.pixel_footprint)};
+        return {
+            reinterpret_cast<beam::Header const*>(d.headers), static_cast<R const*>(d.records),
+            reinterpret_cast<PhotonTime const*>(d.times),     d.count,
+            static_cast<beam::GpuPiece const*>(d.pieces),     detail::footprint(d.pixel_footprint)};
     }
+    uint64_t handle() const { return data().handle; }
     uint32_t size() const { return data().count; }
     uint32_t generation() const { return data().generation; }
-    // visit(i, hit, time weight) for every beam the window meets; any thread.
+    // CPU: visit(i, hit, time weight) for every beam the window meets; any thread.
     template <class V> bool gather(beam::Query const& q, V&& visit) const {
         using F = std::remove_reference_t<V>;
         auto const call = [](void* u, uint32_t i, CSKBeamHit const* h, float kt) {
@@ -446,12 +669,8 @@ class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
         cskBeamMapGetData(get(), &d);
         return d;
     }
-    static CSKBeamMap new_map(Device const& d, void* rtc_device, uint32_t np) {
-        BeamMapDesc bd;
-        bd.rtc_device = rtc_device;
-        bd.np = np;
-        return cskNewBeamMap(d.get(), &bd);
-    }
 };
 
 CSK_NAMESPACE_END
+
+#undef CSK_GPU_DESC_NAMESPACE

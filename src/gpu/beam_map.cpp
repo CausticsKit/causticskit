@@ -8,26 +8,28 @@
 
 #include "../beam_cut.h"
 #include "../knn.h"
+#include "beams.h"
 #include "kernels.h"
+#include "pairs.h"
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
-CSKGpuBeamMapImpl::CSKGpuBeamMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc)
-    : Object(d), desc_(desc) {
-    // cskGpuBeamMapFindPairs' any-hit (optix_pairs.cu)
+GpuBeamMap::GpuBeamMap(CSKDeviceImpl* d, MapDesc const& desc) : CSKBeamMapImpl(d), desc_(desc) {
+    // cskBeamMapFindPairs' any-hit (optix_pairs.cu)
     if (desc_.geometry_flags == CSK_GPU_GEOMETRY_FLAGS_DEFAULT)
         desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;
 }
 
-void CSKGpuBeamMapImpl::upload(CSKBeamMapData const& m) {
+void GpuBeamMap::upload(CSKBeamMapData const& m) {
     if (m.generation == data_.generation)
         return; // critic G9: no CUDA call
     csk::detail::Scope const scope(*device->gpu);
     clear(); // a failure leaves no generation, so the next upload copies
-    char const* const what = "cskGpuBeamMapUpload";
+    char const* const what = "cskBeamMapUpload";
     csk::detail::GpuMap::check_capacity(*device->gpu, desc_, what, "beams",
                                         m.count); // pieces >= beams
-    CSKGpuMapDesc copy = desc_;
+    MapDesc copy = desc_;
     copy.accel = CSK_GPU_ACCEL_NONE; // the arrays alone, then the pieces' structure
     map_.upload(device, copy, what, "beams", m.headers, sizeof(csk::beam::Header), m.records,
                 m.record_bytes, m.times, m.count, nullptr);
@@ -53,8 +55,7 @@ void CSKGpuBeamMapImpl::upload(CSKBeamMapData const& m) {
 // GAS, or under NONE the pieces' tree (piece_tree); then, with beams, waits for the stream, so
 // for the build's copies too. Until it is built it holds the pieces' boxes (24 B a piece), two
 // counts a beam (16 B) and CUB's scratch.
-void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const& f,
-                                     char const* what) {
+void GpuBeamMap::build_pieces(uint32_t n, csk::beam::PixelFootprint const& f, char const* what) {
     using namespace csk::detail;
     auto* const s = device->gpu->desc.stream;
     if (n) {
@@ -104,8 +105,7 @@ void CSKGpuBeamMapImpl::build_pieces(uint32_t n, csk::beam::PixelFootprint const
 // A NONE map's n pieces in the kd order of their boxes' centres, and the boxes of that tree's
 // ranges (beam_widths.h range_walk), 24 B a piece; meanwhile also the cut-order pieces, a 24 B
 // node a piece and the kd order's scratch.
-void CSKGpuBeamMapImpl::piece_tree(csk::detail::Box const* boxes, uint32_t n,
-                                   std::string const& at) {
+void GpuBeamMap::piece_tree(csk::detail::Box const* boxes, uint32_t n, std::string const& at) {
     using namespace csk::detail;
     auto* const s = device->gpu->desc.stream;
     n_pieces_ = n;
@@ -129,7 +129,34 @@ void CSKGpuBeamMapImpl::piece_tree(csk::detail::Box const* boxes, uint32_t n,
 
 // cskBeamMapBuild on the device: the beams copied in their order and checked, a timed pass's
 // widths (widths), then the upload's boxes and structure.
-void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, float max_radius, char const* what) {
+void GpuBeamMap::build(CSKBeamDepositsImpl* store, float max_radius) {
+    Scope const s(*device->gpu);
+    clear();
+    check_beam_build(*this, store, max_radius, "cskBeamMapBuild");
+    auto& b = static_cast<GpuBeamDeposits&>(*store);
+    make(b.arrays(), max_radius, "cskBeamMapBuild");
+    b.empty();
+}
+
+void GpuBeamMap::build_arrays(CSKGpuBeamArrays const* a, float max_radius) {
+    Scope const s(*device->gpu);
+    clear();
+    if (!a || a->size < sizeof(CSKGpuBeamArrays))
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, "CSKGpuBeamArrays: size too small");
+    if (a->count && !(a->headers && (a->records || !a->record_bytes)))
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, "cskBeamMapBuildArrays: null arrays");
+    if (!(max_radius > 0.0f))
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, "cskBeamMapBuildArrays: max_radius <= 0");
+    make(*a, max_radius, "cskBeamMapBuildArrays");
+}
+
+void GpuBeamMap::find_pairs(CSKGpuBeamQueries const& q, CSKGpuPairsImpl& p, CSKRangeFunction use,
+                            void* user) const {
+    Scope const s(*device->gpu);
+    p.find(*this, q, use, user);
+}
+
+void GpuBeamMap::make(CSKGpuBeamArrays const& a, float max_radius, char const* what) {
     std::string const w = std::string(what) + ": ";
     uint32_t const n = a.count;
     try {
@@ -191,8 +218,8 @@ void CSKGpuBeamMapImpl::build(CSKGpuBeamArrays const& a, float max_radius, char 
 // beam_map.cpp set_time_radii over the map's beams into its times, from `in` (n_timed of them
 // timed): the beams' tree in the kd order of their midpoints, then each timed one's width. Its
 // memory is freed, the work done, before the structure is built.
-void CSKGpuBeamMapImpl::widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_timed,
-                               float max_radius, std::string const& w) {
+void GpuBeamMap::widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_timed, float max_radius,
+                        std::string const& w) {
     using namespace csk::detail;
     auto const s = static_cast<cudaStream_t>(device->gpu->desc.stream);
     uint32_t const kept = desc_.np + 1,
@@ -218,7 +245,7 @@ void CSKGpuBeamMapImpl::widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_t
     check_cuda(cudaStreamSynchronize(s), "cudaStreamSynchronize");
 }
 
-void CSKGpuBeamMapImpl::clear() noexcept {
+void GpuBeamMap::clear() noexcept {
     map_.reset();
     pieces_.reset();
     tree_.reset();
@@ -226,4 +253,5 @@ void CSKGpuBeamMapImpl::clear() noexcept {
     data_ = {};
 }
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

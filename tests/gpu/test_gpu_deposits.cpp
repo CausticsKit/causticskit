@@ -1,11 +1,11 @@
-// gpu::Deposits on a CUDA device: deposits stored by device code through DepositSlots::store
+// GPU photon deposits: deposits stored by device code through PhotonSlots::store
 // (deposit.cu), compacted in slot order across waves and across CUB's tiles, records of any size
 // or none, downloaded into a CPU pass as the host's own pushes, the capacity's failure until
 // Clear, Clear after an abandoned wave, a Download whose copy fails keeping the store and one
 // the pass refuses dropping it (critic G16), the memory the device accounts for and the host
 // copy its parent does (critic G15), refusals, two GPUs downloading into one pass (GL12), a
 // host's CUDA error pending (plan-m5 GH3a), and runs of builds over a store (PLAN.md 7).
-#include <causticskit/causticskit_gpu.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -29,9 +29,9 @@
 
 CSK_NAMESPACE_USE
 using csk::PhotonNode;
+using csk::PhotonSlots;
 using csk::PhotonTime;
 using csk::RgbPhoton;
-using csk::gpu::DepositSlots;
 
 namespace {
 
@@ -76,7 +76,7 @@ std::vector<Stored> wave(uint32_t n, uint32_t seed, bool all = false) {
     return w;
 }
 
-// What a CPU pass keeps of a stored deposit (cskPassAppend).
+// What a CPU store keeps of a stored deposit (cskPhotonDepositsAppend).
 bool kept(Stored const& s, bool timed) {
     auto const finite = [](float x) { return std::isfinite(x); };
     return s.store && finite(s.d.pos.x) && finite(s.d.pos.y) && finite(s.d.pos.z) &&
@@ -116,8 +116,8 @@ template <class T> std::vector<T> read(void const* p, std::size_t n) {
     return v;
 }
 
-Store read(csk::gpu::Deposits<RgbPhoton> const& dep) {
-    csk::gpu::DepositArrays<RgbPhoton> const a = dep.arrays();
+Store read(csk::PhotonDeposits<RgbPhoton> const& dep) {
+    csk::PhotonArrays<RgbPhoton> const a = dep.arrays();
     return {read<PhotonNode>(a.nodes, a.count), read<RgbPhoton>(a.records, a.count),
             read<PhotonTime>(a.times, a.times ? a.count : 0)};
 }
@@ -126,7 +126,7 @@ Store read(csk::gpu::Deposits<RgbPhoton> const& dep) {
 // code stores them.
 class OnDevice {
   public:
-    OnDevice(csk::gpu::Deposits<RgbPhoton> const& dep, std::vector<Stored> const& w, uint32_t n,
+    OnDevice(csk::PhotonDeposits<RgbPhoton> const& dep, std::vector<Stored> const& w, uint32_t n,
              Stream const& s) {
         EXPECT_EQ(cudaSetDevice(s.device), cudaSuccess);
         EXPECT_EQ(cudaMalloc(reinterpret_cast<void**>(&p_), w.size() * sizeof(Stored)),
@@ -145,8 +145,8 @@ class OnDevice {
 };
 
 // Every slot's flag, zero once compacted.
-bool flags_clear(csk::gpu::Deposits<RgbPhoton> const& dep) {
-    DepositSlots<RgbPhoton> const s = dep.slots();
+bool flags_clear(csk::PhotonDeposits<RgbPhoton> const& dep) {
+    PhotonSlots<RgbPhoton> const s = dep.slots();
     for (uint8_t f : read<uint8_t>(s.stored, s.n))
         if (f)
             return false;
@@ -155,7 +155,7 @@ bool flags_clear(csk::gpu::Deposits<RgbPhoton> const& dep) {
 
 // The map built from a pass: untimed by the deposits' own radii, which Knn would overwrite;
 // timed by Knn, the only policy v1 builds timed deposits with.
-Store built(csk::Device const& cpu, csk::PhotonPass<RgbPhoton> const& pass, bool timed) {
+Store built(csk::Device const& cpu, csk::PhotonDeposits<RgbPhoton> const& pass, bool timed) {
     csk::PhotonMap m(cpu);
     EXPECT_TRUE(m.build(pass, timed ? csk::Radius::knn(8, 1.0f) : csk::Radius::deposited()));
     CSKPhotonMapData d{};
@@ -211,12 +211,12 @@ TEST(GpuDeposits, KeepsFiniteStoredSlotsInOrderAcrossWaves) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Stream s;
-    csk::gpu::Device gdev = on(s);
+    csk::Device gdev = on(s);
     uint32_t const slots = 1000, counts[] = {1000, 637, 1000, 1};
     for (bool const timed : {false, true}) {
-        csk::gpu::Deposits<RgbPhoton> dep(gdev, slots, timed, 4 * slots);
+        csk::PhotonDeposits<RgbPhoton> dep(gdev, 4 * slots, timed, slots);
         ASSERT_TRUE(dep);
-        DepositSlots<RgbPhoton> const v = dep.slots();
+        PhotonSlots<RgbPhoton> const v = dep.slots();
         EXPECT_EQ(v.n, slots);
         EXPECT_TRUE(v.nodes && v.records && v.stored);
         EXPECT_EQ(v.times != nullptr, timed);
@@ -248,9 +248,9 @@ TEST(GpuDeposits, KeepsOrderAcrossCubsTiles) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Stream s;
-    csk::gpu::Device gdev = on(s);
+    csk::Device gdev = on(s);
     uint32_t const slots = (1u << 20) + 3, counts[] = {slots - 5, slots};
-    csk::gpu::Deposits<RgbPhoton> dep(gdev, slots);
+    csk::PhotonDeposits<RgbPhoton> dep(gdev, 0, false, slots);
     ASSERT_TRUE(dep);
     uint32_t seed = 20;
     for (uint32_t const count : counts) {
@@ -278,7 +278,7 @@ TEST(GpuDeposits, KeepsRecordsOfAnySizeOrNone) {
         GTEST_SKIP() << "no CUDA device";
     Stream s;
     csk::Device cpu(csk::DeviceDesc::defaults());
-    csk::gpu::Device gdev = on(s);
+    csk::Device gdev = on(s);
     uint32_t const n = 1000;
     std::vector<Stored> const w = wave(n, 30);
     Store all;
@@ -288,14 +288,14 @@ TEST(GpuDeposits, KeepsRecordsOfAnySizeOrNone) {
         flags.push_back(d.store != 0);
     }
     for (uint32_t const rb : {6u, 0u}) {
-        CSKGpuDepositsDesc dd;
-        cskGpuDepositsDescInit(&dd);
+        CSKDepositsDesc dd;
+        cskDepositsDescInit(&dd);
         dd.slots = n;
         dd.record_bytes = rb;
-        csk::Handle<CSKGpuDeposits, cskRetainGpuDeposits, cskReleaseGpuDeposits> const dep(
-            cskNewGpuDeposits(gdev.get(), &dd));
-        CSKGpuDepositSlots v{};
-        ASSERT_TRUE(cskGpuDepositsGetSlots(dep.get(), &v));
+        csk::Handle<CSKPhotonDeposits, cskRetainPhotonDeposits, cskReleasePhotonDeposits> const dep(
+            cskNewPhotonDeposits(gdev.get(), &dd));
+        CSKGpuPhotonSlots v{};
+        ASSERT_TRUE(cskPhotonDepositsGetSlots(dep.get(), &v));
         EXPECT_EQ(v.records != nullptr, rb != 0);
         // Slot i's record: the first rb bytes of w[i]'s.
         std::vector<uint8_t> records, want_records;
@@ -316,10 +316,10 @@ TEST(GpuDeposits, KeepsRecordsOfAnySizeOrNone) {
                       cudaSuccess);
         }
         ASSERT_EQ(cudaMemcpy(v.stored, flags.data(), n, cudaMemcpyHostToDevice), cudaSuccess);
-        ASSERT_TRUE(cskGpuDepositsCompact(dep.get(), n));
+        ASSERT_TRUE(cskPhotonDepositsCompact(dep.get(), n));
 
-        CSKGpuDepositArrays a{};
-        ASSERT_TRUE(cskGpuDepositsGetArrays(dep.get(), &a));
+        CSKGpuPhotonArrays a{};
+        ASSERT_TRUE(cskPhotonDepositsGetArrays(dep.get(), &a));
         EXPECT_EQ(a.record_bytes, rb);
         EXPECT_EQ(a.records != nullptr, rb != 0);
         Store got;
@@ -327,13 +327,14 @@ TEST(GpuDeposits, KeepsRecordsOfAnySizeOrNone) {
         EXPECT_TRUE(got == want) << rb;
         EXPECT_TRUE(read<uint8_t>(a.records, std::size_t{a.count} * rb) == want_records) << rb;
 
-        CSKPassDesc pd;
-        cskPassDescInit(&pd);
+        CSKDepositsDesc pd;
+        cskDepositsDescInit(&pd);
         pd.record_bytes = rb;
-        csk::Handle<CSKPass, cskRetainPass, cskReleasePass> const pass(cskNewPass(cpu.get(), &pd));
-        ASSERT_TRUE(cskGpuDepositsDownload(dep.get(), pass.get(), 0));
-        EXPECT_EQ(cskPassCount(pass.get()), static_cast<int64_t>(want.nodes.size()));
-        ASSERT_TRUE(cskGpuDepositsGetArrays(dep.get(), &a));
+        csk::Handle<CSKPhotonDeposits, cskRetainPhotonDeposits, cskReleasePhotonDeposits> const
+            pass(cskNewPhotonDeposits(cpu.get(), &pd));
+        ASSERT_TRUE(cskPhotonDepositsDownload(dep.get(), pass.get(), 0));
+        EXPECT_EQ(cskPhotonDepositsGetCount(pass.get()), static_cast<int64_t>(want.nodes.size()));
+        ASSERT_TRUE(cskPhotonDepositsGetArrays(dep.get(), &a));
         EXPECT_EQ(a.count, 0u);
     }
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
@@ -347,11 +348,11 @@ TEST(GpuDeposits, DownloadIsTheHostsPushes) {
         GTEST_SKIP() << "no CUDA device";
     Stream s;
     csk::Device cpu(csk::DeviceDesc::defaults());
-    csk::gpu::Device gdev = on(s, &cpu);
+    csk::Device gdev = on(s, &cpu);
     uint32_t const slots = 1000, waves = 4;
     for (bool const timed : {false, true}) {
-        csk::gpu::Deposits<RgbPhoton> dep(gdev, slots, timed);
-        csk::PhotonPass<RgbPhoton> from_gpu(cpu, 0, timed), from_host(cpu, 0, timed);
+        csk::PhotonDeposits<RgbPhoton> dep(gdev, 0, timed, slots);
+        csk::PhotonDeposits<RgbPhoton> from_gpu(cpu, 0, timed), from_host(cpu, 0, timed);
         for (uint32_t k = 0; k < waves; ++k) {
             std::vector<Stored> const w = wave(slots, 100 + k);
             uint32_t const block = waves - 1 - k;
@@ -382,16 +383,17 @@ TEST(GpuDeposits, TwoGpusDownloadIntoOnePass) {
         GTEST_SKIP() << "fewer than two CUDA devices";
     csk::Device cpu(csk::DeviceDesc::defaults());
     Stream const s[2] = {Stream(0), Stream(1)};
-    csk::gpu::Device const g[2] = {on(s[0], &cpu), on(s[1], &cpu)};
+    csk::Device const g[2] = {on(s[0], &cpu), on(s[1], &cpu)};
     CUcontext primary[2] = {};
     for (int i = 0; i < 2; ++i) {
         ASSERT_EQ(cudaSetDevice(i), cudaSuccess);
         primary[i] = current();
     }
     uint32_t const slots = 1000;
-    csk::gpu::Deposits<RgbPhoton> dep[2] = {{g[0], slots}, {g[1], slots}};
+    csk::PhotonDeposits<RgbPhoton> dep[2] = {csk::PhotonDeposits<RgbPhoton>(g[0], 0, false, slots),
+                                             csk::PhotonDeposits<RgbPhoton>(g[1], 0, false, slots)};
     EXPECT_EQ(current(), primary[1]);
-    csk::PhotonPass<RgbPhoton> from_gpu(cpu, 0), from_host(cpu, 0);
+    csk::PhotonDeposits<RgbPhoton> from_gpu(cpu, 0), from_host(cpu, 0);
     uint32_t block = 0;
     for (int i : {0, 1, 1, 0}) {
         std::vector<Stored> const w = wave(slots, 300 + block);
@@ -419,15 +421,15 @@ TEST(GpuDeposits, TwoGpusDownloadIntoOnePass) {
 }
 
 // Plan-m3 GL8: a compact past the capacity fails the store as a whole, its wave's flags zeroed;
-// Compact (with the error once, as cskPassAppend), Download and GetArrays fail until Clear,
+// Compact (with the error once, as an Append), Download and GetArrays fail until Clear,
 // which empties it. A store filled to exactly its capacity has not failed.
 TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Stream s;
     csk::Device cpu(csk::DeviceDesc::defaults());
-    csk::gpu::Device gdev = on(s);
-    csk::gpu::Deposits<RgbPhoton> dep(gdev, 8, false, 10);
+    csk::Device gdev = on(s);
+    csk::PhotonDeposits<RgbPhoton> dep(gdev, 10, false, 8);
     std::vector<Stored> const w = wave(8, 7, true);
     {
         OnDevice const stored(dep, w, 6, s);
@@ -444,13 +446,13 @@ TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
         EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
     }
     EXPECT_TRUE(flags_clear(dep));
-    csk::PhotonPass<RgbPhoton> pass(cpu);
+    csk::PhotonDeposits<RgbPhoton> pass(cpu);
     EXPECT_FALSE(dep.compact(0));
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
     EXPECT_FALSE(dep.download(pass, 0));
     EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
-    CSKGpuDepositArrays a{};
-    EXPECT_FALSE(cskGpuDepositsGetArrays(dep.get(), &a));
+    CSKGpuPhotonArrays a{};
+    EXPECT_FALSE(cskPhotonDepositsGetArrays(dep.get(), &a));
     EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
     EXPECT_EQ(dep.arrays().count, 0u);
     EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
@@ -474,8 +476,8 @@ TEST(GpuDeposits, ClearForgetsAnAbandonedWave) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Stream s;
-    csk::gpu::Device gdev = on(s);
-    csk::gpu::Deposits<RgbPhoton> dep(gdev, 16);
+    csk::Device gdev = on(s);
+    csk::PhotonDeposits<RgbPhoton> dep(gdev, 0, false, 16);
     std::vector<Stored> const a = wave(16, 1, true), b = wave(16, 2, true);
     Store want;
     for (uint32_t i = 0; i < 5; ++i)
@@ -507,9 +509,9 @@ TEST(GpuDeposits, FailedCopyKeepsTheStoreRefusedAppendDropsIt) {
         GTEST_SKIP() << "no CUDA device";
     Stream s;
     csk::Device parent(csk::DeviceDesc::defaults()), other(csk::DeviceDesc::defaults());
-    csk::gpu::Device gdev = on(s, &parent);
+    csk::Device gdev = on(s, &parent);
     for (bool const timed : {false, true}) {
-        csk::gpu::Deposits<RgbPhoton> dep(gdev, 100, timed, 200);
+        csk::PhotonDeposits<RgbPhoton> dep(gdev, 200, timed, 100);
         std::vector<Stored> const w = wave(100, 3, true);
         auto const compact = [&] {
             OnDevice const stored(dep, w, 100, s);
@@ -520,7 +522,7 @@ TEST(GpuDeposits, FailedCopyKeepsTheStoreRefusedAppendDropsIt) {
             100.0 * (sizeof(PhotonNode) + sizeof(RgbPhoton) + (timed ? sizeof(PhotonTime) : 0));
         EXPECT_EQ(parent.stat("memory.bytes"), 0.0);
 
-        csk::PhotonPass<RgbPhoton> pass(other, 0, timed);
+        csk::PhotonDeposits<RgbPhoton> pass(other, 0, timed);
         ASSERT_TRUE(parent.set_memory_budget(static_cast<int64_t>(copy) - 1));
         EXPECT_FALSE(dep.download(pass, 0));
         EXPECT_EQ(gdev.error(), CSK_ERROR_OUT_OF_MEMORY);
@@ -532,7 +534,7 @@ TEST(GpuDeposits, FailedCopyKeepsTheStoreRefusedAppendDropsIt) {
         EXPECT_EQ(dep.arrays().count, 0u);
         EXPECT_EQ(parent.stat("memory.bytes"), copy);
 
-        csk::PhotonPass<RgbPhoton> small(other, 99, timed);
+        csk::PhotonDeposits<RgbPhoton> small(other, 99, timed);
         ASSERT_TRUE(compact());
         EXPECT_FALSE(dep.download(small, 0));
         EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
@@ -564,22 +566,22 @@ TEST(GpuDeposits, EachRefusalCanBeRetried) {
     Refuser r;
     csk::Device const parent = r.parent(), cpu(csk::DeviceDesc::defaults());
     Stream s;
-    csk::gpu::Device const gdev = on(s, &parent, &r);
+    csk::Device const gdev = on(s, &parent, &r);
     for (int const mode : {0, 1, 2, 3}) {
         bool const timed = mode & 1;
         r.persistent = mode > 1;
-        auto const make = [&] { return csk::gpu::Deposits<RgbPhoton>(gdev, 100, timed); };
+        auto const make = [&] { return csk::PhotonDeposits<RgbPhoton>(gdev, 0, timed, 100); };
         auto const none = [&] {
             EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
             EXPECT_EQ(r.allocs, r.frees);
         };
         EXPECT_EQ(
             each_refusal(r, gdev, [&] { return static_cast<bool>(make()); }, none), timed ? 9 : 7);
-        csk::gpu::Deposits<RgbPhoton> dep = make();
+        csk::PhotonDeposits<RgbPhoton> dep = make();
         std::vector<Stored> const w = wave(100, 5, true);
         OnDevice const stored(dep, w, 100, s);
         EXPECT_EQ(each_refusal(r, gdev, [&] { return dep.compact(100); }, [] {}), 0);
-        csk::PhotonPass<RgbPhoton> pass(cpu, 0, timed);
+        csk::PhotonDeposits<RgbPhoton> pass(cpu, 0, timed);
         auto const keeps = [&] {
             EXPECT_EQ(dep.arrays().count, 100u);
             EXPECT_EQ(parent.stat("memory.bytes"), 0.0);
@@ -592,7 +594,7 @@ TEST(GpuDeposits, EachRefusalCanBeRetried) {
         double const copy = parent.stat("memory.bytes");
         OnDevice const again(dep, w, 100, s);
         ASSERT_TRUE(dep.compact(100));
-        csk::PhotonPass<RgbPhoton> refusing(parent, 0, timed);
+        csk::PhotonDeposits<RgbPhoton> refusing(parent, 0, timed);
         r.refuse = 1; // the pass's segment: the copy is held already
         EXPECT_FALSE(dep.download(refusing, 0));
         EXPECT_EQ(gdev.error(), CSK_ERROR_OUT_OF_MEMORY);
@@ -614,13 +616,13 @@ TEST(GpuDeposits, MemoryIsTheSlotsTheStoreAndCubsScratch) {
         GTEST_SKIP() << "no CUDA device";
     Stream s;
     Hook hook;
-    csk::gpu::DeviceDesc gd;
+    csk::GpuDeviceDesc gd;
     gd.stream = s.s;
     gd.memory_budget = 0;
     gd.alloc = Hook::alloc;
     gd.free = Hook::free;
     gd.alloc_user = &hook;
-    csk::gpu::Device gdev(gd);
+    csk::Device gdev(gd);
     std::size_t const n = 1000, r = sizeof(RgbPhoton);
     for (bool const timed : {false, true}) {
         for (std::size_t const capacity : {std::size_t{0}, std::size_t{2500}}) {
@@ -633,7 +635,8 @@ TEST(GpuDeposits, MemoryIsTheSlotsTheStoreAndCubsScratch) {
             hook.made.clear();
             std::size_t total = 0;
             {
-                csk::gpu::Deposits<RgbPhoton> dep(gdev, static_cast<uint32_t>(n), timed, capacity);
+                csk::PhotonDeposits<RgbPhoton> dep(gdev, static_cast<int64_t>(capacity), timed,
+                                                   static_cast<uint32_t>(n));
                 ASSERT_TRUE(dep);
                 std::multiset<std::size_t> made(hook.made.begin(), hook.made.end());
                 ASSERT_EQ(made.size(), want.size() + 1);
@@ -658,7 +661,8 @@ TEST(GpuDeposits, MemoryIsTheSlotsTheStoreAndCubsScratch) {
             EXPECT_TRUE(hook.live.empty());
             ASSERT_TRUE(gdev.set_memory_budget(static_cast<int64_t>(total) - 1));
             {
-                csk::gpu::Deposits<RgbPhoton> dep(gdev, static_cast<uint32_t>(n), timed, capacity);
+                csk::PhotonDeposits<RgbPhoton> dep(gdev, static_cast<int64_t>(capacity), timed,
+                                                   static_cast<uint32_t>(n));
                 EXPECT_FALSE(dep);
                 EXPECT_EQ(gdev.error(), CSK_ERROR_OUT_OF_MEMORY);
             }
@@ -674,54 +678,53 @@ TEST(GpuDeposits, RefusesWhatItCannotHold) {
         GTEST_SKIP() << "no CUDA device";
     Stream s;
     csk::Device cpu(csk::DeviceDesc::defaults());
-    csk::gpu::Device gdev = on(s);
-    CSKGpuDepositsDesc dd;
-    cskGpuDepositsDescInit(&dd);
+    csk::Device gdev = on(s);
+    CSKDepositsDesc dd;
+    cskDepositsDescInit(&dd);
     dd.record_bytes = sizeof(RgbPhoton);
     for (uint32_t const slots : {0u, uint32_t{1} << 31}) {
         dd.slots = slots;
-        EXPECT_EQ(cskNewGpuDeposits(gdev.get(), &dd), nullptr);
+        EXPECT_EQ(cskNewPhotonDeposits(gdev.get(), &dd), nullptr);
         EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     }
     dd.slots = 8;
     dd.capacity = uint64_t{1} << 32;
-    EXPECT_EQ(cskNewGpuDeposits(gdev.get(), &dd), nullptr);
+    EXPECT_EQ(cskNewPhotonDeposits(gdev.get(), &dd), nullptr);
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     dd.size = 0;
-    EXPECT_EQ(cskNewGpuDeposits(gdev.get(), &dd), nullptr);
+    EXPECT_EQ(cskNewPhotonDeposits(gdev.get(), &dd), nullptr);
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
 
-    csk::gpu::Deposits<RgbPhoton> dep(gdev, 8);
+    csk::PhotonDeposits<RgbPhoton> dep(gdev, 0, false, 8);
     EXPECT_FALSE(dep.compact(9));
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
-    EXPECT_FALSE(cskGpuDepositsDownload(dep.get(), nullptr, 0));
+    EXPECT_FALSE(cskPhotonDepositsDownload(dep.get(), nullptr, 0));
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
-    csk::PhotonPass<RgbPhoton> timed(cpu, 0, true);
-    csk::PhotonPass<float> other(cpu);
-    csk::BeamPass<RgbPhoton> beams(cpu);
-    for (CSKPass p : {timed.get(), other.get(), beams.get()}) {
-        EXPECT_FALSE(cskGpuDepositsDownload(dep.get(), p, 0));
+    csk::PhotonDeposits<RgbPhoton> timed(cpu, 0, true);
+    csk::PhotonDeposits<float> other(cpu);
+    for (CSKPhotonDeposits p : {timed.get(), other.get()}) {
+        EXPECT_FALSE(cskPhotonDepositsDownload(dep.get(), p, 0));
         EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     }
-    EXPECT_FALSE(cskGpuDepositsGetSlots(dep.get(), nullptr));
-    EXPECT_FALSE(cskGpuDepositsGetArrays(dep.get(), nullptr));
-    EXPECT_FALSE(cskGpuDepositsCompact(nullptr, 0));
-    EXPECT_FALSE(cskGpuDepositsClear(nullptr));
+    EXPECT_FALSE(cskPhotonDepositsGetSlots(dep.get(), nullptr));
+    EXPECT_FALSE(cskPhotonDepositsGetArrays(dep.get(), nullptr));
+    EXPECT_FALSE(cskPhotonDepositsCompact(nullptr, 0));
+    EXPECT_FALSE(cskPhotonDepositsClear(nullptr));
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
 }
 
-// Plan-m5 GH3a (causticskit_gpu.h:9-11): with a CUDA error of the host's pending, a Compact of
+// Plan-m5 GH3a (causticskit.h:9-11): with a CUDA error of the host's pending, a Compact of
 // stored slots and the Download of a non-empty store do nothing and fail with CSK_ERROR_DEVICE,
 // leaving it pending; Compact(0) and an empty store's Download make no CUDA call
-// (causticskit_gpu.h:276, 284), so they succeed.
+// (causticskit.h:276, 284), so they succeed.
 TEST(GpuDeposits, LeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Stream s;
     csk::Device cpu(csk::DeviceDesc::defaults());
-    csk::gpu::Device gdev = on(s);
-    csk::gpu::Deposits<RgbPhoton> dep(gdev, 8);
-    csk::PhotonPass<RgbPhoton> pass(cpu);
+    csk::Device gdev = on(s);
+    csk::PhotonDeposits<RgbPhoton> dep(gdev, 0, false, 8);
+    csk::PhotonDeposits<RgbPhoton> pass(cpu);
     OnDevice const stored(dep, wave(8, 10, true), 8, s);
     auto const refused = [&](bool ok) {
         EXPECT_FALSE(ok);
@@ -746,7 +749,7 @@ TEST(GpuDeposits, LeavesAnErrorNotItsOwn) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// cskGpuPhotonMapRunPasses: a store of 1000 deposits takes 5000 photons, a deposit each in waves of
+// cskPhotonMapRunPasses: a store of 1000 deposits takes 5000 photons, a deposit each in waves of
 // 256, in ranges halved until they fit (625), each retry a warning and no error, its Compact false
 // meanwhile, however often the host calls it; each range's map holds the range's deposits, the
 // store is emptied, and the next run starts at 625. A Knn run is one build, which the store's
@@ -768,12 +771,12 @@ TEST(GpuDeposits, RunPassesHalveToTheStore) {
     dd.error_user = &said;
     csk::Device cpu(dd);
     Stream s;
-    csk::gpu::Device gdev = on(s, &cpu);
+    csk::Device gdev = on(s, &cpu);
     uint32_t const slots = 256, n = 5000;
-    csk::gpu::Deposits<RgbPhoton> dep(gdev, slots, false, 1000);
-    csk::gpu::MapDesc md;
-    md.accel = CSK_GPU_ACCEL_NONE;
-    csk::gpu::PhotonMap map(gdev, md);
+    csk::PhotonDeposits<RgbPhoton> dep(gdev, 1000, false, slots);
+    csk::PhotonMapDesc md;
+    md.gpu.accel = CSK_GPU_ACCEL_NONE;
+    csk::PhotonMap map(gdev, md);
     std::vector<Stored> const w = wave(n, 3, true);
     Stored* all = nullptr;
     ASSERT_EQ(cudaMalloc(reinterpret_cast<void**>(&all), n * sizeof(Stored)), cudaSuccess);
@@ -782,7 +785,7 @@ TEST(GpuDeposits, RunPassesHalveToTheStore) {
     bool refused = false;
     uint64_t pending_at = n, pending_use_at = n; // the range whose trace or use leaves a CUDA
                                                  // error pending
-    auto const run = [&](csk::gpu::Deposits<RgbPhoton>& d, csk::Radius const& r) {
+    auto const run = [&](csk::PhotonDeposits<RgbPhoton>& d, csk::Radius const& r) {
         traced.clear();
         used.clear();
         refused = false;
@@ -837,7 +840,7 @@ TEST(GpuDeposits, RunPassesHalveToTheStore) {
     EXPECT_EQ(map.size(), 0u);
 
     // A store that holds the pass, and a budget the map's builds overflow until halved.
-    csk::gpu::Deposits<RgbPhoton> whole(gdev, slots, false, n);
+    csk::PhotonDeposits<RgbPhoton> whole(gdev, n, false, slots);
     ASSERT_TRUE(
         gdev.set_memory_budget(static_cast<int64_t>(gdev.stat("memory.bytes")) + int64_t{24} * n));
     ASSERT_TRUE(run(whole, csk::Radius::deposited()));
@@ -871,7 +874,7 @@ TEST(GpuDeposits, RunPassesHalveToTheStore) {
     bool called = false;
     auto const call = [&](uint64_t, uint64_t) { called = true; };
     EXPECT_TRUE(map.run_passes(dep, 0, csk::Radius::deposited(), call, call));
-    csk::gpu::Deposits<RgbPhoton> timed(gdev, slots, true, 1000);
+    csk::PhotonDeposits<RgbPhoton> timed(gdev, 1000, true, slots);
     EXPECT_FALSE(map.run_passes(timed, n, csk::Radius::deposited(), call, call));
     EXPECT_EQ(gdev.error(), CSK_ERROR_UNSUPPORTED);
     EXPECT_FALSE(called);

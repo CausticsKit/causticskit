@@ -163,7 +163,7 @@ TEST(CullMask, StoredPhotonsFindTheSamePairs) {
         SCOPED_TRACE(knn ? "knn" : "per_query");
         csk::PhotonMap all(dev), culled(dev);
         for (bool cull : {false, true}) {
-            csk::PhotonPass<uint32_t> pass(dev);
+            csk::PhotonDeposits<uint32_t> pass(dev);
             {
                 auto block = pass.block(0);
                 for (uint32_t i = 0; i < ps.size(); ++i)

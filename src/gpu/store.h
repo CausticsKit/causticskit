@@ -30,12 +30,12 @@ struct StoreArrays {
     void allocate(CSKDeviceImpl* d, uint64_t n, std::size_t header_bytes, uint32_t record_bytes,
                   bool timed, char const* what);
     DepositArrays view() const;
-    // The first `count` appended to `block` of `pass` as cskPassAppend's arrays through the
+    // The first `count` appended to `block` of `pass` as an Append's arrays through the
     // host copy `staging`, after the work queued on d's stream, then count 0. A failed pass
     // refuses every append until it is taken, so they could only go into another pass: they are
     // dropped (count 0, false). A failed copy is a Failure, count kept for a retry.
     bool download(CSKDeviceImpl* d, OverwriteBuffer<unsigned char>& staging, uint32_t& count,
-                  std::size_t header_bytes, uint32_t record_bytes, bool timed, CSKPassImpl& pass,
+                  std::size_t header_bytes, uint32_t record_bytes, bool timed, Pass& pass,
                   uint32_t block, char const* what) const;
 };
 

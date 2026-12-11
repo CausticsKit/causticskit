@@ -9,8 +9,8 @@ using namespace csk;
 __global__ void csk_core_kernel(PhotonMapView<RgbPhoton> m, beam::Header const* beams,
                                 RgbBeam const* beam_records, uint32_t n_beams, guide::GuideView g,
                                 guide::FeedbackView f, CullMaskView cull,
-                                optix::Photons<RgbPhoton> photons,
-                                gpu::DepositSlots<RgbPhoton> slots, float* out) {
+                                optix::Photons<RgbPhoton> photons, PhotonSlots<RgbPhoton> slots,
+                                float* out) {
     float s = 0.0f;
 
     // Lookups and kernels.

@@ -14,7 +14,7 @@
 namespace cskref {
 
 using csk::Vec2f;
-using Beams = csk::BeamPass<csk::RgbBeam>;
+using Beams = csk::BeamDeposits<csk::RgbBeam>;
 
 // A rectangle: its centre and half edges, at right angles; its normal is u x v.
 struct Quad {

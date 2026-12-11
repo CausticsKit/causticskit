@@ -24,14 +24,14 @@ struct PhotonNode {
 static_assert(sizeof(PhotonNode) == 24, "a kd-tree node, shared with the device");
 
 // A deposit's header as the host gives it. radius: the Deposited policy's, and the
-// deposit's clip where its store serves as queries (gpu::Queries); else 0.
+// deposit's clip where its store serves as queries (GpuQueries); else 0.
 struct Deposit {
     Vec3f pos;
     float radius = 0.0f;
     uint16_t host_bits = 0;
 };
 
-// A timed pass's deposit: its photon path's time and its kernel's half width there,
+// A timed deposit's photon path's time and its kernel's half width there,
 // fractions of the shutter; h = 1, the whole shutter, for a path that met nothing that
 // moves (Cammarano & Jensen 2002).
 struct PhotonTime {
@@ -41,7 +41,7 @@ struct PhotonTime {
 
 // Deposit d's weight at camera time u: a box kernel (C&J 2002 eq. 10) reflected at the
 // shutter's ends (Silverman 1986 sec. 2.10), keeping its mass on the shutter. 1 where the
-// camera path (u < 0) or the photon path (h = 1) does not depend on time, or the pass has
+// camera path (u < 0) or the photon path (h = 1) does not depend on time, or the map has
 // no times; a width no build set (h = 0) is the whole shutter too.
 CSK_HD inline float time_kernel(PhotonTime const* d, float u) {
     if (!d || !(u >= 0.0f) || !(d->h > 0.0f && d->h < 1.0f))
@@ -91,7 +91,7 @@ inline constexpr float kInfinity = std::numeric_limits<float>::infinity();
 template <class R> struct PhotonMapView {
     PhotonNode const* nodes = nullptr;
     R const* records = nullptr;
-    PhotonTime const* times = nullptr; // a timed pass's, one a deposit
+    PhotonTime const* times = nullptr; // a timed map's, one a deposit
     uint32_t n = 0;
     // The box of the deposits' positions, not their balls (reach covers those): a lookup
     // starts at its query's distance to it. It must hold every deposit, or a lookup misses

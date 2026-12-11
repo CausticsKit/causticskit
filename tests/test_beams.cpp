@@ -70,10 +70,10 @@ Vec3f normalize(Vec3f v) {
 }
 
 // Pushes beams over `blocks` blocks of the pass.
-csk::BeamPass<RgbBeam> fill(csk::Device const& d, std::vector<Header> const& hs,
-                            std::vector<csk::PhotonTime> const* ts = nullptr, uint32_t blocks = 1,
-                            int64_t capacity = 0) {
-    csk::BeamPass<RgbBeam> pass(d, capacity, ts != nullptr);
+csk::BeamDeposits<RgbBeam> fill(csk::Device const& d, std::vector<Header> const& hs,
+                                std::vector<csk::PhotonTime> const* ts = nullptr,
+                                uint32_t blocks = 1, int64_t capacity = 0) {
+    csk::BeamDeposits<RgbBeam> pass(d, capacity, ts != nullptr);
     std::size_t const per = (hs.size() + blocks - 1) / blocks;
     for (uint32_t b = 0; b < blocks; ++b) {
         auto block = pass.block(b);
@@ -411,6 +411,12 @@ testing::AssertionResult newer(uint32_t g, uint32_t& last) {
     if (g > was)
         return testing::AssertionSuccess();
     return testing::AssertionFailure() << "generation " << g << " after " << was;
+}
+
+csk::BeamMapDesc on(RTCDevice rtc) {
+    csk::BeamMapDesc bd;
+    bd.rtc_device = rtc;
+    return bd;
 }
 
 } // namespace
@@ -794,7 +800,7 @@ TEST(Beams, FailedPassLeavesTheMapEmpty) {
     EXPECT_TRUE(gather(m, query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f)).empty());
 
     // An empty pass builds an empty map.
-    EXPECT_TRUE(m.build(csk::BeamPass<RgbBeam>(d, 0), kInf));
+    EXPECT_TRUE(m.build(csk::BeamDeposits<RgbBeam>(d, 0), kInf));
     ASSERT_TRUE(cskBeamMapGetData(m.get(), &data));
     EXPECT_EQ(data.count, 0u);
     EXPECT_TRUE(newer(data.generation, generation));
@@ -811,9 +817,8 @@ TEST(Beams, RefusedArgumentsLeaveTheMapEmpty) {
     csk::BeamMap m(d);
     Beams const b = random_beams(100, 0.05f, 1);
     auto const pass = fill(d, b.h), foreign = fill(other, b.h);
-    csk::PhotonPass<RgbBeam> const photons(d, 0);
     uint32_t generation = 0;
-    auto const refused = [&](CSKPass p, float max_radius) {
+    auto const refused = [&](CSKBeamDeposits p, float max_radius) {
         ASSERT_TRUE(m.build(fill(d, b.h), kInf));
         EXPECT_TRUE(newer(m.generation(), generation));
         EXPECT_FALSE(cskBeamMapBuild(m.get(), p, max_radius));
@@ -831,11 +836,10 @@ TEST(Beams, RefusedArgumentsLeaveTheMapEmpty) {
     refused(pass.get(), std::numeric_limits<float>::quiet_NaN());
     refused(nullptr, kInf);
     refused(foreign.get(), kInf);
-    refused(photons.get(), kInf);
     auto const n = static_cast<int64_t>(b.h.size());
     EXPECT_EQ(pass.count(), n);
     EXPECT_EQ(foreign.count(), n);
-    EXPECT_EQ(d.stat("beam_map.beams"), 6.0 * static_cast<double>(n));
+    EXPECT_EQ(d.stat("beam_map.beams"), 5.0 * static_cast<double>(n));
     EXPECT_GE(d.stat("beam_map.build_seconds"), 0.0);
 }
 
@@ -966,7 +970,7 @@ TEST(Beams, HostRtcDevice) {
     RTCDevice rtc = rtcNewDevice(nullptr);
     rtcSetDeviceMemoryMonitorFunction(rtc, count_rtc_bytes, &rtc_bytes);
     csk::Device d{csk::DeviceDesc()};
-    csk::BeamMap m(d, rtc);
+    csk::BeamMap m(d, on(rtc));
     rtcReleaseDevice(rtc); // the map's reference keeps it
 
     Beams const b = random_beams(500, 0.05f, 4);
@@ -989,7 +993,7 @@ TEST(Beams, HostRtcDeviceRefusal) {
     rtcSetDeviceMemoryMonitorFunction(
         rtc, [](void*, ssize_t bytes, bool) { return bytes <= 0; }, nullptr);
     csk::Device d{csk::DeviceDesc()};
-    csk::BeamMap m(d, rtc);
+    csk::BeamMap m(d, on(rtc));
     rtcReleaseDevice(rtc);
     Beams const b = random_beams(100, 0.05f, 6);
     EXPECT_FALSE(m.build(fill(d, b.h), kInf));
@@ -1022,7 +1026,7 @@ TEST(Beams, CommitIsALibraryTask) {
         csk::DeviceDesc dd;
         dd.threads = 1;
         csk::Device d(dd);
-        csk::BeamMap m(d, rtc);
+        csk::BeamMap m(d, on(rtc));
         ASSERT_TRUE(m.build(fill(d, b.h), kInf));
         EXPECT_EQ(seen.ids.size(), 1u);
     }
@@ -1063,7 +1067,7 @@ TEST(Beams, DispatcherHostConfinesTheBuildThroughItsDevice) {
         csk::DeviceDesc dd;
         dd.dispatch = csktest::serial_dispatch;
         csk::Device d(dd);
-        csk::BeamMap m(d, rtc);
+        csk::BeamMap m(d, on(rtc));
         ASSERT_TRUE(m.build(fill(d, random_beams(100000, 0.01f, 12).h), kInf));
     }
     rtcReleaseDevice(rtc);
@@ -1087,7 +1091,7 @@ TEST(Beams, HostEmbreeThreadCap) {
     EXPECT_EQ(cap(), 2u);
     csk::Device d{csk::DeviceDesc()};
     {
-        csk::BeamMap const hosts(d, rtc);
+        csk::BeamMap const hosts(d, on(rtc));
         EXPECT_EQ(cap(), 2u);
         csk::BeamMap const own(d);
         EXPECT_EQ(cap(), all);
@@ -1117,7 +1121,7 @@ TEST(Beams, WrapperSizeAndGeneration) {
     EXPECT_FALSE(m.build(fill(d, b.h, nullptr, 1, 10), kInf));
     EXPECT_EQ(m.size(), 0u);
     EXPECT_TRUE(newer(m.generation(), generation));
-    EXPECT_TRUE(m.build(csk::BeamPass<RgbBeam>(d, 0), kInf));
+    EXPECT_TRUE(m.build(csk::BeamDeposits<RgbBeam>(d, 0), kInf));
     EXPECT_EQ(m.size(), 0u);
     EXPECT_TRUE(newer(m.generation(), generation));
 }
@@ -1177,11 +1181,6 @@ TEST(Beams, WrapperTakesTheDesc) {
     bytes(CSK_BUILD_QUALITY_MEDIUM, RTC_SCENE_FLAG_COMPACT, true);
     bytes(CSK_BUILD_QUALITY_LOW, RTC_SCENE_FLAG_COMPACT, true);
 }
-
-// A desc's address does not pass for an RTCDevice.
-static_assert(!std::is_constructible_v<csk::BeamMap, csk::Device const&, csk::BeamMapDesc*> &&
-              !std::is_constructible_v<csk::BeamMap, csk::Device const&, CSKBeamMapDesc*> &&
-              std::is_constructible_v<csk::BeamMap, csk::Device const&, RTCDevice>);
 
 TEST(Beams, DescIsValidated) {
     csk::Device d{csk::DeviceDesc()};

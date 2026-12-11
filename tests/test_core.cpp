@@ -515,7 +515,7 @@ TEST(DepositSlots, StoreFillsOneSlot) {
     RgbPhoton records[2];
     PhotonTime times[2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};
     uint8_t stored[2] = {};
-    gpu::DepositSlots<RgbPhoton> const slots{nodes, records, times, stored, 2};
+    PhotonSlots<RgbPhoton> const slots{nodes, records, times, stored, 2};
     RgbPhoton const r{{0.0f, 0.0f, 1.0f}, {1.0f, 2.0f, 3.0f}, 7u, 0.5f};
     PhotonTime const t{0.25f, 0.5f};
     slots.store(1, {{1.0f, 2.0f, 3.0f}, 0.5f, 0xBEEF}, r, &t);

@@ -76,9 +76,9 @@ std::vector<Pixel> sppm(csk::Device const& dev, Style style, Scene const& s,
                                 ++px[i].m;
                             });
         } else {
-            csk::PhotonPass<uint32_t> points(dev);
+            csk::PhotonDeposits<uint32_t> points(dev);
             {
-                csk::PhotonPass<uint32_t>::Block block = points.block(0);
+                csk::PhotonDeposits<uint32_t>::Block block = points.block(0);
                 for (uint32_t i = 0; i < n; ++i)
                     block.push({vp[i], px[i].r}, i);
             }

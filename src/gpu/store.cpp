@@ -30,7 +30,7 @@ DepositArrays StoreArrays::view() const {
 
 bool StoreArrays::download(CSKDeviceImpl* d, OverwriteBuffer<unsigned char>& staging,
                            uint32_t& count, std::size_t header_bytes, uint32_t record_bytes,
-                           bool timed, CSKPassImpl& pass, uint32_t block, char const* what) const {
+                           bool timed, Pass& pass, uint32_t block, char const* what) const {
     if (pass.failed()) {
         count = 0;
         return false;
@@ -39,7 +39,7 @@ bool StoreArrays::download(CSKDeviceImpl* d, OverwriteBuffer<unsigned char>& sta
         return true;
     Gpu const& g = *d->gpu;
     Scope const s(g);
-    // cskPassAppend's arrays, one after another: headers, times, records.
+    // an Append's arrays, one after another: headers, times, records.
     std::size_t const n = count, hb = product(n, header_bytes),
                       tb = timed ? product(n, sizeof(PhotonTime)) : 0,
                       rb = product(n, record_bytes);

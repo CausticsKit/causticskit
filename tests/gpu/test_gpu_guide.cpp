@@ -3,7 +3,7 @@
 // a refused upload over existing tables, the host copy the parent accounts for (critic G15),
 // refusals, a host's CUDA error pending (plan-m5 GH3a), collects from another thread (GH3f),
 // credits and collects that stop at 2^64 - 1 (Q2), and a compare-and-swap add's cost (GH10).
-#include <causticskit/causticskit_gpu.hpp>
+#include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <array>
@@ -147,7 +147,7 @@ TEST(GpuGuide, CollectsWhatTheDeviceCredits) {
     uint32_t const n = got.feedback().n;
     ASSERT_EQ(n, 4u * 256u);
     Stream s;
-    csk::gpu::Device const gdev = on(s);
+    csk::Device const gdev = on(s);
     csk::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(got));
     ASSERT_EQ(gg.feedback().n, n);
@@ -184,7 +184,7 @@ TEST(GpuGuide, DiscardAddsNothing) {
     csk::Guide const got = built(cpu), want = built(cpu);
     uint32_t const n = got.feedback().n;
     Stream s;
-    csk::gpu::Device const gdev = on(s);
+    csk::Device const gdev = on(s);
     csk::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(got, CSK_GPU_GUIDE_FEEDBACK));
     {
@@ -216,7 +216,7 @@ static void collect_alike(int a, int b) {
     csk::Device const parent(pd);
     Stream sa(a), sb(b);
     CUcontext const caller = current();
-    csk::gpu::Device const da = on(sa, &parent), db = on(sb, &parent);
+    csk::Device const da = on(sa, &parent), db = on(sb, &parent);
     csk::Guide ga(da), gb(db);
     ASSERT_TRUE(ga.upload(want, CSK_GPU_GUIDE_FEEDBACK));
     ASSERT_TRUE(gb.upload(want, CSK_GPU_GUIDE_FEEDBACK));
@@ -266,7 +266,7 @@ TEST(GpuGuide, UploadsWithNothingToCopyMakeNoCudaCall) {
     csk::Device cpu(csk::DeviceDesc::defaults());
     csk::Guide g = built(cpu);
     Stream s;
-    csk::gpu::Device const gdev = on(s);
+    csk::Device const gdev = on(s);
     csk::Guide gg(gdev), none(gdev);
     ASSERT_TRUE(gg.upload(g));
     CSKGuideData const first = data(gg);
@@ -312,7 +312,7 @@ TEST(GpuGuide, EmissionIsTheGuidesArrays) {
     csk::Guide power(cpu);
     ASSERT_TRUE(power.build(csk::GuideDesc::power(em.data(), 3, powers.data())));
     Stream s;
-    csk::gpu::Device gdev = on(s);
+    csk::Device gdev = on(s);
     for (csk::Guide const* g : {&pairs, &power}) {
         csk::Guide gg(gdev);
         ASSERT_TRUE(gdev.set_memory_budget(1));
@@ -342,7 +342,7 @@ TEST(GpuGuide, RefusedUploadOverTablesLeavesThemEmpty) {
     csk::Device cpu(csk::DeviceDesc::defaults());
     csk::Guide const g = built(cpu), small = built(cpu, 8), want = built(cpu, 8);
     Stream s;
-    csk::gpu::Device gdev = on(s);
+    csk::Device gdev = on(s);
     csk::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(g));
     ASSERT_TRUE(gdev.set_memory_budget(1));
@@ -388,7 +388,7 @@ TEST(GpuGuide, HostCopyIsTheParents) {
     pd.memory_budget = 0;
     csk::Device parent(pd);
     Stream s;
-    csk::gpu::Device gdev = on(s, &parent);
+    csk::Device gdev = on(s, &parent);
     {
         csk::Guide gg(gdev);
         ASSERT_TRUE(gg.upload(g, CSK_GPU_GUIDE_FEEDBACK));
@@ -414,7 +414,7 @@ TEST(GpuGuide, HostCopyIsTheParents) {
     EXPECT_EQ(parent.stat("memory.bytes"), tables);
     EXPECT_GT(gdev.stat("memory.bytes"), tables);
 
-    csk::gpu::Device const orphan = on(s);
+    csk::Device const orphan = on(s);
     csk::Guide go(orphan);
     EXPECT_TRUE(go.upload(g, CSK_GPU_GUIDE_FEEDBACK));
     EXPECT_EQ(orphan.stat("memory.bytes"), tables);
@@ -431,7 +431,7 @@ TEST(GpuGuide, EachRefusalLeavesItEmpty) {
     Refuser r;
     csk::Device const parent = r.parent();
     Stream s;
-    csk::gpu::Device const gdev = on(s, &parent, &r);
+    csk::Device const gdev = on(s, &parent, &r);
     for (bool const persistent : {false, true}) {
         r.persistent = persistent;
         csk::Guide const g = built(cpu);
@@ -464,7 +464,7 @@ TEST(GpuGuide, RefusesWhatItCannotCollect) {
     csk::Device cpu(csk::DeviceDesc::defaults());
     csk::Guide const g = built(cpu), other = built(cpu, 8);
     Stream s;
-    csk::gpu::Device const gdev = on(s);
+    csk::Device const gdev = on(s);
     csk::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(g));
     Credited const on_device(gg, {{csk::guide::Channel::Beam, 9, 2.0f}}, s);
@@ -545,7 +545,7 @@ TEST(GpuGuide, UpdatesAsTheCpuDoes) {
     Refuser r;
     csk::Device const parent = r.parent();
     Stream s;
-    csk::gpu::Device const gdev = on(s, &parent, &r);
+    csk::Device const gdev = on(s, &parent, &r);
     for (uint32_t const res : {16u, 100u}) { // 100: 400 rows, the marginal's last block partial
         csk::Guide want = built(cpu, res);
         csk::Guide gg(gdev);
@@ -643,7 +643,7 @@ TEST(GpuGuide, BuildsAsTheCpuDoes) {
     Refuser r;
     csk::Device const parent = r.parent();
     Stream s;
-    csk::gpu::Device const gdev = on(s, &parent, &r);
+    csk::Device const gdev = on(s, &parent, &r);
     std::vector<CSKEmitter> const em{{7, 0}, {9, 1}};
     std::vector<CSKCaster> const ca{{3, {0.0f, 0.0f, 0.0f}, 0.5f}, {4, {2.0f, 1.0f, 0.0f}, 0.25f}};
     std::vector<float> const w{1.0f, 0.0f, 3.0f, 4.0f}, powers{1.0f, 5.0f}, negative{-1.0f, 1.0f};
@@ -723,9 +723,9 @@ TEST(GpuGuide, BuildsAsTheCpuDoes) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m5 GH3a (causticskit_gpu.h:9-11): with a CUDA error of the host's pending, a collect with
+// Plan-m5 GH3a (causticskit.h:9-11): with a CUDA error of the host's pending, a collect with
 // tables and channels does nothing and fails with CSK_ERROR_DEVICE, leaving it pending, so the
-// credits stay for the next; with no channels it makes no CUDA call (causticskit_gpu.h:216-217; no
+// credits stay for the next; with no channels it makes no CUDA call (causticskit.h:216-217; no
 // tables: GpuGuide.UploadsWithNothingToCopyMakeNoCudaCall).
 TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
     if (cuda_devices() == 0)
@@ -733,7 +733,7 @@ TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
     csk::Device cpu(csk::DeviceDesc::defaults());
     csk::Guide const g = built(cpu), want = built(cpu);
     Stream s;
-    csk::gpu::Device const gdev = on(s);
+    csk::Device const gdev = on(s);
     csk::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(g));
     std::vector<Credit> const c = credits(g.feedback().n, 1u << 12, 10);
@@ -752,7 +752,7 @@ TEST(GpuGuide, CollectLeavesAnErrorNotItsOwn) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
-// Plan-m5 GH3f (causticskit_gpu.h:212-217): collects from another thread while the stream runs
+// Plan-m5 GH3f (causticskit.h:212-217): collects from another thread while the stream runs
 // credits. The host orders each launch before or after each collect with a mutex, as the header
 // asks, and paces four launches a collect, so they interleave; the kernels stay asynchronous, so a
 // collect waits for those queued before it. With a final collect, the CPU guide has every credit,
@@ -763,7 +763,7 @@ TEST(GpuGuide, CollectsFromAnotherThreadDuringRendering) {
     csk::Device cpu(csk::DeviceDesc::defaults());
     csk::Guide const got = built(cpu), want = built(cpu);
     Stream s;
-    csk::gpu::Device const gdev = on(s);
+    csk::Device const gdev = on(s);
     csk::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(got));
     csk::guide::FeedbackView const f = gg.feedback();
@@ -823,7 +823,7 @@ TEST(GpuGuide, CreditsAndCollectsSaturate) {
     csk::Guide const g = built(cpu);
     uint32_t const n = g.feedback().n;
     Stream s;
-    csk::gpu::Device const gdev = on(s);
+    csk::Device const gdev = on(s);
     csk::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(g));
     // 8192 credits of 1e6 to each of cells 0-7; on the device, cells 0-3 start 1000 to 4000

@@ -16,7 +16,7 @@ CSK_NAMESPACE_BEGIN
 namespace detail {
 namespace {
 
-// What cskPassAppend keeps (CSKPassImpl::append) of the slots the host filled, a photon store's
+// What cskPhotonDepositsAppend keeps (Pass::append) of the slots the host filled, a photon store's
 // flagged ones or each beam a store's count reached: the position leads both headers, pos or p0
 // then p1.
 template <class H> struct Keep {

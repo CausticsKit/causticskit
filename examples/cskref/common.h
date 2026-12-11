@@ -112,7 +112,7 @@ inline csk::Device new_device() {
 // A photon walk's bounces, and S1's path tracer's after the floor (16: unsourced).
 inline constexpr int kMaxBounces = 16;
 
-using Pass = csk::PhotonPass<csk::RgbPhoton>;
+using Pass = csk::PhotonDeposits<csk::RgbPhoton>;
 using MapView = csk::PhotonMapView<csk::RgbPhoton>;
 
 // Power emission [Jen96]: lights in proportion to their powers, here one light's. An empty

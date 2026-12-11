@@ -3,8 +3,8 @@
 // cell; the memory it holds, its refusals, and a host's CUDA error pending. The OptiX table is
 // test_gpu_device.cpp's.
 #include <optix_stubs.h>
-// After OptiX's headers, so that gpu::DeviceDesc fills in their table.
-#include <causticskit/causticskit_gpu.hpp>
+// After OptiX's headers, so that GpuDeviceDesc fills in their table.
+#include <causticskit/causticskit.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -61,7 +61,7 @@ TEST(GpuCullMask, MarksAndKeepsAsTheCpuMask) {
         Stream const stream(device);
         Refuser h;
         h.dirty = true;
-        csk::gpu::Device const gd = on(device, stream.s, nullptr, &h);
+        csk::Device const gd = on(device, stream.s, nullptr, &h);
         ASSERT_TRUE(gd);
         csk::Device const cpu(csk::DeviceDesc::defaults());
         csk::CullMask host(cpu, radius);
@@ -127,7 +127,7 @@ TEST(GpuCullMask, HoldsItsBitsAndRefuses) {
         GTEST_SKIP() << "no CUDA device";
     Stream const stream(0);
     Refuser h;
-    csk::gpu::Device gd = on(0, stream.s, nullptr, &h);
+    csk::Device gd = on(0, stream.s, nullptr, &h);
     ASSERT_TRUE(gd);
     int64_t const bytes = csk::detail::kCullCells / 8;
     {
@@ -175,7 +175,7 @@ TEST(GpuCullMask, LeavesAnErrorNotItsOwn) {
         GTEST_SKIP() << "no CUDA device";
     Stream const stream(0);
     Refuser h;
-    csk::gpu::Device const gd = on(0, stream.s, nullptr, &h);
+    csk::Device const gd = on(0, stream.s, nullptr, &h);
     ASSERT_TRUE(gd);
     csk::CullMask mask(gd, 0.5f);
     ASSERT_TRUE(mask);

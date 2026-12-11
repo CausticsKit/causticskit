@@ -3,26 +3,29 @@
 #pragma once
 
 #include <causticskit/beam.h>
-#include <causticskit/causticskit_gpu.h>
+#include <causticskit/causticskit.h>
 
 #include <string>
 
-#include "../object.h"
+#include "../beam_map.h"
 #include "accel.h"
 #include "kernels.h"
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
-struct CSKGpuBeamMapImpl : csk::detail::Object {
-    CSKGpuBeamMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc);
+struct GpuBeamMap final : CSKBeamMapImpl {
+    GpuBeamMap(CSKDeviceImpl* d, MapDesc const& desc);
 
-    // cskGpuBeamMapUpload of the CPU map's data; a failure leaves the map empty.
-    void upload(CSKBeamMapData const& cpu);
-    // cskGpuBeamMapBuild, the map empty; a failure leaves it so.
-    void build(CSKGpuBeamArrays const& a, float max_radius, char const* what);
-    void clear() noexcept;
-    CSKGpuBeamMapData data() const { return data_; }
-    CSKGpuMapDesc const& desc() const { return desc_; }
+    // A failure leaves the map empty.
+    void upload(CSKBeamMapData const& cpu) override;
+    void build(CSKBeamDepositsImpl* store, float max_radius) override;
+    void build_arrays(CSKGpuBeamArrays const* a, float max_radius) override;
+    void find_pairs(CSKGpuBeamQueries const& q, CSKGpuPairsImpl& p, CSKRangeFunction use,
+                    void* user) const override;
+    void clear() noexcept override;
+    CSKBeamMapData data() const override { return data_; }
+    MapDesc const& desc() const { return desc_; }
     // The pieces' GAS, under an IAS too; 0 with NONE or when empty.
     uint64_t gas() const { return map_.accel.gas(); }
     // The pieces; under NONE in kd order, with that tree (piece_tree) and their count (else null
@@ -30,22 +33,23 @@ struct CSKGpuBeamMapImpl : csk::detail::Object {
     csk::beam::GpuPiece const* pieces() const {
         return static_cast<csk::beam::GpuPiece const*>(pieces_.get());
     }
-    csk::detail::Bounds3f const* tree() const {
-        return static_cast<csk::detail::Bounds3f const*>(tree_.get());
-    }
+    Bounds3f const* tree() const { return static_cast<Bounds3f const*>(tree_.get()); }
     uint32_t n_pieces() const { return n_pieces_; }
 
   private:
+    // Over a's beams on the emptied map; a failure leaves it empty.
+    void make(CSKGpuBeamArrays const& a, float max_radius, char const* what);
     void widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_timed, float max_radius,
                 std::string const& w);
     void build_pieces(uint32_t n, csk::beam::PixelFootprint const& f, char const* what);
-    void piece_tree(csk::detail::Box const* boxes, uint32_t n, std::string const& at);
+    void piece_tree(Box const* boxes, uint32_t n, std::string const& at);
 
-    CSKGpuMapDesc desc_;
-    csk::detail::GpuMap map_;
-    csk::detail::DeviceMemory pieces_, tree_;
+    MapDesc desc_;
+    GpuMap map_;
+    DeviceMemory pieces_, tree_;
     uint32_t n_pieces_ = 0;
-    CSKGpuBeamMapData data_{};
+    CSKBeamMapData data_{};
 };
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

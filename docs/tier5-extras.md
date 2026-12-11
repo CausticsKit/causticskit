@@ -42,7 +42,7 @@ Beams are the other route [Jar11 §7.3, CK20 §6.2]. The walk pushes each straig
 through the medium as a beam, and the lookup gathers the beams a camera segment crosses.
 
 ```cpp
-csk::BeamPass<csk::RgbBeam> beams(dev);
+csk::BeamDeposits<csk::RgbBeam> beams(dev);
 beam_block.push({p0, p1, radius, 0, 0, cone_slope}, {flux_at_p0, sigma_t}); // beams.block(b)
 csk::BeamMapDesc desc;
 desc.pixel_footprint = {{eye.x, eye.y, eye.z}, pixel_angle};        // optional
@@ -74,7 +74,7 @@ camera time u weighs each deposit by its time kernel. `examples/cskref/motion.cp
 (`cskref motion`) is C5: C3's light and caster moving under a sensor that tracks them.
 
 ```cpp
-csk::PhotonPass<csk::RgbPhoton> pass(dev, 0, /*timed*/ true);
+csk::PhotonDeposits<csk::RgbPhoton> pass(dev, 0, /*timed*/ true);
 block.push({x}, rec, csk::PhotonTime{u_path, met_motion ? 0.0f : 1.0f});
 map.build(pass, csk::Radius::knn());                                 // timed: Knn only
 csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Cone, weight);
@@ -88,8 +88,8 @@ csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Cone, weight);
 ## The GPU
 
 The GPU runtime copies a CPU-built map to a device, or builds one there over the deposits
-the host's device code stores in a `csk::gpu::Deposits` (`gmap.build(deposits, radius)`) or
-the beams it appends to a `csk::gpu::Beams`, each with a key that orders them as the CPU
+the host's device code stores in a GPU `csk::PhotonDeposits` (`gmap.build(deposits, radius)`)
+or the beams it appends to a GPU `csk::BeamDeposits`, each with a key that orders them as the CPU
 tracer would (`gbeams.build(beams, max_radius)`; a wave that outgrows its slots is appended
 anew), and builds an OptiX acceleration structure over it; the host's own OptiX programs call
 `csk::optix`'s bodies, one line each. `cskref` is CPU only, so the examples are the library's
@@ -101,16 +101,19 @@ pipeline needs, and the bits a module's flags give its lookups.
 
 ```cpp
 #include <optix.h>                                    // first: DeviceDesc takes OptiX's table
-#include <causticskit/causticskit_gpu.hpp>
-csk::gpu::DeviceDesc desc;
+#include <causticskit/causticskit.hpp>
+csk::GpuDeviceDesc desc;
 desc.optix_context = optix_context;                   // the host's, on the same CUDA context
-csk::gpu::Device gpu(cpu_dev, desc);
-csk::gpu::PhotonMap gmap(gpu);                        // csk::gpu::MapDesc: GAS or IAS, SBT offset, mask
-// each pass, the deposits device code stored (csk::gpu::Deposits), built where they are:
+csk::Device gpu(cpu_dev, desc);
+csk::PhotonMap gmap(gpu);                             // PhotonMapDesc::gpu: GAS or IAS, SBT offset, mask
+// each pass, the deposits device code stored (a GPU PhotonDeposits), built where they are:
 gmap.build(deposits, csk::Radius::knn(16, scene_radius));
-// or a CPU pass's, its Knn radii found on the device (the same map; sooner at the sizes
+// or a CPU map's, its Knn radii found on the device (the same map; sooner at the sizes
 // measured, 10^5 deposits and more):
-map.build(pass, csk::Radius::knn(16, scene_radius), gpu);
+csk::PhotonMapDesc md;
+md.knn_device = gpu.get();
+csk::PhotonMap map(cpu_dev, md);
+map.build(pass, csk::Radius::knn(16, scene_radius));
 gmap.upload(map);
 params.photons = gmap.photons<csk::RgbPhoton>();      // in the launch params
 // xpu: after gmap.build(deposits, ...) on one GPU, its map copied to the others and the CPU

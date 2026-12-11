@@ -164,15 +164,15 @@ does, and then:
   such versions; a `FixedSum` does not.
 - A `KList` is a function of its seed and the visit order: fixed on the CPU for a
   version, as that order is, and on the GPU only as far as OptiX's any-hit order repeats.
-- A map built on the device in kd order (`cskGpuPhotonMapBuild`: under NONE, or for Knn
+- A map built on the device in kd order (a GPU map's build: under NONE, or for Knn
   radii) is `cskPhotonMapBuild`'s over the same deposits, but for the order within a leaf,
   the side of deposits equal along a split's axis, and where coordinates or extents are
   subnormal (the CPU build runs with FTZ and DAZ, `src/fp_env.h`): a walk finds the same
   photons in another order, each with the CPU build's radius and time width, Knn's and the
   widths' under "Bits" below (`GpuKdOrder.IsTheCpuBuildsOnTheDevice`,
   `GpuPhotonMap.BuildsTimeWidthsOnTheDevice`).
-- On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread stored
-  first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`), and `gpu::Beams` a
+- On a GPU, `PhotonDeposits` keeps a wave's deposits in slot order, whichever thread stored
+  first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`), and `BeamDeposits` a
   wave's beams in key order, those of equal keys in any order
   (`GpuBeams.KeepsKeyOrderAcrossWaves`); lookups are under GPU's "Bits" below. One GPU
   repeats its bits run to run in a test (`OptixTest.OneGpuRepeatsItsBits`: Compact's
@@ -188,7 +188,7 @@ does, and then:
 
 ## GPU
 
-The GPU runtime (`causticskit_gpu.h`, `.hpp`) keeps maps, guides, photon and beam stores and
+On a GPU device the runtime keeps maps, guides, photon and beam stores and
 cull masks in device memory. The host's device code reaches them through views in its launch
 params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 
@@ -205,19 +205,19 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   (`cudaDeviceProp::uuid`, `nvidia-smi -L`, `CUDA_VISIBLE_DEVICES=GPU-<uuid>`).
 - The optional parent is a CPU device. It is retained, its error callback serves when the
   desc gives none, and its budget accounts for the host copies GPU objects keep
-  (`cskGuideCollect`'s, `cskGpuDepositsDownload`'s, `cskGpuBeamsDownload`'s). The GPU
+  (`cskGuideCollect`'s, `cskPhotonDepositsDownload`'s, `cskBeamDepositsDownload`'s). The GPU
   device's own budget counts device memory; `CSK_MEMORY_BUDGET_AUTO` is the free memory
   less 256 MiB, plus what the device holds, so that its room is the free memory less
-  256 MiB. The CPU's entry points refuse a GPU device, except `cskPhotonMapBuildWith`,
-  which finds a `Knn` map's radii on one; CPU maps, guides and passes of any CPU device go
-  to and from its objects.
+  256 MiB. A call its object's device cannot do fails with `CSK_ERROR_INVALID_OPERATION`;
+  a CPU map's `knn_device` finds its `Knn` radii on a GPU device. CPU maps, guides and
+  stores of any CPU device go to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
-  return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewCullMask`, the uploads, the
-  builds, `cskPhotonMapBuildWith`, `cskGuideCollect`, `cskGuideUpdate` and `Reset` (for
-  the table's integral), `cskGpuPhotonMapDownload` and `CopyFrom`, both stores' Compact and
-  Download, and each search of `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its
+  return: `cskNewPhotonDeposits`, `cskNewBeamDeposits`, `cskNewCullMask`, the uploads, the
+  builds, a CPU `Knn` build's `knn_device`, `cskGuideCollect`, `cskGuideUpdate` and `Reset` (for
+  the table's integral), `cskPhotonMapDownload` and `CopyFrom`, both stores' Compact and
+  Download, and each search of `cskPhotonMapFindPairs` and `cskBeamMapFindPairs`, for its
   pairs' count. `cskGuideDiscard`, both stores' Clear, `cskCullMaskClear` and
-  `cskGpuPhotonMapPick` queue their work and return, but for a map's first OptiX pick,
+  `cskPhotonMapPick` queue their work and return, but for a map's first OptiX pick,
   whose pipeline waits. A map's clear queues none, though its free may wait for the device
   (below). A pairs object, or a map that has picked under an IAS or GAS, waits for the
   stream at its release, so it may be released with work queued.
@@ -230,28 +230,28 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   streams' work first.
 - A call that finds a CUDA error pending that is not the library's does nothing and fails
   with `CSK_ERROR_DEVICE`, leaving the error to its owner; releases and map clears still
-  free, a GPU guide's build still empties it, and `cskPhotonMapBuildWith`, whose GPU device
-  only helps, warns its map's device of this or any failure there and finds the radii on the
+  free, a GPU guide's build still empties it, and a CPU map's `knn_device`, which only
+  helps, warns its map's device of this or any failure there and finds the radii on the
   CPU. The library consumes its own errors, and a sticky fault fails every later call that
   makes a CUDA call (`GpuDevice.LeavesAnErrorNotItsOwn`,
   `GpuFault.ReleasesEveryObjectAfterAStickyFault`). The library links CUDA's shared runtime,
   so the rule sees the host's errors where the host's CUDA code links it too (CMake's default
   is the static one).
 - Calls on one object must not overlap, but for picks in one map, whose launches a lock
-  orders; separate objects may be used from separate threads (`causticskit_gpu.h`:18-19).
+  orders; separate objects may be used from separate threads (`causticskit.h`:10-11).
 
 ### Views and launch params
 
 | View | From | For |
 |---|---|---|
-| `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `csk::optix::pick`, `gather`; empty for a NONE map |
-| `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded, copied or built on the device |
-| `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()`: primitive p is a piece of beam `beam(p)`, which `hit(p, q, h)` tests; or a beam find's pairs, whose beam b `visit(b, q, h)` tests whole, returning the visit's time weight |
+| `optix::Photons<R>` | `PhotonMap::photons<R>()` | `csk::optix::pick`, `gather`; empty for a NONE map |
+| `PhotonMapView<R>` | a GPU map's `PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded, copied or built on the device |
+| `BeamMapView<R>` | a GPU map's `BeamMap::view<R>()` | the host's beam programs, over `handle()`: primitive p is a piece of beam `beam(p)`, which `hit(p, q, h)` tests; or a beam find's pairs, whose beam b `visit(b, q, h)` tests whole, returning the visit's time weight |
 | `guide::GuideView`, `FeedbackView` | a GPU device's `Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
-| `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
-| `gpu::BeamSlots<R>` | `gpu::Beams<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
-| `gpu::PairsView` | `gpu::Pairs::view()` | a find's batch, in `use`'s kernels: pair k is `query(k)` and `deposit(k)`, a beam after a beam find |
-| `gpu::Records<R>` | `gpu::PhotonMap::records<R>()`, `gpu::records(DepositArrays)` | a pair's deposit, `[deposit(k)]` and `host_bits(deposit(k))`, under any accel; or a store's deposit, a query, `[query(k)]` and `host_bits(query(k))`: a kd-order build reorders the map's, so never `[deposit(k)]` |
+| `PhotonSlots<R>` | `PhotonDeposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
+| `BeamSlots<R>` | `BeamDeposits<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
+| `PairsView` | `GpuPairs::view()` | a find's batch, in `use`'s kernels: pair k is `query(k)` and `deposit(k)`, a beam after a beam find |
+| `Records<R>` | `PhotonMap::records<R>()`, `records(PhotonArrays)` | a pair's deposit, `[deposit(k)]` and `host_bits(deposit(k))`, under any accel; or a store's deposit, a query, `[query(k)]` and `host_bits(query(k))`: a kd-order build reorders the map's, so never `[deposit(k)]` |
 | `CullMaskView` | a GPU device's `CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
 - A map's and a guide's pointers stay valid until their next upload, copy, build or clear,
@@ -301,12 +301,12 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   attribute 1.
 - Hit group: the map's GAS has one SBT record, so OptiX's SBT index is the instance's
   offset plus `Trace::sbt_offset`. Under `CSK_GPU_ACCEL_IAS` the instance's offset and
-  visibility mask are `CSKGpuMapDesc`'s `sbt_offset` and `visibility_mask` (by default 0
+  visibility mask are `CSKGpuAccelDesc`'s `sbt_offset` and `visibility_mask` (by default 0
   and 0xFF, within OptiX's limits on the device); under `CSK_GPU_ACCEL_GAS` they are the
   host's instance's. A lookup reaches the map only where its mask and the instance's
   share a bit (`OptixLink.ThroughAnInstancesOffsetAndMask`).
-- The structures' build preference (`CSKGpuMapDesc::build_quality`, a `CSKBuildQuality`
-  as `CSKBeamMapDesc`'s): by default HIGH, OptiX's `PREFER_FAST_TRACE`; MEDIUM is no
+- The structures' build preference (the map desc's `build_quality`, a
+  `CSKBuildQuality`): by default HIGH, OptiX's `PREFER_FAST_TRACE`; MEDIUM is no
   preference and LOW `PREFER_FAST_BUILD`, which builds faster with a smaller peak. The
   order OptiX visits primitives in changes with it, so images do too.
 
@@ -315,14 +315,14 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - OptiX 7.0's headers or later for `optix_programs.h`, 7.1's or later for the runtime
   (each release to 9.1 checked). With an OptiX context the device takes the host's
   function table and `OPTIX_ABI_VERSION`, which must be the runtime's
-  (`CSK_ERROR_VERSION_MISMATCH`). `gpu::DeviceDesc` fills both where OptiX 9's
+  (`CSK_ERROR_VERSION_MISMATCH`). `GpuDeviceDesc` fills both where OptiX 9's
   `<optix_function_table.h>` is included first, as a host compiler's `<optix.h>` does
   (nvcc's has the device API only); before OptiX 9 the host passes `&g_optixFunctionTable`
   and the version itself.
 - Custom primitives (`usesPrimitiveTypeFlags` 0, or with
   `OPTIX_PRIMITIVE_TYPE_FLAGS_CUSTOM`), and `traversableGraphFlags` that allow the
   handle: single-level instancing for an IAS, a single GAS for a bare GAS traced alone.
-- The GAS's flags (`CSKGpuMapDesc::geometry_flags`): by default
+- The GAS's flags (`CSKGpuAccelDesc::geometry_flags`): by default
   `REQUIRE_SINGLE_ANYHIT_CALL`, without which OptiX may call a primitive's any-hit more
   than once; a host whose intersection programs sum and report nothing may set
   `DISABLE_ANYHIT`, and the library's finds and pick then refuse the map, as they do one
@@ -346,7 +346,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   `csk::gather` does, their weights' `FixedSum` the CPU's bitwise, at OptiX's level 0 and
   its default (`OptixLink.IeeeModules`, `OptixTest.DeviceBuildsFindAsTheCpuBuild`), for
   queries whose squared distance to each photon is not within 1e-3 r² of its kernel's r².
-- `cskPhotonMapBuildWith`'s map is `cskPhotonMapBuild`'s bit for bit: the CPU stage and the
+- A CPU `Knn` build with a `knn_device` is the build without one bit for bit: the CPU stage and the
   kernel compile one search (`src/knn.h`), neither with a fused multiply-add (the kernel
   under `-fmad=false`, the CPU's under `-ffp-contract=off` or, with MSVC, `/fp:precise` at an
   instruction set without one), and both square roots are IEEE's
@@ -362,7 +362,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   equally far at the last of the M + 1 a width searches, the two walks may meet them in
   another order (within a leaf, or at coordinates equal along a split's axis) and keep
   different ones.
-- A device beam build's time widths (`cskGpuBeamMapBuild`) are `cskBeamMapBuild`'s bit for bit
+- A device beam build's time widths (a GPU beam map's build) are a CPU one's bit for bit
   under the same terms (`GpuBeamMap.BuildsTimeWidthsOnTheDevice`): both take the segment
   distance from `src/beam_widths.h` and settle a tie in time the same, but the CPU's Embree
   query and the device's walk (`range_walk`) meet beams in different orders, and the search's

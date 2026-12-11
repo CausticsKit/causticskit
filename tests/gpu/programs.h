@@ -47,7 +47,7 @@ struct KListParams {
     csk::KList<3>* lists;
 };
 
-// The beam test (beam.cu): each query's window traced through a gpu::BeamMap's handle, its
+// The beam test (beam.cu): each query's window traced through a BeamMap's handle, its
 // intersection program marking the beams the map's hit meets and adding flux x k to the
 // FixedSum<3> in its payload, which the raygen seeds from sums and writes back there.
 struct BeamParams {

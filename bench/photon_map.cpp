@@ -89,15 +89,15 @@ struct Deposits {
 };
 
 // Block b, deposits [b * size, (b + 1) * size), pushed as a host's task does.
-void push_block(csk::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed, uint32_t b,
-                uint32_t size) {
+void push_block(csk::PhotonDeposits<RgbPhoton> const& pass, Deposits const& in, bool timed,
+                uint32_t b, uint32_t size) {
     auto const n = static_cast<uint32_t>(in.d.size());
     auto block = pass.block(b);
     for (uint32_t i = b * size; i < std::min(n, (b + 1) * size); ++i)
         block.push(in.d[i], in.rec[i], timed ? in.t[i] : csk::PhotonTime{});
 }
 
-void fill(csk::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed) {
+void fill(csk::PhotonDeposits<RgbPhoton> const& pass, Deposits const& in, bool timed) {
     for (uint32_t b = 0; b * kBlock < in.d.size(); ++b)
         push_block(pass, in, timed, b, kBlock);
 }
@@ -136,7 +136,7 @@ void build_lib(benchmark::State& state, Dist dist, uint32_t n, Policy policy, ui
     dd.threads = threads;
     csk::Device const dev(dd);
     bool const timed = policy == kTimedKnn;
-    csk::PhotonPass<RgbPhoton> const pass(dev, n, timed);
+    csk::PhotonDeposits<RgbPhoton> const pass(dev, n, timed);
     csk::PhotonMap map(dev);
     csk::Radius const r = radius(policy);
     for (auto _ : state) {
@@ -166,7 +166,7 @@ struct LookupMap {
     std::string error;
 
     LookupMap(Dist dist, uint32_t n, uint32_t k) : density(k), q(kQueries) {
-        csk::PhotonPass<RgbPhoton> const pass(dev, n);
+        csk::PhotonDeposits<RgbPhoton> const pass(dev, n);
         fill(pass, Deposits(dist, n), false);
         if (!map.build(pass, csk::Radius::knn(k, kSceneRadius))) {
             error = "the build failed";
@@ -384,7 +384,7 @@ struct SppmData {
 
 // The host's tasks' blocks: SPPM's visible points at their radii, or its deposits.
 template <class R>
-void push_block(csk::PhotonPass<R> const& pass, SppmData const& d, bool, uint32_t b,
+void push_block(csk::PhotonDeposits<R> const& pass, SppmData const& d, bool, uint32_t b,
                 uint32_t size) {
     constexpr bool kVp = std::is_same_v<R, VisiblePoint>;
     auto const n = static_cast<uint32_t>(kVp ? d.vp.size() : d.ph.size());
@@ -396,7 +396,7 @@ void push_block(csk::PhotonPass<R> const& pass, SppmData const& d, bool, uint32_
             block.push({d.ph[i]}, SppmPhoton{{0.f, 0.f, 1.f}, {1.f, 1.f, 1.f, 1.f}});
 }
 
-template <class R> void fill(csk::PhotonPass<R> const& pass, SppmData const& d) {
+template <class R> void fill(csk::PhotonDeposits<R> const& pass, SppmData const& d) {
     auto const n = std::is_same_v<R, VisiblePoint> ? d.vp.size() : d.ph.size();
     for (uint32_t b = 0; b * kBlock < n; ++b)
         push_block(pass, d, false, b, kBlock);
@@ -424,7 +424,7 @@ void build_sppm(benchmark::State& state, uint32_t threads, bool pool, bool fresh
         dd.dispatch_user = &*pbrt;
     }
     csk::Device const dev(dd);
-    csk::PhotonPass<R> const pass(dev);
+    csk::PhotonDeposits<R> const pass(dev);
     csk::PhotonMap map(dev);
     uint32_t seed = 1;
     for (auto _ : state) {
@@ -454,7 +454,7 @@ void push(benchmark::State& state, D const& d, uint32_t n, uint32_t size, bool t
           Policy policy) {
     PbrtPool pool(static_cast<uint32_t>(cpus()));
     csk::Device const dev(csk::DeviceDesc{});
-    csk::PhotonPass<R> const pass(dev, 0, timed);
+    csk::PhotonDeposits<R> const pass(dev, 0, timed);
     csk::PhotonMap map(dev);
     csk::Radius const r = radius(policy);
     auto task = [&](uint32_t b) { push_block(pass, d, timed, b, size); };
@@ -522,8 +522,8 @@ struct SppmMaps {
     template <class... K> explicit SppmMaps(K... key) {
         SppmData const d(key...);
         error = d.error;
-        csk::PhotonPass<VisiblePoint> const vp_pass(dev);
-        csk::PhotonPass<SppmPhoton> const photon_pass(dev);
+        csk::PhotonDeposits<VisiblePoint> const vp_pass(dev);
+        csk::PhotonDeposits<SppmPhoton> const photon_pass(dev);
         fill(vp_pass, d);
         fill(photon_pass, d);
         if (error.empty() && (!vp_map.build(vp_pass, radius(kDeposited)) ||

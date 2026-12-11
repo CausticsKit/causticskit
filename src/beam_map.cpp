@@ -28,7 +28,8 @@
 
 RTC_NAMESPACE_USE // an Embree built with EMBREE_API_NAMESPACE
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
 static_assert(CSK_BUILD_QUALITY_LOW == int{RTC_BUILD_QUALITY_LOW} &&
                   CSK_BUILD_QUALITY_MEDIUM == int{RTC_BUILD_QUALITY_MEDIUM} &&
@@ -120,7 +121,7 @@ bool beam_neighbour_cb(RTCPointQueryFunctionArguments* args) {
 
 } // namespace
 
-struct CSKBeamMapImpl::State {
+struct CpuBeamMap::State {
     State(CSKDeviceImpl* d, CSKBeamMapDesc const& dd)
         : device(d), desc(dd), headers(d), records(d), times(d), pieces(d), prims(d) {}
     ~State() {
@@ -449,8 +450,14 @@ struct CSKBeamMapImpl::State {
     std::string why;
 };
 
-CSKBeamMapImpl::CSKBeamMapImpl(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
-    : Object(d), s_(std::make_unique<State>(d, desc)) {
+void check_beam_build(Object const& map, Store const* store, float max_radius, char const* what) {
+    check_store(map, store, what);
+    if (!(max_radius > 0.0f))
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, std::string(what) + ": max_radius <= 0");
+}
+
+CpuBeamMap::CpuBeamMap(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
+    : CSKBeamMapImpl(d), s_(std::make_unique<State>(d, desc)) {
     State& s = *s_;
     if (desc.rtc_device) {
         s.rtc = static_cast<RTCDevice>(desc.rtc_device);
@@ -467,14 +474,17 @@ CSKBeamMapImpl::CSKBeamMapImpl(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
     rtcSetDeviceErrorFunction(s.rtc, State::on_error, &s);
 }
 
-CSKBeamMapImpl::~CSKBeamMapImpl() = default;
+CpuBeamMap::~CpuBeamMap() = default;
 
-void CSKBeamMapImpl::clear() noexcept {
+void CpuBeamMap::clear() noexcept {
     s_->generation = csk::detail::next_generation();
     s_->clear();
 }
 
-void CSKBeamMapImpl::build(CSKPassImpl& pass, float max_radius) {
+void CpuBeamMap::build(CSKBeamDepositsImpl* store, float max_radius) {
+    clear();
+    check_beam_build(*this, store, max_radius, "cskBeamMapBuild");
+    Pass& pass = static_cast<CpuStore<CSKBeamDepositsImpl>&>(*store).p;
     State& s = *s_;
     auto const start = std::chrono::steady_clock::now();
     csk::detail::Joined j = pass.take().join();
@@ -516,7 +526,7 @@ void CSKBeamMapImpl::build(CSKPassImpl& pass, float max_radius) {
     }
 }
 
-CSKBeamMapData CSKBeamMapImpl::data() const {
+CSKBeamMapData CpuBeamMap::data() const {
     State const& s = *s_;
     return {static_cast<CSKBeamHeader const*>(static_cast<void const*>(s.headers.data())),
             s.records.data(),
@@ -526,11 +536,13 @@ CSKBeamMapData CSKBeamMapImpl::data() const {
             s.n,
             s.record_bytes,
             s.generation,
+            0,
+            nullptr,
             s.desc.pixel_footprint};
 }
 
 // One ray over the window.
-void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const {
+void CpuBeamMap::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const {
     csk::beam::Query const b{{q.origin[0], q.origin[1], q.origin[2]},
                              {q.dir[0], q.dir[1], q.dir[2]},
                              q.t_near,
@@ -549,4 +561,5 @@ void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, v
                user);
 }
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

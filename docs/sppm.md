@@ -41,7 +41,7 @@ Per iteration, after the camera pass has found the visible points:
 
 ```cpp
 for (i : pixels) cull.mark(vp[i], px[i].r);   // csk::CullMask mask(dev, r0); cull = mask.view()
-csk::PhotonPass<csk::RgbPhoton> pass(dev);    // capacity from the memory budget
+csk::PhotonDeposits<csk::RgbPhoton> pass(dev); // capacity from the memory budget
 // the photon walk, its blocks on any threads: store only where the mask keeps
     if (cull.keeps(d.pos)) block.push(d, rec);
 map.build(pass, csk::Radius::per_query());
@@ -81,7 +81,7 @@ are called on the calling thread, may run parallel loops inside, and must not th
 `run_passes`: S0's iterations are small.
 
 A GPU host runs the same loop on the device: `gmap.run_passes(deposits, n, radius, trace,
-gather)` with a `csk::gpu::Deposits`; `trace` launches the range's waves into the store's
+gather)` with a GPU `csk::PhotonDeposits`; `trace` launches the range's waves into the store's
 slots and compacts each. A store that outgrows its capacity is retried as a build out of room
 is; while it may be, `compact(count)` returns false without an error, and `trace` may stop.
 
@@ -90,7 +90,7 @@ is; while it may be, `compact(count)` returns false without an error, and `trace
 Per iteration, the visible points are the map:
 
 ```cpp
-csk::PhotonPass<uint32_t> points(dev);         // the record: the pixel's index (pbrt: SPPMPixel*)
+csk::PhotonDeposits<uint32_t> points(dev);     // the record: the pixel's index (pbrt: SPPMPixel*)
 {
     auto block = points.block(0);
     for (i : pixels) block.push({vp[i], px[i].r}, i);
@@ -108,14 +108,14 @@ csk::gather(view, csk::Query{x}, csk::Kernel::Uniform, [&](uint32_t j, float) {
 A point query (`Query::r` = 0) finds every visible point within its own radius.
 
 On a GPU the photon walk need not gather where it deposits. It can store its deposits in a
-`csk::gpu::Deposits` store, as the photon-storing style does, and let the visible points' map
+GPU `csk::PhotonDeposits` store, as the photon-storing style does, and let the visible points' map
 find every (deposit, visible point) pair, by the kd walk or, under an IAS or GAS, on the RT
 cores through the library's own OptiX module. The host's kernel then credits the pairs:
 
 ```cpp
-csk::gpu::Pairs pairs(gpu);
-gmap.find_pairs(csk::gpu::Queries(store.arrays()), pairs, [&](uint64_t, uint64_t) {
-    credit<<<blocks, threads, 0, stream>>>(pairs.view(), csk::gpu::records(store.arrays()),
+csk::GpuPairs pairs(gpu);
+gmap.find_pairs(csk::GpuQueries(store.arrays()), pairs, [&](uint64_t, uint64_t) {
+    credit<<<blocks, threads, 0, stream>>>(pairs.view(), csk::records(store.arrays()),
                                            gmap.records<uint32_t>());
 });
 // credit, pair k: the deposit deposits[view.query(k)] with host_bits(view.query(k)), the

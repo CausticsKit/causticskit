@@ -27,7 +27,7 @@ struct NodeMap {
     }
 };
 
-// A beam map's pieces and its windows (cskGpuBeamMapFindPairs), plain fields as NodeMap's.
+// A beam map's pieces and its windows (cskBeamMapFindPairs), plain fields as NodeMap's.
 struct BeamFind {
     beam::GpuPiece const* pieces;
     PhotonTime const* times;
