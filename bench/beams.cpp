@@ -70,7 +70,7 @@ void build(benchmark::State& state, uint32_t n, uint32_t threads, bool timed,
     csk::DeviceDesc dd;
     dd.threads = threads;
     csk::Device const dev(dd);
-    csk::BeamDeposits<RgbBeam> const pass(dev, n, timed);
+    csk::BeamDeposits<RgbBeam> const pass(dev, {.timed = timed, .capacity = n});
     csk::BeamMapDesc bd;
     bd.build_quality = quality;
     csk::BeamMap map(dev, bd);
@@ -97,7 +97,7 @@ struct Scene {
     bool ok;
 
     explicit Scene(uint32_t n) : q(kQueries) {
-        csk::BeamDeposits<RgbBeam> const pass(dev, n);
+        csk::BeamDeposits<RgbBeam> const pass(dev, {.capacity = n});
         fill(pass, beams(n));
         ok = map.build(pass, 1.0f);
         view = map.view<RgbBeam>();

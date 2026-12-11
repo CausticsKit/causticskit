@@ -84,7 +84,7 @@ csk::PhotonDeposits<RgbPhoton> deposits(csk::Device const& d, uint32_t n, bool t
     std::mt19937 rng(n);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     auto const u = [&] { return u01(rng); };
-    csk::PhotonDeposits<RgbPhoton> pass(d, 0, timed);
+    csk::PhotonDeposits<RgbPhoton> pass(d, cpu_desc(timed));
     {
         auto b = pass.block(0);
         for (uint32_t i = 0; i < n; ++i) {
@@ -197,7 +197,7 @@ std::vector<Stored> deposits(uint32_t n) {
 // The CPU's map of a wave's deposits, with their times if `timed`.
 csk::PhotonMap cpu_map(csk::Device const& d, std::vector<Stored> const& w, csk::Radius const& r,
                        bool timed = false) {
-    csk::PhotonDeposits<RgbPhoton> pass(d, 0, timed);
+    csk::PhotonDeposits<RgbPhoton> pass(d, cpu_desc(timed));
     {
         auto b = pass.block(0);
         for (Stored const& s : w)
@@ -275,7 +275,7 @@ csk::BeamMap cpu_beams(csk::Device const& d, uint32_t n, bool timed = false,
     std::mt19937 rng(n);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     auto const u = [&] { return u01(rng); };
-    csk::BeamDeposits<RgbBeam> pass(d, 0, timed);
+    csk::BeamDeposits<RgbBeam> pass(d, cpu_desc(timed));
     {
         auto b = pass.block(0);
         for (uint32_t i = 0; i < n; ++i) {
@@ -648,6 +648,33 @@ TEST(GpuPhotonMap, FindsTheCpuBuildsKnnRadii) {
         }
         EXPECT_EQ(cudaGetLastError(), cudaSuccess);
     }
+}
+
+// A CPU map keeps its knn_device alive, and a run's build finds its radii there too.
+TEST(GpuPhotonMap, KnnDeviceLivesWithItsMap) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    Refuser h;
+    csk::Device gd = on(0, nullptr, nullptr, &h);
+    ASSERT_TRUE(gd);
+    csk::PhotonMapDesc md;
+    md.knn_device = gd.get();
+    csk::PhotonMap m(dev, md);
+    gd = {};
+    std::vector<Stored> const w = deposits(3000);
+    csk::PhotonDeposits<RgbPhoton> const pass(dev);
+    std::vector<unsigned char> used;
+    ASSERT_TRUE(m.run_passes(
+        pass, w.size(), csk::Radius::knn(),
+        [&](uint64_t first, uint64_t last) {
+            auto b = pass.block(static_cast<uint32_t>(first));
+            for (uint64_t i = first; i < last; ++i)
+                b.push(w[i].d, w[i].record, w[i].t);
+        },
+        [&](uint64_t, uint64_t) { used = map_bytes(m); }));
+    EXPECT_EQ(h.allocs, 2);
+    EXPECT_TRUE(used == map_bytes(cpu_map(dev, w, csk::Radius::knn())));
 }
 
 // Plan-m3 graft 12: a PerQuery map's radii are its queries', so it has no boxes; it is copied
@@ -1276,7 +1303,7 @@ void expect_kd_order(csk::Device const& dev, csk::Device const& gd, Refuser& h, 
     }
     EXPECT_EQ(device_bytes(dn.get(), n), host_bytes(nodes.data(), n));
     if (accel == CSK_GPU_ACCEL_NONE && n) { // over a store, which the device holds already
-        csk::PhotonDeposits<RgbPhoton> dep(gd, 0, false, n);
+        csk::PhotonDeposits<RgbPhoton> dep(gd, gpu_desc(n));
         DeviceArray<Stored> const st(w);
         queue_stores(dep.slots(), st.get(), n, nullptr);
         ASSERT_TRUE(dep.compact(n));
@@ -1443,7 +1470,7 @@ TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
                                 download(reinterpret_cast<PhotonTime const*>(d.times), n).data()),
                             widths(w, v.nodes, v.records, v.times));
                         if (accel == CSK_GPU_ACCEL_NONE && n == 3000) { // over a store
-                            csk::PhotonDeposits<RgbPhoton> dep(gd, 0, true, n);
+                            csk::PhotonDeposits<RgbPhoton> dep(gd, gpu_desc(n, true));
                             DeviceArray<Stored> const st(w);
                             queue_stores(dep.slots(), st.get(), n, nullptr);
                             ASSERT_TRUE(dep.compact(n));
@@ -1482,8 +1509,8 @@ TEST(GpuPhotonMap, BuildEmptiesTheStore) {
         queue_stores(dep.slots(), from ? from : stored.get(), n, nullptr);
         return dep.compact(n);
     };
-    csk::PhotonDeposits<RgbPhoton> dep(gd, 0, false, n), timed(gd, 0, true, n),
-        small(gd, n - 1, false, n), others(other, 0, false, n);
+    csk::PhotonDeposits<RgbPhoton> dep(gd, gpu_desc(n)), timed(gd, gpu_desc(n, true)),
+        small(gd, gpu_desc(n, false, n - 1)), others(other, gpu_desc(n));
     ASSERT_TRUE(compact(dep));
     ASSERT_TRUE(compact(timed));
     ASSERT_TRUE(compact(others));
@@ -1690,7 +1717,7 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
     csk::Device const gd = gpu_device(optix.context, &h);
     uint32_t const n = 1000;
     DeviceArray<Stored> const stored(deposits(n));
-    csk::PhotonDeposits<RgbPhoton> dep(gd, 0, false, n);
+    csk::PhotonDeposits<RgbPhoton> dep(gd, gpu_desc(n));
     auto const compact = [&] {
         queue_stores(dep.slots(), stored.get(), n, nullptr);
         return dep.compact(n);
@@ -1736,7 +1763,7 @@ TEST(GpuPhotonMap, EachBuildRefusalCanBeRetried) {
     for (uint32_t i = 0; i < n; ++i)
         tw[i].t = {static_cast<float>(i) / n, 0.0f};
     DeviceArray<Stored> const timed_stored(tw);
-    csk::PhotonDeposits<RgbPhoton> timed(gd, 0, true, n);
+    csk::PhotonDeposits<RgbPhoton> timed(gd, gpu_desc(n, true));
     for (CSKGpuAccel const accel : kAccels) {
         SCOPED_TRACE(testing::Message() << "timed, accel " << accel);
         bool const none = accel == CSK_GPU_ACCEL_NONE;
@@ -2318,7 +2345,7 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
     csk::BeamMap const cpu = cpu_beams(dev, w);
     BeamMapView<RgbBeam> const v = cpu.view<RgbBeam>();
     ASSERT_EQ(v.n, n);
-    csk::BeamDeposits<RgbBeam> dep(gd, 0, false, n);
+    csk::BeamDeposits<RgbBeam> dep(gd, gpu_desc(n));
     ASSERT_TRUE(compact(dep, stored.get()));
     csk::BeamArrays<RgbBeam> const a = dep.arrays();
     uint32_t last = 0;
@@ -2361,7 +2388,7 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
         EXPECT_EQ(g.size(), 0u);
         EXPECT_EQ(g.generation(), 0u);
     };
-    csk::BeamDeposits<RgbBeam> others(other, 0, false, n);
+    csk::BeamDeposits<RgbBeam> others(other, gpu_desc(n));
     ASSERT_TRUE(compact(others, stored.get()));
     refused(g.build(dep, 0.0f), CSK_ERROR_INVALID_ARGUMENT);
     refused(g.build(others, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
@@ -2503,7 +2530,7 @@ TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
                     std::vector<beam::Header> headers;
                     std::vector<RgbBeam> records;
                     std::vector<PhotonTime> times;
-                    csk::BeamDeposits<RgbBeam> pass(dev, 0, true);
+                    csk::BeamDeposits<RgbBeam> pass(dev, cpu_desc(true));
                     {
                         auto b = pass.block(0);
                         for (Appended const& a : w) {
@@ -2585,7 +2612,7 @@ TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
                                                kCub));
                         if (n != 3375 || c.timed != Timed::All)
                             continue;
-                        csk::BeamDeposits<RgbBeam> store(gd, 0, true, n);
+                        csk::BeamDeposits<RgbBeam> store(gd, gpu_desc(n, true));
                         DeviceArray<Appended> const st(w);
                         queue_appends(store.slots(), st.get(), n, nullptr);
                         ASSERT_TRUE(store.compact());
@@ -2656,7 +2683,7 @@ TEST(GpuBeamMap, EachBuildRefusalCanBeRetried) {
     uint32_t const n = 1000;
     DeviceArray<Appended> const stored(timed_beams(n, Timed::Most));
     for (bool const timed : {false, true}) {
-        csk::BeamDeposits<RgbBeam> dep(gd, 0, timed, n);
+        csk::BeamDeposits<RgbBeam> dep(gd, gpu_desc(n, timed));
         auto const compact = [&] {
             queue_appends(dep.slots(), stored.get(), n, nullptr);
             return dep.compact();
@@ -3301,7 +3328,7 @@ TEST(GpuPicks, OverlapInOneMap) {
 namespace {
 
 // What plan-m5 GH3d's work gives where it is documented in order: each store
-// (causticskit.h:271-272), each download, as the CPU map it builds, and the credits' sums.
+// (cskPhotonDepositsCompact), each download, as the CPU map it builds, and the credits' sums.
 struct Work {
     std::vector<unsigned char> stores, maps;
     std::vector<uint64_t> sums;
@@ -3330,7 +3357,7 @@ Work work(OptixDeviceContext optix, uint32_t n) {
                 0.25f * static_cast<float>((i + n) % 7)};
     DeviceArray<Stored> const stored(deposits(n));
     DeviceArray<Credit> const credited(c);
-    csk::PhotonDeposits<RgbPhoton> dep(gd, 0, false, n);
+    csk::PhotonDeposits<RgbPhoton> dep(gd, gpu_desc(n));
     csk::PhotonMap g(gd);
     csk::Guide gg(gd);
     EXPECT_TRUE(gg.upload(pairs));
@@ -3368,7 +3395,7 @@ Work work(OptixDeviceContext optix, uint32_t n) {
 
 } // namespace
 
-// Plan-m5 GH3d (causticskit.h:18-19): separate objects may be used from separate threads. Two
+// Plan-m5 GH3d (causticskit.h's head): separate objects may be used from separate threads. Two
 // threads, each with a GPU device, stream, OptiX context, objects and inputs of its own on one GPU,
 // give what each gives alone where that is documented in order; the inputs differ, so state the
 // objects share would show. The structures' bytes are not compared (PLAN.md 7). It finds

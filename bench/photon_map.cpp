@@ -136,7 +136,7 @@ void build_lib(benchmark::State& state, Dist dist, uint32_t n, Policy policy, ui
     dd.threads = threads;
     csk::Device const dev(dd);
     bool const timed = policy == kTimedKnn;
-    csk::PhotonDeposits<RgbPhoton> const pass(dev, n, timed);
+    csk::PhotonDeposits<RgbPhoton> const pass(dev, {.timed = timed, .capacity = n});
     csk::PhotonMap map(dev);
     csk::Radius const r = radius(policy);
     for (auto _ : state) {
@@ -166,7 +166,7 @@ struct LookupMap {
     std::string error;
 
     LookupMap(Dist dist, uint32_t n, uint32_t k) : density(k), q(kQueries) {
-        csk::PhotonDeposits<RgbPhoton> const pass(dev, n);
+        csk::PhotonDeposits<RgbPhoton> const pass(dev, {.capacity = n});
         fill(pass, Deposits(dist, n), false);
         if (!map.build(pass, csk::Radius::knn(k, kSceneRadius))) {
             error = "the build failed";
@@ -454,7 +454,7 @@ void push(benchmark::State& state, D const& d, uint32_t n, uint32_t size, bool t
           Policy policy) {
     PbrtPool pool(static_cast<uint32_t>(cpus()));
     csk::Device const dev(csk::DeviceDesc{});
-    csk::PhotonDeposits<R> const pass(dev, 0, timed);
+    csk::PhotonDeposits<R> const pass(dev, {.timed = timed});
     csk::PhotonMap map(dev);
     csk::Radius const r = radius(policy);
     auto task = [&](uint32_t b) { push_block(pass, d, timed, b, size); };

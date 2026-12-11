@@ -22,7 +22,7 @@ namespace {
 // random normals.
 template <class F> void with_map(OptixDeviceContext context, Rng& rng, F&& f) {
     csk::Device dev(csk::DeviceDesc::defaults());
-    csk::PhotonDeposits<RgbPhoton> pass(dev, 0, false);
+    csk::PhotonDeposits<RgbPhoton> pass(dev);
     {
         auto block = pass.block(0);
         std::vector<Vec3f> centers(16);

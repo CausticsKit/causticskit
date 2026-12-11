@@ -437,7 +437,7 @@ TEST(Guide, ResetReturnsToThePriors) {
 
 // A refusal at any of the build's reservations, and at every later one when persistent, or by
 // the budget, leaves the guide empty and its bytes returned, Pairs' and Power's; the host then
-// falls back to Power (causticskit.h:462-465).
+// falls back to Power (cskGuideBuild).
 TEST(Guide, RefusedMemoryLeavesItEmpty) {
     Rng rng(8);
     Scene const sc = scene(rng, 3, 3);

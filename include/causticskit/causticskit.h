@@ -222,6 +222,7 @@ static inline void cskDepositsDescInit(CSKDepositsDesc* d) {
 typedef struct CSKPhotonDepositsImpl* CSKPhotonDeposits;
 typedef struct CSKBeamDepositsImpl* CSKBeamDeposits;
 
+/* desc NULL: cskDepositsDescInit's. */
 CSK_API CSKPhotonDeposits cskNewPhotonDeposits(CSKDevice device,
                                                const CSKDepositsDesc* desc) CSK_NOEXCEPT;
 CSK_API void cskRetainPhotonDeposits(CSKPhotonDeposits deposits) CSK_NOEXCEPT;
@@ -385,9 +386,10 @@ typedef struct CSKGpuAccelDesc {
 /* A field its device does not use is ignored. */
 typedef struct CSKPhotonMapDesc {
     uint32_t size;
-    /* CPU: a GPU device that finds Knn radii (<= 64 neighbours), which the map keeps alive;
-       the map is the CPU's bit for bit but where a squared distance is subnormal. What fails
-       there is a warning, and the CPU finds them. NULL: the CPU. */
+    /* CPU: a GPU device that finds Knn radii (<= 64 neighbours). The map keeps it alive, so
+       its CUDA objects must outlive the map. The map is the CPU's bit for bit but where a
+       squared distance is subnormal. What fails there is a warning, and the CPU finds them.
+       NULL: the CPU. */
     CSKDevice knn_device;
     CSKBuildQuality build_quality; /* GPU (HIGH) */
     CSKGpuAccelDesc gpu;

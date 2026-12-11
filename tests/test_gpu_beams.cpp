@@ -206,7 +206,7 @@ TEST(GpuBeams, KeepsKeyOrderAcrossWaves) {
     csk::Device gdev = on(s);
     uint32_t const slots = 1000, sizes[] = {1000, 637, 1000, 1};
     for (bool const timed : {false, true}) {
-        Beams b(gdev, 4 * slots, timed, slots);
+        Beams b(gdev, gpu_desc(slots, timed, 4 * slots));
         ASSERT_TRUE(b);
         csk::BeamSlots<RgbBeam> const v = b.slots();
         EXPECT_EQ(v.n, slots);
@@ -250,8 +250,8 @@ TEST(GpuBeams, DownloadIsTheHostsPushesInKeyOrder) {
     csk::Device gdev = on(s, &cpu);
     uint32_t const slots = 1000, waves = 3;
     for (bool const timed : {false, true}) {
-        Beams b(gdev, 0, timed, slots);
-        csk::BeamDeposits<RgbBeam> from_gpu(cpu, 0, timed), from_host(cpu, 0, timed);
+        Beams b(gdev, gpu_desc(slots, timed));
+        csk::BeamDeposits<RgbBeam> from_gpu(cpu, cpu_desc(timed)), from_host(cpu, cpu_desc(timed));
         for (uint32_t k = 0; k < waves; ++k) {
             std::vector<Appended> const w = wave(slots, 100 + k);
             uint32_t const block = waves - 1 - k;
@@ -272,8 +272,8 @@ TEST(GpuBeams, DownloadIsTheHostsPushesInKeyOrder) {
 
         OnDevice const on_device(b, wave(8, 7, true), s);
         ASSERT_TRUE(b.compact());
-        csk::BeamDeposits<RgbBeam> other_timing(cpu, 0, !timed);
-        csk::BeamDeposits<float> other_record(cpu, 0, timed);
+        csk::BeamDeposits<RgbBeam> other_timing(cpu, cpu_desc(!timed));
+        csk::BeamDeposits<float> other_record(cpu, cpu_desc(timed));
         for (CSKBeamDeposits p : {other_timing.get(), other_record.get(), CSKBeamDeposits{}}) {
             EXPECT_FALSE(cskBeamDepositsDownload(b.get(), p, 0));
             EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
@@ -302,7 +302,7 @@ TEST(GpuBeams, GrowsItsSlotsAndStore) {
     };
     gd.error_user = &seen;
     csk::Device gdev(gd);
-    Beams b(gdev, 100, false, 100);
+    Beams b(gdev, gpu_desc(100, false, 100));
     ASSERT_TRUE(b);
     Store want;
     // appends of 50, 250 (slots to 250, store to 300), 300 (slots to 500, store to 600), 30
@@ -351,7 +351,7 @@ TEST(GpuBeams, KeepsKeyOrderAcrossCubsTiles) {
     csk::Device gdev = on(s);
     uint32_t const n = (1u << 17) + 3;
     for (bool const timed : {false, true}) {
-        Beams b(gdev, 0, timed, n);
+        Beams b(gdev, gpu_desc(n, timed));
         ASSERT_TRUE(b);
         std::vector<Appended> const w = wave(n, 40 + timed);
         OnDevice const on_device(b, w, s);
@@ -467,7 +467,8 @@ TEST(GpuBeams, MemoryIsTheSlotsTheStoreAndCubsScratch) {
             hook.made.clear();
             std::size_t total = 0;
             {
-                Beams b(gdev, static_cast<int64_t>(capacity), timed, static_cast<uint32_t>(n));
+                Beams b(gdev,
+                        gpu_desc(static_cast<uint32_t>(n), timed, static_cast<int64_t>(capacity)));
                 ASSERT_TRUE(b);
                 std::multiset<std::size_t> made(hook.made.begin(), hook.made.end());
                 ASSERT_EQ(made.size(), want.size() + 1);
@@ -491,7 +492,8 @@ TEST(GpuBeams, MemoryIsTheSlotsTheStoreAndCubsScratch) {
             EXPECT_TRUE(hook.live.empty());
             ASSERT_TRUE(gdev.set_memory_budget(static_cast<int64_t>(total) - 1));
             {
-                Beams b(gdev, static_cast<int64_t>(capacity), timed, static_cast<uint32_t>(n));
+                Beams b(gdev,
+                        gpu_desc(static_cast<uint32_t>(n), timed, static_cast<int64_t>(capacity)));
                 EXPECT_FALSE(b);
                 EXPECT_EQ(gdev.error(), CSK_ERROR_OUT_OF_MEMORY);
             }
@@ -519,7 +521,7 @@ TEST(GpuBeams, EachRefusalLeavesItAsItWas) {
         EXPECT_EQ(each_refusal(
                       r, gdev,
                       [&] {
-                          b = Beams(gdev, 100, false, 100);
+                          b = Beams(gdev, gpu_desc(100, false, 100));
                           return bool(b);
                       },
                       [&] { EXPECT_EQ(r.held, 0); }),
@@ -600,7 +602,7 @@ TEST(GpuBeams, RefusesWhatItCannotHold) {
     EXPECT_EQ(cskNewBeamDeposits(gdev.get(), nullptr), nullptr);
     EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
 
-    Beams b(gdev, 0, false, 8);
+    Beams b(gdev, gpu_desc(8));
     CSKGpuBeamSlots slots{};
     CSKGpuBeamArrays arrays{};
     EXPECT_FALSE(cskBeamDepositsGetSlots(b.get(), nullptr));

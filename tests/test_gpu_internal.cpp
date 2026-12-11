@@ -457,7 +457,7 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
             return m;
         };
         csk::PhotonMap const three = cpu(3), four = cpu(4);
-        csk::PhotonDeposits<RgbPhoton> dep(g, 0, false, 4);
+        csk::PhotonDeposits<RgbPhoton> dep(g, {.slots = 4});
         {
             PhotonSlots<RgbPhoton> const s = dep.slots();
             std::vector<PhotonNode> nodes(4);

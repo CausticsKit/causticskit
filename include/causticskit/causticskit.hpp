@@ -109,6 +109,13 @@ static_assert(sizeof(CSKBeamQuery) == sizeof(beam::Query) &&
               "the C ABI's beam query");
 static_assert(sizeof(CSKBeamHit) == sizeof(beam::Hit), "the C ABI's beam hit");
 
+// CSKDepositsDesc's fields but record_bytes, which is the record's size.
+struct DepositsDesc {
+    bool timed = false;
+    int64_t capacity = 0;
+    uint32_t slots = 0;
+};
+
 namespace detail {
 
 inline beam::PixelFootprint footprint(CSKPixelFootprint const& f) {
@@ -167,10 +174,8 @@ template <class R, class H> class Deposits : public StoreHandle<H> {
 
   public:
     Deposits() = default;
-    // capacity: deposits; 0 derives it from the budget (CPU) or takes slots (GPU). slots: a
-    // GPU wave's (CSKDepositsDesc).
-    explicit Deposits(Device const& d, int64_t capacity = 0, bool timed = false, uint32_t slots = 0)
-        : StoreHandle<H>(make(d, capacity, timed, slots)), timed_(timed) {}
+    explicit Deposits(Device const& d, DepositsDesc const& desc = {})
+        : StoreHandle<H>(make(d, desc)), timed_(desc.timed) {}
 
     // A CPU store's block.
     class Block {
@@ -235,13 +240,13 @@ template <class R, class H> class Deposits : public StoreHandle<H> {
     }
 
   private:
-    static typename Api::C make(Device const& d, int64_t capacity, bool timed, uint32_t slots) {
+    static typename Api::C make(Device const& d, DepositsDesc const& desc) {
         CSKDepositsDesc dd;
         cskDepositsDescInit(&dd);
         dd.record_bytes = sizeof(R);
-        dd.capacity = capacity;
-        dd.timed = timed;
-        dd.slots = slots;
+        dd.timed = desc.timed;
+        dd.capacity = desc.capacity;
+        dd.slots = desc.slots;
         return Api::make(d.get(), &dd);
     }
 

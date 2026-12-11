@@ -15,14 +15,14 @@ CSK_NAMESPACE_BEGIN
 namespace detail {
 
 struct GpuBeamMap final : CSKBeamMapImpl {
-    GpuBeamMap(CSKDeviceImpl* d, MapDesc const& desc);
+    GpuBeamMap(CSKDeviceImpl* d, CSKBeamMapDesc const& desc);
 
     // A failure leaves the map empty.
-    void upload(CSKBeamMapData const& cpu) override;
+    void upload(CSKBeamMapData const& cpu);
     void build(CSKBeamDepositsImpl* store, float max_radius) override;
-    void build_arrays(CSKGpuBeamArrays const* a, float max_radius) override;
+    void build_arrays(CSKGpuBeamArrays const* a, float max_radius);
     void find_pairs(CSKGpuBeamQueries const& q, CSKGpuPairsImpl& p, CSKRangeFunction use,
-                    void* user) const override;
+                    void* user) const;
     void clear() noexcept override;
     CSKBeamMapData data() const override { return data_; }
     MapDesc const& desc() const { return desc_; }
@@ -45,6 +45,8 @@ struct GpuBeamMap final : CSKBeamMapImpl {
     void piece_tree(Box const* boxes, uint32_t n, std::string const& at);
 
     MapDesc desc_;
+    uint32_t np_;
+    CSKPixelFootprint footprint_;
     GpuMap map_;
     DeviceMemory pieces_, tree_;
     uint32_t n_pieces_ = 0;

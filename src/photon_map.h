@@ -29,17 +29,12 @@ void check_build(Object const& map, Store const* store, CSKRadiusDesc const* rad
                  char const* what);
 void check_radius(CSKRadiusDesc const* radius);
 
-struct CpuPhotonMap;
-
 } // namespace detail
 CSK_NAMESPACE_END
 
 CSK_API_NAMESPACE_BEGIN
 
-struct CSKGpuPairsImpl;
-struct CSKGuideImpl;
-
-// Each call throws a Failure; a GPU-only one refuses on a CPU map.
+// The calls of both devices; each throws a Failure.
 struct CSKPhotonMapImpl : csk::detail::Object {
     using Object::Object;
 
@@ -50,25 +45,6 @@ struct CSKPhotonMapImpl : csk::detail::Object {
     virtual void run(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* radius, uint64_t count,
                      CSKRangeFunction trace, CSKRangeFunction use, void* user) = 0;
     virtual CSKPhotonMapData data() const = 0;
-
-    virtual void build_arrays(CSKGpuPhotonArrays const*, CSKRadiusDesc const*) {
-        csk::detail::wrong_device("cskPhotonMapBuildArrays");
-    }
-    virtual void upload(csk::detail::CpuPhotonMap const&) {
-        csk::detail::wrong_device("cskPhotonMapUpload");
-    }
-    virtual void download(csk::detail::CpuPhotonMap&) const {
-        csk::detail::wrong_device("cskPhotonMapDownload");
-    }
-    virtual void copy_from(CSKPhotonMapImpl const&) {
-        csk::detail::wrong_device("cskPhotonMapCopyFrom");
-    }
-    virtual void find_pairs(CSKGpuQueries const&, CSKGpuPairsImpl&, CSKRangeFunction, void*) const {
-        csk::detail::wrong_device("cskPhotonMapFindPairs");
-    }
-    virtual void pick(CSKGpuQueries const&, CSKGpuPickDesc const&, CSKGuideImpl const*) const {
-        csk::detail::wrong_device("cskPhotonMapPick");
-    }
 };
 
 CSK_API_NAMESPACE_END

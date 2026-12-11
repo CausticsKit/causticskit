@@ -15,7 +15,9 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-GpuBeamMap::GpuBeamMap(CSKDeviceImpl* d, MapDesc const& desc) : CSKBeamMapImpl(d), desc_(desc) {
+GpuBeamMap::GpuBeamMap(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
+    : CSKBeamMapImpl(d), desc_{desc.gpu, desc.build_quality}, np_(desc.np),
+      footprint_(desc.pixel_footprint) {
     // cskBeamMapFindPairs' any-hit (optix_pairs.cu)
     if (desc_.geometry_flags == CSK_GPU_GEOMETRY_FLAGS_DEFAULT)
         desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;
@@ -178,11 +180,10 @@ void GpuBeamMap::make(CSKGpuBeamArrays const& a, float max_radius, char const* w
             csk::detail::check_cuda(cudaMemsetAsync(found.get(), 0, found.bytes(), s),
                                     "cudaMemsetAsync");
             auto* const flags = static_cast<uint32_t*>(found.get());
-            csk::detail::check_cuda(
-                csk::detail::beam_check(map_.items.get(), n,
-                                        csk::detail::footprint(desc_.pixel_footprint), a.times,
-                                        flags, s),
-                (w + "the beams' check").c_str());
+            csk::detail::check_cuda(csk::detail::beam_check(map_.items.get(), n,
+                                                            csk::detail::footprint(footprint_),
+                                                            a.times, flags, s),
+                                    (w + "the beams' check").c_str());
             uint32_t seen[2]; // a refused beam, the timed
             csk::detail::read_back(device, seen, flags, sizeof(seen));
             if (seen[0])
@@ -197,7 +198,7 @@ void GpuBeamMap::make(CSKGpuBeamArrays const& a, float max_radius, char const* w
                                                         n * sizeof(csk::PhotonTime),
                                                         cudaMemcpyDeviceToDevice, s),
                                         "cudaMemcpyAsync");
-            build_pieces(n, csk::detail::footprint(desc_.pixel_footprint), what);
+            build_pieces(n, csk::detail::footprint(footprint_), what);
         }
     } catch (...) {
         csk::detail::drain(device);
@@ -212,7 +213,7 @@ void GpuBeamMap::make(CSKGpuBeamArrays const& a, float max_radius, char const* w
              csk::detail::next_generation(),
              map_.accel.handle(),
              desc_.accel == CSK_GPU_ACCEL_NONE ? nullptr : pieces_.get(),
-             desc_.pixel_footprint};
+             footprint_};
 }
 
 // beam_map.cpp set_time_radii over the map's beams into its times, from `in` (n_timed of them
@@ -222,8 +223,7 @@ void GpuBeamMap::widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_timed, f
                         std::string const& w) {
     using namespace csk::detail;
     auto const s = static_cast<cudaStream_t>(device->gpu->desc.stream);
-    uint32_t const kept = desc_.np + 1,
-                   M = static_cast<uint32_t>(time_neighbours(desc_.np, n_timed) - 1);
+    uint32_t const kept = np_ + 1, M = static_cast<uint32_t>(time_neighbours(np_, n_timed) - 1);
     std::size_t order_bytes = 0, heap_bytes = 0;
     uint32_t threads = 0;
     check_cuda(kd_order_bytes(n, order_bytes), (w + "the kd order").c_str());

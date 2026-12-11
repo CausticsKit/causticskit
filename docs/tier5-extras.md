@@ -74,7 +74,9 @@ camera time u weighs each deposit by its time kernel. `examples/cskref/motion.cp
 (`cskref motion`) is C5: C3's light and caster moving under a sensor that tracks them.
 
 ```cpp
-csk::PhotonDeposits<csk::RgbPhoton> pass(dev, 0, /*timed*/ true);
+csk::DepositsDesc desc;
+desc.timed = true;
+csk::PhotonDeposits<csk::RgbPhoton> pass(dev, desc);
 block.push({x}, rec, csk::PhotonTime{u_path, met_motion ? 0.0f : 1.0f});
 map.build(pass, csk::Radius::knn());                                 // timed: Knn only
 csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Cone, weight);

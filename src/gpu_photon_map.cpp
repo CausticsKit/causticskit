@@ -35,8 +35,8 @@ std::size_t node_offset(uint32_t record_bytes) {
 
 } // namespace
 
-GpuPhotonMap::GpuPhotonMap(CSKDeviceImpl* d, MapDesc const& desc)
-    : CSKPhotonMapImpl(d), desc_(desc), data_(empty_data()) {
+GpuPhotonMap::GpuPhotonMap(CSKDeviceImpl* d, CSKPhotonMapDesc const& desc)
+    : CSKPhotonMapImpl(d), desc_{desc.gpu, desc.build_quality}, data_(empty_data()) {
     // csk::optix's pick and gather need one any-hit call a primitive (optix_programs.h)
     if (desc_.geometry_flags == CSK_GPU_GEOMETRY_FLAGS_DEFAULT)
         desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;
@@ -225,8 +225,7 @@ void GpuPhotonMap::download(CpuPhotonMap& cpu) const {
 
 // The source's layout is made, and freed, in its context; the copy, by unified addressing (CUDA
 // Programming Guide §3.4.2.1), on this map's stream.
-void GpuPhotonMap::copy_from(CSKPhotonMapImpl const& other) {
-    auto const& from = static_cast<GpuPhotonMap const&>(other);
+void GpuPhotonMap::copy_from(GpuPhotonMap const& from) {
     if (from.data_.generation == data_.generation)
         return;
     Scope const there(*from.device->gpu);

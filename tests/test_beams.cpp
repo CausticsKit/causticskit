@@ -73,7 +73,7 @@ Vec3f normalize(Vec3f v) {
 csk::BeamDeposits<RgbBeam> fill(csk::Device const& d, std::vector<Header> const& hs,
                                 std::vector<csk::PhotonTime> const* ts = nullptr,
                                 uint32_t blocks = 1, int64_t capacity = 0) {
-    csk::BeamDeposits<RgbBeam> pass(d, capacity, ts != nullptr);
+    csk::BeamDeposits<RgbBeam> pass(d, {.timed = ts != nullptr, .capacity = capacity});
     std::size_t const per = (hs.size() + blocks - 1) / blocks;
     for (uint32_t b = 0; b < blocks; ++b) {
         auto block = pass.block(b);
@@ -800,7 +800,7 @@ TEST(Beams, FailedPassLeavesTheMapEmpty) {
     EXPECT_TRUE(gather(m, query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f)).empty());
 
     // An empty pass builds an empty map.
-    EXPECT_TRUE(m.build(csk::BeamDeposits<RgbBeam>(d, 0), kInf));
+    EXPECT_TRUE(m.build(csk::BeamDeposits<RgbBeam>(d), kInf));
     ASSERT_TRUE(cskBeamMapGetData(m.get(), &data));
     EXPECT_EQ(data.count, 0u);
     EXPECT_TRUE(newer(data.generation, generation));
@@ -935,7 +935,7 @@ TEST(Beams, BudgetRefusesTheBuild) {
 // library's Embree device's monitor. Embree may call it from several threads at once
 // (rtcSetDeviceMemoryMonitorFunction.md), so the k-th differs from run to run, as in Embree's
 // own randomised sweep (verify.cpp:5417); every run's build succeeds, or fails with
-// CSK_ERROR_OUT_OF_MEMORY, the map empty and the pass taken (causticskit.h:568-573).
+// CSK_ERROR_OUT_OF_MEMORY, the map empty and the pass taken (cskBeamMapBuild).
 TEST(Beams, RefusalAnywhere) {
     Beams const b = random_beams(500, 0.05f, 7);
     for (bool const persistent : {false, true}) {
@@ -1121,7 +1121,7 @@ TEST(Beams, WrapperSizeAndGeneration) {
     EXPECT_FALSE(m.build(fill(d, b.h, nullptr, 1, 10), kInf));
     EXPECT_EQ(m.size(), 0u);
     EXPECT_TRUE(newer(m.generation(), generation));
-    EXPECT_TRUE(m.build(csk::BeamDeposits<RgbBeam>(d, 0), kInf));
+    EXPECT_TRUE(m.build(csk::BeamDeposits<RgbBeam>(d), kInf));
     EXPECT_EQ(m.size(), 0u);
     EXPECT_TRUE(newer(m.generation(), generation));
 }

@@ -158,7 +158,9 @@ template <class F> Sink(F) -> Sink<F>;
 // deposits.
 inline Pass trace(csk::Device const& dev, csk::guide::GuideView const& g, Scene const& s,
                   uint32_t n, uint32_t seed, uint32_t k, uint64_t* offered = nullptr) {
-    Pass pass(dev, faults.capacity);
+    csk::DepositsDesc desc;
+    desc.capacity = faults.capacity;
+    Pass pass(dev, desc);
     uint32_t const block = 4096;
     uint64_t m = 0;
     for (uint32_t b = 0; b * block < n; ++b) { // blocks may be filled on any threads

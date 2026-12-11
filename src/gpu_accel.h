@@ -11,11 +11,9 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// A GPU map's desc: its structure's fields, and a beam map's.
+// A GPU map's structure.
 struct MapDesc : CSKGpuAccelDesc {
     CSKBuildQuality build_quality;
-    uint32_t np;
-    CSKPixelFootprint pixel_footprint;
 };
 
 // A failed OptiX call as a Failure naming it and its result (CSK_ERROR_DEVICE).

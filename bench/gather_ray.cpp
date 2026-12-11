@@ -218,7 +218,8 @@ struct Data {
     explicit Data(Input const& in) : error(in.error) {
         if (!error.empty())
             return;
-        csk::PhotonDeposits<RgbPhoton> const pass(dev, static_cast<int64_t>(in.d.size()));
+        csk::PhotonDeposits<RgbPhoton> const pass(dev,
+                                                  {.capacity = static_cast<int64_t>(in.d.size())});
         for (auto block = pass.block(0); csk::Deposit const& d : in.d)
             block.push(d, kRecord);
         if (!map.build(pass, in.radius)) {

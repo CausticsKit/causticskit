@@ -1,4 +1,6 @@
 // The C ABI's entry points: validate, call the device, and turn exceptions into errors.
+#include <causticskit/causticskit.h>
+
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -9,28 +11,21 @@
 #include <string>
 #include <utility>
 
+#include "beam_map.h"
 #include "cull_mask.h"
 #include "device.h"
 #include "guiding.h"
-#include "knn.h"
 #include "object.h"
 #include "pass.h"
 #include "photon_map.h"
-#if CSK_ENABLE_BEAMS
-#include "beam_map.h"
-#endif
-#include <causticskit/causticskit.h>
 #if CSK_ENABLE_GPU
+#include "gpu_beam_map.h"
 #include "gpu_beams.h"
 #include "gpu_cull_mask.h"
 #include "gpu_deposits.h"
 #include "gpu_guide.h"
 #include "gpu_pairs.h"
 #include "gpu_photon_map.h"
-#include "run_passes.h"
-#if CSK_ENABLE_BEAMS
-#include "gpu_beam_map.h"
-#endif
 #endif
 
 CSK_API_NAMESPACE_BEGIN
@@ -72,14 +67,53 @@ void check_device(csk::detail::Object const* a, csk::detail::Object const* b) {
     check(a->device == b->device, "the objects belong to different devices");
 }
 
-// A GPU-only call on a CPU device's object.
-void gpu_only(csk::detail::Object const* o, char const* call) {
-    if (!o->device->gpu)
-        csk::detail::wrong_device(call);
+// A call the object's device cannot do: checked before the arguments.
+[[noreturn]] void wrong_device(char const* call) {
+    throw csk::detail::Failure(CSK_ERROR_INVALID_OPERATION,
+                               std::string(call) + ": not on this kind of device");
 }
 void gpu_only(CSKDeviceImpl const* d, char const* call) {
     if (!d->gpu)
-        csk::detail::wrong_device(call);
+        wrong_device(call);
+}
+void cpu_only(CSKDeviceImpl const* d, char const* call) {
+    if (d->gpu)
+        wrong_device(call);
+}
+
+template <class H> struct Gpu; // a handle's GPU class
+#if CSK_ENABLE_GPU
+template <> struct Gpu<CSKPhotonDepositsImpl> {
+    using type = csk::detail::GpuPhotonDeposits;
+};
+template <> struct Gpu<CSKBeamDepositsImpl> {
+    using type = csk::detail::GpuBeamDeposits;
+};
+template <> struct Gpu<CSKPhotonMapImpl> {
+    using type = csk::detail::GpuPhotonMap;
+};
+template <> struct Gpu<CSKBeamMapImpl> {
+    using type = csk::detail::GpuBeamMap;
+};
+template <> struct Gpu<CSKGuideImpl> {
+    using type = csk::detail::GpuGuide;
+};
+#endif
+
+// A GPU-only call: f(o as its GPU class). f is generic, so a build without the GPU never
+// instantiates it.
+template <class H, class F> bool on_gpu(H* o, char const* call, F&& f) {
+    if (!o)
+        return false;
+    return guarded(o->device, false, [&] {
+        gpu_only(o->device, call);
+#if CSK_ENABLE_GPU
+        return f(static_cast<typename Gpu<H>::type&>(*o));
+#else
+        (void)f;
+        return false;
+#endif
+    });
 }
 
 // Device arrays of floats and words.
@@ -95,16 +129,6 @@ void check_queries(CSKGpuQueries const* q) {
           "CSKGpuQueries: a pointer or stride not a multiple of 4");
 }
 
-// Pairs exist only on a GPU device, which gpu_only checked first.
-csk::detail::Object const* pairs_object(CSKGpuPairs p) {
-#if CSK_ENABLE_GPU
-    return p;
-#else
-    (void)p;
-    csk::detail::wrong_device("pairs");
-#endif
-}
-
 #if CSK_ENABLE_BEAMS
 // A beam map's: a finite eye and angle >= 0.
 void check_footprint(CSKPixelFootprint const& f, char const* desc) {
@@ -118,7 +142,7 @@ void check_footprint(CSKPixelFootprint const& f, char const* desc) {
 
 #if CSK_ENABLE_GPU
 // A GPU map's structure (plan-m3 2.3; critic G15: OptiX's limits on the device).
-void check_accel(CSKDeviceImpl* d, CSKGpuAccelDesc const& a, CSKBuildQuality q, char const* desc) {
+void check_accel(CSKDeviceImpl* d, CSKGpuAccelDesc const& a, char const* desc) {
     std::string const w(desc);
     check(a.accel >= CSK_GPU_ACCEL_IAS && a.accel <= CSK_GPU_ACCEL_NONE,
           (w + ": unknown gpu.accel").c_str());
@@ -129,10 +153,13 @@ void check_accel(CSKDeviceImpl* d, CSKGpuAccelDesc const& a, CSKBuildQuality q, 
               (a.sbt_offset <= g.max_sbt_offset &&
                (g.visibility_mask_bits >= 32 || a.visibility_mask >> g.visibility_mask_bits == 0)),
           (w + ": gpu.sbt_offset or visibility_mask past OptiX's limits").c_str());
-    check(static_cast<uint32_t>(q) <= CSK_BUILD_QUALITY_HIGH,
-          (w + ": build_quality not LOW, MEDIUM or HIGH").c_str());
 }
 #endif
+
+void check_quality(CSKBuildQuality q, char const* desc) {
+    check(static_cast<uint32_t>(q) <= CSK_BUILD_QUALITY_HIGH,
+          (std::string(desc) + ": build_quality not LOW, MEDIUM or HIGH").c_str());
+}
 
 template <class T> void retain(T* o) noexcept {
     if (o)
@@ -164,14 +191,18 @@ CSKDevice creation_failed(CSKDeviceDesc const* desc, CSKError code, char const* 
 // The stores' calls, for either kind.
 
 template <class H> H* new_store(CSKDeviceImpl* d, CSKDepositsDesc const* desc) {
-    check_desc(desc, "CSKDepositsDesc: not initialized by cskDepositsDescInit");
-    check(desc->capacity >= 0, "CSKDepositsDesc: capacity < 0");
+    CSKDepositsDesc dd;
+    cskDepositsDescInit(&dd);
+    if (desc) {
+        check_desc(desc, "CSKDepositsDesc: not initialized by cskDepositsDescInit");
+        dd = *desc;
+    }
+    check(dd.capacity >= 0, "CSKDepositsDesc: capacity < 0");
 #if CSK_ENABLE_GPU
     if (d->gpu) {
-        check(desc->slots >= 1 && desc->slots <= INT_MAX &&
-                  desc->capacity <= int64_t{std::numeric_limits<uint32_t>::max()},
+        check(dd.slots >= 1 && dd.slots <= INT_MAX &&
+                  dd.capacity <= int64_t{std::numeric_limits<uint32_t>::max()},
               "CSKDepositsDesc: slots not in [1, INT_MAX], or capacity past 2^32 - 1");
-        CSKDepositsDesc dd = *desc;
         if (dd.capacity == 0)
             dd.capacity = dd.slots;
         if constexpr (std::is_same_v<H, CSKPhotonDepositsImpl>)
@@ -180,7 +211,7 @@ template <class H> H* new_store(CSKDeviceImpl* d, CSKDepositsDesc const* desc) {
             return new csk::detail::GpuBeamDeposits(d, dd);
     }
 #endif
-    return new csk::detail::CpuStore<H>(d, *desc);
+    return new csk::detail::CpuStore<H>(d, dd);
 }
 
 template <class H, class Header>
@@ -189,14 +220,13 @@ bool append(H* s, char const* call, uint32_t block, Header const* headers, void 
     if (!s)
         return false;
     return guarded(s->device, false, [&] {
-        csk::detail::Pass* const p = s->pass();
-        if (!p)
-            csk::detail::wrong_device(call);
+        cpu_only(s->device, call);
+        csk::detail::Pass& p = static_cast<csk::detail::CpuStore<H>&>(*s).p;
         if (n == 0)
-            return !p->failed();
-        check(headers && (records || p->desc.record_bytes == 0) && (times || !p->desc.timed),
+            return !p.failed();
+        check(headers && (records || p.desc.record_bytes == 0) && (times || !p.desc.timed),
               "deposits: null array");
-        return p->append(block, headers, records, times, n);
+        return p.append(block, headers, records, times, n);
     });
 }
 
@@ -209,33 +239,31 @@ template <class H> bool clear_store(H* s) {
     });
 }
 
-template <class H, class Slots> bool get_slots(H* s, Slots* slots) {
-    if (!s || !slots)
-        return false;
-    return guarded(s->device, false, [&] {
-        *slots = s->slots();
+template <class H, class Slots> bool get_slots(H* s, char const* call, Slots* slots) {
+    return on_gpu(s, call, [&](auto& g) {
+        if (!slots)
+            return false;
+        *slots = g.slots();
         return true;
     });
 }
 
-template <class H, class Arrays> bool get_arrays(H* s, Arrays* arrays) {
-    if (!s || !arrays)
-        return false;
-    return guarded(s->device, false, [&] {
-        *arrays = s->arrays();
+template <class H, class Arrays> bool get_arrays(H* s, char const* call, Arrays* arrays) {
+    return on_gpu(s, call, [&](auto& g) {
+        if (!arrays)
+            return false;
+        *arrays = g.arrays();
         return true;
     });
 }
 
-template <class H> bool download(H* s, H* into, uint32_t block) {
-    if (!s)
-        return false;
-    return guarded(s->device, false, [&] {
-        csk::detail::Pass* const p = into ? into->pass() : nullptr;
-        check(p != nullptr, "deposits download: into is not a CPU store");
-        check(p->desc.record_bytes == s->desc().record_bytes && p->desc.timed == s->desc().timed,
+template <class H> bool download(H* s, char const* call, H* into, uint32_t block) {
+    return on_gpu(s, call, [&](auto& g) {
+        check(into && !into->device->gpu, "deposits download: into is not a CPU store");
+        csk::detail::Pass& p = static_cast<csk::detail::CpuStore<H>&>(*into).p;
+        check(p.desc.record_bytes == g.desc().record_bytes && p.desc.timed == g.desc().timed,
               "deposits download: into has other record_bytes or timing");
-        return s->download(*p, block);
+        return g.download(p, block);
     });
 }
 
@@ -428,38 +456,34 @@ CSK_API bool cskBeamDepositsHasFailed(CSKBeamDeposits s) CSK_NOEXCEPT {
 }
 
 CSK_API bool cskPhotonDepositsGetSlots(CSKPhotonDeposits s, CSKGpuPhotonSlots* slots) CSK_NOEXCEPT {
-    return get_slots(s, slots);
+    return get_slots(s, "cskPhotonDepositsGetSlots", slots);
 }
 CSK_API bool cskBeamDepositsGetSlots(CSKBeamDeposits s, CSKGpuBeamSlots* slots) CSK_NOEXCEPT {
-    return get_slots(s, slots);
+    return get_slots(s, "cskBeamDepositsGetSlots", slots);
 }
 CSK_API bool cskPhotonDepositsCompact(CSKPhotonDeposits s, uint32_t count) CSK_NOEXCEPT {
-    if (!s)
-        return false;
-    return guarded(s->device, false, [&] { return s->compact(count); });
+    return on_gpu(s, "cskPhotonDepositsCompact", [&](auto& g) { return g.compact(count); });
 }
 CSK_API bool cskBeamDepositsCompact(CSKBeamDeposits s) CSK_NOEXCEPT {
-    if (!s)
-        return false;
-    return guarded(s->device, false, [&] {
-        s->compact();
+    return on_gpu(s, "cskBeamDepositsCompact", [&](auto& g) {
+        g.compact();
         return true;
     });
 }
 CSK_API bool cskPhotonDepositsGetArrays(CSKPhotonDeposits s,
                                         CSKGpuPhotonArrays* arrays) CSK_NOEXCEPT {
-    return get_arrays(s, arrays);
+    return get_arrays(s, "cskPhotonDepositsGetArrays", arrays);
 }
 CSK_API bool cskBeamDepositsGetArrays(CSKBeamDeposits s, CSKGpuBeamArrays* arrays) CSK_NOEXCEPT {
-    return get_arrays(s, arrays);
+    return get_arrays(s, "cskBeamDepositsGetArrays", arrays);
 }
 CSK_API bool cskPhotonDepositsDownload(CSKPhotonDeposits s, CSKPhotonDeposits into,
                                        uint32_t block) CSK_NOEXCEPT {
-    return download(s, into, block);
+    return download(s, "cskPhotonDepositsDownload", into, block);
 }
 CSK_API bool cskBeamDepositsDownload(CSKBeamDeposits s, CSKBeamDeposits into,
                                      uint32_t block) CSK_NOEXCEPT {
-    return download(s, into, block);
+    return download(s, "cskBeamDepositsDownload", into, block);
 }
 
 /* ------------------------------------------------------------- photon maps */
@@ -474,10 +498,11 @@ CSK_API CSKPhotonMap cskNewPhotonMap(CSKDevice d, CSKPhotonMapDesc const* desc) 
             check_desc(desc, "CSKPhotonMapDesc: not initialized by cskPhotonMapDescInit");
             md = *desc;
         }
+        check_quality(md.build_quality, "CSKPhotonMapDesc");
 #if CSK_ENABLE_GPU
         if (d->gpu) {
-            check_accel(d, md.gpu, md.build_quality, "CSKPhotonMapDesc");
-            return new csk::detail::GpuPhotonMap(d, {md.gpu, md.build_quality, 16, {}});
+            check_accel(d, md.gpu, "CSKPhotonMapDesc");
+            return new csk::detail::GpuPhotonMap(d, md);
         }
 #endif
         check(!md.knn_device || md.knn_device->gpu,
@@ -528,68 +553,51 @@ CSK_API bool cskPhotonMapGetData(CSKPhotonMap m, CSKPhotonMapData* data) CSK_NOE
 
 CSK_API bool cskPhotonMapBuildArrays(CSKPhotonMap m, CSKGpuPhotonArrays const* a,
                                      CSKRadiusDesc const* r) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        m->build_arrays(a, r);
+    return on_gpu(m, "cskPhotonMapBuildArrays", [&](auto& gm) {
+        gm.build_arrays(a, r);
         return true;
     });
 }
 
 CSK_API bool cskPhotonMapUpload(CSKPhotonMap m, CSKPhotonMap cpu) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        gpu_only(m, "cskPhotonMapUpload");
+    return on_gpu(m, "cskPhotonMapUpload", [&](auto& gm) {
         check(cpu && !cpu->device->gpu, "cskPhotonMapUpload: not a CPU map");
-        m->upload(static_cast<csk::detail::CpuPhotonMap const&>(*cpu));
+        gm.upload(static_cast<csk::detail::CpuPhotonMap const&>(*cpu));
         return true;
     });
 }
 
 CSK_API bool cskPhotonMapDownload(CSKPhotonMap m, CSKPhotonMap cpu) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        gpu_only(m, "cskPhotonMapDownload");
+    return on_gpu(m, "cskPhotonMapDownload", [&](auto& gm) {
         check(cpu && !cpu->device->gpu, "cskPhotonMapDownload: not a CPU map");
-        m->download(static_cast<csk::detail::CpuPhotonMap&>(*cpu));
+        gm.download(static_cast<csk::detail::CpuPhotonMap&>(*cpu));
         return true;
     });
 }
 
 CSK_API bool cskPhotonMapCopyFrom(CSKPhotonMap m, CSKPhotonMap from) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        gpu_only(m, "cskPhotonMapCopyFrom");
+    return on_gpu(m, "cskPhotonMapCopyFrom", [&](auto& gm) {
         check(from && from->device->gpu, "cskPhotonMapCopyFrom: not a GPU map");
-        m->copy_from(*from);
+        gm.copy_from(static_cast<decltype(gm)>(*from));
         return true;
     });
 }
 
 CSK_API bool cskPhotonMapFindPairs(CSKPhotonMap m, CSKGpuQueries const* q, CSKGpuPairs p,
                                    CSKRangeFunction use, void* user) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        gpu_only(m, "cskPhotonMapFindPairs");
+    return on_gpu(m, "cskPhotonMapFindPairs", [&](auto& gm) {
         check(p != nullptr, "cskPhotonMapFindPairs: null pairs");
-        check_device(m, pairs_object(p));
+        check_device(&gm, p);
         check_queries(q);
         check(use != nullptr, "cskPhotonMapFindPairs: null function");
-        m->find_pairs(*q, *p, use, user);
+        gm.find_pairs(*q, *p, use, user);
         return true;
     });
 }
 
 CSK_API bool cskPhotonMapPick(CSKPhotonMap m, CSKGpuQueries const* q, CSKGpuPickDesc const* d,
                               CSKGuide g) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        gpu_only(m, "cskPhotonMapPick");
+    return on_gpu(m, "cskPhotonMapPick", [&](auto& gm) {
         if (g)
             check_device(m, g);
         check_queries(q);
@@ -604,7 +612,7 @@ CSK_API bool cskPhotonMapPick(CSKPhotonMap m, CSKGpuQueries const* q, CSKGpuPick
                   aligned(d->scale, d->scale_stride) && aligned(d->credit, d->credit_stride) &&
                   aligned(d->count, 0),
               "CSKGpuPickDesc: a pointer or stride not a multiple of 4");
-        CSKPhotonMapData const md = m->data();
+        CSKPhotonMapData const md = gm.data();
         uint32_t const rb = md.record_bytes;
         auto const within = [&](uint64_t offset, uint64_t bytes) {
             return offset % 4 == 0 && offset + bytes <= rb;
@@ -614,7 +622,7 @@ CSK_API bool cskPhotonMapPick(CSKPhotonMap m, CSKGpuQueries const* q, CSKGpuPick
                   (rb % 4 == 0 && within(d->energy.offset, 4 * uint64_t{d->energy.channels}) &&
                    (!d->credit || !g || within(d->guide_offset, 4))),
               "CSKGpuPickDesc: energy or guide cell beyond the record, or not at a multiple of 4");
-        m->pick(*q, *d, g);
+        gm.pick(*q, *d, g);
         return true;
     });
 }
@@ -758,35 +766,29 @@ CSK_API bool cskGuideGetData(CSKGuide g, CSKGuideData* data) CSK_NOEXCEPT {
 }
 
 CSK_API bool cskGuideUpload(CSKGuide g, CSKGuide from, uint32_t parts) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
+    return on_gpu(g, "cskGuideUpload", [&](auto& gg) {
         check(from && !from->device->gpu, "cskGuideUpload: from is not a CPU guide");
         check((parts &
                ~(CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK | CSK_GPU_GUIDE_VISIBILITY)) == 0,
               "cskGuideUpload: unknown parts");
-        g->upload(static_cast<csk::detail::CpuGuide const&>(*from), parts);
+        gg.upload(static_cast<csk::detail::CpuGuide const&>(*from), parts);
         return true;
     });
 }
 
 CSK_API bool cskGuideCollect(CSKGuide g, CSKGuide into, uint32_t channels) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
+    return on_gpu(g, "cskGuideCollect", [&](auto& gg) {
         check(into && !into->device->gpu, "cskGuideCollect: into is not a CPU guide");
         check((channels & ~(1u << CSK_CHANNEL_SURFACE | 1u << CSK_CHANNEL_BEAM)) == 0,
               "cskGuideCollect: unknown channels");
-        g->collect(static_cast<csk::detail::CpuGuide&>(*into), channels);
+        gg.collect(static_cast<csk::detail::CpuGuide&>(*into), channels);
         return true;
     });
 }
 
 CSK_API bool cskGuideDiscard(CSKGuide g) CSK_NOEXCEPT {
-    if (!g)
-        return false;
-    return guarded(g->device, false, [&] {
-        g->discard();
+    return on_gpu(g, "cskGuideDiscard", [&](auto& gg) {
+        gg.discard();
         return true;
     });
 }
@@ -807,14 +809,12 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice d, CSKBeamMapDesc const* desc) CSK_NO
         // The time widths' arithmetic is in int (set_time_radii).
         check(md.np >= 1 && md.np <= (INT_MAX - 3) / 6,
               "CSKBeamMapDesc: np < 1 or > (INT_MAX - 3) / 6");
-        check(static_cast<uint32_t>(md.build_quality) <= CSK_BUILD_QUALITY_HIGH,
-              "CSKBeamMapDesc: build_quality not LOW, MEDIUM or HIGH");
+        check_quality(md.build_quality, "CSKBeamMapDesc");
         check_footprint(md.pixel_footprint, "CSKBeamMapDesc");
 #if CSK_ENABLE_GPU
         if (d->gpu) {
-            check_accel(d, md.gpu, md.build_quality, "CSKBeamMapDesc");
-            return new csk::detail::GpuBeamMap(
-                d, {md.gpu, md.build_quality, md.np, md.pixel_footprint});
+            check_accel(d, md.gpu, "CSKBeamMapDesc");
+            return new csk::detail::GpuBeamMap(d, md);
         }
 #endif
         return new csk::detail::CpuBeamMap(d, md);
@@ -859,48 +859,45 @@ CSK_API bool cskBeamMapGather(CSKBeamMap m, CSKBeamQuery const* q, CSKBeamVisitF
     if (!m)
         return false;
     return guarded(m->device, false, [&] {
+        cpu_only(m->device, "cskBeamMapGather");
         check(q && visit, "cskBeamMapGather: null query or callback");
-        m->gather(*q, visit, user);
+#if CSK_ENABLE_BEAMS
+        static_cast<csk::detail::CpuBeamMap const&>(*m).gather(*q, visit, user);
+#else
+        (void)user; // no map exists
+#endif
         return true;
     });
 }
 
 CSK_API bool cskBeamMapBuildArrays(CSKBeamMap m, CSKGpuBeamArrays const* a,
                                    float max_radius) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        m->build_arrays(a, max_radius);
+    return on_gpu(m, "cskBeamMapBuildArrays", [&](auto& gm) {
+        gm.build_arrays(a, max_radius);
         return true;
     });
 }
 
 CSK_API bool cskBeamMapUpload(CSKBeamMap m, CSKBeamMap cpu) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        gpu_only(m, "cskBeamMapUpload");
+    return on_gpu(m, "cskBeamMapUpload", [&](auto& gm) {
         check(cpu && !cpu->device->gpu, "cskBeamMapUpload: not a CPU map");
-        m->upload(cpu->data());
+        gm.upload(cpu->data());
         return true;
     });
 }
 
 CSK_API bool cskBeamMapFindPairs(CSKBeamMap m, CSKGpuBeamQueries const* q, CSKGpuPairs p,
                                  CSKRangeFunction use, void* user) CSK_NOEXCEPT {
-    if (!m)
-        return false;
-    return guarded(m->device, false, [&] {
-        gpu_only(m, "cskBeamMapFindPairs");
+    return on_gpu(m, "cskBeamMapFindPairs", [&](auto& gm) {
         check(p != nullptr, "cskBeamMapFindPairs: null pairs");
-        check_device(m, pairs_object(p));
+        check_device(&gm, p);
         check_desc(q, "CSKGpuBeamQueries: size < sizeof(CSKGpuBeamQueries)");
         check(use != nullptr, "cskBeamMapFindPairs: null function");
         check(!q->count || q->queries, "CSKGpuBeamQueries: null queries");
         check(aligned(q->queries, q->stride) && (!q->stride || q->stride >= sizeof(CSKBeamQuery)),
               "CSKGpuBeamQueries: a pointer or stride not a multiple of 4, or a stride below "
               "sizeof(CSKBeamQuery)");
-        m->find_pairs(*q, *p, use, user);
+        gm.find_pairs(*q, *p, use, user);
         return true;
     });
 }

@@ -1023,7 +1023,7 @@ TEST(PhotonMap, WrapperClears) {
     csk::Device dev(csk::DeviceDesc::defaults());
     csk::PhotonMap map(dev);
     {
-        csk::PhotonDeposits<csk::RgbPhoton> pass(dev, 0);
+        csk::PhotonDeposits<csk::RgbPhoton> pass(dev);
         pass.block(0).push(csk::Deposit{csk::Vec3f{0.0f, 0.0f, 0.0f}}, csk::RgbPhoton{});
         ASSERT_TRUE(map.build(pass, csk::Radius::knn(4, 1.0f)));
     }
@@ -1084,7 +1084,7 @@ namespace {
 
 // The input in one append and a build over it, with each reservation of the two refused in
 // turn and, when res is persistent, every later one too (plan-m5 D3): the map is left empty at a
-// new generation and the pass taken, so the device holds nothing (causticskit.h:275-286). The
+// new generation and the pass taken, so the device holds nothing (cskPhotonMapBuild). The
 // reservations refused, and the map then built.
 std::pair<int, Built> each_build_refusal(Input const& in, CSKRadiusDesc const& r,
                                          csktest::Reservations& res) {
@@ -1392,7 +1392,7 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
     csk::Device dev(csk::DeviceDesc::defaults());
     csk::PhotonMap map(dev);
     for (csk::Radius const& r : {csk::Radius::deposited(), csk::Radius::knn()}) {
-        csk::PhotonDeposits<csk::RgbPhoton> pass(dev, 0);
+        csk::PhotonDeposits<csk::RgbPhoton> pass(dev);
         pass.block(0).push(csk::Deposit{csk::Vec3f{0.0f, 0.0f, 0.0f}, kInf}, csk::RgbPhoton{});
         ASSERT_TRUE(map.build(pass, r));
         csk::PhotonMapView<csk::RgbPhoton> const v = map.view<csk::RgbPhoton>();
@@ -1447,7 +1447,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
     // Deposits at the origin of radii r.
     auto const deposited = [&](std::vector<float> const& r) {
         csk::PhotonMap m(dev);
-        csk::PhotonDeposits<csk::RgbPhoton> pass(dev, 0);
+        csk::PhotonDeposits<csk::RgbPhoton> pass(dev);
         {
             auto block = pass.block(0);
             for (float ri : r)
@@ -1460,7 +1460,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
     csk::PhotonMap const d = deposited({0x1.3c3c3cp-67f, 1e-2f});
     csk::PhotonMap b(dev);
     {
-        csk::PhotonDeposits<csk::RgbPhoton> pass(dev, 0, true);
+        csk::PhotonDeposits<csk::RgbPhoton> pass(dev, {.timed = true});
         {
             auto block = pass.block(0);
             for (int i = 0; i < 33; ++i)
@@ -2200,7 +2200,7 @@ static_assert(kTakes<BeamBlock, csk::beam::Header> && kTakesBraced<BeamBlock> &&
 TEST(PhotonDeposits, BlockKeepsItsStore) {
     csk::Device dev(csk::DeviceDesc::defaults());
     csk::PhotonDeposits<csk::RgbPhoton>::Block b =
-        csk::PhotonDeposits<csk::RgbPhoton>(dev, 0).block(0);
+        csk::PhotonDeposits<csk::RgbPhoton>(dev).block(0);
     b.push(csk::Deposit{csk::Vec3f{0.0f, 0.0f, 0.0f}}, csk::RgbPhoton{});
     EXPECT_TRUE(b.flush());
     b.push(csk::Deposit{csk::Vec3f{1.0f, 0.0f, 0.0f}}, csk::RgbPhoton{});
@@ -2211,7 +2211,7 @@ TEST(PhotonDeposits, BlockKeepsItsStore) {
     EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
 
     // A block's deposits reach the pass when it is flushed or destroyed.
-    csk::PhotonDeposits<csk::RgbPhoton> pass(dev, 0);
+    csk::PhotonDeposits<csk::RgbPhoton> pass(dev);
     csk::PhotonMap map(dev);
     {
         auto block = pass.block(3);
@@ -2230,7 +2230,7 @@ TEST(PhotonDeposits, RecordsKeepTheirAlignment) {
         float v[4];
     };
     csk::Device dev(csk::DeviceDesc::defaults());
-    csk::PhotonDeposits<Wide> pass(dev, 0);
+    csk::PhotonDeposits<Wide> pass(dev);
     for (uint32_t b = 0; b < 3; ++b) {
         auto block = pass.block(b);
         for (int i = 0; i < 1000; ++i)
@@ -2245,7 +2245,7 @@ TEST(PhotonDeposits, RecordsKeepTheirAlignment) {
 
 // A refused append, one reservation each (pass.cpp), fails the pass as a whole: false with the
 // error set, the earlier appends' deposits kept, and every later append false
-// (causticskit.h:200-217).
+// (cskPhotonDepositsAppend).
 TEST(PhotonDeposits, RefusedAppendFailsTheStore) {
     Input const in = random_input(800, 15, false);
     for (bool const persistent : {false, true}) {
@@ -2404,7 +2404,7 @@ TEST(PhotonMapRun, SplitsToTheBudget) {
             };
             dd.error_user = &retried;
             csk::Device const dev(dd);
-            csk::PhotonDeposits<uint32_t> const pass(dev, capacity);
+            csk::PhotonDeposits<uint32_t> const pass(dev, {.capacity = capacity});
             csk::PhotonMap const map(dev);
             for (int k = 0; k < 2; ++k) {
                 Ran const r = run(dev, map, pass, photons, csk::Radius::per_query());
@@ -2446,7 +2446,8 @@ TEST(PhotonMapRun, KnnIsOneBuild) {
     };
     dd.error_user = &errors;
     csk::Device dev(dd);
-    csk::PhotonDeposits<uint32_t> const pass(dev, std::numeric_limits<int64_t>::max());
+    csk::PhotonDeposits<uint32_t> const pass(dev,
+                                             {.capacity = std::numeric_limits<int64_t>::max()});
     csk::PhotonMap const map(dev);
     ASSERT_GT(run(dev, map, pass, photons, csk::Radius::per_query()).used.size(), 1u);
     EXPECT_EQ(errors, 0);
@@ -2475,7 +2476,7 @@ TEST(PhotonMapRun, Failures) {
     csk::PhotonMap const map(dev);
     auto const photons = run_photons(300, 32);
     {
-        csk::PhotonDeposits<uint32_t> const pass(dev, 1); // photon 2 deposits twice
+        csk::PhotonDeposits<uint32_t> const pass(dev, {.capacity = 1}); // photon 2 deposits twice
         Ran const r = run(dev, map, pass, photons, csk::Radius::per_query());
         EXPECT_FALSE(r.ok);
         EXPECT_EQ(dev.error(), CSK_ERROR_CAPACITY);
@@ -2499,7 +2500,7 @@ TEST(PhotonMapRun, Failures) {
         EXPECT_TRUE(r.traced.empty());
     }
     {
-        csk::PhotonDeposits<uint32_t> const timed(dev, 0, true);
+        csk::PhotonDeposits<uint32_t> const timed(dev, {.timed = true});
         Ran const r = run(dev, map, timed, photons, csk::Radius::per_query());
         EXPECT_FALSE(r.ok);
         EXPECT_EQ(dev.error(), CSK_ERROR_UNSUPPORTED);
@@ -2510,7 +2511,7 @@ TEST(PhotonMapRun, Failures) {
 }
 
 // A trace or a use that throws ends the run as a failure: false with the error set and the
-// map empty (causticskit.h:313-318), and the device holds nothing once the objects are released.
+// map empty (cskPhotonMapRunPasses), and the device holds nothing once the objects are released.
 // The trace throws in the second range, after the first range's map was built and used.
 TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
     auto const photons = run_photons(300, 34);
@@ -2519,7 +2520,7 @@ TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
         csk::Device const dev(csk::DeviceDesc::defaults());
         {
             csk::PhotonMap map(dev);
-            csk::PhotonDeposits<uint32_t> const pass(dev, 150); // two ranges
+            csk::PhotonDeposits<uint32_t> const pass(dev, {.capacity = 150}); // two ranges
             int used = 0;
             EXPECT_FALSE(map.run_passes(
                 pass, photons.size(), csk::Radius::per_query(),
@@ -2544,7 +2545,7 @@ TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
     }
 }
 
-// A run with a reservation refused, and every later one when persistent (causticskit.h:303-321). A
+// A run with a reservation refused, and every later one when persistent (cskPhotonMapRunPasses). A
 // split run retries the range over its first half: it succeeds with the pairs a run with room
 // finds, the retry a warning, once, and no thread's error. A Knn run is one build and fails as
 // a whole, as every run does with every later reservation refused: the map is left empty.

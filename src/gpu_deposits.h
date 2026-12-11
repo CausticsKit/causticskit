@@ -21,17 +21,17 @@ struct GpuPhotonDeposits final : CSKPhotonDepositsImpl {
 
     // Each throws a Failure, but for compact's false while a run retries its range or the
     // store has failed.
-    bool compact(uint32_t count) override;
-    bool download(Pass& pass, uint32_t block) override;
+    bool compact(uint32_t count);
+    bool download(Pass& pass, uint32_t block);
     void clear() override;
-    int64_t count() const override { return count_; }
-    int64_t capacity() const override { return desc_.capacity; }
-    bool failed() const override { return failure_.has_value(); }
-    CSKDepositsDesc const& desc() const override { return desc_; }
+    int64_t count() const noexcept override { return count_; }
+    int64_t capacity() const noexcept override { return desc_.capacity; }
+    bool failed() const noexcept override { return failure_.has_value(); }
+    CSKDepositsDesc const& desc() const noexcept override { return desc_; }
     // After a device build over the store: empty, its arrays kept for the next compact.
     void empty() noexcept { count_ = 0; }
-    CSKGpuPhotonSlots slots() const override;
-    CSKGpuPhotonArrays arrays() const override;
+    CSKGpuPhotonSlots slots() const;
+    CSKGpuPhotonArrays arrays() const;
 
     CSKDepositsDesc const desc_;
     // The host's photons per build in cskPhotonMapRunPasses, halved by its retries, and

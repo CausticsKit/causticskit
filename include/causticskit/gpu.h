@@ -25,7 +25,7 @@ template <class R> struct Photon {
 // A GPU photon map under an IAS or GAS, as csk::optix's programs read it. The kd walk reads a
 // NONE map's PhotonMapView (PhotonMap::view).
 template <class R> struct Photons {
-    // CSKGpuPhotonMapData's layout: the node at the record's size rounded up to 4 B
+    // An IAS or GAS map's CSKPhotonMapData: the node at the record's size rounded up to 4 B
     static_assert(sizeof(Photon<R>) == (sizeof(R) + 3) / 4 * 4 + sizeof(PhotonNode),
                   "a GPU map's record needs at most 8 B alignment");
 

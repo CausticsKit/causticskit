@@ -346,7 +346,9 @@ void walk_photon(S1 const& s, Vec3f o, Vec3f d, Vec3f beta, float u, Rng& rng, O
 // over its chance and n. A medium's beams go into `beams` where given.
 inline Pass trace(csk::Device const& dev, csk::guide::GuideView const& g, S1 const& s, uint32_t n,
                   uint32_t seed, Beams const* beams = nullptr, uint32_t first = 0) {
-    Pass pass(dev, 0, s.timed);
+    csk::DepositsDesc desc;
+    desc.timed = s.timed;
+    Pass pass(dev, desc);
     uint32_t const block = 4096;
     parallel_for((n + block - 1) / block, [&](uint32_t b) {
         Pass::Block out = pass.block(b);

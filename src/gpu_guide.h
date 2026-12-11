@@ -19,9 +19,9 @@ struct GpuGuide final : CSKGuideImpl {
     void update(uint32_t pass) override;
     void reset() override;
     CSKGuideData data() const override;
-    void upload(CpuGuide const& cpu, uint32_t parts) override;
-    void collect(CpuGuide& cpu, uint32_t channels) override;
-    void discard() override;
+    void upload(CpuGuide const& cpu, uint32_t parts);
+    void collect(CpuGuide& cpu, uint32_t channels);
+    void discard();
 
   private:
     // Allocates the emission and queues its copy; d's arrays become the copy's, a null one (the

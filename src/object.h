@@ -38,11 +38,6 @@ struct Object {
     CSKDeviceImpl* const device;
 };
 
-// A call the handle's device cannot do.
-[[noreturn]] inline void wrong_device(char const* call) {
-    throw Failure(CSK_ERROR_INVALID_OPERATION, std::string(call) + ": not on this kind of device");
-}
-
 template <class T> void release_object(T* o) noexcept {
     if (o && o->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
         delete o;

@@ -16,6 +16,18 @@
 
 CSK_NAMESPACE_USE
 
+// Stores' descs, without C++20's designated initializers.
+inline csk::DepositsDesc gpu_desc(uint32_t slots, bool timed = false, int64_t capacity = 0) {
+    csk::DepositsDesc d;
+    d.timed = timed;
+    d.capacity = capacity;
+    d.slots = slots;
+    return d;
+}
+inline csk::DepositsDesc cpu_desc(bool timed, int64_t capacity = 0) {
+    return gpu_desc(0, timed, capacity);
+}
+
 // 0 where CUDA has no device.
 inline int cuda_devices() {
     int n = 0;

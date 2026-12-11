@@ -107,7 +107,7 @@ class OptixLink : public OptixTest {
         std::mt19937 rng(7);
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
         auto const u = [&] { return u01(rng); };
-        csk::PhotonDeposits<RgbPhoton> pass(dev, 0);
+        csk::PhotonDeposits<RgbPhoton> pass(dev);
         {
             auto block = pass.block(0);
             for (int i = 0; i < 512 + infinite; ++i) {
@@ -272,7 +272,7 @@ TEST_F(OptixTest, DeviceBuildsFindAsTheCpuBuild) {
     ASSERT_TRUE(pipe);
     LinkWeight const weight{{{0.2126f, 0.7152f, 0.0722f}}};
     DeviceArray<Stored> const stored(wave);
-    csk::PhotonDeposits<RgbPhoton> dep(gdev, 0, false, slots);
+    csk::PhotonDeposits<RgbPhoton> dep(gdev, {.slots = slots});
     auto const compact = [&] {
         queue_stores(dep.slots(), stored.get(), slots, nullptr);
         return dep.compact(slots);
@@ -585,7 +585,7 @@ TEST_F(OptixTest, KdWalkOnTheDeviceMatchesTheCpuAndTheGas) {
         GTEST_SKIP() << "the test builds both levels itself";
     csktest::Rng rng{29};
     csk::Device dev(csk::DeviceDesc::defaults());
-    csk::PhotonDeposits<RgbPhoton> pass(dev, 0, true);
+    csk::PhotonDeposits<RgbPhoton> pass(dev, {.timed = true});
     {
         auto block = pass.block(0);
         for (uint32_t i = 0; i < 4096; ++i) {
@@ -787,7 +787,7 @@ TEST_F(OptixTest, NonFiniteWeightIsNotVisited) {
     auto const built = [&](std::vector<Deposit> const& d, std::vector<PhotonTime> const& t,
                            csk::Radius const& r) {
         csk::PhotonMap m(cpu);
-        csk::PhotonDeposits<RgbPhoton> pass(cpu, 0, !t.empty());
+        csk::PhotonDeposits<RgbPhoton> pass(cpu, {.timed = !t.empty()});
         {
             auto block = pass.block(0);
             for (std::size_t i = 0; i < d.size(); ++i)
@@ -930,7 +930,7 @@ TEST_F(OptixTest, OneGpuRepeatsItsBits) {
             }
         };
         DeviceArray<Stored> const stored(wave);
-        csk::PhotonDeposits<RgbPhoton> dep(gdev, 0, false, slots);
+        csk::PhotonDeposits<RgbPhoton> dep(gdev, {.slots = slots});
         for (csk::Radius const& r : {csk::Radius::global(0.05f, 2.0f / 3.0f, 3),
                                      csk::Radius::deposited(), csk::Radius::knn(16, 0.1f)}) {
             std::string const key = r.desc.policy == CSK_RADIUS_DEPOSITED ? "deposited"

@@ -19,11 +19,11 @@ using csk::RgbPhoton;
 void queue_fault(cudaStream_t stream);
 
 // After the fault, from a thread with no context current, each object's call that would do work
-// fails (plan-m5 GH3b; causticskit.h:13-14: the fault returns at every later call): uploads of
+// fails (plan-m5 GH3b: the fault returns at every later call): uploads of
 // CPU photon and beam maps of a new generation, a download and a copy of a photon map, a photon
 // or beam store's Compact and non-empty Download, builds on the device, a find of pairs, a
 // collect and the clears, with CSK_ERROR_DEVICE, or CSK_ERROR_OUT_OF_MEMORY where the host's
-// allocator returns null as its cudaMalloc meets the fault (causticskit.h:11-12, 31-32); a
+// allocator returns null as its cudaMalloc meets the fault (CSKGpuAllocFunction); a
 // CPU map's Knn build with the device succeeds (CSKPhotonMapDesc knn_device). Then every GPU
 // object, holding device memory and, for the guide's tables and a download's copy, the parent's,
 // then the GPU devices, are released: each allocation is freed through the host's allocator or
@@ -87,7 +87,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
         }
         o[i].guide = csk::Guide(gdev[i]);
         ASSERT_TRUE(o[i].guide.upload(g));
-        o[i].dep = csk::PhotonDeposits<RgbPhoton>(gdev[i], 0, false, 8);
+        o[i].dep = csk::PhotonDeposits<RgbPhoton>(gdev[i], gpu_desc(8));
         csk::PhotonSlots<RgbPhoton> const s = o[i].dep.slots();
         ASSERT_EQ(cudaMemset(s.nodes, 0, 8 * sizeof(csk::PhotonNode)), cudaSuccess); // finite
         ASSERT_EQ(cudaMemset(s.stored, 1, 8), cudaSuccess);
@@ -104,7 +104,7 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
         o[i].pairs = csk::GpuPairs(gdev[i], 8);
         ASSERT_TRUE(o[i].pairs);
         if (beams) {
-            o[i].beams = csk::BeamDeposits<csk::RgbBeam>(gdev[i], 0, false, 8);
+            o[i].beams = csk::BeamDeposits<csk::RgbBeam>(gdev[i], gpu_desc(8));
             csk::BeamSlots<csk::RgbBeam> const bs = o[i].beams.slots();
             uint64_t const count = 8;
             auto const append = [&] { // 8 finite beams

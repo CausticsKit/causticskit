@@ -192,16 +192,14 @@ CSK_NAMESPACE_END
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// A store's calls on both devices; each throws a Failure.
+// A store's calls on both devices; clear throws a Failure.
 struct Store : Object {
     using Object::Object;
     virtual void clear() = 0;
-    virtual int64_t count() const = 0;
-    virtual int64_t capacity() const = 0;
-    virtual bool failed() const = 0;
-    virtual CSKDepositsDesc const& desc() const = 0;
-    // A CPU store's pass, else null.
-    virtual Pass* pass() noexcept { return nullptr; }
+    virtual int64_t count() const noexcept = 0;
+    virtual int64_t capacity() const noexcept = 0;
+    virtual bool failed() const noexcept = 0;
+    virtual CSKDepositsDesc const& desc() const noexcept = 0;
 };
 
 // A build's store: not null, and on the map's device (CSK_ERROR_INVALID_ARGUMENT).
@@ -212,31 +210,12 @@ CSK_NAMESPACE_END
 
 CSK_API_NAMESPACE_BEGIN
 
-// The GPU-only calls refuse on a CPU store.
 struct CSKPhotonDepositsImpl : csk::detail::Store {
     using Store::Store;
-    virtual CSKGpuPhotonSlots slots() const {
-        csk::detail::wrong_device("cskPhotonDepositsGetSlots");
-    }
-    virtual bool compact(uint32_t) { csk::detail::wrong_device("cskPhotonDepositsCompact"); }
-    virtual CSKGpuPhotonArrays arrays() const {
-        csk::detail::wrong_device("cskPhotonDepositsGetArrays");
-    }
-    virtual bool download(csk::detail::Pass&, uint32_t) {
-        csk::detail::wrong_device("cskPhotonDepositsDownload");
-    }
 };
 
 struct CSKBeamDepositsImpl : csk::detail::Store {
     using Store::Store;
-    virtual CSKGpuBeamSlots slots() const { csk::detail::wrong_device("cskBeamDepositsGetSlots"); }
-    virtual void compact() { csk::detail::wrong_device("cskBeamDepositsCompact"); }
-    virtual CSKGpuBeamArrays arrays() const {
-        csk::detail::wrong_device("cskBeamDepositsGetArrays");
-    }
-    virtual bool download(csk::detail::Pass&, uint32_t) {
-        csk::detail::wrong_device("cskBeamDepositsDownload");
-    }
 };
 
 CSK_API_NAMESPACE_END
@@ -249,11 +228,10 @@ template <class H> struct CpuStore final : H {
     CpuStore(CSKDeviceImpl* d, CSKDepositsDesc const& desc)
         : H(d), p(d, desc, std::is_same_v<H, CSKBeamDepositsImpl>) {}
     void clear() override { p.clear(); }
-    int64_t count() const override { return p.count(); }
-    int64_t capacity() const override { return p.capacity; }
-    bool failed() const override { return p.failed(); }
-    CSKDepositsDesc const& desc() const override { return p.desc; }
-    Pass* pass() noexcept override { return &p; }
+    int64_t count() const noexcept override { return p.count(); }
+    int64_t capacity() const noexcept override { return p.capacity; }
+    bool failed() const noexcept override { return p.failed(); }
+    CSKDepositsDesc const& desc() const noexcept override { return p.desc; }
 
     Pass p;
 };

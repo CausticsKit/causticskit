@@ -10,9 +10,7 @@
 
 CSK_API_NAMESPACE_BEGIN
 
-struct CSKGpuPairsImpl;
-
-// Each call throws a Failure; one the map's device cannot do refuses.
+// The calls of both devices; each throws a Failure.
 struct CSKBeamMapImpl : csk::detail::Object {
     using Object::Object;
 
@@ -21,18 +19,6 @@ struct CSKBeamMapImpl : csk::detail::Object {
     // A failure leaves the map empty.
     virtual void build(CSKBeamDepositsImpl* store, float max_radius) = 0;
     virtual CSKBeamMapData data() const = 0;
-
-    virtual void gather(CSKBeamQuery const&, CSKBeamVisitFunction, void*) const {
-        csk::detail::wrong_device("cskBeamMapGather");
-    }
-    virtual void build_arrays(CSKGpuBeamArrays const*, float) {
-        csk::detail::wrong_device("cskBeamMapBuildArrays");
-    }
-    virtual void upload(CSKBeamMapData const&) { csk::detail::wrong_device("cskBeamMapUpload"); }
-    virtual void find_pairs(CSKGpuBeamQueries const&, CSKGpuPairsImpl&, CSKRangeFunction,
-                            void*) const {
-        csk::detail::wrong_device("cskBeamMapFindPairs");
-    }
 };
 
 CSK_API_NAMESPACE_END
@@ -52,7 +38,7 @@ struct CpuBeamMap final : CSKBeamMapImpl {
     void clear() noexcept override;
     void build(CSKBeamDepositsImpl* store, float max_radius) override;
     CSKBeamMapData data() const override;
-    void gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const override;
+    void gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const;
 
   private:
     struct State;

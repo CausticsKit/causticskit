@@ -32,14 +32,12 @@ struct GuideLists {
     Buffer<uint8_t> infinite;
 };
 
-struct CpuGuide;
-
 } // namespace detail
 CSK_NAMESPACE_END
 
 CSK_API_NAMESPACE_BEGIN
 
-// Each call throws a Failure; one the guide's device cannot do refuses (wrong_device).
+// The calls of both devices; each throws a Failure.
 struct CSKGuideImpl : csk::detail::Object {
     using Object::Object;
 
@@ -50,14 +48,6 @@ struct CSKGuideImpl : csk::detail::Object {
     virtual void update(uint32_t pass) = 0;
     virtual void reset() = 0;
     virtual CSKGuideData data() const = 0;
-
-    virtual void upload(csk::detail::CpuGuide const&, uint32_t) {
-        csk::detail::wrong_device("cskGuideUpload");
-    }
-    virtual void collect(csk::detail::CpuGuide&, uint32_t) {
-        csk::detail::wrong_device("cskGuideCollect");
-    }
-    virtual void discard() { csk::detail::wrong_device("cskGuideDiscard"); }
 };
 
 CSK_API_NAMESPACE_END

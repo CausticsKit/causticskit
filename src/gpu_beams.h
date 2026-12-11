@@ -18,17 +18,17 @@ struct GpuBeamDeposits final : CSKBeamDepositsImpl {
     GpuBeamDeposits(CSKDeviceImpl* d, CSKDepositsDesc const& desc);
 
     // Each throws a Failure.
-    void compact() override;
-    bool download(Pass& pass, uint32_t block) override;
+    void compact();
+    bool download(Pass& pass, uint32_t block);
     void clear() override;
-    int64_t count() const override { return count_; }
-    int64_t capacity() const override { return capacity_; }
-    bool failed() const override { return false; }
-    CSKDepositsDesc const& desc() const override { return desc_; }
+    int64_t count() const noexcept override { return count_; }
+    int64_t capacity() const noexcept override { return capacity_; }
+    bool failed() const noexcept override { return false; }
+    CSKDepositsDesc const& desc() const noexcept override { return desc_; }
     // After a device build over the store: empty, its arrays kept for the next compact.
     void empty() noexcept { count_ = 0; }
-    CSKGpuBeamSlots slots() const override;
-    CSKGpuBeamArrays arrays() const override;
+    CSKGpuBeamSlots slots() const;
+    CSKGpuBeamArrays arrays() const;
 
     CSKDepositsDesc const desc_;
 

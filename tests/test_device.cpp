@@ -59,7 +59,7 @@ TEST(Device, CreateAndSupports) {
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
 
-// "Unsupported without beams" (causticskit.h:564).
+// "Unsupported without beams" (cskNewBeamMap).
 TEST(Device, BeamMapsNeedBeams) {
     csk::Device d(csk::DeviceDesc::defaults());
     if (d.supports("beams"))
@@ -105,11 +105,18 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     CSKGpuPhotonSlots slots;
     EXPECT_FALSE(cskPhotonDepositsGetSlots(photons.get(), &slots));
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    // The device's kind is checked before the arguments.
+    EXPECT_FALSE(cskPhotonDepositsDownload(photons.get(), nullptr, 0));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
     csk::BeamDeposits<float> const beams(d);
     EXPECT_FALSE(cskBeamDepositsCompact(beams.get()));
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
     csk::PhotonMap const map(d);
     EXPECT_FALSE(cskPhotonMapCopyFrom(map.get(), map.get()));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    EXPECT_FALSE(cskPhotonMapFindPairs(map.get(), nullptr, nullptr, nullptr, nullptr));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    EXPECT_EQ(cskNewGpuPairs(d.get(), 1), nullptr);
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
 }
 
@@ -190,20 +197,20 @@ TEST(Device, MemoryBudgetAppliesToLaterReservations) {
         b.push(csk::Deposit{}, 1u);
         return b.flush();
     };
-    csk::PhotonDeposits<uint32_t> const held(d, 10);
+    csk::PhotonDeposits<uint32_t> const held(d, {.capacity = 10});
     ASSERT_TRUE(push(held));
     double const bytes = d.stat("memory.bytes");
     ASSERT_GT(bytes, 0.0);
 
     EXPECT_TRUE(d.set_memory_budget(int64_t(bytes) / 2));
     EXPECT_EQ(d.stat("memory.bytes"), bytes);
-    csk::PhotonDeposits<uint32_t> const refused(d, 10);
+    csk::PhotonDeposits<uint32_t> const refused(d, {.capacity = 10});
     EXPECT_FALSE(push(refused));
     EXPECT_EQ(d.error(), CSK_ERROR_OUT_OF_MEMORY);
     EXPECT_EQ(csk::PhotonDeposits<uint32_t>(d).capacity(), 0); // no headroom
 
     EXPECT_TRUE(d.set_memory_budget(2 * int64_t(bytes)));
-    EXPECT_TRUE(push(csk::PhotonDeposits<uint32_t>(d, 10)));
+    EXPECT_TRUE(push(csk::PhotonDeposits<uint32_t>(d, {.capacity = 10})));
     EXPECT_TRUE(push(held));
     EXPECT_EQ(d.stat("memory.bytes"), 2 * bytes);
 }

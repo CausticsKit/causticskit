@@ -18,22 +18,21 @@ CSK_NAMESPACE_BEGIN
 namespace detail {
 
 struct GpuPhotonMap final : CSKPhotonMapImpl {
-    GpuPhotonMap(CSKDeviceImpl* d, MapDesc const& desc);
+    GpuPhotonMap(CSKDeviceImpl* d, CSKPhotonMapDesc const& desc);
 
     void build(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* radius) override;
-    void build_arrays(CSKGpuPhotonArrays const* a, CSKRadiusDesc const* radius) override;
+    void build_arrays(CSKGpuPhotonArrays const* a, CSKRadiusDesc const* radius);
     void run(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* radius, uint64_t count,
              CSKRangeFunction trace, CSKRangeFunction use, void* user) override;
     // After the C entry's argument checks. A failure leaves the map copied into empty, but for
     // a copy's on the other map's device, which leaves both maps as they were.
-    void upload(CpuPhotonMap const& cpu) override;
-    void download(CpuPhotonMap& cpu) const override;
-    void copy_from(CSKPhotonMapImpl const& from) override;
+    void upload(CpuPhotonMap const& cpu);
+    void download(CpuPhotonMap& cpu) const;
+    void copy_from(GpuPhotonMap const& from);
     void find_pairs(CSKGpuQueries const& q, CSKGpuPairsImpl& p, CSKRangeFunction use,
-                    void* user) const override;
+                    void* user) const;
     // Any thread; defined in gpu_pairs.cpp.
-    void pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d,
-              CSKGuideImpl const* guide) const override;
+    void pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d, CSKGuideImpl const* guide) const;
     // Empties the map, keeping its photons' memory for the next upload, copy or build.
     void empty() noexcept;
     void clear() noexcept override;

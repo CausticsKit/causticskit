@@ -187,16 +187,25 @@ TEST(GpuDevice, IsNoCpuDevice) {
     csk::Device g(parent, csk::GpuDeviceDesc{});
     ASSERT_TRUE(g);
     std::string m;
-    csk::PhotonDeposits<float> const photons(g, 0, false, 1);
+    csk::PhotonDeposits<float> const photons(g, gpu_desc(1));
     CSKPhotonHeader const h{};
     float const r = 0.0f;
     EXPECT_FALSE(cskPhotonDepositsAppend(photons.get(), 0, &h, &r, nullptr, 1));
     EXPECT_EQ(g.error(&m), CSK_ERROR_INVALID_OPERATION) << m;
-    csk::BeamDeposits<float> const beams(g, 0, false, 1);
+    csk::BeamDeposits<float> const beams(g, gpu_desc(1));
     CSKBeamHeader const b{};
     EXPECT_FALSE(cskBeamDepositsAppend(beams.get(), 0, &b, &r, nullptr, 1));
     EXPECT_EQ(g.error(), CSK_ERROR_INVALID_OPERATION);
-    int const calls = 2;
+    int calls = 2;
+    if (g.supports("beams")) {
+        csk::BeamMapDesc bd;
+        bd.gpu.accel = CSK_GPU_ACCEL_NONE;
+        csk::BeamMap const map(g, bd);
+        ASSERT_TRUE(map);
+        EXPECT_FALSE(cskBeamMapGather(map.get(), nullptr, nullptr, nullptr));
+        EXPECT_EQ(g.error(), CSK_ERROR_INVALID_OPERATION);
+        ++calls;
+    }
     EXPECT_FALSE(csk::Device(g, csk::GpuDeviceDesc{}));
     EXPECT_EQ(csk::Device().error(&m), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_NE(m.find("parent"), std::string::npos) << m;
@@ -273,7 +282,7 @@ TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     EXPECT_EQ(g.stat("memory.budget"), 1000.0);
     expect_auto_budget(g, 0, [&] { EXPECT_TRUE(g.set_memory_budget(CSK_MEMORY_BUDGET_AUTO)); });
     // A store of 2^24 deposits of 28 B, 448 MiB held, which is not free and counts once.
-    csk::PhotonDeposits<float> const held(g, 1, false, uint64_t{1} << 24);
+    csk::PhotonDeposits<float> const held(g, gpu_desc(uint32_t{1} << 24, false, 1));
     ASSERT_GE(g.stat("memory.bytes"), 448.0 * (1 << 20));
     expect_auto_budget(g, 0, [&] { EXPECT_TRUE(g.set_memory_budget(CSK_MEMORY_BUDGET_AUTO)); });
     csk::GpuDeviceDesc gd;
@@ -282,7 +291,7 @@ TEST(GpuDevice, AutoBudgetLeaves256MiB) {
 }
 
 // Plan-m5 GH3c: where no more than 256 MiB is free, AUTO refuses with CSK_ERROR_OUT_OF_MEMORY and
-// leaves no CUDA error pending (causticskit.h:62-66, 117-119): set, the budget is left as it was;
+// leaves no CUDA error pending (CSK_MEMORY_BUDGET_AUTO): set, the budget is left as it was;
 // at creation, no device. It takes the GPU's free memory, so it runs only where CSK_TEST_MEMORY_HOG
 // is set, alone on its GPU.
 TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
