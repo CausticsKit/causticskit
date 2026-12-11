@@ -386,7 +386,8 @@ void GpuPhotonMap::build(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* r) {
     empty();
     check_build(*this, store, r, what);
     auto& g = static_cast<GpuPhotonDeposits&>(*store);
-    CSKGpuPhotonArrays const a = g.arrays(); // a failed store's failure
+    g.take_failure();
+    CSKGpuPhotonArrays const a = g.arrays();
     check(what, a.count, g.desc().timed, *r);
     make(a, *r, what);
     g.empty();
@@ -425,7 +426,8 @@ void GpuPhotonMap::run(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* r, uin
         },
         [&] {
             Scope const back(*device->gpu);
-            CSKGpuPhotonArrays const a = g.arrays(); // a failed store's failure
+            g.take_failure();
+            CSKGpuPhotonArrays const a = g.arrays();
             check(what, a.count, g.desc().timed, *r);
             make(a, *r, what);
             g.empty();

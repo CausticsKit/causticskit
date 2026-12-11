@@ -46,6 +46,14 @@ void GpuPhotonDeposits::check_failed() const {
         throw *failure_;
 }
 
+void GpuPhotonDeposits::take_failure() {
+    if (!failure_)
+        return;
+    Failure const f = *failure_;
+    clear();
+    throw f;
+}
+
 // As Pass::fail: the store keeps its first failure, which a build over it throws, and
 // reports it once, unless a run would retry the range, whose failure is the run's to report.
 bool GpuPhotonDeposits::fail(Failure const& f) {

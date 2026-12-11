@@ -114,9 +114,10 @@ does, and then:
 - where the shading normal differs from the geometric one, times
   `csk::adjoint_shading_factor(wo, wi, ng, ns)` [Vea97 5.3; pbrt-v3 `CorrectShadingNormal`],
   wo pointing back along the incoming ray and wi along the scattered one;
-- through a refraction, where the host's BSDF divides radiance by η² (pbrt-v4's does), flux
-  must not: multiply its value by `csk::adjoint_refraction_scale(eta)` = η², η the relative index
-  along the scattered direction [Vea97 5.2; pbrt-v4 `bxdfs.cpp`];
+- through a refraction, where the host's BSDF divides radiance by η², flux must not:
+  multiply its value by `csk::adjoint_refraction_scale(eta)` = η², η the relative index
+  along the scattered direction [Vea97 5.2; pbrt-v4 `bxdfs.cpp`]. pbrt-v4's divides only in
+  `TransportMode::Radiance`, so photons it evaluates in `Importance` take no factor;
 - Russian roulette: the photon survives with probability
   `csk::roulette_survival(before, after)`, a scalar of its throughput before and after
   the scatter (the largest channel, or the luminance), and a survivor divides its

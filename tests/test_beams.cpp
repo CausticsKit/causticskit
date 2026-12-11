@@ -740,7 +740,7 @@ TEST(Beams, TimeWidthsAreTheSameOnAnyThreads) {
 // M = max(2 Np, cbrt(timed)); the Np + 1 nearest in time set h, 1 where fewer than Np are found.
 TEST(Beams, TimeWidthsAreBruteForce) {
     uint32_t const np = csk::BeamMapDesc().np;
-    int narrowed = 0, too_few = 0;
+    int narrowed = 0, too_few = 0, ties = 0;
     for (uint32_t const photons : {2000u, 24000u})
         for (float const max_radius : {kInf, 0.03f}) {
             SCOPED_TRACE(testing::Message() << photons << " photons, radius " << max_radius);
@@ -775,7 +775,15 @@ TEST(Beams, TimeWidthsAreBruteForce) {
                     if (d2 < double(max_radius) * double(max_radius))
                         nb.push_back({d2, b.t[j].t});
                 }
-                std::sort(nb.begin(), nb.end());
+                std::size_t const kept = std::min(nb.size(), M + 1);
+                std::partial_sort(nb.begin(), nb.begin() + std::ptrdiff_t(kept), nb.end());
+                // The M-th and the next within float rounding at different times: either may
+                // be found.
+                if (kept > M && nb[M].second != nb[M - 1].second &&
+                    nb[M].first - nb[M - 1].first < 1e-5 * nb[M].first) {
+                    ++ties;
+                    continue;
+                }
                 nb.resize(std::min(nb.size(), M));
                 if (nb.size() < np) {
                     EXPECT_EQ(v.times[i].h, 1.f) << i;
@@ -794,6 +802,7 @@ TEST(Beams, TimeWidthsAreBruteForce) {
         }
     EXPECT_GT(narrowed, 400);
     EXPECT_GT(too_few, 100);
+    EXPECT_LT(ties, 20);
 }
 
 // A timed pass whose every h is 1 is static: its map and gathers are the untimed pass's bits. As in

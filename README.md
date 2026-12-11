@@ -56,9 +56,9 @@ csk::gather(view, csk::Query{x}, csk::Kernel::Cone, [&](uint32_t i, float w) {
 
 The pages cover the rest: [caustics in a path tracer](docs/path-tracer.md); [tier 3, guided
 emission](docs/tier3-guided.md); [tier 4, the hybrid with path tracing](docs/tier4-hybrid.md);
-[SPPM](docs/sppm.md); [tier 5, volumes, motion blur and the GPU](docs/tier5-extras.md). [Conventions](docs/conventions.md) says what
-the numbers mean and what a host owes; [references](docs/references.md) lists the cited
-sources. `tests/cskref` gates each tier statistically against exact caustics or path tracing
+[SPPM](docs/sppm.md); [tier 5, volumes, motion blur and the GPU](docs/tier5-extras.md).
+[Conventions](docs/conventions.md) says what the numbers mean and what a host owes;
+[references](docs/references.md) lists the cited sources. `tests/cskref` gates each tier statistically against exact caustics or path tracing
 (`ctest -L consistency`).
 
 ## Building

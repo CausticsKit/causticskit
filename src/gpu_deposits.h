@@ -31,6 +31,8 @@ struct GpuPhotonDeposits final : CSKPhotonDepositsImpl {
     void empty() noexcept { count_ = 0; }
     CSKGpuPhotonSlots slots() const;
     CSKGpuPhotonArrays arrays() const;
+    // A build's, as Pass::take: a failed store's failure, thrown after clearing the store.
+    void take_failure();
 
     CSKDepositsDesc const desc_;
     // The host's photons per build in cskPhotonMapRunPasses, halved by its retries, and

@@ -422,7 +422,8 @@ TEST(GpuDeposits, TwoGpusDownloadIntoOnePass) {
 }
 
 // A compact past the capacity fails the store as a whole, its wave's flags zeroed; Compact (with
-// the error once, as an Append), Download and GetArrays fail until Clear, which empties it. A store
+// the error once, as an Append), Download and GetArrays fail until Clear or a build (below)
+// empties it. A store
 // filled to exactly its capacity has not failed.
 TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
     if (cuda_devices() == 0)
@@ -469,6 +470,35 @@ TEST(GpuDeposits, CapacityFailsTheStoreUntilClear) {
         want.add(w2[i], false);
     EXPECT_TRUE(read(dep) == want);
     EXPECT_EQ(gdev.error(), CSK_ERROR_NONE);
+}
+
+// A build over a failed store fails with its error and takes it, as a CPU store's does: the store
+// is empty and fills again without a Clear.
+TEST(GpuDeposits, BuildTakesAFailedStore) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Stream s;
+    csk::Device gdev = on(s);
+    csk::PhotonDeposits<RgbPhoton> dep(gdev, gpu_desc(8, false, 10));
+    csk::PhotonMapDesc md;
+    md.gpu.accel = CSK_GPU_ACCEL_NONE;
+    csk::PhotonMap map(gdev, md);
+    std::vector<Stored> const w = wave(8, 7, true);
+    for (bool const fits : {true, false}) { // 8 + 8 past 10
+        OnDevice const stored(dep, w, 8, s);
+        ASSERT_EQ(dep.compact(8), fits);
+    }
+    ASSERT_TRUE(dep.failed());
+    EXPECT_FALSE(map.build(dep, csk::Radius::deposited()));
+    EXPECT_EQ(gdev.error(), CSK_ERROR_CAPACITY);
+    EXPECT_FALSE(dep.failed());
+    EXPECT_EQ(dep.count(), 0);
+    {
+        OnDevice const stored(dep, w, 3, s);
+        ASSERT_TRUE(dep.compact(8));
+    }
+    ASSERT_TRUE(map.build(dep, csk::Radius::deposited()));
+    EXPECT_EQ(map.size(), 3u);
 }
 
 // A wave abandoned before its Compact leaves its flags set, which the next wave's Compact would
