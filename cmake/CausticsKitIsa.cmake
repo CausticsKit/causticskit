@@ -13,7 +13,7 @@
 # - COFF with MSVC: no object passes that check, as its standard library defines functions in
 #   every object (<iomanip>, which Embree's headers include, instantiates std::time_get's
 #   _Getvals), and MSVC has nothing that renames. LLVM's objcopy does, where it is found
-#   (CausticsKitIsaPrivatizeCoff.cmake; PLAN.md 27).
+#   (CausticsKitIsaPrivatizeCoff.cmake).
 include(CheckCXXSourceCompiles)
 
 # csk_add_isa_variant(<target> <source>...): the sources compiled again into <target> with
@@ -55,9 +55,9 @@ int main() {}" CSK_HAVE_LIBSTDCXX_13)
         endif()
     elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_NM AND CMAKE_OBJDUMP)
         set(check ON)
-        # The address and thread sanitizers and the fuzzer give an object a constructor.
-        if(CAUSTICSKIT_ENABLE_SANITIZERS OR CAUSTICSKIT_ENABLE_TSAN OR CAUSTICSKIT_BUILD_FUZZERS)
-            set(why "not with a sanitizer or a fuzzer")
+        # The address and thread sanitizers give an object a constructor.
+        if(CAUSTICSKIT_ENABLE_SANITIZERS OR CAUSTICSKIT_ENABLE_TSAN)
+            set(why "not with a sanitizer")
         endif()
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
            AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64") # not -A ARM64 on an x64 host

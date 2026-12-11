@@ -1,6 +1,8 @@
-// A pass's deposits, appended by blocks from any threads and taken in block order.
+// The stores of deposits and beams; the CPU's, appended by blocks from any threads and taken in
+// block order.
 #pragma once
 
+#include <causticskit/causticskit.h>
 #include <causticskit/photon.h>
 
 #include <algorithm>
@@ -11,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "object.h"
@@ -27,13 +30,12 @@ struct Joined {
     uint32_t n = 0;
 };
 
-} // namespace detail
-CSK_NAMESPACE_END
-
-CSK_API_NAMESPACE_BEGIN
-
-struct CSKPassImpl : csk::detail::Object {
-    CSKPassImpl(CSKDeviceImpl* d, CSKPassDesc const& desc);
+// The CPU's store of photon deposits or beams.
+class Pass {
+  public:
+    Pass(CSKDeviceImpl* d, CSKDepositsDesc const& desc, bool beams);
+    Pass(Pass const&) = delete;
+    Pass& operator=(Pass const&) = delete;
 
     // Appends to `block`, dropping deposits with a non-finite position (beams: either
     // end) or, in a timed pass, a non-finite t or h. Past the capacity or the budget the
@@ -46,6 +48,8 @@ struct CSKPassImpl : csk::detail::Object {
     // The deposits held: neither dropped nor in a failing append.
     int64_t count() const { return count_.load(std::memory_order_relaxed); }
     bool failed() const { return failed_.load(std::memory_order_acquire); }
+    // Empties the pass and ends its failure; keeps a chunk for the next fill.
+    void clear() noexcept;
 
     // Empties the pass for reuse into a Taken, which holds its deposits where they were
     // appended. A failed pass throws its failure (after emptying, keeping nothing); more
@@ -53,9 +57,11 @@ struct CSKPassImpl : csk::detail::Object {
     class Taken;
     Taken take();
 
-    CSKPassDesc const desc;
+    CSKDeviceImpl* const device;
+    CSKDepositsDesc const desc;
+    bool const beams;
     uint32_t const header_bytes; // sizeof(CSKPhotonHeader) or sizeof(CSKBeamHeader)
-    int64_t const capacity;      // desc's, or derived from the budget (CSKPassDesc)
+    int64_t const capacity;      // desc's, or derived from the budget (CSKDepositsDesc)
     // The host's photons per build in cskPhotonMapRunPasses, halved by its retries.
     uint64_t run_photons = UINT64_MAX;
     // Set by cskPhotonMapRunPasses while it traces a range whose failure it would retry, so
@@ -99,7 +105,7 @@ struct CSKPassImpl : csk::detail::Object {
         int64_t charged_ = 0;
     };
     // Keeps f if the pass has not failed yet and throws it unless retrying; else false.
-    bool fail(csk::detail::Failure const& f);
+    bool fail(Failure const& f);
 
     std::mutex mutex_; // guards blocks_, region_ and failure_
     std::map<uint32_t, Block> blocks_;
@@ -114,15 +120,15 @@ struct CSKPassImpl : csk::detail::Object {
 // index order, each block's appends in order. Either join() copies them (a beam map keeps
 // the copy), or index() lets a photon build read them in place. Its chunks are freed when
 // it is reset or destroyed, but for one the pass keeps for its next fill.
-class CSKPassImpl::Taken {
+class Pass::Taken {
   public:
-    explicit Taken(CSKPassImpl& pass);
+    explicit Taken(Pass& pass);
     Taken(Taken const&) = delete;
     Taken& operator=(Taken const&) = delete;
     ~Taken() { reset(); }
     void reset() noexcept;
 
-    csk::detail::Joined join() const;
+    Joined join() const;
 
     // Deposits [first, first + n), each part contiguous, as an append's segment holds them.
     struct Run {
@@ -135,8 +141,8 @@ class CSKPassImpl::Taken {
     // sum of the runs' counts, and every 2^kDir-th deposit's run, which narrows run_of()'s
     // search to the runs that hold the deposits beside it (a sampled index [Jacobson 1989]).
     // Where the table, beside the pass and its build, would not fit in a derived capacity's
-    // 3 deposits' bytes a deposit (PLAN.md 7: one-deposit appends of 24-30, 33 or 34 B), the
-    // deposits are copied into one run first, and the chunks freed, as the join did.
+    // 3 deposits' bytes a deposit (one-deposit appends of 24-30, 33 or 34 B), the deposits are
+    // copied into one run first, and the chunks freed, as the join did.
     void index();
     Run run(uint32_t r) const {
         uint32_t const m = first_[r + 1] - first_[r];
@@ -167,17 +173,68 @@ class CSKPassImpl::Taken {
     template <class F> void segments(F const& f) const;
     void free_chunks() noexcept;
 
-    CSKPassImpl& pass_;
+    Pass& pass_;
     std::size_t const hb_, tb_, rb_;
     Segment* head_ = nullptr; // the blocks' segments, chained in block order
     Region region_;
-    csk::detail::OverwriteBuffer<uint8_t> one_; // index()'s copy, where it makes one
+    OverwriteBuffer<uint8_t> one_; // index()'s copy, where it makes one
     uint8_t** at_ = nullptr;
     uint32_t *first_ = nullptr, *dir_ = nullptr;
 };
 
-inline CSKPassImpl::Taken CSKPassImpl::take() {
+inline Pass::Taken Pass::take() {
     return Taken(*this);
 }
 
+} // namespace detail
+CSK_NAMESPACE_END
+
+CSK_NAMESPACE_BEGIN
+namespace detail {
+
+// A store's calls on both devices; clear throws a Failure.
+struct Store : Object {
+    using Object::Object;
+    virtual void clear() = 0;
+    virtual int64_t count() const noexcept = 0;
+    virtual int64_t capacity() const noexcept = 0;
+    virtual bool failed() const noexcept = 0;
+    virtual CSKDepositsDesc const& desc() const noexcept = 0;
+};
+
+// A build's store: not null, and on the map's device (CSK_ERROR_INVALID_ARGUMENT).
+void check_store(Object const& map, Store const* store, char const* what);
+
+} // namespace detail
+CSK_NAMESPACE_END
+
+CSK_API_NAMESPACE_BEGIN
+
+struct CSKPhotonDepositsImpl : csk::detail::Store {
+    using Store::Store;
+};
+
+struct CSKBeamDepositsImpl : csk::detail::Store {
+    using Store::Store;
+};
+
 CSK_API_NAMESPACE_END
+
+CSK_NAMESPACE_BEGIN
+namespace detail {
+
+// A CPU store; H is its handle type.
+template <class H> struct CpuStore final : H {
+    CpuStore(CSKDeviceImpl* d, CSKDepositsDesc const& desc)
+        : H(d), p(d, desc, std::is_same_v<H, CSKBeamDepositsImpl>) {}
+    void clear() override { p.clear(); }
+    int64_t count() const noexcept override { return p.count(); }
+    int64_t capacity() const noexcept override { return p.capacity; }
+    bool failed() const noexcept override { return p.failed(); }
+    CSKDepositsDesc const& desc() const noexcept override { return p.desc; }
+
+    Pass p;
+};
+
+} // namespace detail
+CSK_NAMESPACE_END

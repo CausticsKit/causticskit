@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(CausticsKit VERSION 0.5.0 LANGUAGES C CXX)
+project(CausticsKit VERSION 0.6.0 LANGUAGES C CXX)
 
 set(_csk_top OFF)
 if(PROJECT_IS_TOP_LEVEL)
@@ -8,8 +8,7 @@ endif()
 
 option(CAUSTICSKIT_BUILD_TESTS      "Build the tests"                       ${_csk_top})
 option(CAUSTICSKIT_BUILD_BENCHMARKS "Build the microbenchmarks"             OFF)
-option(CAUSTICSKIT_BUILD_EXAMPLES   "Build cskref, the reference host"      ${_csk_top})
-option(CAUSTICSKIT_BUILD_FUZZERS    "Build the libFuzzer targets (clang, with the tests)" OFF)
+option(CAUSTICSKIT_BUILD_EXAMPLES   "Build the examples"                    ${_csk_top})
 option(CAUSTICSKIT_INSTALL          "Generate the install rules"            ${_csk_top})
 option(CAUSTICSKIT_ENABLE_BEAMS     "Photon beams on the CPU (Embree 4)"    ON)
 option(CAUSTICSKIT_ENABLE_GPU       "The GPU runtime (CUDA 12+, OptiX 7.1+)" OFF)
@@ -56,8 +55,8 @@ include(CausticsKitOptions)
 include(CausticsKitIsa)
 
 # ---- dependencies: an embedding host's own targets where it has defined them by now
-# (mr-sanders' static Embree at instance level 4, say, not the system's), their versions
-# unchecked; one defined later is shadowed by this lookup's imported target
+# (a static Embree at instance level 4, say, not the system's), their versions unchecked; one
+# defined later is shadowed by this lookup's imported target
 if(CAUSTICSKIT_TASKING STREQUAL "TBB" AND NOT TARGET TBB::tbb)
     find_package(TBB REQUIRED COMPONENTS tbb)
 endif()
@@ -90,7 +89,7 @@ if(CAUSTICSKIT_ENABLE_GPU)
     # CUDA::cudart carries it to the host (src/CMakeLists.txt).
     set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
     if(NOT CSK_OPTIX_INCLUDE)
-        # Headers only, never installed (PLAN.md 8): the commit optix-dev's tag v9.1.0 names.
+        # Headers only, never installed: the commit optix-dev's tag v9.1.0 names.
         include(FetchContent)
         FetchContent_Declare(csk_optix
             URL https://github.com/NVIDIA/optix-dev/archive/f1f6dd803f3159992d248178f6e09421c6eb8b6d.tar.gz
@@ -144,7 +143,7 @@ target_compile_features(causticskit_core INTERFACE cxx_std_17)
 add_subdirectory(src)
 
 # ---- gpu: the runtime, CUDA's runtime and, in a build tree, the OptiX headers; an installed
-# package's host brings its own (PLAN.md 8: never redistributed), as its OptiX programs need
+# package's host brings its own (never redistributed), as its OptiX programs need
 set(_csk_targets causticskit_core causticskit)
 if(CAUSTICSKIT_ENABLE_GPU)
     add_library(causticskit_gpu INTERFACE)
@@ -159,9 +158,6 @@ endif()
 if(CAUSTICSKIT_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
-    if(CAUSTICSKIT_BUILD_FUZZERS)
-        add_subdirectory(fuzz)
-    endif()
 endif()
 if(CAUSTICSKIT_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
     add_subdirectory(bench)

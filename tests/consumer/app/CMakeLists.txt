@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 project(csk_consumer LANGUAGES C CXX)
 
-find_package(CausticsKit 0.5 REQUIRED CONFIG OPTIONAL_COMPONENTS gpu beams)
+find_package(CausticsKit 0.6 REQUIRED CONFIG OPTIONAL_COMPONENTS gpu beams)
 # The public headers' standards: C++17 here, C99 below.
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)

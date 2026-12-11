@@ -10,15 +10,30 @@
 
 CSK_API_NAMESPACE_BEGIN
 
+// Cells of edge 2 x radius [Kern et al. 2023 sec. 3.7], all unmarked.
 struct CSKCullMaskImpl : csk::detail::Object {
-    // Cells of edge 2 x radius [Kern et al. 2023 sec. 3.7], all unmarked.
-    CSKCullMaskImpl(CSKDeviceImpl* d, float radius) : Object(d), bits(d), inv_cell(0.5f / radius) {
-        bits.resize(csk::detail::kCullCells / 32, "cull mask");
-    }
-    void clear() noexcept { std::fill(bits.begin(), bits.end(), 0u); }
+    CSKCullMaskImpl(CSKDeviceImpl* d, float radius) : Object(d), inv_cell(0.5f / radius) {}
+    // Throws a Failure.
+    virtual void clear() = 0;
 
-    csk::detail::Buffer<uint32_t> bits;
+    uint32_t* bits = nullptr; // the device's memory
     float const inv_cell;
 };
 
 CSK_API_NAMESPACE_END
+
+CSK_NAMESPACE_BEGIN
+namespace detail {
+
+struct CpuCullMask final : CSKCullMaskImpl {
+    CpuCullMask(CSKDeviceImpl* d, float radius) : CSKCullMaskImpl(d, radius), words(d) {
+        words.resize(kCullCells / 32, "cull mask");
+        bits = words.data();
+    }
+    void clear() override { std::fill(words.begin(), words.end(), 0u); }
+
+    Buffer<uint32_t> words;
+};
+
+} // namespace detail
+CSK_NAMESPACE_END

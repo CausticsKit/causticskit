@@ -47,18 +47,18 @@ if(CAUSTICSKIT_ENABLE_BEAMS)
     endif()
 endif()
 if(CAUSTICSKIT_ENABLE_GPU)
-    target_sources(causticskit PRIVATE gpu/accel.cpp gpu/beam_map.cpp gpu/beams.cpp
-                                       gpu/cull_mask.cpp gpu/deposits.cpp gpu/deposits.cu gpu/device.cpp
-                                       gpu/device.cu gpu/guide.cpp gpu/guide.cu gpu/kd.cu gpu/knn.cu
-                                       gpu/module.cpp gpu/pairs.cpp gpu/pairs.cu gpu/photon_map.cpp
-                                       gpu/store.cpp)
-    # No fused multiply-add: knn.cu's radii, device.cu's beam refusals and pieces, and the pairs a
+    target_sources(causticskit PRIVATE gpu_accel.cpp gpu_beam_map.cpp gpu_beams.cpp
+                                       gpu_cull_mask.cpp gpu_deposits.cpp gpu_deposits.cu gpu_device.cpp
+                                       gpu_device.cu gpu_guide.cpp gpu_guide.cu gpu_kd.cu gpu_knn.cu
+                                       gpu_module.cpp gpu_pairs.cpp gpu_pairs.cu gpu_photon_map.cpp
+                                       gpu_store.cpp)
+    # No fused multiply-add: gpu_knn.cu's radii, gpu_device.cu's beam refusals and pieces, and the pairs a
     # find finds are the CPU's bit for bit (CausticsKitOptions.cmake).
     set(_csk_no_fma "$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-fmad=false,-ffp-contract=off>")
-    set_source_files_properties(gpu/knn.cu gpu/device.cu gpu/pairs.cu PROPERTIES COMPILE_OPTIONS
+    set_source_files_properties(gpu_knn.cu gpu_device.cu gpu_pairs.cu PROPERTIES COMPILE_OPTIONS
         "${_csk_no_fma}")
     # The guide's fold as the CPU's, which runs under FTZ and DAZ (fp_env.h).
-    set_source_files_properties(gpu/guide.cu PROPERTIES COMPILE_OPTIONS
+    set_source_files_properties(gpu_guide.cu PROPERTIES COMPILE_OPTIONS
         "${_csk_no_fma};$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-ftz=true,-fgpu-flush-denormals-to-zero>")
     # The library's OptiX modules, PTX for the lowest architecture's virtual one, embedded:
     # CMake emits OptiX-IR only from 3.27. Pairs and picks are separate modules, since OptiX
@@ -75,7 +75,7 @@ if(CAUSTICSKIT_ENABLE_GPU)
     endif()
     foreach(_m IN ITEMS pairs picks)
         set(_t causticskit_optix_${_m})
-        add_library(${_t} OBJECT gpu/optix_${_m}.cu)
+        add_library(${_t} OBJECT optix_${_m}.cu)
         set_target_properties(${_t} PROPERTIES
             CUDA_PTX_COMPILATION ON
             CUDA_ARCHITECTURES "${_csk_arch}-virtual")

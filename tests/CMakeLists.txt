@@ -18,7 +18,7 @@ add_executable(csk_tests
     test_windows.cpp)
 if(CAUSTICSKIT_ENABLE_BEAMS)
     target_sources(csk_tests PRIVATE test_beams.cpp)
-    target_link_libraries(csk_tests PRIVATE embree) # a host RTCDevice and the MRS reference
+    target_link_libraries(csk_tests PRIVATE embree) # a host RTCDevice
     if(TARGET TBB::tbb)
         target_link_libraries(csk_tests PRIVATE TBB::tbb) # Embree's thread cap
     endif()
@@ -27,16 +27,156 @@ endif()
 # __STDCPP_DEFAULT_NEW_ALIGNMENT__ undefined (test_windows.cpp).
 set_source_files_properties(test_windows.cpp PROPERTIES
     COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-aligned-new>)
-# Verbatim mr-sanders code the parity tests compare against (tests/mrs/).
-target_include_directories(csk_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(csk_tests PRIVATE cxx_std_20)
 target_link_libraries(csk_tests PRIVATE CausticsKit::runtime GTest::gtest_main csk_options)
 gtest_discover_tests(csk_tests DISCOVERY_MODE PRE_TEST)
 
-# The core compiled for the device, where a CUDA compiler is found.
-add_subdirectory(cuda)
+# The core compiled for the device (core_cuda.cu), wherever a CUDA compiler works; compile
+# only. nvcc by default; -DCMAKE_CUDA_COMPILER=clang++ checks clang CUDA.
+include(CheckLanguage)
+check_language(CUDA)
+if(CMAKE_CUDA_COMPILER)
+    enable_language(CUDA)
+
+    add_library(csk_cuda_core OBJECT core_cuda.cu)
+    set(_csk_device_targets csk_cuda_core)
+    # The csk::optix bodies in entry programs (optix_programs.cu), where OptiX headers are known:
+    # CAUSTICSKIT_OPTIX_INCLUDE's, or the GPU runtime's. To PTX, as OptiX takes a module: ptxas
+    # knows no OptiX intrinsic.
+    if(CSK_OPTIX_INCLUDE)
+        add_library(csk_optix_programs OBJECT optix_programs.cu)
+        set_target_properties(csk_optix_programs PROPERTIES CUDA_PTX_COMPILATION ON)
+        list(APPEND _csk_device_targets csk_optix_programs)
+        # Also to OptiX-IR, as a host's modules may compile them. nvcc only; CUDA_OPTIX_COMPILATION
+        # is CMake 3.27's.
+        if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
+            # csk_optix_ir(<target> <source> [<flag>...]): <source> to an OptiX-IR module in C++20,
+            # the flags given replacing --use_fast_math. The OptiX tests' pipelines load such
+            # modules too.
+            function(csk_optix_ir target source)
+                set(math ${ARGN})
+                if(NOT math)
+                    set(math --use_fast_math)
+                endif()
+                add_library(${target} OBJECT ${source})
+                set_target_properties(${target} PROPERTIES
+                    CUDA_OPTIX_COMPILATION ON
+                    CUDA_ARCHITECTURES "${CAUSTICSKIT_CUDA_ARCHITECTURES}"
+                    POSITION_INDEPENDENT_CODE ON
+                    CUDA_STANDARD 20)
+                target_compile_options(${target} PRIVATE
+                    --relocatable-device-code=true --expt-relaxed-constexpr ${math} -lineinfo
+                    --Werror cross-execution-space-call -D_LIBCUDACXX_HAS_NO_INT128
+                    $<$<BOOL:${CAUSTICSKIT_WARNINGS_AS_ERRORS}>:-Werror=all-warnings>)
+                target_link_libraries(${target} PRIVATE causticskit_core)
+                target_include_directories(${target} SYSTEM PRIVATE "${CSK_OPTIX_INCLUDE}")
+            endfunction()
+            csk_optix_ir(csk_optix_programs_ir optix_programs.cu)
+        else()
+            message(STATUS "CausticsKit: no OptiX-IR compile of the csk::optix programs, "
+                           "which needs nvcc and CMake 3.27")
+        endif()
+    else()
+        message(STATUS "CausticsKit: no OptiX headers, so no device compile of the csk::optix programs")
+    endif()
+
+    foreach(t IN LISTS _csk_device_targets)
+        set_target_properties(${t} PROPERTIES
+            CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF)
+        target_link_libraries(${t} PRIVATE causticskit_core)
+        if(NOT t STREQUAL "csk_cuda_core")
+            target_include_directories(${t} SYSTEM PRIVATE "${CSK_OPTIX_INCLUDE}")
+        endif()
+        if(CAUSTICSKIT_WARNINGS_AS_ERRORS)
+            # nvcc's own warnings include a host function called from host-device code.
+            target_compile_options(${t} PRIVATE
+                $<$<CUDA_COMPILER_ID:NVIDIA>:-Werror=all-warnings>
+                $<$<CUDA_COMPILER_ID:Clang>:-Wall -Wextra -Werror -Wno-unknown-cuda-version>)
+        endif()
+    endforeach()
+else()
+    message(STATUS "CausticsKit: no CUDA compiler, so no device compile of the core or csk::optix")
+endif()
+
 if(CAUSTICSKIT_ENABLE_GPU)
-    add_subdirectory(gpu)
+    # The GPU runtime on a CUDA device (label gpu); each test skips where the process sees none. The
+    # tests are an OptiX host: they define its function table and load it (optix_stubs.h, dlopen).
+    set(_csk_env)
+    if(CAUSTICSKIT_ENABLE_SANITIZERS)
+        # CUDA initializes under ASan only with the shadow gap unprotected: without it every test
+        # would skip.
+        set(_csk_env ENVIRONMENT_MODIFICATION "ASAN_OPTIONS=string_append::protect_shadow_gap=0")
+    endif()
+    set(_csk_tests csk_gpu_tests csk_gpu_fault_tests)
+    add_executable(csk_gpu_tests test_gpu_beams.cpp test_gpu_cull.cpp test_gpu_device.cpp
+                                 test_gpu_deposits.cpp test_gpu_guide.cpp test_gpu_maps.cpp
+                                 gpu_credit.cu gpu_cull.cu gpu_deposit.cu)
+    # A sticky fault ends CUDA in its process (test_gpu_fault.cpp).
+    add_executable(csk_gpu_fault_tests test_gpu_fault.cpp gpu_fault.cu)
+    # C++ at the public headers' standard, whatever the compiler's default.
+    set_target_properties(csk_gpu_tests csk_gpu_fault_tests PROPERTIES
+        CUDA_ARCHITECTURES "${CAUSTICSKIT_CUDA_ARCHITECTURES}" CXX_STANDARD 17 CXX_EXTENSIONS OFF)
+    # The device's internals, reachable only when the runtime is linked statically.
+    get_target_property(_csk_type causticskit TYPE)
+    if(_csk_type STREQUAL "STATIC_LIBRARY")
+        add_executable(csk_gpu_internal_tests test_gpu_internal.cpp)
+        target_compile_features(csk_gpu_internal_tests PRIVATE cxx_std_20)
+        target_include_directories(csk_gpu_internal_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        if(TARGET TBB::tbb)
+            target_link_libraries(csk_gpu_internal_tests PRIVATE TBB::tbb)
+        endif()
+        list(APPEND _csk_tests csk_gpu_internal_tests)
+    endif()
+    foreach(t IN LISTS _csk_tests)
+        target_link_libraries(${t} PRIVATE CausticsKit::gpu CUDA::cuda_driver ${CMAKE_DL_LIBS}
+                                           GTest::gtest_main csk_options)
+        gtest_discover_tests(${t} DISCOVERY_MODE PRE_TEST PROPERTIES LABELS gpu ${_csk_env})
+    endforeach()
+
+    # OptiX pipelines over modules of OptiX-IR (optix_harness.h), where csk_optix_ir can compile them
+    # (csk_optix_ir). The link test's two modules, the guide's and the kd walk's under
+    # --use_fast_math and under IEEE arithmetic as the CPU's (-fmad=false), the pick, beam and
+    # KList tests' under IEEE arithmetic. Each test runs at OptiX's default optimization level, at
+    # level 0 (.O0) and in validation mode (.validation); GuideEmissionMatchesTheCpu,
+    # IeeePicksAgreeAcrossLevelsAndFollowTheGather and KdWalkOnTheDeviceMatchesTheCpuAndTheGas
+    # build both levels themselves, and skip .O0.
+    if(COMMAND csk_optix_ir)
+        add_executable(csk_optix_tests optix_harness.cpp test_optix.cpp test_optix_guide.cpp
+                                       test_optix_pick.cpp kd_walk_kernel.cu gpu_deposit.cu)
+        set_target_properties(csk_optix_tests PROPERTIES
+            CUDA_ARCHITECTURES "${CAUSTICSKIT_CUDA_ARCHITECTURES}")
+        target_compile_features(csk_optix_tests PRIVATE cxx_std_20)
+        # The kd walk's plain kernel, under the CPU's arithmetic.
+        set_source_files_properties(kd_walk_kernel.cu PROPERTIES COMPILE_OPTIONS -fmad=false)
+        foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee beam_ieee
+                   klist_ieee guide_fast guide_ieee pick_ieee kd_walk_fast kd_walk_ieee)
+            string(REGEX REPLACE "_(fast|ieee)$" "" source ${ir})
+            set(math)
+            if(ir MATCHES "_ieee$")
+                set(math -fmad=false)
+            endif()
+            csk_optix_ir(csk_optix_${ir} optix_${source}.cu ${math})
+            add_dependencies(csk_optix_tests csk_optix_${ir})
+            target_compile_definitions(csk_optix_tests PRIVATE
+                "CSK_IR_${ir}=\"$<TARGET_OBJECTS:csk_optix_${ir}>\"")
+        endforeach()
+        target_link_libraries(csk_optix_tests PRIVATE CausticsKit::gpu ${CMAKE_DL_LIBS}
+                                                      GTest::gtest_main csk_options)
+        foreach(cfg "" "O0;CSK_OPTIX_LEVEL_0=1" "validation;CSK_OPTIX_VALIDATION=1")
+            set(suffix "")
+            set(env ${_csk_env})
+            if(cfg)
+                list(GET cfg 0 suffix)
+                list(GET cfg 1 var)
+                string(PREPEND suffix .)
+                list(APPEND env ENVIRONMENT ${var})
+            endif()
+            gtest_discover_tests(csk_optix_tests DISCOVERY_MODE PRE_TEST TEST_SUFFIX "${suffix}"
+                                 PROPERTIES LABELS gpu ${env})
+        endforeach()
+    else()
+        message(STATUS "CausticsKit: no OptiX pipeline tests, which need OptiX-IR (nvcc, CMake 3.27)")
+    endif()
 endif()
 
 # The runtime's internals, reachable only when it is linked statically.
@@ -109,3 +249,5 @@ if(CAUSTICSKIT_ENABLE_GPU)
     list(APPEND _csk_labels gpu)
 endif()
 set_tests_properties(consumer PROPERTIES LABELS "${_csk_labels}" TIMEOUT 1800)
+
+add_subdirectory(cskref)

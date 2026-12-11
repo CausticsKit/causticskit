@@ -22,8 +22,8 @@ using Clock = std::chrono::steady_clock;
 constexpr uint32_t kBlock = 4096; // beams a host task pushes
 constexpr uint32_t kQueries = 1u << 12;
 
-// mr-sanders' query medium, isotropic, albedo 1 and culled at half density, and its beams'
-// record (the beam tests').
+// The query medium, isotropic, albedo 1 and culled at half density, and the beams' record
+// (the beam tests').
 csk::HgMedium const kMedium{Vec3f(0.5f), Vec3f(0.5f), 0.0f, 0.25f};
 RgbBeam const kRecord{Vec3f(1.f), Vec3f(0.5f), csk::kNone, std::numeric_limits<float>::infinity()};
 
@@ -50,7 +50,8 @@ std::vector<Header> beams(uint32_t n) {
 }
 
 // A timed pass's beams each meet something that moves, at a time of their own.
-void fill(csk::BeamPass<RgbBeam> const& pass, std::vector<Header> const& hs, bool timed = false) {
+void fill(csk::BeamDeposits<RgbBeam> const& pass, std::vector<Header> const& hs,
+          bool timed = false) {
     auto const n = static_cast<uint32_t>(hs.size());
     for (uint32_t b = 0; b * kBlock < n; ++b) {
         auto block = pass.block(b);
@@ -62,15 +63,16 @@ void fill(csk::BeamPass<RgbBeam> const& pass, std::vector<Header> const& hs, boo
 }
 
 // A build alone, its beams already pushed by the host's tasks: a timed pass's finds every
-// beam's width in time too; quality is Embree's (CSKBeamMapDesc).
-void build(benchmark::State& state, uint32_t n, uint32_t threads, bool timed, uint32_t quality) {
+// beam's width in time too.
+void build(benchmark::State& state, uint32_t n, uint32_t threads, bool timed,
+           CSKBuildQuality quality) {
     std::vector<Header> const hs = beams(n);
     csk::DeviceDesc dd;
     dd.threads = threads;
     csk::Device const dev(dd);
-    csk::BeamPass<RgbBeam> const pass(dev, n, timed);
+    csk::BeamDeposits<RgbBeam> const pass(dev, {.timed = timed, .capacity = n});
     csk::BeamMapDesc bd;
-    bd.rtc_build_quality = quality;
+    bd.build_quality = quality;
     csk::BeamMap map(dev, bd);
     for (auto _ : state) {
         fill(pass, hs, timed);
@@ -95,7 +97,7 @@ struct Scene {
     bool ok;
 
     explicit Scene(uint32_t n) : q(kQueries) {
-        csk::BeamPass<RgbBeam> const pass(dev, n);
+        csk::BeamDeposits<RgbBeam> const pass(dev, {.capacity = n});
         fill(pass, beams(n));
         ok = map.build(pass, 1.0f);
         view = map.view<RgbBeam>();
@@ -142,9 +144,10 @@ void gather(benchmark::State& state, uint32_t n) {
             struct {
                 char const* name;
                 bool timed;
-                uint32_t quality;
-            } const builds[] = {
-                {"build", false, 2}, {"build_timed", true, 2}, {"build_low", false, 0}};
+                CSKBuildQuality quality;
+            } const builds[] = {{"build", false, CSK_BUILD_QUALITY_HIGH},
+                                {"build_timed", true, CSK_BUILD_QUALITY_HIGH},
+                                {"build_low", false, CSK_BUILD_QUALITY_LOW}};
             for (auto const& b : builds)
                 benchmark::RegisterBenchmark(std::string("beams/") + b.name + at +
                                                  (t ? "/threads:1" : "/threads:all"),

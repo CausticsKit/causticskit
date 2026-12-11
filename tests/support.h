@@ -1,5 +1,5 @@
-// What the CPU and GPU tests and the fuzz targets share: random inputs, bitwise equality, host
-// dispatchers, brute-force gathers, chi-square and mean tests, and reservation refusal sweeps.
+// What the CPU and GPU tests share: random inputs, bitwise equality, host dispatchers,
+// brute-force gathers, chi-square and mean tests, and reservation refusal sweeps.
 #pragma once
 
 #include <causticskit/beam.h>
@@ -160,10 +160,10 @@ inline ::testing::AssertionResult mean_test(double sum, double sum2, double coun
            << "mean " << mean << ", truth " << truth << ", " << (mean - truth) / se << " se";
 }
 
-// The CPU twin of GL11's Refuser (gpu/devices.h): a device's memory callback that refuses the
-// refuse-th reservation since calls was 0 (0: none) and, if persistent, every later one, as
-// SQLite's OOM tests do in their two modes (testing.html 3.1). net: the bytes granted less
-// those released, as Embree's verify.cpp counts them (5364-5376); a refusal is not granted.
+// The CPU twin of Refuser (gpu_devices.h): a device's memory callback that refuses the refuse-th
+// reservation since calls was 0 (0: none) and, if persistent, every later one, as SQLite's OOM
+// tests do in their two modes (testing.html 3.1). net: the bytes granted less those released, as
+// Embree's verify.cpp counts them (5364-5376); a refusal is not granted.
 struct Reservations {
     explicit Reservations(bool mode) : persistent(mode) {}
     bool const persistent;
@@ -194,11 +194,11 @@ struct Reservations {
     }
 };
 
-// Plan-m5 D3: op with its k-th reservation refused (r.persistent: and every later one), for
-// k = 1, 2, ... until it makes fewer than k, when it must succeed (SQLite testing.html 3.1).
-// After each refusal the device's error is CSK_ERROR_OUT_OF_MEMORY once if op failed and none
-// if it recovered; refused(ok) checks what op left and releases it; then the device and the
-// callback hold no bytes (Embree verify.cpp:5403-5432). The reservations refused.
+// op with its k-th reservation refused (r.persistent: and every later one), for k = 1, 2, ... until
+// it makes fewer than k, when it must succeed (SQLite testing.html 3.1). After each refusal the
+// device's error is CSK_ERROR_OUT_OF_MEMORY once if op failed and none if it recovered; refused(ok)
+// checks what op left and releases it; then the device and the callback hold no bytes (Embree
+// verify.cpp:5403-5432). The reservations refused.
 template <class Op, class Refused>
 int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused const& refused) {
     r.why.clear();
@@ -208,7 +208,7 @@ int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused
         bool const ok = op();
         r.refuse = 0;
         char const* m = nullptr;
-        CSKError const e = cskGetDeviceError(d, &m);
+        CSKError const e = cskDeviceGetError(d, &m);
         if (r.calls < k) {
             EXPECT_TRUE(ok) << "with no reservation refused";
             EXPECT_EQ(e, CSK_ERROR_NONE) << m;
@@ -219,7 +219,7 @@ int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused
         EXPECT_EQ(e, ok ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY) << m;
         if (!ok)
             r.why.emplace_back(m);
-        EXPECT_EQ(cskGetDeviceError(d, nullptr), CSK_ERROR_NONE);
+        EXPECT_EQ(cskDeviceGetError(d, nullptr), CSK_ERROR_NONE);
         refused(ok);
         double bytes = -1.0;
         EXPECT_TRUE(cskDeviceGetStat(d, "memory.bytes", &bytes));

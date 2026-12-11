@@ -1,7 +1,5 @@
-// Photon maps (PLAN.md 9, M1's baseline): builds by radius policy and lookups by kernel
-// density, beside mr-sanders' (tests/mrs/photon_map_ref.h) on the same input where it has
-// them, Q17's two layouts of one tree (PLAN.md 12), and SPPM's two library styles as
-// pbrt-v4's fork runs them.
+// Photon maps: builds by radius policy, lookups by kernel density, and SPPM's two library
+// styles as pbrt-v4's fork runs them.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -29,8 +27,6 @@
 #include <sched.h>
 #endif
 
-#include "mrs/photon_map_ref.h"
-
 CSK_NAMESPACE_USE
 
 namespace {
@@ -40,10 +36,9 @@ using csk::Vec3f;
 using Clock = std::chrono::steady_clock;
 
 float const kSceneRadius = 1.0f;                        // Knn's cap, the receiver's size
-csk::Luminance const kLum{{0.2722f, 0.6741f, 0.0537f}}; // the reference's (ACEScg)
+csk::Luminance const kLum{{0.2722f, 0.6741f, 0.0537f}}; // ACEScg's
 constexpr uint32_t kBlock = 4096;                       // deposits a host task pushes
 constexpr uint32_t kQueries = 1u << 16;
-constexpr uint32_t kChecked = 4096; // queries whose results are compared across layouts
 constexpr uint32_t kMaxDensity = 128;
 
 enum Dist { kCaustic, kUniform };
@@ -67,10 +62,10 @@ template <class V, class... K> V const& last(K const&... key) {
     return *v;
 }
 
-// A pass's deposits on a receiver, the plane z = 0. Caustic is mr-sanders' map test input
-// (tests/render/test_photon_map.cpp): two thirds in a focus of sigma 0.05 and a third
-// uniform over the unit square; uniform, the unit square. Times as the map tests': a third
-// of the paths meet nothing that moves. A payload's guide id is its deposit's index.
+// A pass's deposits on a receiver, the plane z = 0. Caustic: two thirds in a focus of sigma
+// 0.05 and a third uniform over the unit square; uniform, the unit square. Times as the map
+// tests': a third of the paths meet nothing that moves. A payload's guide id is its deposit's
+// index.
 struct Deposits {
     std::vector<csk::Deposit> d;
     std::vector<RgbPhoton> rec;
@@ -94,34 +89,20 @@ struct Deposits {
 };
 
 // Block b, deposits [b * size, (b + 1) * size), pushed as a host's task does.
-void push_block(csk::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed, uint32_t b,
-                uint32_t size) {
+void push_block(csk::PhotonDeposits<RgbPhoton> const& pass, Deposits const& in, bool timed,
+                uint32_t b, uint32_t size) {
     auto const n = static_cast<uint32_t>(in.d.size());
     auto block = pass.block(b);
     for (uint32_t i = b * size; i < std::min(n, (b + 1) * size); ++i)
         block.push(in.d[i], in.rec[i], timed ? in.t[i] : csk::PhotonTime{});
 }
 
-void fill(csk::PhotonPass<RgbPhoton> const& pass, Deposits const& in, bool timed) {
+void fill(csk::PhotonDeposits<RgbPhoton> const& pass, Deposits const& in, bool timed) {
     for (uint32_t b = 0; b * kBlock < in.d.size(); ++b)
         push_block(pass, in, timed, b, kBlock);
 }
 
-// A node and its payload as mr-sanders' record.
-mrs::SurfacePhoton surface_photon(csk::PhotonNode const& n, RgbPhoton const& r) {
-    mrs::SurfacePhoton p;
-    p.pos = n.pos;
-    p.dir_in = r.dir;
-    p.flux = {r.flux.x, r.flux.y, r.flux.z};
-    p.radius = n.radius;
-    p.reach = n.csk_reach;
-    p.guide_pair = r.guide;
-    p.axis = n.csk_axis & 3u;
-    p.light_pdf = r.light_pdf;
-    return p;
-}
-
-// Global: KZ11's alpha at its first pass; Knn: mr-sanders' Np.
+// Global: KZ11's alpha at its first pass; Knn: the default Np.
 csk::Radius radius(Policy p) {
     if (p == kGlobal)
         return csk::Radius::global(0.01f, 2.0f / 3.0f, 0);
@@ -129,7 +110,7 @@ csk::Radius radius(Policy p) {
         return csk::Radius::deposited();
     if (p == kPerQuery)
         return csk::Radius::per_query();
-    return csk::Radius::knn(mrs::kCausticNp, kSceneRadius);
+    return csk::Radius::knn(16, kSceneRadius);
 }
 
 double seconds(Clock::time_point t0) {
@@ -155,7 +136,7 @@ void build_lib(benchmark::State& state, Dist dist, uint32_t n, Policy policy, ui
     dd.threads = threads;
     csk::Device const dev(dd);
     bool const timed = policy == kTimedKnn;
-    csk::PhotonPass<RgbPhoton> const pass(dev, n, timed);
+    csk::PhotonDeposits<RgbPhoton> const pass(dev, {.timed = timed, .capacity = n});
     csk::PhotonMap map(dev);
     csk::Radius const r = radius(policy);
     for (auto _ : state) {
@@ -172,142 +153,26 @@ void build_lib(benchmark::State& state, Dist dist, uint32_t n, Policy policy, ui
     build_counters(state, dev);
 }
 
-// mr-sanders' photon_tracer.cpp join(), verbatim.
-// clang-format off
-template <class T>
-std::vector<T> join(std::vector<std::vector<T>> const& blocks) {
-    std::vector<T> all;
-    size_t total = 0;
-    for (auto const& v : blocks) total += v.size();
-    all.reserve(total);
-    for (auto const& v : blocks) all.insert(all.end(), v.begin(), v.end());
-    return all;
-}
-// clang-format on
-
-// mr-sanders' build of the same deposits (Knn(16), its only policy) as photon_tracer.cpp
-// runs it, in kBlock blocks: joined, built, and the blocks freed, where the library's build
-// above reads its blocks in place. Its reference runs serially.
-void build_mrs(benchmark::State& state, Dist dist, uint32_t n, Policy policy) {
-    Deposits const& in = last<Deposits>(dist, n);
-    std::vector<std::vector<mrs::SurfacePhoton>> photons((n + kBlock - 1) / kBlock);
-    std::vector<std::vector<csk::PhotonTime>> times(photons.size());
-    for (uint32_t i = 0; i < n; ++i) {
-        csk::PhotonNode node;
-        node.pos = in.d[i].pos;
-        photons[i / kBlock].push_back(surface_photon(node, in.rec[i]));
-        if (policy == kTimedKnn)
-            times[i / kBlock].push_back(in.t[i]);
-    }
-    mrs::PhotonMap ref;
-    for (auto _ : state) {
-        auto block_photons = photons; // as the tasks leave them, as fill() does
-        auto block_photon_times = times;
-        auto const t0 = Clock::now();
-        ref.build(join(block_photons), join(block_photon_times), kSceneRadius);
-        block_photons.clear();
-        block_photon_times.clear();
-        state.SetIterationTime(seconds(t0));
-    }
-    state.SetItemsProcessed(state.iterations() * n);
-}
-
-// Q17: the library's layout, 24 B nodes and the payload beside them, and mr-sanders', the
-// tree's fields inside its 56 B record. Each walks with its own walk (csk::detail::walk at
-// kLeaf, mrs::walk_photons; the same walk up to 0.1, since 0.2 the library's pushes fewer
-// ranges), and pick and gather below are written once.
-struct Split {
-    csk::PhotonMapView<RgbPhoton> m;
-    template <class R2, class V> void walk(Vec3f x, R2&& reach2, V&& visit) const {
-        csk::detail::walk(m.nodes, m.n, x, reach2, visit);
-    }
-    float radius(uint32_t i) const { return m.nodes[i].radius; }
-    float reach(uint32_t i) const { return m.nodes[i].csk_reach; }
-    Vec3f flux(uint32_t i) const { return m.records[i].flux; }
-};
-
-struct Interleaved {
-    mrs::PhotonMapView m;
-    template <class R2, class V> void walk(Vec3f x, R2&& reach2, V&& visit) const {
-        mrs::walk_photons(m, x, reach2, visit);
-    }
-    float radius(uint32_t i) const { return m.photons[i].radius; }
-    float reach(uint32_t i) const { return m.photons[i].reach; }
-    Vec3f flux(uint32_t i) const {
-        mrs::Color3f const& f = m.photons[i].flux;
-        return {f.r, f.g, f.b};
-    }
-};
-
-// csk::pick's body, and csk::gather's at kLeaf (its own scans kGatherScan), with a luminance
-// weight and no times: the payload is read only for photons in the kernel.
-template <class L> Vec3f q17_pick(L const& l, csk::Query const& q) {
-    csk::detail::StreamPick sp{0.0f, q.u};
-    uint32_t chosen = csk::kNone;
-    float chosen_w = 0.0f;
-    l.walk(
-        q.x,
-        [&](uint32_t i) {
-            float const r = csk::kernel_radius(l.reach(i), q.r);
-            return r * r;
-        },
-        [&](uint32_t i, float d2) {
-            float const r = csk::kernel_radius(l.radius(i), q.r);
-            if (!(d2 < r * r))
-                return;
-            float const hw = kLum(l.flux(i));
-            if (sp.add(csk::kernel(csk::Kernel::Cone, hw, d2, r))) {
-                chosen = i;
-                chosen_w = hw;
-            }
-        });
-    return chosen == csk::kNone ? Vec3f{} : l.flux(chosen) * (sp.sum / chosen_w);
-}
-
-template <class L> Vec3f q17_gather(L const& l, csk::Query const& q) {
-    Vec3f sum;
-    l.walk(
-        q.x,
-        [&](uint32_t i) {
-            float const r = csk::kernel_radius(l.reach(i), q.r);
-            return r * r;
-        },
-        [&](uint32_t i, float d2) {
-            float const r = csk::kernel_radius(l.radius(i), q.r);
-            if (d2 < r * r)
-                sum = sum + l.flux(i) * csk::kernel(csk::Kernel::Cone, 1.0f, d2, r);
-        });
-    return sum;
-}
-
 // A map whose kernels hold about `density` photons: with Knn(density) radii a point lies
-// in about as many photons' discs as each disc holds. Beside it, its tree as mr-sanders'
-// records, and queries drawn as the deposits are, in random order.
+// in about as many photons' discs as each disc holds, and queries drawn as the deposits
+// are, in random order.
 struct LookupMap {
     csk::Device dev{csk::DeviceDesc{}};
     csk::PhotonMap map{dev};
     uint32_t density;
     csk::PhotonMapView<RgbPhoton> view;
-    std::vector<mrs::SurfacePhoton> tree;
-    Split split;
-    Interleaved interleaved;
     std::vector<csk::Query> q;
     double found = 0.0; // photons in a query's kernel, on average
     std::string error;
 
     LookupMap(Dist dist, uint32_t n, uint32_t k) : density(k), q(kQueries) {
-        csk::PhotonPass<RgbPhoton> const pass(dev, n);
+        csk::PhotonDeposits<RgbPhoton> const pass(dev, {.capacity = n});
         fill(pass, Deposits(dist, n), false);
         if (!map.build(pass, csk::Radius::knn(k, kSceneRadius))) {
             error = "the build failed";
             return;
         }
         view = map.view<RgbPhoton>();
-        for (uint32_t i = 0; i < n; ++i)
-            tree.push_back(surface_photon(view.nodes[i], view.records[i]));
-        split = {view};
-        interleaved = {{tree.data(), n, nullptr}};
-
         Deposits const at(dist, kQueries, 2);
         std::mt19937 rng(3);
         std::uniform_real_distribution<float> u(0.f, 1.f);
@@ -318,20 +183,6 @@ struct LookupMap {
             csk::gather(view, q[j], csk::Kernel::Cone, [&](uint32_t, float) { ++total; });
         }
         found = static_cast<double>(total) / kQueries;
-
-        // The same photons, picked alike in every layout and implementation and summed alike
-        // in both layouts (csk::gather visits them in its own scan's order).
-        csk::FluxLuminance<RgbPhoton> const w{view, kLum};
-        for (uint32_t j = 0; j < kChecked && error.empty(); ++j) {
-            csk::Picked const p = csk::pick(view, q[j], csk::Kernel::Cone, w);
-            Vec3f const lib = p ? view[p.index].flux * p.scale : Vec3f{};
-            mrs::PhotonQuery const ref =
-                mrs::photon_query(interleaved.m, q[j].x, q[j].u, q[j].r, q[j].time, -1);
-            if (lib != Vec3f{ref.flux.r, ref.flux.g, ref.flux.b} || lib != q17_pick(split, q[j]) ||
-                lib != q17_pick(interleaved, q[j]) ||
-                q17_gather(split, q[j]) != q17_gather(interleaved, q[j]))
-                error = "the layouts' lookups differ";
-        }
     }
 };
 
@@ -357,10 +208,6 @@ auto const pick_lib = [](LookupMap const& m, csk::Query const& q) {
     csk::Picked const p =
         csk::pick(m.view, q, csk::Kernel::Cone, csk::FluxLuminance<RgbPhoton>{m.view, kLum});
     return p ? m.view[p.index].flux * p.scale : Vec3f{};
-};
-
-auto const pick_mrs = [](LookupMap const& m, csk::Query const& q) {
-    return mrs::photon_query(m.interleaved.m, q.x, q.u, q.r, q.time, -1);
 };
 
 auto const gather_lib = [](LookupMap const& m, csk::Query const& q) {
@@ -537,7 +384,7 @@ struct SppmData {
 
 // The host's tasks' blocks: SPPM's visible points at their radii, or its deposits.
 template <class R>
-void push_block(csk::PhotonPass<R> const& pass, SppmData const& d, bool, uint32_t b,
+void push_block(csk::PhotonDeposits<R> const& pass, SppmData const& d, bool, uint32_t b,
                 uint32_t size) {
     constexpr bool kVp = std::is_same_v<R, VisiblePoint>;
     auto const n = static_cast<uint32_t>(kVp ? d.vp.size() : d.ph.size());
@@ -549,7 +396,7 @@ void push_block(csk::PhotonPass<R> const& pass, SppmData const& d, bool, uint32_
             block.push({d.ph[i]}, SppmPhoton{{0.f, 0.f, 1.f}, {1.f, 1.f, 1.f, 1.f}});
 }
 
-template <class R> void fill(csk::PhotonPass<R> const& pass, SppmData const& d) {
+template <class R> void fill(csk::PhotonDeposits<R> const& pass, SppmData const& d) {
     auto const n = std::is_same_v<R, VisiblePoint> ? d.vp.size() : d.ph.size();
     for (uint32_t b = 0; b * kBlock < n; ++b)
         push_block(pass, d, false, b, kBlock);
@@ -577,7 +424,7 @@ void build_sppm(benchmark::State& state, uint32_t threads, bool pool, bool fresh
         dd.dispatch_user = &*pbrt;
     }
     csk::Device const dev(dd);
-    csk::PhotonPass<R> const pass(dev);
+    csk::PhotonDeposits<R> const pass(dev);
     csk::PhotonMap map(dev);
     uint32_t seed = 1;
     for (auto _ : state) {
@@ -607,7 +454,7 @@ void push(benchmark::State& state, D const& d, uint32_t n, uint32_t size, bool t
           Policy policy) {
     PbrtPool pool(static_cast<uint32_t>(cpus()));
     csk::Device const dev(csk::DeviceDesc{});
-    csk::PhotonPass<R> const pass(dev, 0, timed);
+    csk::PhotonDeposits<R> const pass(dev, {.timed = timed});
     csk::PhotonMap map(dev);
     csk::Radius const r = radius(policy);
     auto task = [&](uint32_t b) { push_block(pass, d, timed, b, size); };
@@ -675,8 +522,8 @@ struct SppmMaps {
     template <class... K> explicit SppmMaps(K... key) {
         SppmData const d(key...);
         error = d.error;
-        csk::PhotonPass<VisiblePoint> const vp_pass(dev);
-        csk::PhotonPass<SppmPhoton> const photon_pass(dev);
+        csk::PhotonDeposits<VisiblePoint> const vp_pass(dev);
+        csk::PhotonDeposits<SppmPhoton> const photon_pass(dev);
         fill(vp_pass, d);
         fill(photon_pass, d);
         if (error.empty() && (!vp_map.build(vp_pass, radius(kDeposited)) ||
@@ -754,12 +601,6 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
                                                  build_lib, dist, n, p, t)
                         ->UseManualTime()
                         ->Unit(benchmark::kMillisecond);
-                if (p == kKnn || p == kTimedKnn)
-                    benchmark::RegisterBenchmark(std::string("build/mrs/") + kPolicyName[p] + at +
-                                                     "/threads:1",
-                                                 build_mrs, dist, n, p)
-                        ->UseManualTime()
-                        ->Unit(benchmark::kMillisecond);
                 if (p == kKnn && dist == kCaustic && n >= 100000)
                     benchmark::RegisterBenchmark("push/lib/knn" + at + "/threads:all",
                                                  [=](benchmark::State& s) {
@@ -779,31 +620,13 @@ template <Policy P, class... K> void register_build_sppm(std::string const& name
                                        "/n:" + std::to_string(n) +
                                        "/density:" + std::to_string(density);
                 auto const add = [&](std::string const& name, auto f) {
-                    return benchmark::RegisterBenchmark(
-                               name + at,
-                               [=](benchmark::State& s) { lookup(s, dist, n, density, f); })
-                        ->UseRealTime();
+                    benchmark::RegisterBenchmark(name + at, [=](benchmark::State& s) {
+                        lookup(s, dist, n, density, f);
+                    })->UseRealTime();
                 };
                 add("lookup/pick/lib", pick_lib);
-                add("lookup/pick/mrs", pick_mrs);
                 add("lookup/gather/lib", gather_lib);
                 add("lookup/gather_knn/lib", gather_knn_lib);
-                // Q17 also on every CPU at once, where records compete for the caches.
-                auto const q17 = [&](std::string const& name, auto f) {
-                    add(name, f);
-                    if (threads > 1)
-                        add(name, f)->Threads(threads);
-                };
-                q17("q17/pick/split",
-                    [](LookupMap const& m, csk::Query const& q) { return q17_pick(m.split, q); });
-                q17("q17/pick/interleaved", [](LookupMap const& m, csk::Query const& q) {
-                    return q17_pick(m.interleaved, q);
-                });
-                q17("q17/gather/split",
-                    [](LookupMap const& m, csk::Query const& q) { return q17_gather(m.split, q); });
-                q17("q17/gather/interleaved", [](LookupMap const& m, csk::Query const& q) {
-                    return q17_gather(m.interleaved, q);
-                });
             }
 
     // SPPM at 128^2 and 512^2 pixels, with the deposits of as many photons (pbrt's

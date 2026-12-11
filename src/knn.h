@@ -1,5 +1,5 @@
 // The Knn radius and time width stages' searches, shared by the CPU build (photon_map.cpp) and a
-// GPU's kernels (gpu/knn.cu): the library's public headers only, as a .cu takes.
+// GPU's kernels (gpu_knn.cu): the library's public headers only, as a .cu takes.
 #pragma once
 
 #include <causticskit/photon.h>
@@ -9,12 +9,12 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// knn_radius2's and time_width's Scan (walk; 32: unsourced). With replace_top, mr-sanders'
-// radius stage took 0.74-0.82 of its time at kLeaf's scan with a pop and a push, on four
-// scenes, one of them also rendered on the GPU (PLAN.md 23); a timed build, 0.91-0.96 of its
-// time at kLeaf's on the CPU and 0.82-0.87 on an RTX 3090 (PLAN.md 37).
+// knn_radius2's and time_width's Scan (walk; 32: unsourced). With replace_top, the radius stage
+// took 0.74-0.82 of its time at kLeaf's scan with a pop and a push, on four scenes, one of them
+// also rendered on the GPU; a timed build, 0.91-0.96 of its time at kLeaf's on the CPU and
+// 0.82-0.87 on an RTX 3090.
 inline constexpr uint32_t kKnnScan = 32;
-// gpu/knn.cu's heap: a deposit and its neighbours (64: unsourced; the default Np is 16).
+// gpu_knn.cu's heap: a deposit and its neighbours (64: unsourced; the default Np is 16).
 inline constexpr uint32_t kKnnHeap = 65;
 
 // A max-heap's top replaced by a smaller x in one sift down, where a pop and a push sift
@@ -44,7 +44,7 @@ template <class Heap, class Index> CSK_HD inline void sift_up(Heap heap, Index n
 // heap search [Jen01c 2.3.4] in d2's min(N, n) floats; the N = Np + 1 nearest count the deposit
 // itself. It is the N-th smallest d2, whatever order the walk finds them in, so every caller's is
 // the same bit for bit where none contracts a product and a sum (CausticsKitOptions.cmake;
-// CMakeLists.txt for gpu/knn.cu) and no squared coordinate difference is subnormal, which the CPU's
+// CMakeLists.txt for gpu_knn.cu) and no squared coordinate difference is subnormal, which the CPU's
 // builds flush to zero (fp_env.h) and a kernel keeps.
 template <class Index>
 CSK_HD inline float knn_radius2(PhotonNode const* p, uint32_t n, uint32_t i, Index N, float cap2,
@@ -145,7 +145,7 @@ CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, Photo
 }
 
 // time_width's N = M + 1 neighbours, M = max(2 Np, cube root of the timed count) for Np = knn
-// (the cube root unsourced, PLAN.md 2).
+// (the cube root unsourced).
 inline uint64_t time_neighbours(uint32_t knn, uint32_t n_timed) {
     return (max)(2 * uint64_t{knn},
                  static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed)))) +

@@ -15,17 +15,16 @@ namespace optix {
 
 // One photon of a GPU photon map under an IAS or GAS: its record, then its node. For a
 // csk::RgbPhoton the bytes a lookup reads (flux, position, radius) lie in two 32 B sectors at
-// any alignment; M3's ablation measured this interleaving faster on the GPU than the split
-// (PLAN.md Q17).
+// any alignment; this interleaving measured faster on the GPU than separate arrays.
 template <class R> struct Photon {
     R record;
     PhotonNode node;
 };
 
 // A GPU photon map under an IAS or GAS, as csk::optix's programs read it. The kd walk reads a
-// NONE map's PhotonMapView (gpu::PhotonMap::view).
+// NONE map's PhotonMapView (PhotonMap::view).
 template <class R> struct Photons {
-    // CSKGpuPhotonMapData's layout: the node at the record's size rounded up to 4 B
+    // An IAS or GAS map's CSKPhotonMapData: the node at the record's size rounded up to 4 B
     static_assert(sizeof(Photon<R>) == (sizeof(R) + 3) / 4 * 4 + sizeof(PhotonNode),
                   "a GPU map's record needs at most 8 B alignment");
 
@@ -41,19 +40,17 @@ template <class R> struct Photons {
 
 } // namespace optix
 
-namespace gpu {
-
 // Where a wave's device programs leave their deposits, slot i for the wave's photon i, until
-// gpu::Deposits compacts them.
-template <class R> struct DepositSlots {
+// PhotonDeposits::compact.
+template <class R> struct PhotonSlots {
     PhotonNode* nodes = nullptr;
     R* records = nullptr;
-    PhotonTime* times = nullptr; // a timed pass's
+    PhotonTime* times = nullptr; // a timed store's
     uint8_t* stored = nullptr;   // 1 where a slot holds a deposit
     uint32_t n = 0;
 
-    // Slot i's deposit as Pass::Block::push stores one: reserved fields zeroed, a timed pass's
-    // t or the whole shutter, then the stored flag.
+    // Slot i's deposit as a CPU store's Block::push stores one: reserved fields zeroed, a timed
+    // store's t or the whole shutter, then the stored flag.
     CSK_HD void store(uint32_t i, Deposit const& d, R const& r,
                       PhotonTime const* t = nullptr) const {
         PhotonNode node;
@@ -69,7 +66,7 @@ template <class R> struct DepositSlots {
 };
 
 // Where a wave's device programs append their beams, in any order, each with a key that places
-// it in the store (gpu::Beams): the host's photon index and the photon's beam count give the CPU
+// it in the store (BeamDeposits): the host's photon index and the photon's beam count give the CPU
 // tracer's order.
 template <class R> struct BeamSlots {
     beam::Header* headers = nullptr;
@@ -80,7 +77,7 @@ template <class R> struct BeamSlots {
     uint32_t n = 0;
 
 #if defined(__CUDACC__)
-    // As a BeamPass block's push, the header as it is (csk_reserved is the build's) and a timed
+    // As a CPU store's Block::push, the header as it is (csk_reserved is the build's) and a timed
     // store's time t, or the whole shutter. False past the slots: the wave's compact grows them
     // and fails, and the host appends the wave anew.
     __device__ bool append(uint64_t key, beam::Header const& b, R const& r,
@@ -99,8 +96,8 @@ template <class R> struct BeamSlots {
 };
 
 // Deposits by index, each its record and its node: a GPU photon map's under any accel
-// (gpu::PhotonMap::records), a NONE map's two arrays or an IAS or GAS map's photons; or a store's
-// (gpu::records).
+// (PhotonMap::records), a NONE map's two arrays or an IAS or GAS map's photons; or a store's
+// (records(PhotonArrays)).
 template <class R> struct Records {
     unsigned char const* base = nullptr;
     unsigned char const* nodes = nullptr;
@@ -115,7 +112,7 @@ template <class R> struct Records {
     }
 };
 
-// The pairs a find left (gpu::Pairs): pair k is a query's index and a deposit's, a photon's or
+// The pairs a find left (GpuPairs): pair k is a query's index and a deposit's, a photon's or
 // beam's, in the map.
 struct PairsView {
     uint32_t const* pairs = nullptr;
@@ -124,8 +121,6 @@ struct PairsView {
     CSK_HD uint32_t query(uint32_t k) const { return pairs[2 * std::size_t{k}]; }
     CSK_HD uint32_t deposit(uint32_t k) const { return pairs[2 * std::size_t{k} + 1]; }
 };
-
-} // namespace gpu
 
 // Launch params are copied as bytes, and a host binds a field as an OptiX bound value by its
 // offsetof (OptixModuleCompileOptions::boundValues), e.g. Photons' n as 0 without surface caustics,
@@ -136,11 +131,11 @@ static_assert(std::is_standard_layout_v<optix::Photons<RgbPhoton>> &&
 static_assert(std::is_standard_layout_v<BeamMapView<RgbBeam>> &&
                   std::is_trivially_copyable_v<BeamMapView<RgbBeam>>,
               "a launch param");
-static_assert(std::is_standard_layout_v<gpu::DepositSlots<RgbPhoton>> &&
-                  std::is_trivially_copyable_v<gpu::DepositSlots<RgbPhoton>>,
+static_assert(std::is_standard_layout_v<PhotonSlots<RgbPhoton>> &&
+                  std::is_trivially_copyable_v<PhotonSlots<RgbPhoton>>,
               "a launch param");
-static_assert(std::is_standard_layout_v<gpu::BeamSlots<RgbBeam>> &&
-                  std::is_trivially_copyable_v<gpu::BeamSlots<RgbBeam>>,
+static_assert(std::is_standard_layout_v<BeamSlots<RgbBeam>> &&
+                  std::is_trivially_copyable_v<BeamSlots<RgbBeam>>,
               "a launch param");
 static_assert(std::is_standard_layout_v<guide::GuideView> &&
                   std::is_trivially_copyable_v<guide::GuideView>,
@@ -150,11 +145,10 @@ static_assert(std::is_standard_layout_v<guide::FeedbackView> &&
               "a launch param");
 static_assert(std::is_standard_layout_v<CullMaskView> && std::is_trivially_copyable_v<CullMaskView>,
               "a launch param");
-static_assert(std::is_standard_layout_v<gpu::Records<RgbPhoton>> &&
-                  std::is_trivially_copyable_v<gpu::Records<RgbPhoton>>,
+static_assert(std::is_standard_layout_v<Records<RgbPhoton>> &&
+                  std::is_trivially_copyable_v<Records<RgbPhoton>>,
               "a launch param");
-static_assert(std::is_standard_layout_v<gpu::PairsView> &&
-                  std::is_trivially_copyable_v<gpu::PairsView>,
+static_assert(std::is_standard_layout_v<PairsView> && std::is_trivially_copyable_v<PairsView>,
               "a launch param");
 
 CSK_NAMESPACE_END

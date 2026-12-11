@@ -17,7 +17,7 @@ struct Header {
     Vec3f p0, p1;
     float radius = 0.0f;
     uint16_t csk_reserved = 0; // the library's
-    uint16_t host_bits = 0;    // free for the host, as PhotonNode's (mr-sanders: refracted)
+    uint16_t host_bits = 0;    // free for the host, as PhotonNode's
     float cone_slope = 0.0f;   // last, so a 32 B header's initializers keep their meaning
 };
 static_assert(sizeof(Header) == 36, "a beam, shared with the device");
@@ -37,7 +37,7 @@ struct Piece {
 };
 
 // A GPU map's primitive (BeamMapView::pieces): a piece with a copy of its beam's header, so a
-// hit reads one record, not the piece and then the header (PLAN.md §41).
+// hit reads one record, not the piece and then the header.
 struct alignas(16) GpuPiece {
     Header header;
     Piece piece;
@@ -173,8 +173,8 @@ template <class R> struct BeamMapView {
 // traversal visits beams in (neither the CPU map's nor OptiX's is specified). A term is
 // clamped at 1e6 (unsourced), +Inf too, so a firefly cannot overflow; NaN and non-positive
 // terms add nothing. A term rounds to the nearest 2^-32, ties to even, as AMBER's SPFP
-// rounds forces (pmemd.cuda's fast_llrintf), so small terms sum without bias (mr-sanders
-// truncates: about half a unit low an add). The split into integer and fraction is exact,
+// rounds forces (pmemd.cuda's fast_llrintf), so small terms sum without bias (truncation
+// is about half a unit low an add). The split into integer and fraction is exact,
 // so the bits are the same on a device and on a host in any rounding mode.
 template <std::size_t N> struct FixedSum {
     static constexpr float kFix = 4294967296.0f; // 2^32, so the products are exact in float

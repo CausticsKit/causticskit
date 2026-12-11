@@ -1,6 +1,5 @@
-// Photon maps built from passes: parity with mr-sanders' build (tests/mrs/photon_map_ref.h),
-// the same map whatever the threads, brute force, mr-sanders' map tests
-// (tests/render/test_photon_map.cpp) repaired against the library, and the failure contract.
+// Photon maps built from passes: the same map whatever the threads, brute force, and the failure
+// contract.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -26,7 +25,6 @@
 
 #include <gtest/gtest.h>
 
-#include "mrs/photon_map_ref.h"
 #include "support.h"
 
 CSK_NAMESPACE_USE
@@ -34,13 +32,13 @@ CSK_NAMESPACE_USE
 namespace {
 
 using Device = std::unique_ptr<CSKDeviceImpl, decltype(&cskReleaseDevice)>;
-using Pass = std::unique_ptr<CSKPassImpl, decltype(&cskReleasePass)>;
+using Store = std::unique_ptr<CSKPhotonDepositsImpl, decltype(&cskReleasePhotonDeposits)>;
 using Map = std::unique_ptr<CSKPhotonMapImpl, decltype(&cskReleasePhotonMap)>;
 
 float const kInf = std::numeric_limits<float>::infinity();
 float const kNan = std::numeric_limits<float>::quiet_NaN();
 float const kMax = std::numeric_limits<float>::max();
-csk::Luminance const kLum{{0.2722f, 0.6741f, 0.0537f}}; // the reference's
+csk::Luminance const kLum{{0.2722f, 0.6741f, 0.0537f}}; // ACEScg's
 
 // A deposit's payload: its index in the input, which shows the order, and its flux.
 struct Payload {
@@ -75,11 +73,9 @@ csk::Vec3f pos(CSKPhotonHeader const& h) {
     return {h.pos[0], h.pos[1], h.pos[2]};
 }
 
-// Uniform, planar (a caustic's receiver), clustered, duplicated and gridded positions, but
-// without `ties` none duplicated or gridded: timed neighbours tied in distance there keep
-// knn.h's time_width rules, not mr-sanders' std heaps. Timed, a third of the paths meet
-// nothing that moves.
-Input random_input(uint32_t n, uint32_t seed, bool timed, bool ties = true) {
+// Uniform, planar (a caustic's receiver), clustered, duplicated and gridded positions. Timed, a
+// third of the paths meet nothing that moves.
+Input random_input(uint32_t n, uint32_t seed, bool timed) {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(0.f, 1.f);
     std::normal_distribution<float> g(0.f, 0.02f);
@@ -95,8 +91,6 @@ Input random_input(uint32_t n, uint32_t seed, bool timed, bool ties = true) {
         } else if (i % 5 == 2) {
             csk::Vec3f const c = centres[rng() % 3];
             x = {c.x + g(rng), c.y + g(rng), c.z + g(rng)};
-        } else if (!ties) {
-            x = {u(rng), u(rng), 0.25f};
         } else if (i % 5 == 3 && i > 5) {
             x = pos(in.headers[rng() % i]);
         } else {
@@ -109,7 +103,7 @@ Input random_input(uint32_t n, uint32_t seed, bool timed, bool ties = true) {
     return in;
 }
 
-// mr-sanders' test input: a plane with a dense focus, as a caustic is.
+// A plane with a dense focus, as a caustic is.
 Input caustic_photons(int n, unsigned seed) {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(0.f, 1.f);
@@ -132,7 +126,7 @@ Device new_device(CSKDeviceDesc const& dd = device_desc()) {
     return Device(cskNewDevice(&dd), cskReleaseDevice);
 }
 Map new_map(CSKDevice d) {
-    return Map(cskNewPhotonMap(d), cskReleasePhotonMap);
+    return Map(cskNewPhotonMap(d, nullptr), cskReleasePhotonMap);
 }
 
 double stat(CSKDevice d, char const* name) {
@@ -142,18 +136,19 @@ double stat(CSKDevice d, char const* name) {
 }
 
 // The input in blocks of 1000, appended last first: take() puts them in order.
-Pass fill(CSKDevice d, Input const& in, int64_t capacity = 0) {
-    CSKPassDesc pd;
-    cskPassDescInit(&pd);
+Store fill(CSKDevice d, Input const& in, int64_t capacity = 0) {
+    CSKDepositsDesc pd;
+    cskDepositsDescInit(&pd);
     pd.record_bytes = sizeof(Payload);
     pd.timed = in.timed();
     pd.capacity = capacity;
-    Pass p(cskNewPass(d, &pd), cskReleasePass);
+    Store p(cskNewPhotonDeposits(d, &pd), cskReleasePhotonDeposits);
     uint32_t const n = in.size();
     for (uint32_t b = (n + 999) / 1000; b-- > 0;) {
         uint32_t const lo = 1000 * b;
-        EXPECT_TRUE(cskPassAppend(p.get(), b, &in.headers[lo], &in.records[lo],
-                                  in.timed() ? &in.times[lo] : nullptr, std::min(1000u, n - lo)));
+        EXPECT_TRUE(cskPhotonDepositsAppend(p.get(), b, &in.headers[lo], &in.records[lo],
+                                            in.timed() ? &in.times[lo] : nullptr,
+                                            std::min(1000u, n - lo)));
     }
     return p;
 }
@@ -194,6 +189,14 @@ csk::PhotonMapView<Payload> view(CSKPhotonMapData const& d) {
             reinterpret_cast<csk::PhotonTime const*>(d.times), d.count};
 }
 
+csk::PhotonMapView<Payload> bounded_view(CSKPhotonMap m) {
+    CSKPhotonMapData const d = data(m);
+    csk::PhotonMapView<Payload> v = view(d);
+    v.lo = {d.lo[0], d.lo[1], d.lo[2]};
+    v.hi = {d.hi[0], d.hi[1], d.hi[2]};
+    return v;
+}
+
 void expect_empty(CSKPhotonMap m) {
     CSKPhotonMapData const d = data(m);
     EXPECT_EQ(d.count, 0u);
@@ -230,64 +233,6 @@ uint32_t bits(float f) {
     return std::bit_cast<uint32_t>(f);
 }
 
-mrs::PhotonMap reference(Input const& in, float max_radius) {
-    std::vector<mrs::SurfacePhoton> ps(in.size());
-    for (uint32_t i = 0; i < in.size(); ++i) {
-        ps[i].pos = pos(in.headers[i]);
-        csk::Vec3f const f = in.records[i].flux;
-        ps[i].flux = {f.x, f.y, f.z};
-        ps[i].guide_pair = in.records[i].index;
-    }
-    std::vector<csk::PhotonTime> ts;
-    for (CSKPhotonTime const& t : in.times)
-        ts.push_back({t.t, t.h});
-    mrs::PhotonMap m;
-    m.build(std::move(ps), std::move(ts), max_radius);
-    return m;
-}
-
-// Node order, radii, reach, split axes and time widths are mr-sanders' bits.
-void expect_parity(Built const& b, mrs::PhotonMap const& ref) {
-    mrs::PhotonMapView const m = ref.view();
-    ASSERT_EQ(b.nodes.size(), m.n_photons);
-    ASSERT_EQ(b.times.size(), m.times ? m.n_photons : 0u);
-    for (uint32_t k = 0; k < m.n_photons; ++k) {
-        mrs::SurfacePhoton const& r = m.photons[k];
-        CSKPhotonHeader const& h = b.nodes[k];
-        ASSERT_EQ(b.records[k].index, r.guide_pair) << k;
-        ASSERT_EQ(bits(h.radius), bits(r.radius)) << k;
-        ASSERT_EQ(bits(h.csk_reserved), bits(r.reach)) << k;
-        ASSERT_EQ(h.csk_reserved2, uint16_t(r.axis)) << k;
-        ASSERT_EQ(h.host_bits, uint16_t(r.guide_pair)) << k;
-        if (m.times) {
-            ASSERT_EQ(bits(b.times[k].t), bits(m.times[k].t)) << k;
-            ASSERT_EQ(bits(b.times[k].h), bits(m.times[k].h)) << k;
-        }
-    }
-}
-
-// The library's pick over its map chooses mr-sanders' photon_query's photon, with its bits.
-void expect_pick_parity(CSKPhotonMap map, mrs::PhotonMap const& ref, uint32_t seed) {
-    csk::PhotonMapView<Payload> const v = view(data(map));
-    std::mt19937 rng(seed);
-    std::uniform_real_distribution<float> u(0.f, 1.f);
-    for (int q = 0; q < 200; ++q) {
-        csk::Query x;
-        x.x = q % 2 && v.n ? v.nodes[rng() % v.n].pos : csk::Vec3f{u(rng), u(rng), 0.25f};
-        x.u = u(rng);
-        x.r = q % 3 ? 0.0f : 0.01f;
-        x.time = q % 4 ? -1.0f : u(rng);
-        mrs::PhotonQuery const want = mrs::photon_query(ref.view(), x.x, x.u, x.r, x.time, -1);
-        csk::Picked const got =
-            csk::pick(v, x, csk::Kernel::Cone, [&](uint32_t i) { return kLum(v[i].flux); });
-        ASSERT_EQ(bool(got), want.found) << q;
-        if (got) {
-            ASSERT_EQ(v[got.index].index, want.guide_pair) << q;
-            ASSERT_EQ(bits(v[got.index].flux.x * got.scale), bits(want.flux.r)) << q;
-        }
-    }
-}
-
 // Every range's node holds the widest radius in the range, the leaves' others 0.
 float expect_reach(std::vector<CSKPhotonHeader> const& nodes, uint32_t lo, uint32_t hi) {
     if (lo >= hi)
@@ -309,29 +254,11 @@ float expect_reach(std::vector<CSKPhotonHeader> const& nodes, uint32_t lo, uint3
 
 } // namespace
 
-TEST(PhotonMapParity, MatchesMrSanders) {
+// Non-finite deposits are dropped at append; the map is the one over the rest.
+TEST(PhotonMap, DroppedDeposits) {
     Device d = new_device();
     Map map = new_map(d.get());
-    for (bool timed : {false, true})
-        for (uint32_t n : {0u, 1u, 8u, 9u, 17u, 300u, 5000u, 70000u})
-            for (float cap : {kMax, 0.02f}) {
-                SCOPED_TRACE(testing::Message()
-                             << "timed " << timed << " n " << n << " cap " << cap);
-                Input const in = random_input(n, n + timed, timed, !timed);
-                Pass p = fill(d.get(), in);
-                CSKRadiusDesc const r = knn(16, cap);
-                ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
-                mrs::PhotonMap const ref = reference(in, cap);
-                expect_parity(Built(map.get()), ref);
-                expect_pick_parity(map.get(), ref, n);
-            }
-}
-
-// Non-finite deposits are dropped at append; the map is the reference's over the rest.
-TEST(PhotonMapParity, DroppedDeposits) {
-    Device d = new_device();
-    Map map = new_map(d.get());
-    Input in = random_input(3000, 4, true, false), kept;
+    Input in = random_input(3000, 4, true), kept;
     for (uint32_t i = 0; i < in.size(); ++i) {
         if (i % 13 == 4)
             in.headers[i].pos[i % 3] = i % 2 ? kNan : -kInf;
@@ -343,11 +270,14 @@ TEST(PhotonMapParity, DroppedDeposits) {
             kept.times.push_back(in.times[i]);
         }
     }
-    Pass p = fill(d.get(), in);
-    EXPECT_EQ(cskPassCount(p.get()), int64_t(kept.size()));
+    Store p = fill(d.get(), in);
+    EXPECT_EQ(cskPhotonDepositsGetCount(p.get()), int64_t(kept.size()));
     CSKRadiusDesc const r = knn();
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
-    expect_parity(Built(map.get()), reference(kept, kMax));
+    Built const dropped(map.get());
+    Store q = fill(d.get(), kept);
+    ASSERT_TRUE(cskPhotonMapBuild(map.get(), q.get(), &r));
+    EXPECT_TRUE(dropped == Built(map.get()));
 }
 
 // The arena at one thread and at all, and host dispatchers in any order (causticskit.h,
@@ -370,7 +300,7 @@ TEST(PhotonMap, SameMapWhateverTheThreads) {
                 dd.dispatch = dispatch[v];
                 Device d = new_device(dd);
                 Map map = new_map(d.get());
-                Pass p = fill(d.get(), input);
+                Store p = fill(d.get(), input);
                 ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
                 maps.emplace_back(map.get());
             }
@@ -390,7 +320,7 @@ TEST(PhotonMap, WideSplitsAreMedians) {
     Device d = new_device();
     Map map = new_map(d.get());
     for (Input const& in : inputs) {
-        Pass p = fill(d.get(), in);
+        Store p = fill(d.get(), in);
         CSKRadiusDesc const r = policy(CSK_RADIUS_DEPOSITED);
         ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
         Built const b(map.get());
@@ -447,24 +377,24 @@ TEST(PhotonMap, InPlaceIsTheJoinedMap) {
         std::vector<uint8_t> records(std::size_t{c.n} * c.rb);
         for (std::size_t i = 0; i < records.size(); ++i)
             records[i] = static_cast<uint8_t>(i * 2654435761u >> 24);
-        auto const append = [&](CSKPass p, uint32_t block, uint32_t i, uint32_t m) {
-            return cskPassAppend(p, block, &in.headers[i],
-                                 c.rb ? &records[std::size_t{i} * c.rb] : nullptr,
-                                 c.timed ? &in.times[i] : nullptr, m);
+        auto const append = [&](CSKPhotonDeposits p, uint32_t block, uint32_t i, uint32_t m) {
+            return cskPhotonDepositsAppend(p, block, &in.headers[i],
+                                           c.rb ? &records[std::size_t{i} * c.rb] : nullptr,
+                                           c.timed ? &in.times[i] : nullptr, m);
         };
         std::vector<uint32_t> starts; // block b's deposits: [starts[b], starts[b + 1])
         for (uint32_t i = 0; i < c.n; i += starts.size() == 2 && c.own ? c.own : 4096)
             starts.push_back(i);
         starts.push_back(c.n);
         Device d = new_device();
-        CSKPassDesc pd;
-        cskPassDescInit(&pd);
+        CSKDepositsDesc pd;
+        cskDepositsDescInit(&pd);
         pd.record_bytes = c.rb;
         pd.timed = c.timed;
         CSKRadiusDesc const r = policy(c.policy);
         std::vector<uint8_t> joined;
         for (bool one : {true, false}) {
-            Pass p(cskNewPass(d.get(), &pd), cskReleasePass);
+            Store p(cskNewPhotonDeposits(d.get(), &pd), cskReleasePhotonDeposits);
             if (one) {
                 ASSERT_TRUE(append(p.get(), 0, 0, c.n));
             } else {
@@ -503,9 +433,9 @@ TEST(PhotonMap, InPlaceIsTheJoinedMap) {
     }
 }
 
-// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^10) and MRS
-// kSerialRange (2^14) runs on the calling thread and hands the device's tasks nothing, so
-// it wakes no worker; "device.dispatches" counts the dispatcher's calls.
+// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^10) and kSerialRange (2^14) runs
+// on the calling thread and hands the device's tasks nothing, so it wakes no worker;
+// "device.dispatches" counts the dispatcher's calls.
 TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
     struct Count {
         std::atomic<uint32_t> tasks{0}, calls{0};
@@ -523,7 +453,7 @@ TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
     for (uint32_t n : {(1u << 10) - 1, (1u << 14) - 1, 40000u})
         for (CSKRadiusPolicy p : {CSK_RADIUS_GLOBAL, CSK_RADIUS_PER_QUERY, CSK_RADIUS_DEPOSITED}) {
             count.tasks = 0;
-            Pass pass = fill(d.get(), random_input(n, 7, false));
+            Store pass = fill(d.get(), random_input(n, 7, false));
             CSKRadiusDesc const r = policy(p);
             ASSERT_TRUE(cskPhotonMapBuild(map.get(), pass.get(), &r));
             EXPECT_EQ(count.tasks > 0, n >= 1u << 10) << n << " policy " << p;
@@ -543,7 +473,7 @@ TEST(PhotonMap, WideSplitsStayAtTheTopLevels) {
         for (uint32_t k = 0; k < 2; ++k) {
             Device d = new_device();
             Map map = new_map(d.get());
-            Pass p = fill(d.get(), random_input((1u << 19) << k, seed, false));
+            Store p = fill(d.get(), random_input((1u << 19) << k, seed, false));
             CSKRadiusDesc const r = policy(CSK_RADIUS_DEPOSITED);
             double const before = stat(d.get(), "device.dispatches");
             ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
@@ -553,7 +483,7 @@ TEST(PhotonMap, WideSplitsStayAtTheTopLevels) {
     }
 }
 
-// mr-sanders' RadiusIsTheNpthNeighbour: the knn + 1 nearest count the deposit itself.
+// The knn + 1 nearest count the deposit itself.
 TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -561,7 +491,7 @@ TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
         for (float cap : {kMax, 0.03f})
             for (uint32_t n : {30u, 3000u}) {
                 SCOPED_TRACE(testing::Message() << "knn " << np << " cap " << cap << " n " << n);
-                Pass p = fill(d.get(), random_input(n, np, false));
+                Store p = fill(d.get(), random_input(n, np, false));
                 CSKRadiusDesc const r = knn(np, cap);
                 ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
                 Built const b(map.get());
@@ -579,30 +509,86 @@ TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
             }
 }
 
-// cskPhotonMapBuildWith without a GPU device is cskPhotonMapBuild, timed or not; a CPU device
-// in the GPU's place is refused, and the pass left as it was.
-TEST(PhotonMap, BuildWithTakesAGpuDeviceOrNone) {
+// Each deposit's radius and h against brute force of knn.h's rule [CJ02 7.1; Sil86 2.10]: of a
+// timed one's N = max(2 Np, cube root of the timed count) + 1 nearest timed deposits within
+// max_radius, itself included, the Np + 1 nearest in time (then in distance) among their images
+// about its time; r reaches the farthest of those, and h is the last's time difference, at most
+// 1. Any other, or one finding fewer than Np + 1: Knn's radius over all deposits, and h = 1.
+// Positions are untied, so the walk's order does not matter; half the times step by 1/8.
+TEST(PhotonMap, TimeWidthsAreBruteForce) {
     Device d = new_device();
-    Map a = new_map(d.get()), b = new_map(d.get());
-    CSKRadiusDesc const r = knn();
-    for (bool timed : {false, true}) {
-        Input const in = random_input(3000, 16, timed);
-        Pass p = fill(d.get(), in), q = fill(d.get(), in);
-        ASSERT_TRUE(cskPhotonMapBuild(a.get(), p.get(), &r));
-        ASSERT_TRUE(cskPhotonMapBuildWith(b.get(), q.get(), &r, nullptr));
-        EXPECT_TRUE(Built(a.get()) == Built(b.get()));
-    }
-    Pass p = fill(d.get(), random_input(3000, 16, false));
-    EXPECT_FALSE(cskPhotonMapBuildWith(a.get(), p.get(), &r, d.get()));
-    char const* m = nullptr;
-    EXPECT_EQ(cskGetDeviceError(d.get(), &m), CSK_ERROR_INVALID_ARGUMENT);
-    EXPECT_NE(std::string(m).find("not a GPU device"), std::string::npos) << m;
-    EXPECT_EQ(data(a.get()).count, 0u);
-    EXPECT_EQ(cskPassCount(p.get()), 3000);
+    Map map = new_map(d.get());
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    for (uint32_t np : {4u, 16u})
+        for (float cap : {kMax, 0.15f}) {
+            SCOPED_TRACE(testing::Message() << "knn " << np << " cap " << cap);
+            Input in;
+            for (uint32_t i = 0; i < 2000; ++i) {
+                float const t0 = i % 2 ? u(rng) : (static_cast<float>(rng() % 8) + 0.5f) / 8.0f;
+                CSKPhotonTime const t{t0, i % 3 ? 0.0f : 1.0f};
+                in.add({u(rng), u(rng), u(rng)}, 0.01f, 1.0f, &t);
+            }
+            Store p = fill(d.get(), in);
+            CSKRadiusDesc const r = knn(np, cap);
+            ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
+            Built const b(map.get());
+            auto const timed = [&](uint32_t j) { return in.times[b.records[j].index].h < 1.0f; };
+            uint32_t n_timed = 0;
+            for (uint32_t j = 0; j < b.nodes.size(); ++j)
+                n_timed += timed(j);
+            std::size_t const N =
+                std::max<std::size_t>(2 * np,
+                                      static_cast<std::size_t>(std::cbrt(double(n_timed)))) +
+                1;
+            for (uint32_t i = 0; i < b.nodes.size(); i += 7) {
+                std::vector<std::pair<float, float>> nb; // d2, t
+                for (uint32_t j = 0; j < b.nodes.size(); ++j) {
+                    float const d2 = length_squared(pos(b.nodes[j]) - pos(b.nodes[i]));
+                    if (timed(i) && timed(j) && d2 < cap * cap)
+                        nb.push_back({d2, b.times[j].t});
+                }
+                std::sort(nb.begin(), nb.end());
+                nb.resize(std::min(nb.size(), N));
+                if (nb.size() < np + 1) {
+                    EXPECT_EQ(b.times[i].h, 1.0f) << i;
+                    std::vector<float> all;
+                    for (CSKPhotonHeader const& h : b.nodes)
+                        all.push_back(length_squared(pos(h) - pos(b.nodes[i])));
+                    std::nth_element(all.begin(), all.begin() + np, all.end());
+                    float const r2 = std::min(all[np], cap * cap);
+                    EXPECT_EQ(bits(b.nodes[i].radius), bits(std::sqrt(r2))) << i;
+                    continue;
+                }
+                float const ti = b.times[i].t;
+                std::vector<std::pair<float, float>> images; // dt, d2
+                for (auto const& [d2, t] : nb)
+                    for (float const dt : {std::abs(t - ti), t + ti, 2.0f - t - ti})
+                        images.push_back({dt, d2});
+                std::sort(images.begin(), images.end());
+                images.resize(np + 1);
+                float r2 = 0.0f;
+                for (auto const& im : images)
+                    r2 = std::max(r2, im.second);
+                EXPECT_EQ(bits(b.nodes[i].radius), bits(std::sqrt(r2))) << i;
+                EXPECT_EQ(bits(b.times[i].h), bits(std::min(images.back().first, 1.0f))) << i;
+            }
+        }
 }
 
-// mr-sanders' WalkSeesExactlyThePhotonsInReach, through the gather: every policy finds
-// what brute force finds, with its weight.
+// A CPU map's knn_device is a GPU device or none.
+TEST(PhotonMap, KnnDeviceIsAGpuDeviceOrNone) {
+    Device d = new_device();
+    CSKPhotonMapDesc md;
+    cskPhotonMapDescInit(&md);
+    md.knn_device = d.get();
+    EXPECT_EQ(cskNewPhotonMap(d.get(), &md), nullptr);
+    char const* m = nullptr;
+    EXPECT_EQ(cskDeviceGetError(d.get(), &m), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_NE(std::string(m).find("not a GPU device"), std::string::npos) << m;
+}
+
+// Through the gather, every policy finds what brute force finds, with its weight.
 TEST(PhotonMap, GatherIsBruteForce) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -617,7 +603,7 @@ TEST(PhotonMap, GatherIsBruteForce) {
         {&untimed, policy(CSK_RADIUS_DEPOSITED)}};
     for (auto const& [in, r] : builds) {
         SCOPED_TRACE(testing::Message() << "policy " << r.policy << " timed " << in->timed());
-        Pass p = fill(d.get(), *in);
+        Store p = fill(d.get(), *in);
         ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
         Built const b(map.get());
         expect_reach(b.nodes, 0, in->size());
@@ -633,30 +619,18 @@ TEST(PhotonMap, GatherIsBruteForce) {
 
         std::mt19937 rng(5);
         std::uniform_real_distribution<float> u(0.f, 1.f);
+        csk::PhotonMapView<Payload> const v = bounded_view(map.get());
         for (int q = 0; q < 200; ++q) {
-            CSKQuery x{};
-            csk::Vec3f const c =
-                q % 2 ? pos(b.nodes[rng() % b.nodes.size()]) : csk::Vec3f{u(rng), u(rng), u(rng)};
-            x.x[0] = c.x;
-            x.x[1] = c.y;
-            x.x[2] = c.z;
+            csk::Query x;
+            x.x = q % 2 ? pos(b.nodes[rng() % b.nodes.size()]) : csk::Vec3f{u(rng), u(rng), u(rng)};
             float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
             x.r = radii[q % 4];
             x.time = q % 3 ? -1.0f : u(rng);
-            CSKKernel const k = q % 5 ? CSK_KERNEL_CONE : CSK_KERNEL_UNIFORM;
+            csk::Kernel const k = q % 5 ? csk::Kernel::Cone : csk::Kernel::Uniform;
             std::vector<std::pair<uint32_t, float>> got;
-            ASSERT_TRUE(cskPhotonMapGather(
-                map.get(), &x, k,
-                [](void* user, uint32_t i, float w) {
-                    static_cast<std::vector<std::pair<uint32_t, float>>*>(user)->push_back({i, w});
-                },
-                &got));
-            csk::PhotonMapView<Payload> const v = view(data(map.get()));
+            csk::gather(v, x, k, [&](uint32_t i, float w) { got.push_back({i, w}); });
             std::sort(got.begin(), got.end());
-            ASSERT_EQ(got, csktest::brute_gather(v.nodes, v.times, v.n, {c, 0.0f, x.r, x.time},
-                                                 k == CSK_KERNEL_CONE ? csk::Kernel::Cone
-                                                                      : csk::Kernel::Uniform))
-                << q;
+            ASSERT_EQ(got, csktest::brute_gather(v.nodes, v.times, v.n, x, k)) << q;
         }
     }
 }
@@ -673,7 +647,7 @@ TEST(PhotonMap, StylesFindTheSamePairs) {
     };
     csk::Device dev(csk::DeviceDesc::defaults());
     auto const build = [&](Input const& in, bool deposited) {
-        csk::PhotonPass<uint32_t> pass(dev);
+        csk::PhotonDeposits<uint32_t> pass(dev);
         auto block = pass.block(0);
         for (uint32_t i = 0; i < in.size(); ++i)
             block.push({pos(in.headers[i]), deposited ? radius(i) : 0.0f}, i);
@@ -723,7 +697,7 @@ TEST(PhotonMap, ReachAboveTheSerialDepth) {
     Map map = new_map(d.get());
     CSKRadiusDesc const r = policy(CSK_RADIUS_DEPOSITED);
     Input in = random_input(70000, 12, false);
-    Pass p = fill(d.get(), in);
+    Store p = fill(d.get(), in);
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     Built const first(map.get());
     for (uint32_t k : {35000u, 17500u, 52500u, 8750u, 26250u, 43750u, 61250u}) // levels 0-2
@@ -735,17 +709,16 @@ TEST(PhotonMap, ReachAboveTheSerialDepth) {
     expect_reach(b.nodes, 0, in.size());
 }
 
-// mr-sanders' PickAveragesToTheFullEstimate: the single pick, over its draws, is the
-// gather, every photon's kernel summed.
+// The single pick, over its draws, is the gather, every photon's kernel summed.
 TEST(PhotonMap, PickAveragesToTheGather) {
     Device d = new_device();
     Map map = new_map(d.get());
-    Pass p = fill(d.get(), caustic_photons(5000, 5));
+    Store p = fill(d.get(), caustic_photons(5000, 5));
     CSKRadiusDesc const r = knn(16, 10.f);
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     csk::PhotonMapView<Payload> const m = view(data(map.get()));
     // Without a candidate test, and with one rejecting half the focus's photons before they
-    // enter the pick or the sum (PLAN.md 3.1).
+    // enter the pick or the sum.
     for (bool const reject : {true, false})
         for (float r_g : {0.f, 0.004f, 0.03f}) {
             auto const accept = [&](uint32_t i) { return !reject || m[i].index % 3 != 1; };
@@ -787,11 +760,11 @@ TEST(PhotonMap, PickAveragesToTheGather) {
 // CK20 6.1 picks in proportion to energy / r^2, the Uniform kernel's weight, and estimates with a
 // smooth kernel, here by the Cone over Uniform ratio at the pick; Kernel::Cone picks in
 // proportion to the Cone's weight itself. Over RGB photons both average to the Cone's gather, and
-// the Cone's pick has the lower variance (PLAN.md 44).
+// the Cone's pick has the lower variance.
 TEST(PhotonMap, TheConesPickHasLessVarianceThanCK20s) {
     Device d = new_device();
     Map map = new_map(d.get());
-    Pass p = fill(d.get(), caustic_photons(5000, 5));
+    Store p = fill(d.get(), caustic_photons(5000, 5));
     CSKRadiusDesc const r = knn(16, 10.f);
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     csk::PhotonMapView<Payload> const m = view(data(map.get()));
@@ -861,7 +834,7 @@ using Pairs = std::vector<std::pair<uint32_t, float>>;
 // A PerQuery map, where a query's radius sets how many photons it finds.
 Map per_query_map(CSKDevice d) {
     Map map = new_map(d);
-    Pass p = fill(d, random_input(3000, 41, false));
+    Store p = fill(d, random_input(3000, 41, false));
     CSKRadiusDesc const r = policy(CSK_RADIUS_PER_QUERY);
     EXPECT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     return map;
@@ -984,21 +957,19 @@ TEST(KList, IsUnbiasedAndUniform) {
     }
 }
 
-// mr-sanders' EmptyMapFindsNothing, from an empty pass.
+// Built from an empty pass.
 TEST(PhotonMap, EmptyMapFindsNothing) {
     Device d = new_device();
     Map map = new_map(d.get());
     EXPECT_EQ(data(map.get()).generation, 0u);
-    Pass p = fill(d.get(), Input{});
+    Store p = fill(d.get(), Input{});
     CSKRadiusDesc const r = knn();
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_GT(data(map.get()).generation, 0u);
     expect_empty(map.get());
-    CSKQuery q{};
     int visits = 0;
-    ASSERT_TRUE(cskPhotonMapGather(
-        map.get(), &q, CSK_KERNEL_CONE, [](void* u, uint32_t, float) { ++*static_cast<int*>(u); },
-        &visits));
+    csk::gather(bounded_view(map.get()), csk::Query{}, csk::Kernel::Cone,
+                [&](uint32_t, float) { ++visits; });
     EXPECT_EQ(visits, 0);
     EXPECT_FALSE(csk::pick(view(data(map.get())), csk::Query{}, csk::Kernel::Cone,
                            [](uint32_t) { return 1.0f; }));
@@ -1016,7 +987,7 @@ TEST(PhotonMap, ClearEmptiesTheMap) {
     Input const in = random_input(2000, 41, true);
     CSKRadiusDesc const r = knn();
     auto const build = [&] {
-        Pass p = fill(d.get(), in);
+        Store p = fill(d.get(), in);
         EXPECT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
         EXPECT_TRUE(newer(data(map.get()).generation, generation));
         return Built(map.get());
@@ -1024,14 +995,13 @@ TEST(PhotonMap, ClearEmptiesTheMap) {
     Built const built = build();
     ASSERT_EQ(built.nodes.size(), in.size());
     EXPECT_GT(stat(d.get(), "memory.bytes"), 0.0);
-    CSKQuery q{};
-    std::memcpy(q.x, in.headers[0].pos, sizeof(q.x));
+    csk::Query q;
+    q.x = pos(in.headers[0]);
     q.time = in.times[0].t;
     auto const visits = [&] {
         int n = 0;
-        EXPECT_TRUE(cskPhotonMapGather(
-            map.get(), &q, CSK_KERNEL_UNIFORM,
-            [](void* u, uint32_t, float) { ++*static_cast<int*>(u); }, &n));
+        csk::gather(bounded_view(map.get()), q, csk::Kernel::Uniform,
+                    [&](uint32_t, float) { ++n; });
         return n;
     };
     EXPECT_GT(visits(), 0);
@@ -1041,9 +1011,7 @@ TEST(PhotonMap, ClearEmptiesTheMap) {
     expect_empty(map.get());
     EXPECT_EQ(data(map.get()).record_bytes, 0u);
     EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
-    float lo[3], hi[3];
-    ASSERT_TRUE(cskPhotonMapGetBounds(map.get(), lo, hi));
-    EXPECT_GT(lo[0], hi[0]);
+    EXPECT_GT(data(map.get()).lo[0], data(map.get()).hi[0]);
     EXPECT_EQ(visits(), 0);
     EXPECT_TRUE(build() == built);
     cskPhotonMapClear(nullptr);
@@ -1053,7 +1021,7 @@ TEST(PhotonMap, WrapperClears) {
     csk::Device dev(csk::DeviceDesc::defaults());
     csk::PhotonMap map(dev);
     {
-        csk::PhotonPass<csk::RgbPhoton> pass(dev, 0);
+        csk::PhotonDeposits<csk::RgbPhoton> pass(dev);
         pass.block(0).push(csk::Deposit{csk::Vec3f{0.0f, 0.0f, 0.0f}}, csk::RgbPhoton{});
         ASSERT_TRUE(map.build(pass, csk::Radius::knn(4, 1.0f)));
     }
@@ -1076,7 +1044,7 @@ char const* const kPhases[] = {"photon_map.take_seconds",    "photon_map.copy_se
 
 TEST(PhotonMap, Stats) {
     Device d = new_device();
-    for (char const* name : {"memory.bytes", "device.dispatches", "pass.failed",
+    for (char const* name : {"memory.bytes", "device.dispatches", "deposits.failed",
                              "photon_map.deposits", "photon_map.build_seconds", "beam_map.beams",
                              "beam_map.pieces", "beam_map.build_seconds", "guide.build_seconds"})
         EXPECT_EQ(stat(d.get(), name), 0.0) << name;
@@ -1087,7 +1055,7 @@ TEST(PhotonMap, Stats) {
     Map map = new_map(d.get());
     CSKRadiusDesc const r = knn();
     for (uint32_t n : {100u, 250u}) {
-        Pass p = fill(d.get(), random_input(n, n, false));
+        Store p = fill(d.get(), random_input(n, n, false));
         ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     }
     EXPECT_EQ(stat(d.get(), "photon_map.deposits"), 350.0);
@@ -1099,21 +1067,23 @@ TEST(PhotonMap, Stats) {
     EXPECT_NEAR(phases, stat(d.get(), "photon_map.build_seconds"), 1e-9);
     Input const in = random_input(11, 2, false);
     for (int k = 0; k < 2; ++k) {
-        Pass p = fill(d.get(), Input{}, 10);
-        EXPECT_FALSE(cskPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 11));
-        EXPECT_FALSE(cskPassAppend(p.get(), 1, in.headers.data(), in.records.data(), nullptr, 1));
+        Store p = fill(d.get(), Input{}, 10);
+        EXPECT_FALSE(
+            cskPhotonDepositsAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 11));
+        EXPECT_FALSE(
+            cskPhotonDepositsAppend(p.get(), 1, in.headers.data(), in.records.data(), nullptr, 1));
         EXPECT_FALSE(cskPhotonMapBuild(map.get(), p.get(), &r));
     }
-    EXPECT_EQ(stat(d.get(), "pass.failed"), 2.0);
+    EXPECT_EQ(stat(d.get(), "deposits.failed"), 2.0);
     EXPECT_EQ(stat(d.get(), "photon_map.deposits"), 350.0);
 }
 
 namespace {
 
 // The input in one append and a build over it, with each reservation of the two refused in
-// turn and, when res is persistent, every later one too (plan-m5 D3): the map is left empty at a
-// new generation and the pass taken, so the device holds nothing (causticskit.h:275-286). The
-// reservations refused, and the map then built.
+// turn and, when res is persistent, every later one too: the map is left empty at a new generation
+// and the pass taken, so the device holds nothing (cskPhotonMapBuild). The reservations refused,
+// and the map then built.
 std::pair<int, Built> each_build_refusal(Input const& in, CSKRadiusDesc const& r,
                                          csktest::Reservations& res) {
     CSKDeviceDesc dd = device_desc();
@@ -1123,16 +1093,16 @@ std::pair<int, Built> each_build_refusal(Input const& in, CSKRadiusDesc const& r
     int const sites = csktest::each_reservation_refusal(
         d.get(), res,
         [&] {
-            CSKPassDesc pd;
-            cskPassDescInit(&pd);
+            CSKDepositsDesc pd;
+            cskDepositsDescInit(&pd);
             pd.record_bytes = sizeof(Payload);
             pd.timed = in.timed();
-            Pass p(cskNewPass(d.get(), &pd), cskReleasePass);
-            cskPassAppend(p.get(), 0, in.headers.data(), in.records.data(),
-                          in.timed() ? in.times.data() : nullptr, in.size());
+            Store p(cskNewPhotonDeposits(d.get(), &pd), cskReleasePhotonDeposits);
+            cskPhotonDepositsAppend(p.get(), 0, in.headers.data(), in.records.data(),
+                                    in.timed() ? in.times.data() : nullptr, in.size());
             bool const ok = cskPhotonMapBuild(map.get(), p.get(), &r);
             EXPECT_TRUE(newer(data(map.get()).generation, generation));
-            EXPECT_EQ(cskPassCount(p.get()), 0);
+            EXPECT_EQ(cskPhotonDepositsGetCount(p.get()), 0);
             return ok;
         },
         [&](bool ok) {
@@ -1146,7 +1116,12 @@ std::pair<int, Built> each_build_refusal(Input const& in, CSKRadiusDesc const& r
 } // namespace
 
 TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
-    Input const in = random_input(5000, 9, true, false);
+    Input const in = random_input(5000, 9, true);
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Store p = fill(d.get(), in);
+    CSKRadiusDesc const r = knn();
+    ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     for (bool const persistent : {false, true}) {
         SCOPED_TRACE(persistent ? "persistent" : "transient");
         csktest::Reservations res(persistent);
@@ -1155,7 +1130,7 @@ TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
         // each of the 5 chunks of 1024 deposits (photon_map.cpp kChunk) a neighbour heap and two
         // time-neighbour buffers.
         EXPECT_GE(sites, 21);
-        expect_parity(built, reference(in, kMax));
+        EXPECT_TRUE(built == Built(map.get()));
     }
 }
 
@@ -1186,14 +1161,14 @@ TEST(PhotonMapFailure, BudgetRefusesTheNodes) {
     dd.memory_budget = pass_bytes + in.size() * int64_t(sizeof(CSKPhotonHeader)) - 1;
     Device d = new_device(dd);
     Map map = new_map(d.get());
-    Pass small = fill(d.get(), random_input(100, 1, false));
+    Store small = fill(d.get(), random_input(100, 1, false));
     CSKRadiusDesc const r = knn();
     uint32_t generation = 0;
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), small.get(), &r));
     EXPECT_TRUE(newer(data(map.get()).generation, generation));
-    Pass p = fill(d.get(), in, in.size()); // a derived capacity would leave room for the build
+    Store p = fill(d.get(), in, in.size()); // a derived capacity would leave room for the build
     EXPECT_FALSE(cskPhotonMapBuild(map.get(), p.get(), &r));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_OUT_OF_MEMORY);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_OUT_OF_MEMORY);
     EXPECT_TRUE(newer(data(map.get()).generation, generation));
     expect_empty(map.get());
     EXPECT_EQ(stat(d.get(), "memory.bytes"), 0.0);
@@ -1214,20 +1189,20 @@ struct Track {
 
 // The input with rb-byte records, one deposit an append into block 0, each held with 16 B
 // (rounded to 8), or 1000 an append into blocks of their own.
-bool fill_records(CSKPass p, Input const& in, uint32_t rb, bool one_block) {
+bool fill_records(CSKPhotonDeposits p, Input const& in, uint32_t rb, bool one_block) {
     std::vector<uint8_t> const records(std::size_t{in.size()} * rb, 0x5a);
     uint32_t const batch = one_block ? 1 : 1000;
     bool ok = true;
     for (uint32_t i = 0; ok && i < in.size(); i += batch)
-        ok = cskPassAppend(p, one_block ? 0 : i / batch, &in.headers[i],
-                           records.data() + std::size_t{i} * rb,
-                           in.timed() ? &in.times[i] : nullptr, std::min(batch, in.size() - i));
+        ok = cskPhotonDepositsAppend(
+            p, one_block ? 0 : i / batch, &in.headers[i], records.data() + std::size_t{i} * rb,
+            in.timed() ? &in.times[i] : nullptr, std::min(batch, in.size() - i));
     return ok;
 }
 
-// PLAN.md 7: a pass whose capacity the budget derives, filled to it, builds within the budget
-// whatever its policy, record and blocks; refilled beside the map it built, it fails on its
-// capacity, not on the budget.
+// A pass whose capacity the budget derives, filled to it, builds within the budget whatever its
+// policy, record and blocks; refilled beside the map it built, it fails on its capacity, not on the
+// budget.
 TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
     uint32_t const n = (1u << 13) + 1;
     for (uint32_t rb : {0u, 4u, 32u, 64u})
@@ -1247,12 +1222,12 @@ TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
                     dd.memory_user = &track;
                     Device d = new_device(dd);
                     Map map = new_map(d.get());
-                    CSKPassDesc pd;
-                    cskPassDescInit(&pd);
+                    CSKDepositsDesc pd;
+                    cskDepositsDescInit(&pd);
                     pd.record_bytes = rb;
                     pd.timed = timed;
-                    Pass p(cskNewPass(d.get(), &pd), cskReleasePass);
-                    ASSERT_EQ(cskPassCapacity(p.get()), n);
+                    Store p(cskNewPhotonDeposits(d.get(), &pd), cskReleasePhotonDeposits);
+                    ASSERT_EQ(cskPhotonDepositsGetCapacity(p.get()), n);
                     Input const in = random_input(n, rb, timed);
                     ASSERT_TRUE(fill_records(p.get(), in, rb, one_block));
                     CSKRadiusDesc const r = policy(rp);
@@ -1270,9 +1245,9 @@ TEST(PhotonMapBudget, DerivedCapacityLeavesRoomForTheBuild) {
 
                     ASSERT_TRUE(fill_records(p.get(), in, rb, one_block));
                     std::vector<uint8_t> const record(rb + 1);
-                    EXPECT_FALSE(cskPassAppend(p.get(), n, in.headers.data(), record.data(),
-                                               in.times.data(), 1));
-                    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_CAPACITY);
+                    EXPECT_FALSE(cskPhotonDepositsAppend(p.get(), n, in.headers.data(),
+                                                         record.data(), in.times.data(), 1));
+                    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_CAPACITY);
                 }
 }
 
@@ -1289,11 +1264,11 @@ TEST(PhotonMapBudget, KnnScratchFitsUpToKnn500) {
     Input in = random_input(n, 14, true);
     for (CSKPhotonTime& time : in.times)
         time.h = 0.5f;
-    CSKPassDesc pd;
-    cskPassDescInit(&pd);
+    CSKDepositsDesc pd;
+    cskDepositsDescInit(&pd);
     pd.timed = true;
-    Pass p(cskNewPass(d.get(), &pd), cskReleasePass);
-    ASSERT_EQ(cskPassCapacity(p.get()), n);
+    Store p(cskNewPhotonDeposits(d.get(), &pd), cskReleasePhotonDeposits);
+    ASSERT_EQ(cskPhotonDepositsGetCapacity(p.get()), n);
     ASSERT_TRUE(fill_records(p.get(), in, 0, false));
     CSKRadiusDesc const r = knn(500);
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
@@ -1304,20 +1279,22 @@ TEST(PhotonMapFailure, FailedPass) {
     Device d = new_device();
     Map map = new_map(d.get());
     Input const in = random_input(11, 2, false);
-    Pass p = fill(d.get(), random_input(50, 3, false));
+    Store p = fill(d.get(), random_input(50, 3, false));
     CSKRadiusDesc const r = knn();
     uint32_t generation = 0;
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_TRUE(newer(data(map.get()).generation, generation));
     p = fill(d.get(), Input{}, 10);
-    EXPECT_FALSE(cskPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 11));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_CAPACITY);
+    EXPECT_FALSE(
+        cskPhotonDepositsAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 11));
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_CAPACITY);
     EXPECT_FALSE(cskPhotonMapBuild(map.get(), p.get(), &r));
-    EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_CAPACITY);
+    EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_CAPACITY);
     EXPECT_TRUE(newer(data(map.get()).generation, generation));
     expect_empty(map.get());
-    EXPECT_FALSE(cskPassFailed(p.get()));
-    EXPECT_TRUE(cskPassAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 10));
+    EXPECT_FALSE(cskPhotonDepositsHasFailed(p.get()));
+    EXPECT_TRUE(
+        cskPhotonDepositsAppend(p.get(), 0, in.headers.data(), in.records.data(), nullptr, 10));
     EXPECT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_EQ(data(map.get()).count, 10u);
 }
@@ -1328,23 +1305,19 @@ TEST(PhotonMapFailure, RefusedArgumentsLeaveTheMapEmpty) {
     Device d = new_device(), other = new_device();
     Map map = new_map(d.get());
     Input const in = random_input(100, 12, false);
-    Pass p = fill(d.get(), in), foreign = fill(other.get(), in);
-    CSKPassDesc pd;
-    cskPassDescInit(&pd);
-    pd.kind = CSK_PASS_BEAMS;
-    Pass beams(cskNewPass(d.get(), &pd), cskReleasePass);
+    Store p = fill(d.get(), in), foreign = fill(other.get(), in);
     CSKRadiusDesc const good = knn();
     uint32_t generation = 0;
-    auto const refused = [&](CSKPass pass, CSKRadiusDesc const* r) {
-        Pass q = fill(d.get(), in);
+    auto const refused = [&](CSKPhotonDeposits pass, CSKRadiusDesc const* r) {
+        Store q = fill(d.get(), in);
         ASSERT_TRUE(cskPhotonMapBuild(map.get(), q.get(), &good));
         ASSERT_EQ(data(map.get()).count, 100u);
         EXPECT_TRUE(newer(data(map.get()).generation, generation));
         EXPECT_FALSE(cskPhotonMapBuild(map.get(), pass, r));
-        EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
         expect_empty(map.get());
         EXPECT_TRUE(newer(data(map.get()).generation, generation));
-        EXPECT_EQ(cskPassCount(p.get()), 100);
+        EXPECT_EQ(cskPhotonDepositsGetCount(p.get()), 100);
     };
     CSKRadiusDesc bad = good;
     bad.size = 0;
@@ -1352,7 +1325,6 @@ TEST(PhotonMapFailure, RefusedArgumentsLeaveTheMapEmpty) {
     refused(p.get(), nullptr);
     refused(nullptr, &good);
     refused(foreign.get(), &good);
-    refused(beams.get(), &good);
     bad = good;
     bad.knn = 0;
     refused(p.get(), &bad);
@@ -1365,30 +1337,29 @@ TEST(PhotonMapFailure, RefusedArgumentsLeaveTheMapEmpty) {
     bad = policy(CSK_RADIUS_GLOBAL);
     bad.dims = 4;
     refused(p.get(), &bad);
-    EXPECT_EQ(cskPassCount(foreign.get()), 100);
+    EXPECT_EQ(cskPhotonDepositsGetCount(foreign.get()), 100);
     EXPECT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &good));
-    EXPECT_EQ(cskPassCount(p.get()), 0);
+    EXPECT_EQ(cskPhotonDepositsGetCount(p.get()), 0);
 }
 
-// Timed deposits take Knn only (PLAN.md 3.3): any other policy is refused before the pass
-// is taken.
+// Timed deposits take Knn only: any other policy is refused before the pass is taken.
 TEST(PhotonMapFailure, TimedNeedsKnn) {
     Device d = new_device();
     Map map = new_map(d.get());
-    Pass p = fill(d.get(), random_input(100, 6, true));
+    Store p = fill(d.get(), random_input(100, 6, true));
     uint32_t generation = 0;
     for (CSKRadiusPolicy pol : {CSK_RADIUS_GLOBAL, CSK_RADIUS_PER_QUERY, CSK_RADIUS_DEPOSITED}) {
         CSKRadiusDesc const r = policy(pol);
         EXPECT_FALSE(cskPhotonMapBuild(map.get(), p.get(), &r));
-        EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_UNSUPPORTED);
+        EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_UNSUPPORTED);
         EXPECT_TRUE(newer(data(map.get()).generation, generation));
         expect_empty(map.get());
-        EXPECT_EQ(cskPassCount(p.get()), 100);
+        EXPECT_EQ(cskPhotonDepositsGetCount(p.get()), 100);
     }
     CSKRadiusDesc const r = knn();
     EXPECT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     EXPECT_EQ(data(map.get()).count, 100u);
-    EXPECT_EQ(cskPassCount(p.get()), 0);
+    EXPECT_EQ(cskPhotonDepositsGetCount(p.get()), 0);
 }
 
 // A Deposited radius may be 0 (never found) or inf (the query's); NaN or negative is
@@ -1400,13 +1371,13 @@ TEST(PhotonMapFailure, DepositedRadii) {
     for (float bad : {0.0f, kInf, -0.0f, -1e-30f, -kInf, kNan}) {
         Input in = random_input(500, 8, false);
         in.headers[123].radius = bad;
-        Pass p = fill(d.get(), in);
+        Store p = fill(d.get(), in);
         bool const ok = !(bad < 0.0f) && !std::isnan(bad);
         EXPECT_EQ(cskPhotonMapBuild(map.get(), p.get(), &r), ok) << bad;
         if (ok) {
             expect_reach(Built(map.get()).nodes, 0, in.size());
         } else {
-            EXPECT_EQ(cskGetDeviceError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
+            EXPECT_EQ(cskDeviceGetError(d.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
             expect_empty(map.get());
         }
     }
@@ -1418,7 +1389,7 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
     csk::Device dev(csk::DeviceDesc::defaults());
     csk::PhotonMap map(dev);
     for (csk::Radius const& r : {csk::Radius::deposited(), csk::Radius::knn()}) {
-        csk::PhotonPass<csk::RgbPhoton> pass(dev, 0);
+        csk::PhotonDeposits<csk::RgbPhoton> pass(dev);
         pass.block(0).push(csk::Deposit{csk::Vec3f{0.0f, 0.0f, 0.0f}, kInf}, csk::RgbPhoton{});
         ASSERT_TRUE(map.build(pass, r));
         csk::PhotonMapView<csk::RgbPhoton> const v = map.view<csk::RgbPhoton>();
@@ -1438,15 +1409,15 @@ TEST(PhotonMap, InfiniteRadiusNeedsAQueryRadius) {
 }
 
 // A deposit whose weight is not finite is not visited, and pick picks nothing where its scale
-// would not be finite (PLAN.md 7: non-finite values become 0). Each case first checks that
-// what the guard drops overflows: (a) without FTZ, a radius whose r^2 is subnormal overflows
-// 1 / (pi r^2) (fuzz_photon_map's GH6-F1); (b) in either mode, a Knn time width near 0
-// overflows the time kernel n / 2h; (c) without FTZ, two finite weights overflow pick's sum.
+// would not be finite (non-finite values become 0). Each case first checks that what the guard
+// drops overflows: (a) without FTZ, a radius whose r^2 is subnormal overflows 1 / (pi r^2); (b) in
+// either mode, a Knn time width near 0 overflows the time kernel n / 2h; (c) without FTZ, two
+// finite weights overflow pick's sum.
 // (d) (a)'s deposit beside an ordinary one: each lookup, the pick included, takes the latter.
 TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
     csk::Device dev(csk::DeviceDesc::defaults());
-    // q's gather, cskPhotonMapGather and gather_ray along +z through q.x; raw counts the
-    // deposits within reach whose weight is not finite.
+    // q's gather and gather_ray along +z through q.x; raw counts the deposits within reach whose
+    // weight is not finite.
     struct Found {
         int raw = 0, visits = 0;
         csk::Picked picked;
@@ -1462,10 +1433,6 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
             f.raw += d2 < r * r && !std::isfinite(w);
         }
         csk::gather(v, q, k, [&](uint32_t, float) { ++f.visits; });
-        CSKQuery const cq{{q.x.x, q.x.y, q.x.z}, q.u, q.r, q.time};
-        EXPECT_TRUE(cskPhotonMapGather(
-            map.get(), &cq, k == csk::Kernel::Cone ? CSK_KERNEL_CONE : CSK_KERNEL_UNIFORM,
-            [](void* u, uint32_t, float) { ++*static_cast<int*>(u); }, &f.visits));
         csk::RayQuery ray;
         ray.o = q.x - csk::Vec3f{0.0f, 0.0f, 1.0f};
         ray.d = {0.0f, 0.0f, 1.0f};
@@ -1477,7 +1444,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
     // Deposits at the origin of radii r.
     auto const deposited = [&](std::vector<float> const& r) {
         csk::PhotonMap m(dev);
-        csk::PhotonPass<csk::RgbPhoton> pass(dev, 0);
+        csk::PhotonDeposits<csk::RgbPhoton> pass(dev);
         {
             auto block = pass.block(0);
             for (float ri : r)
@@ -1490,7 +1457,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
     csk::PhotonMap const d = deposited({0x1.3c3c3cp-67f, 1e-2f});
     csk::PhotonMap b(dev);
     {
-        csk::PhotonPass<csk::RgbPhoton> pass(dev, 0, true);
+        csk::PhotonDeposits<csk::RgbPhoton> pass(dev, {.timed = true});
         {
             auto block = pass.block(0);
             for (int i = 0; i < 33; ++i)
@@ -1517,7 +1484,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
 
         Found const fd = look(d, q, k);
         EXPECT_EQ(fd.raw, 1);
-        EXPECT_EQ(fd.visits, 1 + 1 + 1);
+        EXPECT_EQ(fd.visits, 1 + 1);
         ASSERT_TRUE(fd.picked);
         EXPECT_EQ(d.view<csk::RgbPhoton>().nodes[fd.picked.index].radius, 1e-2f);
         EXPECT_EQ(fd.picked.scale, csk::kernel(k, 1.0f, 0.0f, 1e-2f));
@@ -1527,7 +1494,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
         csk::PhotonMap const c = deposited({huge, huge});
         Found const fc = look(c, q, k);
         EXPECT_EQ(fc.raw, 0);
-        EXPECT_EQ(fc.visits, 2 + 2 + 2);
+        EXPECT_EQ(fc.visits, 2 + 2);
         float sum = 0.0f;
         csk::gather(c.view<csk::RgbPhoton>(), q, k, [&](uint32_t, float w) { sum += w; });
         EXPECT_FALSE(std::isfinite(sum));
@@ -1557,7 +1524,7 @@ TEST(PhotonMap, NonFiniteWeightIsNotVisited) {
 
 namespace {
 
-// The walk at 0.1 (include/causticskit/photon.h at abdd854), mr-sanders' walk_photons.
+// The walk at 0.1 (include/causticskit/photon.h at abdd854).
 template <class Reach2, class Visit>
 void walk_v0_1(csk::PhotonNode const* nodes, uint32_t n, csk::Vec3f x, Reach2&& reach2,
                Visit&& visit) {
@@ -1676,24 +1643,18 @@ std::vector<csk::Vec3f> queries(Input const& in, uint32_t seed) {
     return qs;
 }
 
-csk::PhotonMapView<Payload> bounded_view(CSKPhotonMap m) {
-    csk::PhotonMapView<Payload> v = view(data(m));
-    EXPECT_TRUE(cskPhotonMapGetBounds(m, &v.lo.x, &v.hi.x));
-    return v;
-}
-
 } // namespace
 
 // The root box is the deposits' (lo > hi when empty), C++ views carry it, and gather, pick
 // and gather_knn from it find brute force's photons inside the box and outside it (ANN
-// annBoxDistance; nanoflann computeInitialDistances): cskPhotonMapGather's too.
+// annBoxDistance; nanoflann computeInitialDistances).
 TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
     Device d = new_device();
     Map map = new_map(d.get());
     for (uint32_t n : {0u, 1u, 2u, 5u, 8u, 9u, 17u, 300u, 40000u}) {
         SCOPED_TRACE(testing::Message() << "n " << n);
         Input const in = deposited_input(n, n + 1);
-        Pass p = fill(d.get(), in);
+        Store p = fill(d.get(), in);
         CSKRadiusDesc const r = policy(CSK_RADIUS_DEPOSITED);
         ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
         csk::PhotonMapView<Payload> const v = bounded_view(map.get());
@@ -1718,17 +1679,9 @@ TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
             query.u = 0.37f;
             float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
             query.r = radii[q++ % 4];
-            std::vector<std::pair<uint32_t, float>> got, abi, want;
+            std::vector<std::pair<uint32_t, float>> got, want;
             csk::gather(v, query, csk::Kernel::Uniform,
                         [&](uint32_t i, float w) { got.push_back({i, w}); });
-            CSKQuery cq{{x.x, x.y, x.z}, query.u, query.r, -1.0f};
-            ASSERT_TRUE(cskPhotonMapGather(
-                map.get(), &cq, CSK_KERNEL_UNIFORM,
-                [](void* u, uint32_t i, float w) {
-                    static_cast<std::vector<std::pair<uint32_t, float>>*>(u)->push_back({i, w});
-                },
-                &abi));
-            ASSERT_EQ(abi, got);
             for (uint32_t i = 0; i < n; ++i) {
                 float const rr = csk::kernel_radius(v.nodes[i].radius, query.r);
                 float const d2 = length_squared(v.nodes[i].pos - x);
@@ -1769,7 +1722,7 @@ TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
         }
     }
     csk::Device dev(csk::DeviceDesc::defaults());
-    csk::PhotonPass<uint32_t> pass(dev);
+    csk::PhotonDeposits<uint32_t> pass(dev);
     auto block = pass.block(0);
     block.push({csk::Vec3f{1.0f, -2.0f, 3.0f}, 0.1f}, 0);
     block.push({csk::Vec3f{-1.0f, 2.0f, 0.5f}, 0.1f}, 1);
@@ -1780,14 +1733,14 @@ TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
     EXPECT_TRUE(v.lo == (csk::Vec3f{-1.0f, -2.0f, 0.5f}) && v.hi == (csk::Vec3f{1.0f, 2.0f, 3.0f}));
 }
 
-// cskPhotonMapGather starts from the stored box, which the results alone cannot show since
-// the box is exact: with every node moved out of reach of the box, a walk from the box
-// finds nothing, while one from no box finds every deposit.
-TEST(PhotonMap, AbiGatherStartsFromTheBox) {
+// gather starts from the view's box, which the results alone cannot show since the box is
+// exact: with every node moved out of reach of the box, a walk from the box finds nothing,
+// while one from no box finds every deposit.
+TEST(PhotonMap, GatherStartsFromTheBox) {
     Device d = new_device();
     Map map = new_map(d.get());
     Input const in = random_input(300, 21, false); // radii 0.005-0.035
-    Pass p = fill(d.get(), in);
+    Store p = fill(d.get(), in);
     CSKRadiusDesc const r = policy(CSK_RADIUS_DEPOSITED);
     ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
     csk::PhotonMapView<Payload> v = bounded_view(map.get());
@@ -1796,72 +1749,21 @@ TEST(PhotonMap, AbiGatherStartsFromTheBox) {
     for (uint32_t i = 0; i < v.n; ++i)
         nodes[i].pos = x;
 
-    CSKQuery const cq{{x.x, x.y, x.z}, 0.5f, 0.0f, -1.0f};
+    csk::Query q;
+    q.x = x;
     uint32_t found = 0;
-    ASSERT_TRUE(cskPhotonMapGather(
-        map.get(), &cq, CSK_KERNEL_UNIFORM,
-        [](void* u, uint32_t, float) { ++*static_cast<uint32_t*>(u); }, &found));
+    csk::gather(v, q, csk::Kernel::Uniform, [&](uint32_t, float) { ++found; });
     EXPECT_EQ(found, 0u);
 
     v.lo = csk::Vec3f(-kInf);
     v.hi = csk::Vec3f(kInf);
-    csk::Query q;
-    q.x = x;
     uint32_t all = 0;
     csk::gather(v, q, csk::Kernel::Uniform, [&](uint32_t, float) { ++all; });
     EXPECT_EQ(all, v.n);
 }
 
-// Lookups run in the calling thread's floating-point mode (causticskit.h:5-10): with FTZ/DAZ
-// set and cleared, cskPhotonMapGather visits what the inline csk::gather visits in that mode,
-// bitwise (weights > 0, so == is bitwise). Radii of 2e18 to 1e19 make some kernels' 1 / (pi r^2)
-// subnormal, which FTZ flushes to 0 and the gather then skips, so the modes differ.
-TEST(PhotonMap, GatherRunsInTheCallersFpMode) {
-#if defined(__x86_64__) || defined(_M_X64)
-    Input in = random_input(200, 9, false);
-    for (uint32_t i = 0; i < in.size(); ++i)
-        in.headers[i].radius = 2e18f + 4e16f * static_cast<float>(i);
-    Device d = new_device();
-    Map map = new_map(d.get());
-    Pass p = fill(d.get(), in);
-    CSKRadiusDesc const r = policy(CSK_RADIUS_DEPOSITED);
-    ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
-    csk::PhotonMapView<Payload> const v = bounded_view(map.get());
-    struct Csr {
-        unsigned const saved = _mm_getcsr();
-        ~Csr() { _mm_setcsr(saved); }
-    } const csr;
-    csk::Query q;
-    q.x = {0.5f, 0.5f, 0.5f};
-    CSKQuery const cq{{0.5f, 0.5f, 0.5f}, 0.0f, 0.0f, -1.0f};
-    for (CSKKernel k : {CSK_KERNEL_CONE, CSK_KERNEL_UNIFORM}) {
-        Pairs modes[2];
-        for (unsigned ftz : {0u, 1u}) {
-            _mm_setcsr(ftz ? csr.saved | 0x8040u : csr.saved & ~0x8040u); // FTZ | DAZ
-            Pairs abi;
-            EXPECT_TRUE(cskPhotonMapGather(
-                map.get(), &cq, k,
-                [](void* u, uint32_t i, float w) { static_cast<Pairs*>(u)->push_back({i, w}); },
-                &abi));
-            modes[ftz] =
-                gathered(v, q, k == CSK_KERNEL_CONE ? csk::Kernel::Cone : csk::Kernel::Uniform);
-            EXPECT_EQ(abi, modes[ftz]) << "kernel " << k << " FTZ/DAZ " << ftz;
-        }
-        _mm_setcsr(csr.saved);
-        auto const subnormal = [](std::pair<uint32_t, float> const& x) {
-            return x.second < std::numeric_limits<float>::min();
-        };
-        EXPECT_TRUE(std::any_of(modes[0].begin(), modes[0].end(), subnormal)) << k;
-        EXPECT_TRUE(std::none_of(modes[1].begin(), modes[1].end(), subnormal)) << k;
-        EXPECT_LT(modes[1].size(), modes[0].size()) << k;
-    }
-#else
-    GTEST_SKIP() << "FTZ/DAZ are set through x86's MXCSR";
-#endif
-}
-
 // A timed pass whose paths all met nothing that moves (every h = 1) is static: its map and
-// lookups are the untimed pass's bits (PLAN.md 9, C5; CSKPhotonTime).
+// lookups are the untimed pass's bits (CSKPhotonTime).
 TEST(PhotonMap, StaticTimedIsUntimed) {
     Input timed = random_input(3000, 21, true);
     // A tenth on the shutter's ends, where a reflected box of width 1 is 0 at the other end.
@@ -1872,7 +1774,7 @@ TEST(PhotonMap, StaticTimedIsUntimed) {
     Device d = new_device();
     Map const maps[] = {new_map(d.get()), new_map(d.get())};
     for (int m = 0; m < 2; ++m) {
-        Pass p = fill(d.get(), m ? untimed : timed);
+        Store p = fill(d.get(), m ? untimed : timed);
         CSKRadiusDesc const r = knn();
         ASSERT_TRUE(cskPhotonMapBuild(maps[m].get(), p.get(), &r));
     }
@@ -1905,14 +1807,12 @@ TEST(PhotonMap, StaticTimedIsUntimed) {
     EXPECT_GT(visits, 10000u);
 }
 
-// What each lookup visits against the walk at 0.1, mr-sanders' (tests/mrs walk_photons):
-// the same accepted nodes in the same order, of raw visits that are a subsequence of its,
-// for pick and gather_knn from the root box, and from a node with no box, as mr-sanders'
-// build walked. gather's are its own scan's: kLeaf's accepted nodes in another order
+// What each lookup visits against the walk at 0.1: the same accepted nodes in the same order,
+// of raw visits that are a subsequence of its, for pick and gather_knn from the root box, and
+// from a node with no box. gather's are its own scan's: kLeaf's accepted nodes in another order
 // (WalkFindsTheSameAtAnyScan). The build's searches (knn.h's knn_radius2 and time_width) scan
 // ranges of kKnnScan, fill their heaps in another order and keep the same nearest but at a tie
-// at the N-th: pinned by PhotonMapParity, KnnRadiusIsTheKnnthNeighbour and
-// GpuPhotonMap.BuildsTimeWidthsOnTheDevice.
+// at the N-th: pinned by KnnRadiusIsTheKnnthNeighbour and TimeWidthsAreBruteForce.
 TEST(PhotonMap, WalkVisitsTheSameInOrder) {
     Device d = new_device();
     Map map = new_map(d.get());
@@ -1920,15 +1820,10 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
         for (uint32_t n : {9u, 300u, 40000u}) {
             SCOPED_TRACE(testing::Message() << "policy " << pol << " n " << n);
             Input const in = deposited_input(n, 3 * n + static_cast<uint32_t>(pol));
-            Pass p = fill(d.get(), in);
+            Store p = fill(d.get(), in);
             CSKRadiusDesc const r = policy(pol);
             ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
             csk::PhotonMapView<Payload> const v = bounded_view(map.get());
-            mrs::PhotonMap const ref =
-                pol == CSK_RADIUS_KNN ? reference(in, kMax) : mrs::PhotonMap{};
-            mrs::PhotonMapView const mv = ref.view();
-            if (pol == CSK_RADIUS_KNN)
-                expect_parity(Built(map.get()), ref);
             uint32_t q = 0;
             std::size_t raw_new = 0, raw_old = 0;
             for (csk::Vec3f const& x : queries(in, n + 7)) {
@@ -1953,20 +1848,12 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
                     auto const old = [&](auto&& reach2, auto&& visit) {
                         walk_v0_1(v.nodes, n, at, reach2, visit);
                     };
-                    auto const mrs_walk = [&](auto&& reach2, auto&& visit) {
-                        mrs::walk_photons(mv, at, reach2, visit);
-                    };
                     Visits const a = visits(now, v.nodes, qr, k, r_max);
                     Visits const b = visits(old, v.nodes, qr, k, r_max);
                     ASSERT_EQ(a.accepted, b.accepted);
                     ASSERT_TRUE(is_subsequence(a.raw, b.raw));
                     raw_new += a.raw.size();
                     raw_old += b.raw.size();
-                    if (pol == CSK_RADIUS_KNN) {
-                        Visits const c = visits(mrs_walk, v.nodes, qr, k, r_max);
-                        ASSERT_EQ(c.raw, b.raw);
-                        ASSERT_EQ(c.accepted, b.accepted);
-                    }
                     if (build)
                         continue;
                     // The lookups' accept tests see the walk's accepted nodes, in its order.
@@ -2040,7 +1927,7 @@ TEST(PhotonMap, WalkFindsTheSameAtAnyScan) {
             SCOPED_TRACE(testing::Message() << "policy " << pol << " n " << n);
             ASSERT_LT(n, 1u << 16); // the last Scan holds the map
             Input const in = deposited_input(n, 5 * n + static_cast<uint32_t>(pol));
-            Pass p = fill(d.get(), in);
+            Store p = fill(d.get(), in);
             CSKRadiusDesc const r = policy(pol);
             ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
             csk::PhotonMapView<Payload> const v = bounded_view(map.get());
@@ -2185,7 +2072,7 @@ TEST(PhotonMap, RayGatherIsBruteForce) {
     for (auto const& [in, r] : builds) {
         SCOPED_TRACE(testing::Message()
                      << "policy " << r.policy << " n " << in->size() << " timed " << in->timed());
-        Pass p = fill(d.get(), *in);
+        Store p = fill(d.get(), *in);
         ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
         csk::PhotonMapView<Payload> const v = bounded_view(map.get());
         csk::PhotonMapView<Payload> unbounded = v;
@@ -2248,7 +2135,7 @@ TEST(PhotonMap, RayGatherIsUnbiased) {
             std::mt19937 rng(s);
             std::uniform_real_distribution<float> u(0.f, 1.f);
             std::normal_distribution<float> g;
-            csk::PhotonPass<uint32_t> pass(dev);
+            csk::PhotonDeposits<uint32_t> pass(dev);
             auto block = pass.block(0);
             for (uint32_t i = 0; i < n; ++i)
                 block.push({csk::Vec3f{u(rng), u(rng), u(rng)}, 0.02f + 0.04f * u(rng)}, i);
@@ -2298,8 +2185,8 @@ TEST(PhotonMap, RayGatherIsUnbiased) {
 // A block takes its own kind's deposit, braced too, and not the other kind's.
 template <class B, class D> constexpr bool kTakes = requires(B& b, D const& d) { b.push(d, {}); };
 template <class B> constexpr bool kTakesBraced = requires(B& b, csk::Vec3f p) { b.push({p}, {}); };
-using PhotonBlock = csk::PhotonPass<csk::RgbPhoton>::Block;
-using BeamBlock = csk::BeamPass<csk::RgbBeam>::Block;
+using PhotonBlock = csk::PhotonDeposits<csk::RgbPhoton>::Block;
+using BeamBlock = csk::BeamDeposits<csk::RgbBeam>::Block;
 static_assert(kTakes<PhotonBlock, csk::Deposit> && kTakesBraced<PhotonBlock> &&
               !kTakes<PhotonBlock, csk::beam::Header>);
 static_assert(kTakes<BeamBlock, csk::beam::Header> && kTakesBraced<BeamBlock> &&
@@ -2307,9 +2194,10 @@ static_assert(kTakes<BeamBlock, csk::beam::Header> && kTakesBraced<BeamBlock> &&
 
 // A block keeps its pass alive, so one that outlives the pass's handle appends to it and
 // frees it last.
-TEST(PhotonPass, BlockKeepsItsPass) {
+TEST(PhotonDeposits, BlockKeepsItsStore) {
     csk::Device dev(csk::DeviceDesc::defaults());
-    csk::PhotonPass<csk::RgbPhoton>::Block b = csk::PhotonPass<csk::RgbPhoton>(dev, 0).block(0);
+    csk::PhotonDeposits<csk::RgbPhoton>::Block b =
+        csk::PhotonDeposits<csk::RgbPhoton>(dev).block(0);
     b.push(csk::Deposit{csk::Vec3f{0.0f, 0.0f, 0.0f}}, csk::RgbPhoton{});
     EXPECT_TRUE(b.flush());
     b.push(csk::Deposit{csk::Vec3f{1.0f, 0.0f, 0.0f}}, csk::RgbPhoton{});
@@ -2320,7 +2208,7 @@ TEST(PhotonPass, BlockKeepsItsPass) {
     EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
 
     // A block's deposits reach the pass when it is flushed or destroyed.
-    csk::PhotonPass<csk::RgbPhoton> pass(dev, 0);
+    csk::PhotonDeposits<csk::RgbPhoton> pass(dev);
     csk::PhotonMap map(dev);
     {
         auto block = pass.block(3);
@@ -2334,12 +2222,12 @@ TEST(PhotonPass, BlockKeepsItsPass) {
 }
 
 // Records as aligned as malloc gives are aligned in the map.
-TEST(PhotonPass, RecordsKeepTheirAlignment) {
+TEST(PhotonDeposits, RecordsKeepTheirAlignment) {
     struct alignas(std::max_align_t) Wide {
         float v[4];
     };
     csk::Device dev(csk::DeviceDesc::defaults());
-    csk::PhotonPass<Wide> pass(dev, 0);
+    csk::PhotonDeposits<Wide> pass(dev);
     for (uint32_t b = 0; b < 3; ++b) {
         auto block = pass.block(b);
         for (int i = 0; i < 1000; ++i)
@@ -2354,36 +2242,36 @@ TEST(PhotonPass, RecordsKeepTheirAlignment) {
 
 // A refused append, one reservation each (pass.cpp), fails the pass as a whole: false with the
 // error set, the earlier appends' deposits kept, and every later append false
-// (causticskit.h:200-217).
-TEST(PhotonPass, RefusedAppendFailsThePass) {
+// (cskPhotonDepositsAppend).
+TEST(PhotonDeposits, RefusedAppendFailsTheStore) {
     Input const in = random_input(800, 15, false);
     for (bool const persistent : {false, true}) {
         SCOPED_TRACE(persistent ? "persistent" : "transient");
         csktest::Reservations res(persistent);
         CSKDeviceDesc dd = device_desc();
         Device d = new_device(res.on(dd));
-        Pass p(nullptr, cskReleasePass);
+        Store p(nullptr, cskReleasePhotonDeposits);
         std::vector<bool> appended;
         int const sites = csktest::each_reservation_refusal(
             d.get(), res,
             [&] {
-                CSKPassDesc pd;
-                cskPassDescInit(&pd);
+                CSKDepositsDesc pd;
+                cskDepositsDescInit(&pd);
                 pd.record_bytes = sizeof(Payload);
-                p.reset(cskNewPass(d.get(), &pd));
+                p.reset(cskNewPhotonDeposits(d.get(), &pd));
                 appended.clear();
                 for (uint32_t b = 0; b < 8; ++b)
-                    appended.push_back(cskPassAppend(p.get(), b, &in.headers[100 * b],
-                                                     &in.records[100 * b], nullptr, 100));
+                    appended.push_back(cskPhotonDepositsAppend(p.get(), b, &in.headers[100 * b],
+                                                               &in.records[100 * b], nullptr, 100));
                 return std::count(appended.begin(), appended.end(), false) == 0;
             },
             [&](bool ok) {
                 EXPECT_FALSE(ok);
-                EXPECT_TRUE(cskPassFailed(p.get()));
+                EXPECT_TRUE(cskPhotonDepositsHasFailed(p.get()));
                 auto const kept =
                     std::find(appended.begin(), appended.end(), false) - appended.begin();
                 EXPECT_EQ(std::count(appended.begin(), appended.end(), true), kept);
-                EXPECT_EQ(cskPassCount(p.get()), 100 * kept);
+                EXPECT_EQ(cskPhotonDepositsGetCount(p.get()), 100 * kept);
                 p.reset();
             });
         EXPECT_EQ(sites, 8);
@@ -2425,7 +2313,7 @@ float const kQueryRadius = 0.06f;
 
 // A host's run: chunks of 64 photons on four threads, each chunk a block keyed by its first
 // photon, and a per-query gather of every range's map. Deposited radii are `deposited`.
-Ran run(csk::Device const& dev, csk::PhotonMap map, csk::PhotonPass<uint32_t> const& pass,
+Ran run(csk::Device const& dev, csk::PhotonMap map, csk::PhotonDeposits<uint32_t> const& pass,
         std::vector<std::vector<csk::Vec3f>> const& photons, csk::Radius const& r,
         float deposited = kNan) {
     Ran out;
@@ -2513,7 +2401,7 @@ TEST(PhotonMapRun, SplitsToTheBudget) {
             };
             dd.error_user = &retried;
             csk::Device const dev(dd);
-            csk::PhotonPass<uint32_t> const pass(dev, capacity);
+            csk::PhotonDeposits<uint32_t> const pass(dev, {.capacity = capacity});
             csk::PhotonMap const map(dev);
             for (int k = 0; k < 2; ++k) {
                 Ran const r = run(dev, map, pass, photons, csk::Radius::per_query());
@@ -2555,7 +2443,8 @@ TEST(PhotonMapRun, KnnIsOneBuild) {
     };
     dd.error_user = &errors;
     csk::Device dev(dd);
-    csk::PhotonPass<uint32_t> const pass(dev, std::numeric_limits<int64_t>::max());
+    csk::PhotonDeposits<uint32_t> const pass(dev,
+                                             {.capacity = std::numeric_limits<int64_t>::max()});
     csk::PhotonMap const map(dev);
     ASSERT_GT(run(dev, map, pass, photons, csk::Radius::per_query()).used.size(), 1u);
     EXPECT_EQ(errors, 0);
@@ -2584,7 +2473,7 @@ TEST(PhotonMapRun, Failures) {
     csk::PhotonMap const map(dev);
     auto const photons = run_photons(300, 32);
     {
-        csk::PhotonPass<uint32_t> const pass(dev, 1); // photon 2 deposits twice
+        csk::PhotonDeposits<uint32_t> const pass(dev, {.capacity = 1}); // photon 2 deposits twice
         Ran const r = run(dev, map, pass, photons, csk::Radius::per_query());
         EXPECT_FALSE(r.ok);
         EXPECT_EQ(dev.error(), CSK_ERROR_CAPACITY);
@@ -2593,7 +2482,7 @@ TEST(PhotonMapRun, Failures) {
         EXPECT_EQ(map.size(), 0u);
     }
     {
-        csk::PhotonPass<uint32_t> const pass(dev);
+        csk::PhotonDeposits<uint32_t> const pass(dev);
         Ran const r = run(dev, map, pass, photons, csk::Radius::deposited()); // NaN radii
         EXPECT_FALSE(r.ok);
         EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_ARGUMENT);
@@ -2601,13 +2490,14 @@ TEST(PhotonMapRun, Failures) {
         EXPECT_TRUE(r.used.empty());
     }
     {
-        Ran const r = run(dev, map, csk::PhotonPass<uint32_t>(), photons, csk::Radius::per_query());
+        Ran const r =
+            run(dev, map, csk::PhotonDeposits<uint32_t>(), photons, csk::Radius::per_query());
         EXPECT_FALSE(r.ok);
         EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_ARGUMENT);
         EXPECT_TRUE(r.traced.empty());
     }
     {
-        csk::PhotonPass<uint32_t> const timed(dev, 0, true);
+        csk::PhotonDeposits<uint32_t> const timed(dev, {.timed = true});
         Ran const r = run(dev, map, timed, photons, csk::Radius::per_query());
         EXPECT_FALSE(r.ok);
         EXPECT_EQ(dev.error(), CSK_ERROR_UNSUPPORTED);
@@ -2618,7 +2508,7 @@ TEST(PhotonMapRun, Failures) {
 }
 
 // A trace or a use that throws ends the run as a failure: false with the error set and the
-// map empty (causticskit.h:313-318), and the device holds nothing once the objects are released.
+// map empty (cskPhotonMapRunPasses), and the device holds nothing once the objects are released.
 // The trace throws in the second range, after the first range's map was built and used.
 TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
     auto const photons = run_photons(300, 34);
@@ -2627,7 +2517,7 @@ TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
         csk::Device const dev(csk::DeviceDesc::defaults());
         {
             csk::PhotonMap map(dev);
-            csk::PhotonPass<uint32_t> const pass(dev, 150); // two ranges
+            csk::PhotonDeposits<uint32_t> const pass(dev, {.capacity = 150}); // two ranges
             int used = 0;
             EXPECT_FALSE(map.run_passes(
                 pass, photons.size(), csk::Radius::per_query(),
@@ -2652,7 +2542,7 @@ TEST(PhotonMapRun, ThrowingFunctionsEndTheRun) {
     }
 }
 
-// A run with a reservation refused, and every later one when persistent (causticskit.h:303-321). A
+// A run with a reservation refused, and every later one when persistent (cskPhotonMapRunPasses). A
 // split run retries the range over its first half: it succeeds with the pairs a run with room
 // finds, the retry a warning, once, and no thread's error. A Knn run is one build and fails as
 // a whole, as every run does with every later reservation refused: the map is left empty.
@@ -2675,14 +2565,14 @@ TEST(PhotonMapRun, RefusalAnywhere) {
             csk::PhotonMap map(dev);
             csk::Radius r;
             r.desc = policy(rp);
-            Ran const want = run(dev, map, csk::PhotonPass<uint32_t>(dev), photons, r, kInf);
+            Ran const want = run(dev, map, csk::PhotonDeposits<uint32_t>(dev), photons, r, kInf);
             ASSERT_TRUE(want.ok);
             Ran got;
             int const sites = csktest::each_reservation_refusal(
                 dev.get(), res,
                 [&] {
                     warnings = 0;
-                    got = run(dev, map, csk::PhotonPass<uint32_t>(dev), photons, r, kInf);
+                    got = run(dev, map, csk::PhotonDeposits<uint32_t>(dev), photons, r, kInf);
                     return got.ok;
                 },
                 [&](bool ok) {

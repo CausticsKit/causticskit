@@ -28,7 +28,13 @@
 
 RTC_NAMESPACE_USE // an Embree built with EMBREE_API_NAMESPACE
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
+
+static_assert(CSK_BUILD_QUALITY_LOW == int{RTC_BUILD_QUALITY_LOW} &&
+                  CSK_BUILD_QUALITY_MEDIUM == int{RTC_BUILD_QUALITY_MEDIUM} &&
+                  CSK_BUILD_QUALITY_HIGH == int{RTC_BUILD_QUALITY_HIGH},
+              "CSKBuildQuality is Embree's");
 
 namespace {
 
@@ -115,7 +121,7 @@ bool beam_neighbour_cb(RTCPointQueryFunctionArguments* args) {
 
 } // namespace
 
-struct CSKBeamMapImpl::State {
+struct CpuBeamMap::State {
     State(CSKDeviceImpl* d, CSKBeamMapDesc const& dd)
         : device(d), desc(dd), headers(d), records(d), times(d), pieces(d), prims(d) {}
     ~State() {
@@ -302,14 +308,14 @@ struct CSKBeamMapImpl::State {
     }
 
     // The gathers' BVH, on a library task: Embree's builder [Emb rtcBuildBVH] over the pieces'
-    // boxes, at desc.rtc_build_quality. With no split function HIGH builds as MEDIUM does,
+    // boxes, at desc.build_quality. With no split function HIGH builds as MEDIUM does,
     // which is what a scene's user geometry got. The pieces are freed with it.
     void build_bvh() {
         uint32_t const m = static_cast<uint32_t>(prims.size());
         begin();
         bvh = rtcNewBVH(rtc);
         RTCBuildArguments a = rtcDefaultBuildArguments();
-        a.buildQuality = static_cast<RTCBuildQuality>(desc.rtc_build_quality);
+        a.buildQuality = static_cast<RTCBuildQuality>(desc.build_quality);
         // Embree's own settings for leaves of M side by side (BVHNBuilderSAH<N, TriangleM>:
         // the SAH's block and the least leaf are M), which fill a leaf.
         a.maxBranchingFactor = a.sahBlockSize = a.minLeafSize = a.maxLeafSize = kBeamWide;
@@ -326,7 +332,7 @@ struct CSKBeamMapImpl::State {
         // hands them to its tasks in an isolated context [Emb Scene::commit]: this task's
         // mode (FtzScope) goes to the builder's in a bound one, which the caller's
         // cancellation still reaches. Without it the SAH build takes several times as long
-        // on many threads (PLAN.md 24).
+        // on many threads.
         void* built = nullptr;
 #if CSK_TASKING_TBB || CSK_EMBREE_TBB
         tbb::task_group_context mode(tbb::task_group_context::bound,
@@ -352,7 +358,7 @@ struct CSKBeamMapImpl::State {
         begin();
         Scene scene(rtcNewScene(rtc));
         rtcSetSceneFlags(scene.get(), static_cast<RTCSceneFlags>(desc.rtc_scene_flags));
-        rtcSetSceneBuildQuality(scene.get(), static_cast<RTCBuildQuality>(desc.rtc_build_quality));
+        rtcSetSceneBuildQuality(scene.get(), static_cast<RTCBuildQuality>(desc.build_quality));
         RTCGeometry geom = rtcNewGeometry(rtc, RTC_GEOMETRY_TYPE_USER);
         rtcSetGeometryUserPrimitiveCount(geom, n);
         rtcSetGeometryUserData(geom, headers.data());
@@ -444,8 +450,14 @@ struct CSKBeamMapImpl::State {
     std::string why;
 };
 
-CSKBeamMapImpl::CSKBeamMapImpl(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
-    : Object(d), s_(std::make_unique<State>(d, desc)) {
+void check_beam_build(Object const& map, Store const* store, float max_radius, char const* what) {
+    check_store(map, store, what);
+    if (!(max_radius > 0.0f))
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, std::string(what) + ": max_radius <= 0");
+}
+
+CpuBeamMap::CpuBeamMap(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
+    : CSKBeamMapImpl(d), s_(std::make_unique<State>(d, desc)) {
     State& s = *s_;
     if (desc.rtc_device) {
         s.rtc = static_cast<RTCDevice>(desc.rtc_device);
@@ -462,14 +474,17 @@ CSKBeamMapImpl::CSKBeamMapImpl(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
     rtcSetDeviceErrorFunction(s.rtc, State::on_error, &s);
 }
 
-CSKBeamMapImpl::~CSKBeamMapImpl() = default;
+CpuBeamMap::~CpuBeamMap() = default;
 
-void CSKBeamMapImpl::clear() noexcept {
+void CpuBeamMap::clear() noexcept {
     s_->generation = csk::detail::next_generation();
     s_->clear();
 }
 
-void CSKBeamMapImpl::build(CSKPassImpl& pass, float max_radius) {
+void CpuBeamMap::build(CSKBeamDepositsImpl* store, float max_radius) {
+    clear();
+    check_beam_build(*this, store, max_radius, "cskBeamMapBuild");
+    Pass& pass = static_cast<CpuStore<CSKBeamDepositsImpl>&>(*store).p;
     State& s = *s_;
     auto const start = std::chrono::steady_clock::now();
     csk::detail::Joined j = pass.take().join();
@@ -511,7 +526,7 @@ void CSKBeamMapImpl::build(CSKPassImpl& pass, float max_radius) {
     }
 }
 
-CSKBeamMapData CSKBeamMapImpl::data() const {
+CSKBeamMapData CpuBeamMap::data() const {
     State const& s = *s_;
     return {static_cast<CSKBeamHeader const*>(static_cast<void const*>(s.headers.data())),
             s.records.data(),
@@ -521,11 +536,13 @@ CSKBeamMapData CSKBeamMapImpl::data() const {
             s.n,
             s.record_bytes,
             s.generation,
+            0,
+            nullptr,
             s.desc.pixel_footprint};
 }
 
 // One ray over the window.
-void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const {
+void CpuBeamMap::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const {
     csk::beam::Query const b{{q.origin[0], q.origin[1], q.origin[2]},
                              {q.dir[0], q.dir[1], q.dir[2]},
                              q.t_near,
@@ -544,4 +561,5 @@ void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, v
                user);
 }
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

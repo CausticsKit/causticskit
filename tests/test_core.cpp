@@ -1,5 +1,4 @@
-// The header-only core against mr-sanders (verbatim copies in mrs/core_ref.h), pbrt and
-// the papers' formulas (PLAN.md 9).
+// The header-only core against pbrt and the papers' formulas.
 #include <causticskit/core.h>
 
 #include <algorithm>
@@ -14,7 +13,6 @@
 
 #include <gtest/gtest.h>
 
-#include "mrs/core_ref.h"
 #include "support.h"
 
 CSK_NAMESPACE_USE
@@ -191,23 +189,8 @@ long double ld(float f) {
     return static_cast<long double>(f);
 }
 
-bool same(Vec2f a, mrs::Vec2f b) {
-    return same(a.x, b.x) && same(a.y, b.y);
-}
-bool same(Vec3f a, mrs::Vec3f b) {
-    return same(a.x, b.x) && same(a.y, b.y) && same(a.z, b.z);
-}
-bool same(Vec3f a, mrs::Color3f b) {
-    return same(a.x, b.r) && same(a.y, b.g) && same(a.z, b.b);
-}
 bool same(pbrt3::Spectrum const& a, pbrt3::Spectrum const& b) {
     return std::memcmp(a.c, b.c, sizeof a.c) == 0;
-}
-mrs::Vec2f M(Vec2f v) {
-    return {v.x, v.y};
-}
-mrs::Vec3f M(Vec3f v) {
-    return {v.x, v.y, v.z};
 }
 pbrt3::Vector3f P(Vec3f v) {
     return {v.x, v.y, v.z};
@@ -253,22 +236,6 @@ TEST(TimeKernel, IntegratesToOneOnTheShutter) {
         }
 }
 
-TEST(TimeKernel, MatchesMrs) {
-    Rng rng{1};
-    float const special[] = {0.0f, 1.0f, 0.5f, -1.0f, kNaN, 1e-3f, 0.999f};
-    for (int i = 0; i < 100000; ++i) {
-        auto const draw = [&](float a, float b) {
-            return i % 5 ? rng.in(a, b) : special[rng.next() % 7];
-        };
-        PhotonTime const d{draw(0.0f, 1.0f), draw(0.0f, 1.0f)};
-        mrs::PhotonTime const m{d.t, d.h};
-        float const u = draw(-0.1f, 1.0f);
-        ASSERT_TRUE(same(time_kernel(&d, u), mrs::time_kernel(&m, u)))
-            << d.t << ' ' << d.h << ' ' << u;
-        ASSERT_TRUE(same(time_kernel(nullptr, u), mrs::time_kernel(nullptr, u)));
-    }
-}
-
 // ---- MIS [CK20 eqs. 8-9]
 
 TEST(Mis, WeightsSumToOne) {
@@ -285,51 +252,6 @@ TEST(Mis, WeightsSumToOne) {
     EXPECT_EQ(mis::photon_weight(1.0f, kInf), 1.0f);
     EXPECT_EQ(mis::light_weight(1.0f, zero), 1.0f);
     EXPECT_EQ(mis::photon_weight(1.0f, zero), 0.0f);
-}
-
-TEST(Mis, MatchesMrs) {
-    Rng rng{3};
-    float const special[] = {0.0f, 1e-30f, 1.0f, 1e30f, kInf, kNaN};
-    for (int i = 0; i < 100000; ++i) {
-        auto const draw = [&] {
-            return i % 4 ? rng.log_in(-30.0f, 30.0f) : special[rng.next() % 6];
-        };
-        float const pb = draw(), pl = draw();
-        bool const delta = rng.next() & 1;
-        ASSERT_TRUE(same(mis::light_weight(pb, pl), mrs::caustic_light_weight(pb, pl)));
-        ASSERT_TRUE(same(mis::photon_weight(pb, pl), mrs::caustic_photon_weight(pb, pl)));
-        ASSERT_TRUE(same(mis::pl(pb, pl, delta), mrs::caustic_pl(pb, pl, delta)));
-    }
-}
-
-TEST(Mis, ChainMatchesMrs) {
-    // MRS's chain also holds what the host keeps (medium, refracted, held); receivers
-    // here are held, so its lit() is the core's.
-    Rng rng{4};
-    mis::Chain c;
-    mrs::CausticChain m;
-    int longest = 0;
-    for (int i = 0; i < 100000; ++i) {
-        float const pdf = rng.u();
-        uint32_t const step = rng.next() % 8;
-        if (step < 6) {
-            c = mis::through(c);
-            mrs::caustic_chain_step(m, false, true, false, pdf, true, rng.next() & 1);
-        } else if (step == 6) {
-            bool const nondelta = rng.next() & 1, delta = rng.next() & 1;
-            c = mis::receiver(pdf, nondelta, delta);
-            mrs::caustic_chain_step(m, nondelta, true, delta, pdf, false, false);
-        } else {
-            c = mis::scatter(pdf);
-            mrs::caustic_chain_scatter(m, pdf);
-        }
-        ASSERT_TRUE(same(c.pb, m.pb));
-        ASSERT_EQ(c.length, m.length);
-        ASSERT_EQ(c.caster, m.caster);
-        ASSERT_EQ(mis::lit(c, mrs::kMaxCausticBounces), mrs::caustic_chain_lit(m));
-        longest = std::max(longest, c.length);
-    }
-    EXPECT_GT(longest, mrs::kMaxCausticBounces);
 }
 
 // ---- fixed point
@@ -362,7 +284,7 @@ TEST(FixedSum, ExactWhateverTheOrder) {
 }
 
 TEST(FixedSum, ClampsATermAtAMillion) {
-    // +Inf saturates, as in mr-sanders; PLAN.md 7 has non-finite values become 0 (open).
+    // +Inf saturates, though non-finite values elsewhere become 0.
     uint64_t const max = 1000000ull << 32;
     for (float const v : {1e6f, 1e7f, std::numeric_limits<float>::max(), kInf}) {
         FixedSum<1> s;
@@ -393,37 +315,18 @@ TEST(FixedSum, SmallTermsSumWithoutBias) {
     EXPECT_EQ(s.fx[0], n * (n + 1) / 8);
 }
 
-// mr-sanders' BeamSum truncates each term where FixedSum rounds it: MRS's or one unit more.
-TEST(FixedSum, RoundsWhereMrsBeamSumTruncates) {
-    Rng rng{6};
-    for (int i = 0; i < 1000; ++i) {
-        mrs::Color3f const flux{rng.log_in(-20.0f, 10.0f), rng.u() - 0.1f,
-                                rng.log_in(-20.0f, 20.0f)};
-        float const w = rng.log_in(-10.0f, 10.0f);
-        FixedSum<3> s;
-        s.add(0, flux.r * w);
-        s.add(1, flux.g * w);
-        s.add(2, flux.b * w);
-        mrs::BeamSum m;
-        m.add(flux, w);
-        for (int c = 0; c < 3; ++c)
-            ASSERT_LE(s.fx[c] - m.fx[c], 1u) << i; // unsigned: below MRS's fails too
-    }
-}
-
-TEST(Credit, QuantizeMatchesMrsAndSaturates) {
+TEST(Credit, QuantizeIsFixedPointAndSaturates) {
     Rng rng{7};
     float const special[] = {0.0f, -0.0f, -1.0f, 1e6f, 1e7f, kInf, -kInf, kNaN, 1e-8f};
     for (int i = 0; i < 100000; ++i) {
         float const w = i % 8 ? rng.log_in(-30.0f, 25.0f) : special[rng.next() % 9];
         uint64_t const q = guide::quantize(w);
-        ASSERT_EQ(q, mrs::quantize_visibility(w)) << w;
         uint64_t const expect =
             w > 0.0f ? static_cast<uint64_t>(std::ldexp(std::min(ld(w), 1e6L), 24)) : 0;
         ASSERT_EQ(q, expect) << w;
     }
-    // A credit saturates at 1e6, +Inf too as in mr-sanders, so a cell stops at 2^64 - 1 only
-    // after about 10^6 such credits in one pass (PLAN.md 6).
+    // A credit saturates at 1e6, +Inf too, so a cell stops at 2^64 - 1 only after about 10^6
+    // such credits in one pass.
     uint64_t const max = guide::quantize(kInf);
     EXPECT_EQ(max, 1000000ull << 24);
     EXPECT_EQ(std::numeric_limits<uint64_t>::max() / max, 1099511u);
@@ -612,7 +515,7 @@ TEST(DepositSlots, StoreFillsOneSlot) {
     RgbPhoton records[2];
     PhotonTime times[2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};
     uint8_t stored[2] = {};
-    gpu::DepositSlots<RgbPhoton> const slots{nodes, records, times, stored, 2};
+    PhotonSlots<RgbPhoton> const slots{nodes, records, times, stored, 2};
     RgbPhoton const r{{0.0f, 0.0f, 1.0f}, {1.0f, 2.0f, 3.0f}, 7u, 0.5f};
     PhotonTime const t{0.25f, 0.5f};
     slots.store(1, {{1.0f, 2.0f, 3.0f}, 0.5f, 0xBEEF}, r, &t);
@@ -636,6 +539,11 @@ TEST(DepositSlots, StoreFillsOneSlot) {
 
 // ---- photon walk
 
+TEST(Walk, AdjointRefractionScaleIsEtaSquared) {
+    for (float const eta : {1.0f / 1.5f, 1.0f, 1.33f, 2.4f})
+        EXPECT_EQ(adjoint_refraction_scale(eta), eta * eta);
+}
+
 TEST(Walk, AdjointShadingFactorMatchesPbrtV3) {
     Rng rng{10};
     using pbrt3::TransportMode;
@@ -649,21 +557,6 @@ TEST(Walk, AdjointShadingFactorMatchesPbrtV3) {
     }
     // Where wi is perpendicular to the shading normal.
     EXPECT_EQ(adjoint_shading_factor({0, 0, 1}, {1, 0, 0}, {0, 0.6f, 0.8f}, {0, 0, 1}), 0.0f);
-}
-
-TEST(Walk, RouletteAndRefractionMatchMrs) {
-    Rng rng{11};
-    for (int i = 0; i < 100000; ++i) {
-        Vec3f const before = rng.box(0.0f, 2.0f), f = rng.box(0.0f, 1.5f);
-        Vec3f const after = before * f;
-        ASSERT_TRUE(same(roulette_survival(max_component(before), max_component(after)),
-                         mrs::roulette_q(M(before), M(after))));
-        // A photon multiplies a radiance-form BSDF by eta^2 (pbrt-v4 bxdfs.cpp divides it
-        // by Sqr(etap) in Radiance mode).
-        float const eta = rng.in(0.3f, 3.0f);
-        ASSERT_TRUE(same(adjoint_refraction_scale(eta), eta * eta));
-        ASSERT_TRUE(same(f * adjoint_refraction_scale(eta), mrs::adjoint_f_over_pdf(M(f), eta)));
-    }
 }
 
 // ---- beams
@@ -754,113 +647,7 @@ TEST(Beam, HitMatchesTheClosestApproach) {
     EXPECT_FALSE(beam::hit(b, q, h));
 }
 
-TEST(Beam, HgMediumAndCullMatchMrs) {
-    Rng rng{13};
-    for (int i = 0; i < 100000; ++i) {
-        beam::Header b;
-        beam::Query q;
-        beam_case(rng, true, b, q);
-        RgbBeam const rec{rng.box(0.0f, 2.0f), rng.box(0.0f, 3.0f)};
-        HgMedium const med{rng.box(0.0f, 1.0f), rng.box(0.0f, 2.0f), rng.in(-1.0f, 1.0f),
-                           rng.in(0.0f, 1.0f)};
-        mrs::PhotonBeam mb{M(b.p0),  M(b.p1),        {rec.flux.x, rec.flux.y, rec.flux.z},
-                           b.radius, M(rec.sigma_t), 1.0f};
-        mrs::BeamQuery mq;
-        mq.origin = M(q.origin);
-        mq.dir = M(q.dir);
-        mq.t_near = q.t_near;
-        mq.t_far = q.t_far;
-        mq.sigma_s = M(med.sigma_s);
-        mq.sigma_t = M(med.sigma_t);
-        mq.sigma_cull = med.sigma_cull;
-        mq.g = med.g;
-        mq.u_width = q.u_width;
-        mq.w_pixel = q.w_pixel;
-        mrs::BeamTerm const t = mrs::beam_estimate(mb, mq, nullptr);
-        beam::Hit h{};
-        bool const hit = beam::hit(b, q, h);
-        ASSERT_EQ(hit, t.mis > 0.0f); // a hit's MIS weight is positive with light_pdf 1
-        if (hit) {
-            ASSERT_TRUE(same(med(rec, h, q), mrs::beam_seen(mb, t))) << i;
-        }
-        float const sigma = rng.log_in(-10.0f, 5.0f), u = rng.in(-0.1f, 1.1f);
-        ASSERT_TRUE(
-            same(q.t_near + beam::cull_distance(sigma, u), mrs::beam_cull_end(q.t_near, sigma, u)));
-    }
-}
-
 // ---- records and lookups
-
-namespace {
-
-// csk_reach as a build sets it: each range's middle holds the range's widest radius, which
-// bounds its subranges' [Jar08 Alg. 1], as the walk's cuts require.
-float set_reach(std::vector<PhotonNode>& nodes, uint32_t lo, uint32_t hi) {
-    if (lo >= hi)
-        return 0.0f;
-    uint32_t const mid = lo + (hi - lo) / 2;
-    float r = nodes[mid].radius;
-    if (hi - lo <= detail::kLeaf)
-        for (uint32_t i = lo; i < hi; ++i)
-            r = std::max(r, nodes[i].radius);
-    else
-        r = std::max({r, set_reach(nodes, lo, mid), set_reach(nodes, mid + 1, hi)});
-    return nodes[mid].csk_reach = r;
-}
-
-} // namespace
-
-TEST(Records, PickMatchesMrs) {
-    // The same nodes, in an order no build made: both walks visit them alike.
-    Rng rng{14};
-    constexpr uint32_t n = 300;
-    std::vector<PhotonNode> nodes(n);
-    std::vector<RgbPhoton> recs(n);
-    std::vector<PhotonTime> times(n);
-    std::vector<mrs::SurfacePhoton> mp(n);
-    std::vector<mrs::PhotonTime> mt(n);
-    for (uint32_t i = 0; i < n; ++i) {
-        nodes[i].pos = rng.box(0.0f, 1.0f);
-        nodes[i].radius = rng.in(0.02f, 0.3f);
-        nodes[i].csk_axis = static_cast<uint16_t>(rng.next() % 3);
-        recs[i].dir = rng.unit();
-        recs[i].flux = rng.next() % 8 ? rng.box(0.0f, 1.0f) : Vec3f{0.0f, 0.0f, rng.u()};
-        times[i] = {rng.u(), i % 3 ? rng.in(0.01f, 0.5f) : 1.0f};
-        mrs::SurfacePhoton& m = mp[i];
-        m.pos = M(nodes[i].pos);
-        m.dir_in = M(recs[i].dir);
-        m.flux = {recs[i].flux.x, recs[i].flux.y, recs[i].flux.z};
-        m.radius = nodes[i].radius;
-        m.axis = static_cast<uint16_t>(nodes[i].csk_axis & 3u);
-        mt[i] = {times[i].t, times[i].h};
-    }
-    set_reach(nodes, 0, n);
-    for (uint32_t i = 0; i < n; ++i)
-        mp[i].reach = nodes[i].csk_reach;
-    mrs::Vec3f const y = mrs::render_space().y;
-    Luminance const lum{{y.x, y.y, y.z}};
-    int found = 0;
-    for (int k = 0; k < 20000; ++k) {
-        bool const timed = k % 4 < 2;
-        PhotonMapView<RgbPhoton> const v{nodes.data(), recs.data(), timed ? times.data() : nullptr,
-                                         n};
-        mrs::PhotonMapView const mv{mp.data(), n, timed ? mt.data() : nullptr};
-        Query q;
-        q.x = rng.box(-0.1f, 1.1f);
-        q.u = rng.u();
-        q.r = k % 2 ? 0.0f : rng.in(0.01f, 0.2f);
-        q.time = k % 3 ? rng.u() : -1.0f;
-        Picked const p = pick(v, q, Kernel::Cone, FluxLuminance<RgbPhoton>{v, lum});
-        mrs::PhotonQuery const e = mrs::photon_query(mv, M(q.x), q.u, q.r, q.time, -1);
-        ASSERT_EQ(static_cast<bool>(p), e.found) << k;
-        if (!p)
-            continue;
-        ++found;
-        ASSERT_TRUE(same(recs[p.index].dir, e.dir_in));
-        ASSERT_TRUE(same(recs[p.index].flux * p.scale, e.flux)) << k;
-    }
-    EXPECT_GT(found, 2500);
-}
 
 TEST(Records, GatherKnnMatchesBruteForce) {
     // Nodes sorted on x, every split on x, are a valid kd order. Copies give equal distances.
@@ -907,16 +694,6 @@ TEST(Records, GatherKnnMatchesBruteForce) {
         std::sort(got.begin(), got.end());
         ASSERT_EQ(got, expect) << t;
         ASSERT_EQ(r2, full ? expect.back() : r_max * r_max) << t;
-    }
-}
-
-TEST(Records, HgPhaseMatchesMrs) {
-    Rng rng{15};
-    float const special[] = {0.0f, 1e-4f, -1e-4f, 1e-3f, 0.999f, 1.0f, -1.0f, 2.0f};
-    for (int i = 0; i < 100000; ++i) {
-        float const g = i % 4 ? rng.in(-1.0f, 1.0f) : special[rng.next() % 8];
-        Vec3f const wi = rng.unit(), wo = i % 16 ? rng.unit() : -wi;
-        ASSERT_TRUE(same(hg_phase(g, wi, wo), mrs::HGPhase(g).eval(M(wi), M(wo)))) << g;
     }
 }
 
@@ -1061,7 +838,7 @@ TEST(Guide, PowerMatchesPbrtV4SampleDiscrete) {
             EXPECT_EQ(s.infinite, infinite[j] != 0);
             EXPECT_EQ(s.id, kNone);
             EXPECT_EQ(s.u_point.y, 0.25f);
-            EXPECT_TRUE(same(s.u_dir, {0.5f, 0.75f}));
+            EXPECT_TRUE(same(s.u_dir.x, 0.5f) && same(s.u_dir.y, 0.75f));
             // The same light, pmf and remapped u, but for the rounding of the two sums: the
             // core's cdf is normalised, pbrt's sum is not.
             float pmf, remapped;
@@ -1075,63 +852,6 @@ TEST(Guide, PowerMatchesPbrtV4SampleDiscrete) {
             EXPECT_NEAR(static_cast<double>(s.u_point.x), static_cast<double>(remapped), 1e-3);
             EXPECT_LT(s.u_point.x, 1.0f);
         }
-    }
-}
-
-TEST(Guide, PairsMatchMrs) {
-    Rng rng{17};
-    constexpr uint32_t n_pairs = 5, res = 16, cells = res * res;
-    std::vector<guide::Pair> pairs(n_pairs);
-    std::vector<mrs::CausticPair> mp(n_pairs);
-    for (uint32_t p = 0; p < n_pairs; ++p) {
-        // Pair 1's sphere holds some light points, where a photon's cone is the sphere.
-        float const radius = p == 1 ? 2.5f : rng.in(0.1f, 1.0f);
-        pairs[p] = {7 + p, 30 + p, rng.box(-2.0f, 2.0f), radius, 0.2f, p % 3 == 2};
-        mp[p] = {pairs[p].light, pairs[p].target, M(pairs[p].center), radius, 0.2f, p % 3 == 2};
-    }
-    std::vector<float> func(n_pairs * cells);
-    for (float& f : func)
-        f = rng.next() % 5 ? rng.log_in(-8.0f, 4.0f) : 0.0f;
-    std::fill(func.begin() + 3 * res, func.begin() + 4 * res, 0.0f); // a row of nothing
-    mrs::Distribution2D const md(func, res, n_pairs * res);
-
-    // The table as the runtime builds it, with the core's build_cdf_1d.
-    uint32_t const nv = n_pairs * res;
-    std::vector<float> cdf(nv * (res + 1)), row_int(nv), marg(nv + 1);
-    float marg_int;
-    for (uint32_t v = 0; v < nv; ++v)
-        detail::build_cdf_1d(&func[v * res], res, &cdf[v * (res + 1)], row_int[v]);
-    detail::build_cdf_1d(row_int.data(), static_cast<int>(nv), marg.data(), marg_int);
-    ASSERT_EQ(std::memcmp(cdf.data(), md.cdf.data(), cdf.size() * sizeof(float)), 0);
-    ASSERT_EQ(std::memcmp(marg.data(), md.marg_cdf.data(), marg.size() * sizeof(float)), 0);
-    ASSERT_TRUE(same(marg_int, md.marg_int));
-
-    guide::GuideView g;
-    g.kind = guide::Kind::Pairs;
-    g.pairs = pairs.data();
-    g.n_pairs = n_pairs;
-    g.cells = cells;
-    g.table = {func.data(), cdf.data(), row_int.data(),      marg.data(),
-               marg_int,    res,        static_cast<int>(nv)};
-    mrs::CausticGuidingView const mg{mp.data(), n_pairs, md.view()};
-    mrs::SceneSphere const sphere{{0.5f, -0.25f, 1.0f}, 9.0f};
-    for (uint32_t i = 0; i < 100000; ++i) {
-        Vec2f const ut{rng.u(), rng.u()}, up{rng.u(), rng.u()};
-        Vec3f const point = rng.box(-3.0f, 3.0f), dir = rng.unit();
-        guide::Sample const s = guide::sample(g, i, up, ut);
-        auto const e = mrs::sample_guided_emission(mg, sphere, M(ut), M(dir), M(point));
-        ASSERT_TRUE(s && e);
-        ASSERT_EQ(s.light, e->light_id);
-        ASSERT_EQ(s.id, e->pair_index * cells + e->cell);
-        ASSERT_EQ(s.target, e->target_object);
-        ASSERT_EQ(s.infinite, mp[e->pair_index].infinite_light);
-        ASSERT_TRUE(same(s.u_point, M(up)));
-        Vec3f const center{sphere.center.x, sphere.center.y, sphere.center.z};
-        guide::Aim const a = s.infinite ? guide::aim_infinite(g, s, dir, center, sphere.radius)
-                                        : guide::aim(g, s, point);
-        ASSERT_TRUE(same(a.origin, e->origin) && same(a.dir, e->dir)) << i;
-        ASSERT_TRUE(same(a.power_scale, e->power_scale)) << i;
-        ASSERT_TRUE(same(a.cone_radius, e->cone_radius) && same(a.cone_spread, e->cone_spread));
     }
 }
 
@@ -1165,19 +885,8 @@ TEST(Guide, UDirStaysBelowOne) {
     EXPECT_EQ(s.u_dir.y, detail::one_minus_epsilon);
 }
 
-TEST(Guide, Ck20PriorMatchesMrs) {
-    Rng rng{18};
-    for (int i = 0; i < 100000; ++i) {
-        Vec3f const center = rng.box(-3.0f, 3.0f), eye = rng.box(-3.0f, 3.0f);
-        float const radius = rng.in(0.05f, 2.0f), power = rng.log_in(-5.0f, 10.0f);
-        float const p_avg = rng.log_in(-12.0f, 12.0f);
-        if (radius * radius < 0.00068523f * length_squared(center - eye))
-            continue; // below sin^2(1.5 deg), mr-sanders' 1 - cos cancels
-        float const omega = guide::sphere_solid_angle(eye, center, radius);
-        ASSERT_TRUE(same(guide::ck20_prior(omega, p_avg, power / p_avg),
-                         mrs::pair_importance(M(center), radius, M(eye), power, p_avg)));
-    }
-    // From inside the sphere or on it, a hemisphere: CK20 4.2's clamp to the camera plane.
+// From inside the sphere or on it, a hemisphere: CK20 4.2's clamp to the camera plane.
+TEST(Guide, SphereSolidAngleFromInsideIsAHemisphere) {
     for (float const z : {0.0f, 0.5f, 1.0f})
         EXPECT_EQ(guide::sphere_solid_angle({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, z}, 1.0f),
                   two_pi<float>);
@@ -1208,63 +917,6 @@ constexpr Vec3f kXyz{1.0f, 2.0f, 3.0f};
 static_assert(kXyz[2] == 3.0f && Vec3f{1.0f, 2.0f, 3.0f}[2] == 3.0f &&
               Vec2f{1.0f, 2.0f}[1] == 2.0f);
 
-TEST(Math, FrameAndDisksMatchMrs) {
-    Rng rng{19};
-    Vec3f const axes[] = {{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {0, -1, 0}};
-    Vec2f const corners[] = {
-        {0.5f, 0.5f}, {0.0f, 0.0f}, {0.5f, 0.0f}, {0.0f, detail::one_minus_epsilon}};
-    for (int i = 0; i < 100000; ++i) {
-        Vec3f const n = i < 4 ? axes[i] : rng.unit(), v = rng.box(-2.0f, 2.0f);
-        Frame const f(n);
-        mrs::Frame const m(M(n));
-        ASSERT_TRUE(same(f.t, m.t) && same(f.b, m.b) && same(f.n, m.n));
-        ASSERT_TRUE(same(f.to_local(v), m.to_local(M(v))) && same(f.to_world(v), m.to_world(M(v))));
-        Vec2f const u = i < 4 ? corners[i] : Vec2f{rng.u(), rng.u()};
-        ASSERT_TRUE(same(detail::concentric_disk_sample(u), mrs::concentric_disk_sample(M(u))));
-        ASSERT_TRUE(same(detail::uniform_disk_sample(u), mrs::uniform_disk_sample(M(u))));
-    }
-}
-
-// Up to kCdfBlock values, the most build_cdf_1d sums serially.
-TEST(Math, Cdf1dMatchesMrs) {
-    Rng rng{20};
-    for (int set = 0; set < 2000; ++set) {
-        int const n = set % 100 == 99 ? detail::kCdfBlock : 1 + set % 40;
-        auto const size = static_cast<size_t>(n);
-        std::vector<float> f(size), c1(size + 1), c2(size + 1);
-        for (float& x : f)
-            x = set % 10 == 0 ? 0.0f : rng.next() % 4 ? rng.log_in(-10.0f, 10.0f) : 0.0f;
-        float i1, i2;
-        detail::build_cdf_1d(f.data(), n, c1.data(), i1);
-        mrs::build_cdf_1d(f.data(), n, c2.data(), i2);
-        ASSERT_TRUE(same(i1, i2));
-        ASSERT_EQ(std::memcmp(c1.data(), c2.data(), c1.size() * sizeof(float)), 0);
-        for (int k = 0; k < 50; ++k) {
-            float const edges[] = {0.0f, detail::one_minus_epsilon, c1[size / 2]};
-            float const u = k < 3 ? edges[k] : rng.u();
-            float p1, p2;
-            int o1, o2;
-            float const x1 = detail::sample_cdf_1d(f.data(), c1.data(), n, i1, u, p1, o1);
-            float const x2 = mrs::sample_cdf_1d(f.data(), c2.data(), n, i2, u, p2, o2);
-            // GH6-F3: at u = 0 mr-sanders returns bucket 0 with or without mass; the first
-            // with mass is taken instead, where the table has any.
-            int const first = static_cast<int>(
-                std::find_if(f.begin(), f.end(), [](float x) { return x > 0.0f; }) - f.begin());
-            if (u == 0.0f && first > 0 && first < n) {
-                ASSERT_EQ(o1, first);
-                ASSERT_TRUE(same(x1, static_cast<float>(first) / static_cast<float>(n)) &&
-                            same(p1, f[size_t(first)] / i1));
-                continue;
-            }
-            ASSERT_TRUE(same(x1, x2) && same(p1, p2) && o1 == o2);
-            ASSERT_EQ(detail::lower_bound_index(c1.data(), n + 1, u),
-                      mrs::lower_bound_index(c2.data(), n + 1, u));
-            ASSERT_EQ(detail::upper_bound_index(c1.data(), n + 1, u),
-                      mrs::upper_bound_index(c2.data(), n + 1, u));
-        }
-    }
-}
-
 // Past kCdfBlock values, FABsum's order [Blanchard, Higham and Mary 2020]: the integral within
 // (kCdfBlock + 1) u of the exact sum, and each value about twice that, where a serial float
 // sum's error grows with n.
@@ -1291,34 +943,7 @@ TEST(Math, Cdf1dSumsInBlocks) {
     }
 }
 
-TEST(Math, StreamPickMatchesMrs) {
-    Rng rng{21};
-    float const special[] = {0.0f, -1.0f, kNaN, kInf, 1e-30f};
-    for (int stream = 0; stream < 2000; ++stream) {
-        detail::StreamPick a{0.0f, rng.u()};
-        mrs::StreamPick b{0.0f, a.u};
-        for (int i = 0; i < 64; ++i) {
-            float const w = rng.next() % 8 ? rng.log_in(-20.0f, 20.0f) : special[rng.next() % 5];
-            ASSERT_EQ(a.add(w), b.add(w));
-            ASSERT_TRUE(same(a.sum, b.sum) && same(a.u, b.u));
-        }
-    }
-    EXPECT_TRUE(same(detail::one_minus_epsilon, mrs::one_minus_epsilon));
-    EXPECT_EQ(detail::one_minus_epsilon, std::nextafter(1.0f, 0.0f));
-}
-
-TEST(Math, BoundsAndScalarsMatchMrs) {
-    Rng rng{22};
-    detail::Bounds3f a;
-    mrs::Bounds3f b;
-    ASSERT_TRUE(same(a.lo, b.lo) && same(a.hi, b.hi));
-    for (int i = 0; i < 1000; ++i) {
-        Vec3f const p = rng.box(-5.0f, 5.0f) * Vec3f{1.0f, 0.5f, rng.u()};
-        a = detail::expand(a, p);
-        b = mrs::expand(b, M(p));
-        ASSERT_TRUE(same(a.lo, b.lo) && same(a.hi, b.hi));
-        ASSERT_EQ(a.max_extent(), b.max_extent());
-    }
+TEST(Math, ScalarsMatchStd) {
     float const values[] = {0.0f,
                             -0.0f,
                             1.0f,
@@ -1329,8 +954,8 @@ TEST(Math, BoundsAndScalarsMatchMrs) {
                             kInf,
                             -kInf,
                             kNaN};
+    EXPECT_EQ(detail::one_minus_epsilon, std::nextafter(1.0f, 0.0f));
     for (float const x : values) {
-        EXPECT_EQ(detail::is_finite(x), mrs::is_finite(x)) << x;
         EXPECT_EQ(detail::is_finite(x), std::isfinite(x)) << x;
         for (float const y : values) {
             EXPECT_TRUE(same(detail::min(x, y), std::min(x, y)));

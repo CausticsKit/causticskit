@@ -1,5 +1,5 @@
+#include <causticskit/causticskit.h>
 #include <causticskit/causticskit.hpp>
-#include <causticskit/causticskit_gpu.h>
 
 #include <algorithm>
 #include <atomic>
@@ -44,9 +44,8 @@ int64_t automatic_budget() {
 
 } // namespace
 
-TEST(Device, Version) {
-    EXPECT_EQ(cskGetVersion(), uint32_t(CSK_VERSION));
-    EXPECT_STREQ(cskGetVersionString(), CSK_VERSION_STRING);
+TEST(Runtime, Version) {
+    EXPECT_EQ(cskRuntimeGetVersion(), uint32_t(CSK_VERSION));
     EXPECT_TRUE(CSK_VERSION_GREATER_EQUAL(CSK_VERSION_MAJOR, CSK_VERSION_MINOR, 0));
     EXPECT_FALSE(CSK_VERSION_GREATER_EQUAL(CSK_VERSION_MAJOR, CSK_VERSION_MINOR + 1, 0));
 }
@@ -60,7 +59,7 @@ TEST(Device, CreateAndSupports) {
     EXPECT_EQ(d.stat("memory.bytes"), 0.0);
 }
 
-// "Unsupported without beams" (causticskit.h:564).
+// "Unsupported without beams" (cskNewBeamMap).
 TEST(Device, BeamMapsNeedBeams) {
     csk::Device d(csk::DeviceDesc::defaults());
     if (d.supports("beams"))
@@ -86,50 +85,39 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     cskGpuDeviceDescInit(&gd);
     EXPECT_EQ(cskNewGpuDevice(d.get(), &gd), nullptr);
     EXPECT_EQ(seen.code, CSK_ERROR_UNSUPPORTED);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_UNSUPPORTED);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_UNSUPPORTED);
     EXPECT_EQ(cskNewGpuDevice(nullptr, &gd), nullptr);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_UNSUPPORTED);
-    CSKGpuMapDesc md;
-    cskGpuMapDescInit(&md);
-    seen.code = CSK_ERROR_NONE;
-    EXPECT_EQ(cskNewGpuPhotonMap(d.get(), &md), nullptr);
-    EXPECT_EQ(seen.code, CSK_ERROR_UNSUPPORTED);
-    EXPECT_EQ(d.error(), CSK_ERROR_UNSUPPORTED);
-    CSKGpuPhotonMapData data;
-    EXPECT_FALSE(cskGpuPhotonMapGetData(nullptr, &data));
-    seen.code = CSK_ERROR_NONE;
-    EXPECT_EQ(cskNewGpuBeamMap(d.get(), &md), nullptr);
-    EXPECT_EQ(seen.code, CSK_ERROR_UNSUPPORTED);
-    CSKGpuBeamMapData beams;
-    EXPECT_FALSE(cskGpuBeamMapGetData(nullptr, &beams));
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_UNSUPPORTED);
 #endif
-    // A GPU guide needs a GPU device, which only the GPU runtime makes.
+    // A CPU device's guide refuses the GPU-only calls.
     seen = {};
-    EXPECT_EQ(cskNewGpuGuide(d.get()), nullptr);
-    CSKError const want = CSK_ENABLE_GPU ? CSK_ERROR_INVALID_ARGUMENT : CSK_ERROR_UNSUPPORTED;
-    EXPECT_EQ(seen.code, want);
-    EXPECT_EQ(d.error(), want);
-    // GPU deposits likewise.
-    seen = {};
-    CSKGpuDepositsDesc deposits;
-    cskGpuDepositsDescInit(&deposits);
-    deposits.slots = 1;
-    EXPECT_EQ(cskNewGpuDeposits(d.get(), &deposits), nullptr);
-    EXPECT_EQ(seen.code, want);
-    EXPECT_EQ(d.error(), want);
-    // GPU beams likewise.
-    seen = {};
-    CSKGpuBeamsDesc beams_desc;
-    cskGpuBeamsDescInit(&beams_desc);
-    beams_desc.slots = 1;
-    EXPECT_EQ(cskNewGpuBeams(d.get(), &beams_desc), nullptr);
-    EXPECT_EQ(seen.code, want);
-    EXPECT_EQ(d.error(), want);
-    // A GPU cull mask likewise.
-    seen = {};
-    EXPECT_EQ(cskNewGpuCullMask(d.get(), 1.0f), nullptr);
-    EXPECT_EQ(seen.code, want);
-    EXPECT_EQ(d.error(), want);
+    csk::Guide const guide(d);
+    ASSERT_TRUE(guide);
+    EXPECT_FALSE(cskGuideDiscard(guide.get()));
+    EXPECT_EQ(seen.code, CSK_ERROR_INVALID_OPERATION);
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    EXPECT_FALSE(cskGuideUpload(guide.get(), guide.get(), CSK_GPU_GUIDE_EMISSION));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    EXPECT_FALSE(cskGuideCollect(guide.get(), guide.get(), 0));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    // And its stores and maps.
+    csk::PhotonDeposits<float> const photons(d);
+    CSKGpuPhotonSlots slots;
+    EXPECT_FALSE(cskPhotonDepositsGetSlots(photons.get(), &slots));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    // The device's kind is checked before the arguments.
+    EXPECT_FALSE(cskPhotonDepositsDownload(photons.get(), nullptr, 0));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    csk::BeamDeposits<float> const beams(d);
+    EXPECT_FALSE(cskBeamDepositsCompact(beams.get()));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    csk::PhotonMap const map(d);
+    EXPECT_FALSE(cskPhotonMapCopyFrom(map.get(), map.get()));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    EXPECT_FALSE(cskPhotonMapFindPairs(map.get(), nullptr, nullptr, nullptr, nullptr));
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    EXPECT_EQ(cskNewGpuPairs(d.get(), 1), nullptr);
+    EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
 }
 
 TEST(Device, RefusesAnotherViewVersion) {
@@ -149,7 +137,7 @@ TEST(Device, RefusesAnotherViewVersion) {
 TEST(Device, RefusesUninitializedDesc) {
     CSKDeviceDesc dd{};
     EXPECT_EQ(cskNewDevice(&dd), nullptr);
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(cskNewDevice(nullptr), nullptr);
 }
 
@@ -167,7 +155,7 @@ TEST(Device, CreationErrorWithoutCallback) {
     csk::DeviceDesc neg;
     neg.memory_budget = -2;
     EXPECT_FALSE(csk::Device(neg));
-    EXPECT_EQ(cskGetDeviceError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(cskDeviceGetError(nullptr, nullptr), CSK_ERROR_INVALID_ARGUMENT);
 }
 
 TEST(Device, RetainRelease) {
@@ -204,25 +192,25 @@ TEST(Device, MemoryBudgetAppliesToLaterReservations) {
     csk::DeviceDesc dd;
     dd.memory_budget = 0;
     csk::Device d(dd);
-    auto const push = [](csk::PhotonPass<uint32_t> const& p) {
+    auto const push = [](csk::PhotonDeposits<uint32_t> const& p) {
         auto b = p.block(0);
         b.push(csk::Deposit{}, 1u);
         return b.flush();
     };
-    csk::PhotonPass<uint32_t> const held(d, 10);
+    csk::PhotonDeposits<uint32_t> const held(d, {.capacity = 10});
     ASSERT_TRUE(push(held));
     double const bytes = d.stat("memory.bytes");
     ASSERT_GT(bytes, 0.0);
 
     EXPECT_TRUE(d.set_memory_budget(int64_t(bytes) / 2));
     EXPECT_EQ(d.stat("memory.bytes"), bytes);
-    csk::PhotonPass<uint32_t> const refused(d, 10);
+    csk::PhotonDeposits<uint32_t> const refused(d, {.capacity = 10});
     EXPECT_FALSE(push(refused));
     EXPECT_EQ(d.error(), CSK_ERROR_OUT_OF_MEMORY);
-    EXPECT_EQ(csk::PhotonPass<uint32_t>(d).capacity(), 0); // no headroom
+    EXPECT_EQ(csk::PhotonDeposits<uint32_t>(d).capacity(), 0); // no headroom
 
     EXPECT_TRUE(d.set_memory_budget(2 * int64_t(bytes)));
-    EXPECT_TRUE(push(csk::PhotonPass<uint32_t>(d, 10)));
+    EXPECT_TRUE(push(csk::PhotonDeposits<uint32_t>(d, {.capacity = 10})));
     EXPECT_TRUE(push(held));
     EXPECT_EQ(d.stat("memory.bytes"), 2 * bytes);
 }
@@ -250,14 +238,14 @@ TEST(Device, MapsAndGuidesNeverShareAGeneration) {
         for (int k = 0; k < 2; ++k)
             for (int i = 0; i < 2; ++i) {
                 ASSERT_TRUE(
-                    maps[i].build(csk::PhotonPass<uint32_t>(devices[i]), csk::Radius::knn()));
+                    maps[i].build(csk::PhotonDeposits<uint32_t>(devices[i]), csk::Radius::knn()));
                 next(last[i], maps[i].generation());
                 ASSERT_TRUE(guides[i].build(csk::GuideDesc::power(&emitter, 1, &power)));
                 CSKGuideData d{};
                 ASSERT_TRUE(cskGuideGetData(guides[i].get(), &d));
                 next(last[2 + i], d.generation);
 #if CSK_ENABLE_BEAMS
-                ASSERT_TRUE(beams[i].build(csk::BeamPass<uint32_t>(devices[i]),
+                ASSERT_TRUE(beams[i].build(csk::BeamDeposits<uint32_t>(devices[i]),
                                            std::numeric_limits<float>::infinity()));
                 next(last[4 + i], beams[i].generation());
 #endif
@@ -284,7 +272,7 @@ TEST(Device, ThreadsBuildingAtOnceNeverShareAGeneration) {
             csk::Guide guide(dev);
             for (size_t k = 0; k < kBuilds; ++k) {
                 CSKGuideData d{};
-                if (!map.build(csk::PhotonPass<uint32_t>(dev), csk::Radius::knn()) ||
+                if (!map.build(csk::PhotonDeposits<uint32_t>(dev), csk::Radius::knn()) ||
                     !guide.build(csk::GuideDesc::power(&emitter, 1, &power)) ||
                     !cskGuideGetData(guide.get(), &d))
                     return;

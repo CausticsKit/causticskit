@@ -16,7 +16,5 @@ add_executable(csk_bench photon_map.cpp guide.cpp gather_ray.cpp)
 if(CAUSTICSKIT_ENABLE_BEAMS)
     target_sources(csk_bench PRIVATE beams.cpp)
 endif()
-# mr-sanders' map (tests/mrs/photon_map_ref.h), which the library is compared against.
-target_include_directories(csk_bench PRIVATE "${PROJECT_SOURCE_DIR}/tests")
 target_compile_features(csk_bench PRIVATE cxx_std_20)
 target_link_libraries(csk_bench PRIVATE CausticsKit::runtime benchmark::benchmark_main csk_options)

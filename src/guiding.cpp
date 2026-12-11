@@ -2,46 +2,24 @@
 #include "guiding.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
-#include <cmath>
 #include <cstring>
 #include <limits>
 
 #include "distribution.h"
 #include "fp_env.h"
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
 namespace {
-
-using csk::detail::Buffer;
-using csk::detail::Failure;
 
 void check(bool ok, char const* message) {
     if (!ok)
         throw Failure(CSK_ERROR_INVALID_ARGUMENT, message);
 }
 
-// What store() writes before the learned arrays: the guide's kind, its desc's emitter
-// count, and its pairs and cells; then a BlobId per pair (Power: per emitter).
-struct BlobHeader {
-    uint32_t magic, version, kind, n_pairs, cells, n_emitters;
-};
-// A pair's light, caster and infinite flag; Power: an emitter's light, kNone and flag.
-using BlobId = std::array<uint32_t, 3>;
-constexpr uint32_t kMagic = 0x4447434fu; // "OCGD"
-constexpr uint32_t kVersion = 3;
-// Per cell: the table, every pass's visibility and this pass's, surface and beam.
-constexpr size_t kCellBytes = sizeof(float) + 2 * sizeof(double) + 2 * sizeof(uint64_t);
-
-template <class T> T read(unsigned char const* p, size_t i) {
-    T v;
-    std::memcpy(&v, p + i * sizeof(T), sizeof(T));
-    return v;
-}
-
-// A cell's credits, taken with a relaxed exchange as csk::detail::atomic_add adds them
+// A cell's credits, taken with a relaxed exchange as atomic_add adds them
 // (std::atomic_ref needs libc++ 19).
 uint64_t take(uint64_t& v) {
 #if defined(_MSC_VER)
@@ -54,19 +32,9 @@ uint64_t take(uint64_t& v) {
 
 } // namespace
 
-struct CSKGuideImpl::State : csk::detail::GuideLists {
+struct CpuGuide::State : GuideLists {
     explicit State(CSKDeviceImpl* d)
         : GuideLists(d), table(d), vis(d), vis_beam(d), seen(d), seen_beam(d) {}
-
-    bool empty() const { return pairs.empty() && lights.empty(); }
-
-    // What a load must match, so learned cells stay with their lights and casters.
-    size_t n_ids() const { return kind == CSK_GUIDE_PAIRS ? pairs.size() : lights.size(); }
-    BlobId id(size_t i) const {
-        if (kind == CSK_GUIDE_PAIRS)
-            return {pairs[i].light, pairs[i].target, pairs[i].infinite};
-        return {lights[i], csk::kNone, infinite[i]};
-    }
 
     // CK20 eq. 7, given t, with U each pair's prior and V every pass's (eq. 6); surface and
     // beam visibility each over its maximum, the larger kept [CK20 5]. The table is rebuilt in
@@ -107,22 +75,22 @@ struct CSKGuideImpl::State : csk::detail::GuideLists {
 
     // Pairs: every pair's tile in one table, pair p's at rows p * res; this pass's visibility by
     // cell, surface and beam, and every pass's [CK20 eq. 6]'s V.
-    csk::detail::Distribution2D table;
+    Distribution2D table;
     Buffer<uint64_t> vis, vis_beam;
     Buffer<double> seen, seen_beam;
 };
 
-CSKGuideImpl::CSKGuideImpl(CSKDeviceImpl* d) : Object(d), s_(new State(d)) {}
-CSKGuideImpl::~CSKGuideImpl() {
+CpuGuide::CpuGuide(CSKDeviceImpl* d) : CSKGuideImpl(d), s_(new State(d)) {}
+CpuGuide::~CpuGuide() {
     delete s_;
 }
 
-void CSKGuideImpl::clear() noexcept {
-    generation_ = csk::detail::next_generation();
+void CpuGuide::clear() noexcept {
+    generation_ = next_generation();
     *s_ = State(device);
 }
 
-void csk::detail::GuideLists::build(CSKGuideDesc const& desc) {
+void GuideLists::build(CSKGuideDesc const& desc) {
     FtzScope const ftz;
     bool const is_pairs = desc.kind == CSK_GUIDE_PAIRS;
     check(is_pairs || desc.kind == CSK_GUIDE_POWER, "CSKGuideDesc: unknown kind");
@@ -205,7 +173,7 @@ void csk::detail::GuideLists::build(CSKGuideDesc const& desc) {
     cells = tile * tile;
 }
 
-CSKGuideData csk::detail::GuideLists::data() const {
+CSKGuideData GuideLists::data() const {
     CSKGuideData d{};
     d.kind = kind;
     if (kind == CSK_GUIDE_PAIRS) {
@@ -225,8 +193,8 @@ CSKGuideData csk::detail::GuideLists::data() const {
     return d;
 }
 
-void CSKGuideImpl::build(CSKGuideDesc const& desc) {
-    csk::detail::FtzScope const ftz;
+void CpuGuide::build(CSKGuideDesc const& desc) {
+    FtzScope const ftz;
     auto const start = std::chrono::steady_clock::now();
     try {
         State& s = *s_;
@@ -249,44 +217,27 @@ void CSKGuideImpl::build(CSKGuideDesc const& desc) {
     device->add_stat("guide.build_seconds", seconds.count());
 }
 
-void CSKGuideImpl::update(uint32_t pass) {
+void CpuGuide::update(uint32_t pass) {
     if (s_->kind != CSK_GUIDE_PAIRS)
         return; // Power learns nothing: its generation stays, so no copy is redone
-    csk::detail::FtzScope const ftz;
+    FtzScope const ftz;
     // Photon pass k is CK20's pass n = k + 1: t = 1/n [CK20 5].
     s_->fold(1.0f / static_cast<float>(uint64_t{pass} + 1));
-    generation_ = csk::detail::next_generation();
+    generation_ = next_generation();
 }
 
-void CSKGuideImpl::reset() {
-    csk::detail::FtzScope const ftz;
+void CpuGuide::reset() {
+    FtzScope const ftz;
     s_->reset();
-    generation_ = csk::detail::next_generation();
+    generation_ = next_generation();
 }
 
-// credit()'s add, so sums are exact, or 2^64 - 1 past it, in any order (PLAN.md 6). Each word
-// is copied out as bytes: a uint64_t (unsigned long on LP64) glvalue may not read an unsigned
-// long long ([basic.lval] p11), but unsigned char may.
-void CSKGuideImpl::add_feedback(CSKChannel channel, void const* fixed, uint32_t n) {
-    if (s_->kind != CSK_GUIDE_PAIRS)
-        throw Failure(CSK_ERROR_INVALID_OPERATION, "cskGuideAddFeedback: not a Pairs guide");
-    auto& vis = channel == CSK_CHANNEL_BEAM ? s_->vis_beam : s_->vis;
-    check(n == vis.size(), "cskGuideAddFeedback: n is not CSKGuideData.n_feedback");
-    auto const* bytes = static_cast<unsigned char const*>(fixed);
-    for (size_t i = 0; i < n; ++i) {
-        uint64_t f;
-        std::memcpy(&f, bytes + i * sizeof f, sizeof f);
-        if (f)
-            csk::detail::atomic_add(&vis[i], f);
-    }
-}
-
-CSKGuideData CSKGuideImpl::data() const {
+CSKGuideData CpuGuide::data() const {
     State& s = *s_;
     CSKGuideData d = s.data();
     d.generation = generation_;
     if (s.kind == CSK_GUIDE_PAIRS) {
-        csk::detail::Distribution2DView const t = s.table.view();
+        Distribution2DView const t = s.table.view();
         d.table_func = t.func;
         d.table_cdf = t.cdf;
         d.table_row_int = t.row_int;
@@ -299,109 +250,9 @@ CSKGuideData CSKGuideImpl::data() const {
     return d;
 }
 
-double const* CSKGuideImpl::visibility(CSKChannel channel) const {
+double const* CpuGuide::visibility(CSKChannel channel) const {
     return (channel == CSK_CHANNEL_BEAM ? s_->seen_beam : s_->seen).data();
 }
 
-std::size_t CSKGuideImpl::store(void* buffer, std::size_t size) const {
-    State& s = *s_;
-    if (s.empty())
-        throw Failure(CSK_ERROR_INVALID_OPERATION, "cskGuideStore: the guide is empty");
-    size_t const n = s.seen.size(), m = s.n_ids();
-    size_t const need = sizeof(BlobHeader) + m * sizeof(BlobId) + n * kCellBytes;
-    if (!buffer || size < need)
-        return need;
-    BlobHeader const h{
-        kMagic,  kVersion,    static_cast<uint32_t>(s.kind), static_cast<uint32_t>(s.pairs.size()),
-        s.cells, s.n_emitters};
-    auto* p = static_cast<unsigned char*>(buffer);
-    std::memcpy(p, &h, sizeof h);
-    p += sizeof h;
-    auto const put = [&](void const* src, size_t bytes) {
-        if (bytes)
-            std::memcpy(p, src, bytes);
-        p += bytes;
-    };
-    for (size_t i = 0; i < m; ++i) {
-        BlobId const id = s.id(i);
-        put(id.data(), sizeof id);
-    }
-    put(s.table.func.data(), n * sizeof(float));
-    put(s.seen.data(), n * sizeof(double));
-    put(s.seen_beam.data(), n * sizeof(double));
-    put(s.vis.data(), n * sizeof(uint64_t));
-    put(s.vis_beam.data(), n * sizeof(uint64_t));
-    return need;
-}
-
-void CSKGuideImpl::load(void const* buffer, std::size_t size) {
-    State& s = *s_;
-    if (s.empty())
-        throw Failure(CSK_ERROR_INVALID_OPERATION, "cskGuideLoad: the guide is empty");
-    BlobHeader h;
-    check(size >= sizeof h, "cskGuideLoad: not a guide's state");
-    std::memcpy(&h, buffer, sizeof h);
-    check(h.magic == kMagic && h.version == kVersion,
-          "cskGuideLoad: not a guide's state, or another version's");
-    check(h.kind == static_cast<uint32_t>(s.kind) && h.n_pairs == s.pairs.size() &&
-              h.cells == s.cells && h.n_emitters == s.n_emitters,
-          "cskGuideLoad: stored from another guide's desc");
-    size_t const n = s.seen.size(), m = s.n_ids();
-    check(size == sizeof h + m * sizeof(BlobId) + n * kCellBytes,
-          "cskGuideLoad: the size does not match");
-    auto const* const ids = static_cast<unsigned char const*>(buffer) + sizeof h;
-    for (size_t i = 0; i < m; ++i)
-        check(read<BlobId>(ids, i) == s.id(i), "cskGuideLoad: stored for other lights or casters");
-    auto const* const p = ids + m * sizeof(BlobId);
-    auto const* const p_seen = p + n * sizeof(float);
-    // A late update can flush a tiny pair's unseen cells to 0 (t u < FLT_MIN), which sample()
-    // never picks, but no guide is without mass; the values are checked under FTZ/DAZ, as the
-    // table's build sees them.
-    csk::detail::FtzScope const ftz;
-    bool mass = n == 0;
-    for (size_t i = 0; i < n; ++i) {
-        float const f = read<float>(p, i);
-        double const a = read<double>(p_seen, i), b = read<double>(p_seen, n + i);
-        check(csk::detail::is_finite(f) && f >= 0.0f && std::isfinite(a) && a >= 0.0 &&
-                  std::isfinite(b) && b >= 0.0,
-              "cskGuideLoad: a cell or a sum is negative, or not finite");
-        mass = mass || f > 0.0f;
-    }
-    check(mass, "cskGuideLoad: no cell has mass");
-
-    if (n) {
-        std::memcpy(s.table.func.data(), p, n * sizeof(float));
-        std::memcpy(s.seen.data(), p_seen, n * sizeof(double));
-        std::memcpy(s.seen_beam.data(), p_seen + n * sizeof(double), n * sizeof(double));
-        std::memcpy(s.vis.data(), p_seen + 2 * n * sizeof(double), n * sizeof(uint64_t));
-        std::memcpy(s.vis_beam.data(), p_seen + 2 * n * sizeof(double) + n * sizeof(uint64_t),
-                    n * sizeof(uint64_t));
-        s.table.build();
-    }
-    generation_ = csk::detail::next_generation();
-}
-
-// The density sample() gives a photon from each cell: the table's pdf, as
-// sample_cdf_1d's, over the pair count [CK20 eqs. 3-4].
-void CSKGuideImpl::debug_image(float* out, uint32_t* width, uint32_t* height) const {
-    State const& s = *s_;
-    csk::detail::Distribution2DView const t = s.table.view();
-    *width = s.pairs.empty() ? 0 : s.res;
-    *height = static_cast<uint32_t>(t.nv);
-    if (!out)
-        return;
-    auto const n = static_cast<float>(s.pairs.size());
-    for (int r = 0; r < t.nv; ++r) {
-        float const pdf_v =
-            t.marg_int > 0.0f ? t.row_int[r] / t.marg_int : 1.0f / static_cast<float>(t.nv);
-        for (int c = 0; c < t.nu; ++c) {
-            float const pdf_u =
-                t.row_int[r] > 0.0f ? t.row(r)[c] / t.row_int[r] : 1.0f / static_cast<float>(t.nu);
-            float const pdf = pdf_v * pdf_u;
-            out[static_cast<size_t>(r) * static_cast<size_t>(t.nu) + static_cast<size_t>(c)] =
-                pdf / n;
-        }
-    }
-}
-
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

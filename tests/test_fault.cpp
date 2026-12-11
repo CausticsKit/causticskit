@@ -1,6 +1,6 @@
 // The device under allocation failure: every operator new on the calling thread fails
-// while t_fail_new is set, and the countdown fails each allocation of a call in turn (PLAN.md
-// 9, the Open PGL fork's method). Not built with the sanitizers, whose runtimes define new too.
+// while t_fail_new is set, and the countdown fails each allocation of a call in turn (the Open PGL
+// fork's method). Not built with the sanitizers, whose runtimes define new too.
 #include <atomic>
 #include <cstdlib>
 #include <new>
@@ -119,7 +119,7 @@ auto trial(Make make, Call call, Check check, Release release) {
         auto o = make(d);
         bool ok = false;
         bool const hit = failing(k, persistent, [&] { ok = call(o); });
-        EXPECT_EQ(cskGetDeviceError(d, nullptr), ok ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY);
+        EXPECT_EQ(cskDeviceGetError(d, nullptr), ok ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY);
         bool const ours = check(o, ok);
         release(o);
         EXPECT_EQ(stat_of(d, "memory.bytes"), 0.0);
@@ -130,6 +130,10 @@ auto trial(Make make, Call call, Check check, Release release) {
         }
         return hit;
     };
+}
+
+csk::detail::Pass& pass(CSKPhotonDeposits p) {
+    return static_cast<csk::detail::CpuStore<CSKPhotonDepositsImpl>&>(*p).p;
 }
 
 } // namespace
@@ -183,61 +187,61 @@ TEST(Device, LostErrorOfExitedThread) {
 // An append whose chunk cannot be allocated fails the pass with CSK_ERROR_OUT_OF_MEMORY and
 // returns its bytes; the pass keeps what it held until take(), which throws. A budget of
 // 64 KiB bounds the first chunk; lifted, the next append needs another.
-TEST(Pass, RefusedChunkFailsThePass) {
+TEST(Deposits, RefusedChunkFailsTheStore) {
     CSKDeviceDesc desc;
     cskDeviceDescInit(&desc);
     desc.memory_budget = 1 << 16;
     CSKDevice const d = cskNewDevice(&desc);
-    CSKPassDesc pd;
-    cskPassDescInit(&pd);
+    CSKDepositsDesc pd;
+    cskDepositsDescInit(&pd);
     pd.capacity = 1 << 20;
-    CSKPass const p = cskNewPass(d, &pd);
+    CSKPhotonDeposits const p = cskNewPhotonDeposits(d, &pd);
     std::vector<CSKPhotonHeader> const h(3000);
-    ASSERT_TRUE(cskPassAppend(p, 0, h.data(), nullptr, nullptr, 100));
+    ASSERT_TRUE(cskPhotonDepositsAppend(p, 0, h.data(), nullptr, nullptr, 100));
     ASSERT_TRUE(cskDeviceSetMemoryBudget(d, 0));
     double held = 0.0;
     ASSERT_TRUE(cskDeviceGetStat(d, "memory.bytes", &held));
     EXPECT_EQ(held, 16.0 + 100 * sizeof(CSKPhotonHeader));
     t_fail_new = true;
-    bool const ok = cskPassAppend(p, 0, h.data(), nullptr, nullptr, 3000);
+    bool const ok = cskPhotonDepositsAppend(p, 0, h.data(), nullptr, nullptr, 3000);
     t_fail_new = false;
     EXPECT_FALSE(ok);
-    EXPECT_EQ(cskGetDeviceError(d, nullptr), CSK_ERROR_OUT_OF_MEMORY);
-    EXPECT_TRUE(cskPassFailed(p));
-    EXPECT_EQ(cskPassCount(p), 100);
+    EXPECT_EQ(cskDeviceGetError(d, nullptr), CSK_ERROR_OUT_OF_MEMORY);
+    EXPECT_TRUE(cskPhotonDepositsHasFailed(p));
+    EXPECT_EQ(cskPhotonDepositsGetCount(p), 100);
     double bytes = 0.0;
     ASSERT_TRUE(cskDeviceGetStat(d, "memory.bytes", &bytes));
     EXPECT_EQ(bytes, held);
     try {
-        p->take();
+        pass(p).take();
         ADD_FAILURE() << "a failed pass was taken";
     } catch (csk::detail::Failure const& f) {
         EXPECT_EQ(f.code, CSK_ERROR_OUT_OF_MEMORY);
     }
     ASSERT_TRUE(cskDeviceGetStat(d, "memory.bytes", &bytes));
     EXPECT_EQ(bytes, 0.0);
-    cskReleasePass(p);
+    cskReleasePhotonDeposits(p);
     cskReleaseDevice(d);
 }
 
 // A run table whose chunk cannot be allocated returns its bytes, and the deposits stay
 // charged until they are freed. A budget of their one segment leaves its chunk no room.
-TEST(Pass, RefusedRunTableReturnsItsBytes) {
+TEST(Deposits, RefusedRunTableReturnsItsBytes) {
     double const held = 16.0 + 100 * sizeof(CSKPhotonHeader);
     CSKDeviceDesc desc;
     cskDeviceDescInit(&desc);
     desc.memory_budget = static_cast<int64_t>(held);
     CSKDevice const d = cskNewDevice(&desc);
-    CSKPassDesc pd;
-    cskPassDescInit(&pd);
+    CSKDepositsDesc pd;
+    cskDepositsDescInit(&pd);
     pd.capacity = 100;
-    CSKPass const p = cskNewPass(d, &pd);
+    CSKPhotonDeposits const p = cskNewPhotonDeposits(d, &pd);
     std::vector<CSKPhotonHeader> const h(100);
-    ASSERT_TRUE(cskPassAppend(p, 0, h.data(), nullptr, nullptr, 100));
+    ASSERT_TRUE(cskPhotonDepositsAppend(p, 0, h.data(), nullptr, nullptr, 100));
     ASSERT_TRUE(cskDeviceSetMemoryBudget(d, 0));
     double bytes = 0.0;
     {
-        CSKPassImpl::Taken t = p->take();
+        csk::detail::Pass::Taken t = pass(p).take();
         bool refused = false;
         t_fail_new = true;
         try {
@@ -252,7 +256,7 @@ TEST(Pass, RefusedRunTableReturnsItsBytes) {
     }
     ASSERT_TRUE(cskDeviceGetStat(d, "memory.bytes", &bytes));
     EXPECT_EQ(bytes, 0.0);
-    cskReleasePass(p);
+    cskReleasePhotonDeposits(p);
     cskReleaseDevice(d);
 }
 
@@ -260,7 +264,7 @@ TEST(Pass, RefusedRunTableReturnsItsBytes) {
 // Each bound counts the library's own allocations, which happen under every STL; a comment
 // names those an STL may add.
 
-// cskNewDevice: null, its error kept for cskGetDeviceError(NULL) (causticskit.h), the
+// cskNewDevice: null, its error kept for cskDeviceGetError(NULL) (causticskit.h), the
 // default backend's arena included.
 TEST(EveryNew, NewDevice) {
     CSKDeviceDesc desc;
@@ -270,7 +274,7 @@ TEST(EveryNew, NewDevice) {
         CSKDevice d = nullptr;
         bool const hit = failing(k, persistent, [&] { d = cskNewDevice(&desc); });
         EXPECT_EQ(d == nullptr, hit);
-        EXPECT_EQ(cskGetDeviceError(nullptr, nullptr),
+        EXPECT_EQ(cskDeviceGetError(nullptr, nullptr),
                   d ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY);
         cskReleaseDevice(d);
         EXPECT_EQ(t_live, live);
@@ -293,10 +297,13 @@ TEST(EveryNew, NewObjects) {
                               [&](O& o) { return (o.o = make(o.d)) != nullptr; },
                               [&](O&, bool) { return ours; }, [&](O& o) { release(o.o); }));
     };
-    CSKPassDesc pd;
-    cskPassDescInit(&pd);
-    EXPECT_GE(created([&](CSKDevice d) { return cskNewPass(d, &pd); }, cskReleasePass), 1);
-    EXPECT_GE(created(cskNewPhotonMap, cskReleasePhotonMap), 1);
+    CSKDepositsDesc pd;
+    cskDepositsDescInit(&pd);
+    EXPECT_GE(created([&](CSKDevice d) { return cskNewPhotonDeposits(d, &pd); },
+                      cskReleasePhotonDeposits),
+              1);
+    EXPECT_GE(created([](CSKDevice d) { return cskNewPhotonMap(d, nullptr); }, cskReleasePhotonMap),
+              1);
     EXPECT_GE(created([](CSKDevice d) { return cskNewCullMask(d, 0.1f); }, cskReleaseCullMask), 2);
     EXPECT_GE(created(cskNewGuide, cskReleaseGuide), 2);
 #if CSK_ENABLE_BEAMS
@@ -317,38 +324,41 @@ TEST(EveryNew, NewObjects) {
 #endif
 }
 
-// cskPassAppend: a new block, a new chunk and the list of full chunks, past the current chunk
-// (budget lifted) or in a chunk of its own (budget just met). The pass fails as a whole: the
+// cskPhotonDepositsAppend: a new block, a new chunk and the list of full chunks, past the current
+// chunk (budget lifted) or in a chunk of its own (budget just met). The pass fails as a whole: the
 // append returns false and every later one too, holding only what it held (causticskit.h)
 // until take() throws. The append's block 0 sorts before the held deposits' block 1, so take()
 // chains past the block a failure left empty.
-TEST(EveryNew, PassAppend) {
+TEST(EveryNew, DepositsAppend) {
     std::vector<CSKPhotonHeader> const h(3000);
     // Lifted, or the bytes of both appends: a 16-byte segment header each, 24 bytes a deposit.
     for (int64_t const budget : {0, 2 * 16 + 3100 * 24}) {
         long const sites = each_new(trial(
             [&](CSKDevice d) {
-                CSKPassDesc pd;
-                cskPassDescInit(&pd);
+                CSKDepositsDesc pd;
+                cskDepositsDescInit(&pd);
                 pd.capacity = 1 << 20;
                 EXPECT_TRUE(cskDeviceSetMemoryBudget(d, 1 << 16));
-                CSKPass const p = cskNewPass(d, &pd);
-                EXPECT_TRUE(cskPassAppend(p, 1, h.data(), nullptr, nullptr, 100));
+                CSKPhotonDeposits const p = cskNewPhotonDeposits(d, &pd);
+                EXPECT_TRUE(cskPhotonDepositsAppend(p, 1, h.data(), nullptr, nullptr, 100));
                 EXPECT_TRUE(cskDeviceSetMemoryBudget(d, budget));
                 return std::pair{d, p};
             },
-            [&](auto& o) { return cskPassAppend(o.second, 0, h.data(), nullptr, nullptr, 3000); },
+            [&](auto& o) {
+                return cskPhotonDepositsAppend(o.second, 0, h.data(), nullptr, nullptr, 3000);
+            },
             [&](auto& o, bool ok) {
-                EXPECT_EQ(cskPassFailed(o.second), !ok);
-                EXPECT_EQ(cskPassCount(o.second), ok ? 3100 : 100);
+                EXPECT_EQ(cskPhotonDepositsHasFailed(o.second), !ok);
+                EXPECT_EQ(cskPhotonDepositsGetCount(o.second), ok ? 3100 : 100);
                 if (!ok) {
-                    EXPECT_FALSE(cskPassAppend(o.second, 0, h.data(), nullptr, nullptr, 1));
-                    EXPECT_EQ(cskGetDeviceError(o.first, nullptr), CSK_ERROR_NONE);
-                    EXPECT_THROW(o.second->take(), csk::detail::Failure);
+                    EXPECT_FALSE(
+                        cskPhotonDepositsAppend(o.second, 0, h.data(), nullptr, nullptr, 1));
+                    EXPECT_EQ(cskDeviceGetError(o.first, nullptr), CSK_ERROR_NONE);
+                    EXPECT_THROW(pass(o.second).take(), csk::detail::Failure);
                 }
                 return true;
             },
-            [](auto& o) { cskReleasePass(o.second); }));
+            [](auto& o) { cskReleasePhotonDeposits(o.second); }));
         EXPECT_GE(sites, 3) << budget;
     }
 }
@@ -374,26 +384,26 @@ TEST(EveryNew, PhotonMapBuild) {
         rd.r0 = 0.01f;
         long const sites = each_new(trial(
             [&](CSKDevice d) {
-                CSKPassDesc pd;
-                cskPassDescInit(&pd);
+                CSKDepositsDesc pd;
+                cskDepositsDescInit(&pd);
                 pd.timed = timed;
                 pd.record_bytes = timed ? sizeof(float) : 0;
-                CSKPass const p = cskNewPass(d, &pd);
-                EXPECT_TRUE(cskPassAppend(p, 0, h.data(), r.data(), t.data(), n));
-                return std::pair{p, cskNewPhotonMap(d)};
+                CSKPhotonDeposits const p = cskNewPhotonDeposits(d, &pd);
+                EXPECT_TRUE(cskPhotonDepositsAppend(p, 0, h.data(), r.data(), t.data(), n));
+                return std::pair{p, cskNewPhotonMap(d, nullptr)};
             },
             [&](auto& o) { return cskPhotonMapBuild(o.second, o.first, &rd); },
             [&](auto& o, bool ok) {
                 CSKPhotonMapData data;
                 EXPECT_TRUE(cskPhotonMapGetData(o.second, &data));
                 EXPECT_EQ(data.count, ok ? n : 0);
-                EXPECT_EQ(cskPassCount(o.first), 0);
-                EXPECT_FALSE(cskPassFailed(o.first));
+                EXPECT_EQ(cskPhotonDepositsGetCount(o.first), 0);
+                EXPECT_FALSE(cskPhotonDepositsHasFailed(o.first));
                 return true;
             },
             [](auto& o) {
                 cskReleasePhotonMap(o.second);
-                cskReleasePass(o.first);
+                cskReleasePhotonDeposits(o.first);
             }));
         // Knn: the map's nodes, records and times, the timed flags, and in each of the 5 chunks
         // (of up to 1024 deposits) a neighbour heap and two time-neighbour buffers. Global: the
@@ -459,19 +469,18 @@ TEST(EveryNew, BeamMapBuild) {
     cskBeamMapDescInit(&bd);
     bd.rtc_device = rtc;
     auto const make = [&](CSKDevice d) {
-        CSKPassDesc pd;
-        cskPassDescInit(&pd);
-        pd.kind = CSK_PASS_BEAMS;
+        CSKDepositsDesc pd;
+        cskDepositsDescInit(&pd);
         pd.timed = true;
-        CSKPass const p = cskNewPass(d, &pd);
-        EXPECT_TRUE(cskPassAppend(p, 0, h.data(), nullptr, t.data(), n));
+        CSKBeamDeposits const p = cskNewBeamDeposits(d, &pd);
+        EXPECT_TRUE(cskBeamDepositsAppend(p, 0, h.data(), nullptr, t.data(), n));
         embree_failed = false;
         return std::pair{p, cskNewBeamMap(d, &bd)};
     };
     auto const build = [](auto& o) { return cskBeamMapBuild(o.second, o.first, 0.2f); };
     auto const release = [](auto& o) {
         cskReleaseBeamMap(o.second);
-        cskReleasePass(o.first);
+        cskReleaseBeamDeposits(o.first);
     };
     // A build outside the sweep, after which Embree has made the thread's error slots and
     // allocator cache; and whether every allocation came from the calling thread.
@@ -496,7 +505,7 @@ TEST(EveryNew, BeamMapBuild) {
             CSKBeamMapData data;
             EXPECT_TRUE(cskBeamMapGetData(o.second, &data));
             EXPECT_EQ(data.count, ok ? n : 0);
-            EXPECT_EQ(cskPassCount(o.first), 0);
+            EXPECT_EQ(cskBeamDepositsGetCount(o.first), 0);
             EXPECT_FALSE(embree_failed && ok);
             return !embree_failed;
         },

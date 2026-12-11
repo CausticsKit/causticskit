@@ -163,7 +163,7 @@ TEST(CullMask, StoredPhotonsFindTheSamePairs) {
         SCOPED_TRACE(knn ? "knn" : "per_query");
         csk::PhotonMap all(dev), culled(dev);
         for (bool cull : {false, true}) {
-            csk::PhotonPass<uint32_t> pass(dev);
+            csk::PhotonDeposits<uint32_t> pass(dev);
             {
                 auto block = pass.block(0);
                 for (uint32_t i = 0; i < ps.size(); ++i)
@@ -250,8 +250,7 @@ TEST(CullMask, WideAndDegenerateBalls) {
     EXPECT_TRUE(csk::CullMask().view().keeps(x));
 }
 
-// The C entry points: the inline view's results, refused radii, and the bits against the
-// budget.
+// The C entry points: the view's data, refused radii, clear, and the bits against the budget.
 TEST(CullMask, CApiAndBudget) {
     csk::Device const dev(csk::DeviceDesc::defaults());
     for (float r : {0.0f, -1.0f, kNan, kInf, 1e-45f}) {
@@ -266,22 +265,14 @@ TEST(CullMask, CApiAndBudget) {
         ASSERT_TRUE(cskCullMaskGetData(mask.get(), &d));
         EXPECT_EQ(d.bits, v.bits);
         EXPECT_EQ(d.inv_cell, 0.5f / kR0);
-        float const a[3] = {0.25f, 0.5f, 0.75f}, b[3] = {0.25f + 4.0f * kR0, 0.5f, 0.75f};
-        EXPECT_FALSE(cskCullMaskKeeps(mask.get(), a));
-        EXPECT_TRUE(cskCullMaskMark(mask.get(), a, kR0));
-        EXPECT_TRUE(cskCullMaskKeeps(mask.get(), a));
-        EXPECT_TRUE(v.keeps({a[0], a[1], a[2]}));
-        EXPECT_EQ(cskCullMaskKeeps(mask.get(), b), v.keeps({b[0], b[1], b[2]}));
-        EXPECT_FALSE(cskCullMaskMark(mask.get(), nullptr, kR0));
-        EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_ARGUMENT);
-        EXPECT_TRUE(cskCullMaskKeeps(mask.get(), nullptr));
-        EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_ARGUMENT);
+        csk::Vec3f const a{0.25f, 0.5f, 0.75f};
+        EXPECT_FALSE(v.keeps(a));
+        v.mark(a, kR0);
+        EXPECT_TRUE(v.keeps(a));
         EXPECT_TRUE(cskCullMaskClear(mask.get()));
-        EXPECT_FALSE(cskCullMaskKeeps(mask.get(), a));
+        EXPECT_FALSE(v.keeps(a));
     }
     EXPECT_EQ(dev.stat("memory.bytes"), 0.0);
-    EXPECT_TRUE(cskCullMaskKeeps(nullptr, nullptr));
-    EXPECT_FALSE(cskCullMaskMark(nullptr, nullptr, kR0));
     EXPECT_FALSE(cskCullMaskClear(nullptr));
 
     csk::DeviceDesc dd;
@@ -291,7 +282,7 @@ TEST(CullMask, CApiAndBudget) {
     EXPECT_EQ(small.error(), CSK_ERROR_OUT_OF_MEMORY);
 }
 
-// The bits are against the budget (causticskit.h:356), and the host's memory callback refusing
+// The bits are against the budget (CSKCullMask), and the host's memory callback refusing
 // them fails the mask's creation too.
 TEST(CullMask, RefusedReservation) {
     for (bool const persistent : {false, true}) {

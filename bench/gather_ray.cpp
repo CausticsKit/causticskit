@@ -1,6 +1,6 @@
-// Volume points (plan-m4 4.5): gather_ray, the library's walk over implicit boxes and scalar
-// reach (arm A), beside Jar08 Alg. 1's per-node boxes (arm B, here only), on the fog's map and
-// a synthetic light shaft.
+// Volume points: gather_ray, the library's walk over implicit boxes and scalar reach (arm A),
+// beside Jar08 Alg. 1's per-node boxes (arm B, here only), on the fog's map and a synthetic
+// light shaft.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -218,7 +218,8 @@ struct Data {
     explicit Data(Input const& in) : error(in.error) {
         if (!error.empty())
             return;
-        csk::PhotonPass<RgbPhoton> const pass(dev, static_cast<int64_t>(in.d.size()));
+        csk::PhotonDeposits<RgbPhoton> const pass(dev,
+                                                  {.capacity = static_cast<int64_t>(in.d.size())});
         for (auto block = pass.block(0); csk::Deposit const& d : in.d)
             block.push(d, kRecord);
         if (!map.build(pass, in.radius)) {

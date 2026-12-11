@@ -1,8 +1,7 @@
-// Whole beams cut into pieces for a map's primitives, on the CPU and on a device (BS1,
-// out/m6/BS1/result.md): each piece is k of its start's widths long, k = 16 under the CPU's
-// BVH and 8 under OptiX's, the least render time measured, and a hit counts in the piece
-// whose [s0, s1) holds its s (Jarosz et al. 2011 sec. 8.3's sub-beams), so the cut changes
-// the speed, not the image. mr-sanders cut 16 widths, each piece its end's width.
+// Whole beams cut into pieces for a map's primitives, on the CPU and on a device: each piece is k
+// of its start's widths long, k = 16 under the CPU's BVH and 8 under OptiX's, the least render
+// time measured, and a hit counts in the piece whose [s0, s1) holds its s (Jarosz et al. 2011
+// sec. 8.3's sub-beams), so the cut changes the speed, not the image.
 #pragma once
 
 #include <causticskit/beam.h>
@@ -52,7 +51,7 @@ CSK_HD inline uint32_t cut(beam::Header const& b, beam::PixelFootprint const& f,
 }
 
 // What a cut beam's pieces are padded by for the rounding of the points beam::hit tests at their
-// ends: well within 64 ulps of the beam's largest coordinate (BM4's parts).
+// ends: well within 64 ulps of the beam's largest coordinate.
 CSK_HD inline float cut_pad(beam::Header const& b, beam::PixelFootprint const& f) {
     Bounds3f const x = beam::bounds(b, f);
     float most = 0.0f;

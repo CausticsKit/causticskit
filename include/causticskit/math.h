@@ -1,6 +1,5 @@
 // The core's math: vectors, frames, bounds, disk samples, piecewise-constant distributions and
-// a stream pick, whose results are mr-sanders' bit for bit but a CDF past kCdfBlock values
-// (tests/test_core.cpp).
+// a stream pick.
 #pragma once
 
 #include <causticskit/common.h>
@@ -161,13 +160,6 @@ CSK_HD inline Bounds3f expand(Bounds3f b, Vec3f p) {
     return {(csk::min)(b.lo, p), (csk::max)(b.hi, p)};
 }
 
-// pbrt-v4 SampleUniformDiskPolar.
-CSK_HD inline Vec2f uniform_disk_sample(Vec2f u) {
-    float r = std::sqrt(u.x);
-    float phi = two_pi<float> * u.y;
-    return {r * std::cos(phi), r * std::sin(phi)};
-}
-
 // Shirley and Chiu 1997's concentric map (pbrt-v4 SampleUniformDiskConcentric).
 CSK_HD inline Vec2f concentric_disk_sample(Vec2f u) {
     float a = 2.0f * u.x - 1.0f;
@@ -187,7 +179,7 @@ CSK_HD inline Vec2f concentric_disk_sample(Vec2f u) {
 
 // build_cdf_1d sums blocks of kCdfBlock values in float and the blocks' totals in double:
 // FABsum [Blanchard, Higham and Mary 2020], whose error does not grow with n, and whose blocks a
-// device sums in parallel (cskGpuGuideUpdate). Up to kCdfBlock values it is the serial sum.
+// device sums in parallel (a GPU guide's update). Up to kCdfBlock values it is the serial sum.
 constexpr int kCdfBlock = 256;
 
 // The block from lo: cdf[i + 1] = f[lo] / n + ... + f[i] / n, added in order.

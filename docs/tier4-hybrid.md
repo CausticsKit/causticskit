@@ -5,14 +5,13 @@ and Kulla's approximate MIS [CK20 §7.1, eqs. 8-9]. A photon picked at a receive
 W_p, and a light the camera path reaches through casters weighs W_l. W_p + W_l = 1 when both
 sides use the same pb and pl, so neither side's caustics are counted twice or lost.
 
-`examples/cskref/hybrid.cpp` and `pt.h` run it on S1, a quad light and a glossy (modified
-Phong) caster above a diffuse floor (`s1.h`). PLAN.md 4.3 sketches the same loop for a
-production host, in mr-sanders' order.
+`tests/cskref/hybrid.cpp` and `pt.h` run it on S1, a quad light and a glossy (modified
+Phong) caster above a diffuse floor (`s1.h`).
 
 ## What the host adds to tier 1
 
 1. **The photon's pl**, at its first caster vertex, which is the camera path's last vertex
-   before the light (`s1.h` `walk_photon`; mr-sanders `photon_kernel.h`:303-340):
+   before the light (`s1.h` `walk_photon`):
 
    ```cpp
    float light_pdf = light.pdf(p, photon_origin);              // NEE's solid-angle pdf at p
@@ -62,11 +61,11 @@ production host, in mr-sanders' order.
 
 With Pairs emission (tier 3), the pick's contribution also credits `ph.guide`. In a medium,
 a scatter's chain is `csk::mis::scatter(phase_pdf)`, against beams only: no source weighs
-volume points (PLAN.md 3.1).
+volume points.
 
 ## Checks every new host runs first
 
-Both need no reference renderer (PLAN.md 4.5):
+Both need no reference renderer:
 
 - **C3** (`cskref c3`): the hybrid equals path tracing on a glossy caster's caustic under an
   area light. A missing or one-sided weight, or a pb or pl from the wrong vertex, shows as
@@ -78,4 +77,4 @@ Both need no reference renderer (PLAN.md 4.5):
 Both print the photons' share of the hybrid's caustic, which must lie in [0.2, 0.8]:
 otherwise one side carries everything and the check degenerates to "photons = PT". The
 statistics are Welch's t over 32 seeds, Bonferroni over regions, calibrated by an A/A run
-(`aa`; `docs/validation-0.4.md`).
+(`aa`).

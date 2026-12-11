@@ -21,8 +21,8 @@
 #endif
 #endif
 
-CSK_API_NAMESPACE_BEGIN
-
+CSK_NAMESPACE_BEGIN
+namespace detail {
 namespace {
 
 // glibc's DEFAULT_MMAP_THRESHOLD_MAX on 64 bits [malloc.c; mallopt(3)]. malloc maps a chunk
@@ -32,13 +32,13 @@ namespace {
 constexpr std::size_t kChunk = std::size_t{32} << 20;
 
 // Made at load, so a pass fails on a refused allocation without allocating.
-csk::detail::Failure const kOutOfMemory(CSK_ERROR_OUT_OF_MEMORY, "cskPassAppend: out of memory");
+Failure const kOutOfMemory(CSK_ERROR_OUT_OF_MEMORY, "deposits: out of memory");
 
-// PLAN.md 7: the headroom over a deposit's peak, 3 deposits' bytes: the pass holds under
-// twice its bytes (a segment's header), and its photon build adds the map it makes
-// (Taken::index). At most the 2^32 - 1 deposits take() takes, so a pass filled to it can
-// build.
-int64_t derived_capacity(CSKDeviceImpl const& d, CSKPassDesc const& desc, uint32_t header_bytes) {
+// The headroom over a deposit's peak, 3 deposits' bytes: the pass holds under twice its bytes
+// (a segment's header), and its photon build adds the map it makes (Taken::index). At most the
+// 2^32 - 1 deposits take() takes, so a pass filled to it can build.
+int64_t derived_capacity(CSKDeviceImpl const& d, CSKDepositsDesc const& desc,
+                         uint32_t header_bytes) {
     int64_t const budget = d.budget();
     if (budget == 0)
         return std::numeric_limits<int64_t>::max();
@@ -65,19 +65,39 @@ bool huge_pages() {
 
 } // namespace
 
-CSKPassImpl::CSKPassImpl(CSKDeviceImpl* d, CSKPassDesc const& dd)
-    : Object(d), desc(dd),
-      header_bytes(dd.kind == CSK_PASS_BEAMS ? sizeof(CSKBeamHeader) : sizeof(CSKPhotonHeader)),
+Pass::Pass(CSKDeviceImpl* d, CSKDepositsDesc const& dd, bool b)
+    : device(d), desc(dd), beams(b),
+      header_bytes(b ? sizeof(CSKBeamHeader) : sizeof(CSKPhotonHeader)),
       capacity(dd.capacity > 0 ? dd.capacity : derived_capacity(*d, dd, header_bytes)) {}
 
-bool CSKPassImpl::append(uint32_t block, void const* headers, void const* records,
-                         CSKPhotonTime const* times, uint32_t n) {
+void check_store(Object const& map, Store const* store, char const* what) {
+    if (!store)
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, std::string(what) + ": null deposits");
+    if (store->device != map.device)
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT,
+                      std::string(what) + ": the deposits belong to another device");
+}
+
+void Pass::clear() noexcept {
+    Region freed(device); // freed after the lock
+    std::lock_guard<std::mutex> lock(mutex_);
+    blocks_.clear();
+    freed.swap(region_);
+    region_.keep(freed);
+    count_.store(0, std::memory_order_relaxed);
+    failed_.store(false, std::memory_order_relaxed);
+    failure_code_ = CSK_ERROR_NONE;
+    failure_message_.clear();
+}
+
+bool Pass::append(uint32_t block, void const* headers, void const* records,
+                  CSKPhotonTime const* times, uint32_t n) {
     if (failed())
         return false;
     auto const* h = static_cast<uint8_t const*>(headers);
     auto const* r = static_cast<uint8_t const*>(records);
     // The position leads both headers: pos, or p0 then p1.
-    std::size_t const coords = desc.kind == CSK_PASS_BEAMS ? 6 : 3;
+    std::size_t const coords = beams ? 6 : 3;
     auto const keep = [&](uint32_t i) {
         float p[6];
         std::memcpy(p, h + std::size_t(i) * header_bytes, coords * sizeof(float));
@@ -97,9 +117,8 @@ bool CSKPassImpl::append(uint32_t block, void const* headers, void const* record
         int64_t c = count_.load(std::memory_order_relaxed);
         do {
             if (c + kept > capacity)
-                throw csk::detail::Failure(CSK_ERROR_CAPACITY,
-                                           "cskPassAppend: the pass outgrew its capacity of " +
-                                               std::to_string(capacity) + " deposits");
+                throw Failure(CSK_ERROR_CAPACITY, "deposits: the store outgrew its capacity of " +
+                                                      std::to_string(capacity) + " deposits");
         } while (!count_.compare_exchange_weak(c, c + kept, std::memory_order_relaxed));
         try {
             std::size_t const hb = header_bytes, rb = desc.record_bytes,
@@ -107,10 +126,10 @@ bool CSKPassImpl::append(uint32_t block, void const* headers, void const* record
             auto const m = static_cast<std::size_t>(kept);
             constexpr auto kMax = static_cast<std::size_t>(PTRDIFF_MAX) - sizeof(Segment) - 7;
             if (m > kMax / (hb + tb + rb))
-                throw csk::detail::Failure(CSK_ERROR_OUT_OF_MEMORY, "cskPassAppend: too large");
+                throw Failure(CSK_ERROR_OUT_OF_MEMORY, "deposits: too large");
             std::size_t const bytes = (sizeof(Segment) + m * (hb + tb + rb) + 7) & ~std::size_t{7};
             // Outside the lock: it may call the host's memory function.
-            device->reserve(static_cast<int64_t>(bytes), "cskPassAppend");
+            device->reserve(static_cast<int64_t>(bytes), "deposits");
             Segment* seg;
             try {
                 // A chunk holds at most the segment and the budget's headroom, so a small
@@ -157,7 +176,7 @@ bool CSKPassImpl::append(uint32_t block, void const* headers, void const* record
             count_.fetch_sub(kept, std::memory_order_relaxed);
             throw;
         }
-    } catch (csk::detail::Failure const& f) {
+    } catch (Failure const& f) {
         return fail(f);
     } catch (std::bad_alloc const&) {
         return fail(kOutOfMemory);
@@ -165,7 +184,7 @@ bool CSKPassImpl::append(uint32_t block, void const* headers, void const* record
     return true;
 }
 
-CSKPassImpl::Taken::Taken(CSKPassImpl& pass)
+Pass::Taken::Taken(Pass& pass)
     : pass_(pass), hb_(pass.header_bytes), tb_(pass.desc.timed ? sizeof(CSKPhotonTime) : 0),
       rb_(pass.desc.record_bytes), region_(pass.device), one_(pass.device) {
     {
@@ -182,24 +201,24 @@ CSKPassImpl::Taken::Taken(CSKPassImpl& pass)
         region_.swap(pass.region_);
         pass.count_.store(0, std::memory_order_relaxed);
         if (pass.failed_.exchange(false, std::memory_order_relaxed))
-            throw csk::detail::Failure(std::exchange(pass.failure_code_, CSK_ERROR_NONE),
-                                       std::exchange(pass.failure_message_, {}));
+            throw Failure(std::exchange(pass.failure_code_, CSK_ERROR_NONE),
+                          std::exchange(pass.failure_message_, {}));
     }
     std::size_t count = 0;
     segments([&](uint8_t*, uint32_t m) { count += m; });
     if (count > std::numeric_limits<uint32_t>::max())
-        throw csk::detail::Failure(CSK_ERROR_CAPACITY, "a pass holds more than 2^32 - 1 deposits");
+        throw Failure(CSK_ERROR_CAPACITY, "a store holds more than 2^32 - 1 deposits");
     n = static_cast<uint32_t>(count);
 }
 
 // f(p, m) for each segment's m deposits at p, in join()'s order.
-template <class F> void CSKPassImpl::Taken::segments(F const& f) const {
+template <class F> void Pass::Taken::segments(F const& f) const {
     for (Segment* s = head_; s; s = s->next)
         f(reinterpret_cast<uint8_t*>(s + 1), s->n);
 }
 
-csk::detail::Joined CSKPassImpl::Taken::join() const {
-    csk::detail::Joined j(pass_.device);
+Joined Pass::Taken::join() const {
+    Joined j(pass_.device);
     j.n = n;
     j.headers.reserve(n * hb_, "pass headers");
     j.records.reserve(n * rb_, "pass records");
@@ -218,14 +237,14 @@ csk::detail::Joined CSKPassImpl::Taken::join() const {
     return j;
 }
 
-void CSKPassImpl::Taken::index() {
+void Pass::Taken::index() {
     if (n == 0)
         return;
     std::size_t runs = 0;
     segments([&](uint8_t*, uint32_t) { ++runs; });
     std::size_t const dirs = (std::size_t{n} >> kDir) + 2;
-    // PLAN.md 7: read in place, the build holds the pass, the table and its own bytes a
-    // deposit: max(d, a node and the split's buffers, under a byte a deposit).
+    // Read in place, the build holds the pass, the table and its own bytes a deposit: max(d, a
+    // node and the split's buffers, under a byte a deposit).
     auto const d = static_cast<int64_t>(hb_ + tb_ + rb_);
     auto const own = std::max(d, static_cast<int64_t>(hb_) + 1);
     auto const table = [&] { return runs * (sizeof(uint8_t*) + 4) + 4 * (1 + dirs); };
@@ -281,7 +300,7 @@ void CSKPassImpl::Taken::index() {
     }
 }
 
-void CSKPassImpl::Taken::free_chunks() noexcept {
+void Pass::Taken::free_chunks() noexcept {
     // No pointer outlives the chunks: a table read after reset() faults, where one into the
     // kept chunk would read the pass's next fill unnoticed.
     head_ = nullptr;
@@ -299,12 +318,12 @@ void CSKPassImpl::Taken::free_chunks() noexcept {
     freed.swap(region_);
 }
 
-void CSKPassImpl::Taken::reset() noexcept {
+void Pass::Taken::reset() noexcept {
     free_chunks();
     one_.reset();
 }
 
-std::byte* CSKPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
+std::byte* Pass::Region::claim(std::size_t bytes, std::size_t chunk) {
 #ifdef MADV_POPULATE_WRITE
     static std::atomic<bool> populate{huge_pages()}; // before any change: it may throw
 #endif
@@ -354,7 +373,7 @@ std::byte* CSKPassImpl::Region::claim(std::size_t bytes, std::size_t chunk) {
     return p;
 }
 
-void CSKPassImpl::Region::swap(Region& o) noexcept {
+void Pass::Region::swap(Region& o) noexcept {
     std::swap(d_, o.d_);
     full_.swap(o.full_);
     current_.swap(o.current_);
@@ -365,7 +384,7 @@ void CSKPassImpl::Region::swap(Region& o) noexcept {
     std::swap(charged_, o.charged_);
 }
 
-void CSKPassImpl::Region::keep(Region& o) noexcept {
+void Pass::Region::keep(Region& o) noexcept {
     if (current_ || !o.current_)
         return;
     current_ = std::move(o.current_);
@@ -376,7 +395,7 @@ void CSKPassImpl::Region::keep(Region& o) noexcept {
     o.room_ = 0;
 }
 
-bool CSKPassImpl::fail(csk::detail::Failure const& f) {
+bool Pass::fail(Failure const& f) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (failed_.load(std::memory_order_relaxed))
@@ -388,10 +407,11 @@ bool CSKPassImpl::fail(csk::detail::Failure const& f) {
         } catch (std::bad_alloc const&) { // the code alone
         }
     }
-    device->add_stat("pass.failed", 1.0);
+    device->add_stat("deposits.failed", 1.0);
     if (retrying.load(std::memory_order_relaxed))
         return false;
     throw f;
 }
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END

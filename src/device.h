@@ -19,7 +19,7 @@
 #endif
 
 #ifdef __CUDACC__
-#error "a .cu includes gpu/kernels.h, not the runtime's host headers"
+#error "a .cu includes gpu_kernels.h, not the runtime's host headers"
 #endif
 
 CSK_NAMESPACE_BEGIN
@@ -34,7 +34,7 @@ struct Failure : std::runtime_error {
     CSKSeverity severity;
 };
 
-struct Gpu; // gpu/device.h
+struct Gpu; // gpu_device.h
 
 } // namespace detail
 CSK_NAMESPACE_END

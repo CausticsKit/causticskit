@@ -1,9 +1,8 @@
 # Conventions
 
-What the library's numbers mean and what a host must supply, for CausticsKit 0.5.
-These are the places an integration goes wrong without a crash. Sources are cited as in
-PLAN.md 1; Jen01c is Jensen, Christensen and Suykens, *A Practical Guide to Global
-Illumination using Photon Mapping*, SIGGRAPH 2001 Course 38.
+What the library's numbers mean and what a host must supply, for CausticsKit 0.6.
+These are the places an integration goes wrong without a crash. Bracketed keys are in
+[references](references.md).
 
 ## A deposit's flux
 
@@ -16,14 +15,13 @@ photon's power when it lands:
   every photon the pass emitted, stored or not;
 - a light that `Power` chose with probability `csk::guide::Sample::density` gives
   P / (density · n), P being the light's emission over the host's position and direction
-  pdfs as pbrt-v3's SPPM computes it (`cskref`'s `trace`: 4π I for a point light);
+  pdfs as pbrt-v3's SPPM computes it (4π I for a point light);
 - for `Pairs`, the host multiplies its light's intensity (local) or power (infinite) by
-  `csk::guide::Aim::power_scale` and divides by n (PLAN.md 4.3);
+  `csk::guide::Aim::power_scale` and divides by n;
 - the path's throughput then multiplies it at each scatter (Adjoint scattering).
 
 `csk::RgbPhoton::dir` is the direction the photon arrived from, pointing away from the
-surface like a BSDF's incident direction: `cskref` stores −d for a photon travelling
-along d.
+surface like a BSDF's incident direction: −d for a photon travelling along d.
 
 ## The cosine side
 
@@ -73,8 +71,7 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
 
 - `RayQuery` is o + t d with d unit length, and t0 ≥ 0. A photon counts when its
   projection tᵢ = (xᵢ − o)·d is in [t0, t1), the cylinder of Jar08 eq. 18, so segments that
-  tile a ray count each photon once. (`beam::Query`'s window is closed, keeping mr-sanders'
-  results.)
+  tile a ray count each photon once. (`beam::Query`'s window is closed.)
 - Its kernel radius is its own, clipped as `Query::r` clips, by r(tᵢ) = r0 + dr tᵢ with
   dr ≥ 0: a cone from a ray differential when dr > 0 [Šik25 §4.1], which then needs r0 > 0.
   r0 = dr = 0, or r0 = +inf, leaves the photons' radii (`Knn`'s are Jar08 §4's).
@@ -98,16 +95,15 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
   homogeneous medium: flux · σ_s · exp(−σ_t (t − t0)) · HG between the photon's arrival
   and the camera. The estimate is Σ w · that; the camera's transmittance to t0 is the
   host's. `sigma_cull` applies to beams only.
-- Volume points credit visibility as surface picks do, to `guide::Channel::Surface`
-  (PLAN.md 3.1).
+- Volume points credit visibility as surface picks do, to `guide::Channel::Surface`.
 - `gather_ray` is core only; a C host reaches it through the C++ headers, as `pick`.
 - Along a segment with t1 = +inf, a range whose box is unbounded toward d is never pruned
   (its grown radius is infinite there), so a view filled by hand takes its box from
-  `cskPhotonMapGetBounds`, as `PhotonMap::view` does. The default infinite box gave 25 times
+  `CSKPhotonMapData`, as `PhotonMap::view` does. The default infinite box gave 25 times
   the candidates (2¹⁸ uniform photons, r = 0.01, rays over [0, +inf)).
 - `gather_ray` finds every photon only under IEEE compares and correctly rounded division
-  [Ize13 §3]: not with `-ffast-math` or `-ffinite-math-only`, nor nvcc's `--use_fast_math`
-  (mr-sanders' module flag), whose `--prec-div=false` approximates 1 / d.
+  [Ize13 §3]: not with `-ffast-math` or `-ffinite-math-only`, nor nvcc's `--use_fast_math`,
+  whose `--prec-div=false` approximates 1 / d.
 
 ## Adjoint scattering
 
@@ -118,15 +114,16 @@ does, and then:
 - where the shading normal differs from the geometric one, times
   `csk::adjoint_shading_factor(wo, wi, ng, ns)` [Vea97 5.3; pbrt-v3 `CorrectShadingNormal`],
   wo pointing back along the incoming ray and wi along the scattered one;
-- through a refraction, a BSDF written for radiance divides by η², which flux must not:
+- through a refraction, where the host's BSDF divides radiance by η², flux must not:
   multiply its value by `csk::adjoint_refraction_scale(eta)` = η², η the relative index
-  along the scattered direction [Vea97 5.2; pbrt-v4 `bxdfs.cpp`];
+  along the scattered direction [Vea97 5.2; pbrt-v4 `bxdfs.cpp`]. pbrt-v4's divides only in
+  `TransportMode::Radiance`, so photons it evaluates in `Importance` take no factor;
 - Russian roulette: the photon survives with probability
   `csk::roulette_survival(before, after)`, a scalar of its throughput before and after
   the scatter (the largest channel, or the luminance), and a survivor divides its
   throughput by it [Jen01c 2.1.2].
 
-`cskref`'s `walk_photon` shows the first and the last at a mirror.
+`tests/cskref/s0.h`'s `walk_photon` shows the first and the last at a mirror.
 
 ## Determinism
 
@@ -134,24 +131,22 @@ does, and then:
   are bitwise the same for any thread count and with a host dispatcher, whatever order it
   runs the tasks in, given the same deposits in the same blocks, each in the same order:
   a build takes blocks in increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
-  `Beams.TimeWidthsMatchMrSandersOnAnyThreads`, whose dispatchers include one that runs
-  the tasks last first and one that shuffles them; `fuzz_photon_map` builds each input's
-  map again on four threads). So a host assigns photons to blocks by index, not by thread.
+  `Beams.TimeWidthsAreTheSameOnAnyThreads`, whose dispatchers include one that runs
+  the tasks last first and one that shuffles them). So a host assigns photons to blocks by
+  index, not by thread.
 - Credits add in fixed point, stopping at 2^64 - 1, so the guide's update does not depend
-  on their order or threads (`Guide.CreditOrderDoesNotMatter`; `cskGuideAddFeedback` from
-  eight threads, `Guide.FeedbackFromAnyThread`; at 2^64 - 1,
-  `Credit.SumsDoNotDependOnOrderOrThreads`, `Guide.CreditsAndSumsSaturate` and
+  on their order or threads (`Guide.CreditOrderDoesNotMatter`; at 2^64 - 1,
+  `Credit.SumsDoNotDependOnOrderOrThreads`; saturating, `Guide.CreditsAndSumsSaturate` and
   `GpuGuide.CreditsAndCollectsSaturate`).
 - Lookups are the core's templates compiled into the host, so their bits follow the
   host's flags (`-ffast-math`, FMA contraction) and the calling thread's floating-point
-  mode (FTZ/DAZ), `cskPhotonMapGather`'s too (`PhotonMap.GatherRunsInTheCallersFpMode`).
-  The runtime's own tasks set FTZ/DAZ and restore the caller's mode
+  mode (FTZ/DAZ). The runtime's own tasks set FTZ/DAZ and restore the caller's mode
   (`Device/Tasks.RunEveryIndexWithFtz`). A beam gather tests in the calling thread's mode
   too, against each beam's unit direction and length as its build made them (FTZ/DAZ):
   they are `beam::hit`'s unless a component of the beam's ends, extent or direction is
   subnormal.
 - A beam map cuts each beam into pieces k of their start's widths long, its primitives:
-  16 under the CPU's BVH and 8 under OptiX's, the least render times measured (PLAN.md 41).
+  16 under the CPU's BVH and 8 under OptiX's, the least render times measured.
   A hit counts in the piece whose [s0, s1) holds its s, the first piece starting at −inf
   and the last ending at +inf, so the cut changes a lookup's speed, not what it finds
   (`PhotonBeams.GatherMatchesBruteForce`, `OptixTest.BeamsThroughAnUploadedGas`).
@@ -166,21 +161,21 @@ does, and then:
   such versions; a `FixedSum` does not.
 - A `KList` is a function of its seed and the visit order: fixed on the CPU for a
   version, as that order is, and on the GPU only as far as OptiX's any-hit order repeats.
-- A map built on the device in kd order (`cskGpuPhotonMapBuild`: under NONE, or for Knn
+- A map built on the device in kd order (a GPU map's build: under NONE, or for Knn
   radii) is `cskPhotonMapBuild`'s over the same deposits, but for the order within a leaf,
   the side of deposits equal along a split's axis, and where coordinates or extents are
   subnormal (the CPU build runs with FTZ and DAZ, `src/fp_env.h`): a walk finds the same
   photons in another order, each with the CPU build's radius and time width, Knn's and the
   widths' under "Bits" below (`GpuKdOrder.IsTheCpuBuildsOnTheDevice`,
   `GpuPhotonMap.BuildsTimeWidthsOnTheDevice`).
-- On a GPU, `gpu::Deposits` keeps a wave's deposits in slot order, whichever thread stored
-  first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`), and `gpu::Beams` a
+- On a GPU, `PhotonDeposits` keeps a wave's deposits in slot order, whichever thread stored
+  first (`GpuDeposits.KeepsFiniteStoredSlotsInOrderAcrossWaves`), and `BeamDeposits` a
   wave's beams in key order, those of equal keys in any order
   (`GpuBeams.KeepsKeyOrderAcrossWaves`); lookups are under GPU's "Bits" below. One GPU
   repeats its bits run to run in a test (`OptixTest.OneGpuRepeatsItsBits`: Compact's
   store, device builds, the kd walk, and OptiX lookups in IEEE and fast-math modules), not
   as a guarantee, since OptiX documents neither build determinism nor any-hit order; xpu
-  and multi-GPU results are statistical only (PLAN.md 7).
+  and multi-GPU results are statistical only.
 - The kd walk's miscompile check, `OptixTest.KdWalkOnTheDeviceMatchesTheCpuAndTheGas`,
   runs at OptiX's level 0 and its default: `-fmad=false` modules find the CPU's photons
   bitwise. A fast-math raygen finds them at both levels but pairs whose d² is within
@@ -190,7 +185,7 @@ does, and then:
 
 ## GPU
 
-The GPU runtime (`causticskit_gpu.h`, `.hpp`) keeps maps, guides, photon and beam stores and
+On a GPU device the runtime keeps maps, guides, photon and beam stores and
 cull masks in device memory. The host's device code reaches them through views in its launch
 params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 
@@ -207,22 +202,22 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   (`cudaDeviceProp::uuid`, `nvidia-smi -L`, `CUDA_VISIBLE_DEVICES=GPU-<uuid>`).
 - The optional parent is a CPU device. It is retained, its error callback serves when the
   desc gives none, and its budget accounts for the host copies GPU objects keep
-  (`cskGpuGuideCollect`'s, `cskGpuDepositsDownload`'s, `cskGpuBeamsDownload`'s). The GPU
+  (`cskGuideCollect`'s, `cskPhotonDepositsDownload`'s, `cskBeamDepositsDownload`'s). The GPU
   device's own budget counts device memory; `CSK_MEMORY_BUDGET_AUTO` is the free memory
   less 256 MiB, plus what the device holds, so that its room is the free memory less
-  256 MiB. The CPU's entry points refuse a GPU device, except `cskPhotonMapBuildWith`,
-  which finds a `Knn` map's radii on one; CPU maps, guides and passes of any CPU device go
-  to and from its objects.
+  256 MiB. A call its object's device cannot do fails with `CSK_ERROR_INVALID_OPERATION`;
+  a CPU map's `knn_device` finds its `Knn` radii on a GPU device. CPU maps, guides and
+  stores of any CPU device go to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
-  return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
-  builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuGuideUpdate` and `Reset` (for
-  the table's integral), `cskGpuPhotonMapDownload` and `CopyFrom`, both stores' Compact and
-  Download, and each search of `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its
-  pairs' count. `cskGpuGuideDiscard`, both stores' Clear, `cskGpuCullMaskClear` and
-  `cskGpuPhotonMapPick` queue their work and return, but for a picks object's first pick
-  under an IAS or GAS, whose pipeline waits. A map's clear queues none, though its
-  free may wait for the device (below). A pairs or picks object that has made an OptiX
-  pipeline waits for the stream at its release, so it may be released with work queued.
+  return: `cskNewPhotonDeposits`, `cskNewBeamDeposits`, `cskNewCullMask`, the uploads, the
+  builds, a CPU `Knn` build's `knn_device`, `cskGuideCollect`, `cskGuideUpdate` and `Reset` (for
+  the table's integral), `cskPhotonMapDownload` and `CopyFrom`, both stores' Compact and
+  Download, and each search of `cskPhotonMapFindPairs` and `cskBeamMapFindPairs`, for its
+  pairs' count. `cskGuideDiscard`, both stores' Clear, `cskCullMaskClear` and
+  `cskPhotonMapPick` queue their work and return, but for a map's first OptiX pick,
+  whose pipeline waits. A map's clear queues none, though its free may wait for the device
+  (below). A pairs object, or a map that has picked under an IAS or GAS, waits for the
+  stream at its release, so it may be released with work queued.
   The Get calls make no CUDA call, nor does a call with nothing to do: an upload, download
   or copy at the map's generation, a guide upload with nothing to copy, a deposits' Compact
   of 0, an empty store's Download, a Collect or Discard without feedback tables. A beams'
@@ -232,29 +227,29 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   streams' work first.
 - A call that finds a CUDA error pending that is not the library's does nothing and fails
   with `CSK_ERROR_DEVICE`, leaving the error to its owner; releases and map clears still
-  free, a GPU guide's build still empties it, and `cskPhotonMapBuildWith`, whose GPU device
-  only helps, warns its map's device of this or any failure there and finds the radii on the
+  free, a GPU guide's build still empties it, and a CPU map's `knn_device`, which only
+  helps, warns its map's device of this or any failure there and finds the radii on the
   CPU. The library consumes its own errors, and a sticky fault fails every later call that
   makes a CUDA call (`GpuDevice.LeavesAnErrorNotItsOwn`,
   `GpuFault.ReleasesEveryObjectAfterAStickyFault`). The library links CUDA's shared runtime,
   so the rule sees the host's errors where the host's CUDA code links it too (CMake's default
   is the static one).
-- Calls on one object must not overlap; separate objects may be used from separate
-  threads (`causticskit_gpu.h`:18-19).
+- Calls on one object must not overlap, but for picks in one map, whose launches a lock
+  orders; separate objects may be used from separate threads (`causticskit.h`'s head).
 
 ### Views and launch params
 
 | View | From | For |
 |---|---|---|
-| `optix::Photons<R>` | `gpu::PhotonMap::photons<R>()` | `csk::optix::pick`, `gather`; empty for a NONE map |
-| `PhotonMapView<R>` | `gpu::PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded, copied or built on the device |
-| `BeamMapView<R>` | `gpu::BeamMap::view<R>()` | the host's beam programs, over `handle()`: primitive p is a piece of beam `beam(p)`, which `hit(p, q, h)` tests; or a beam find's pairs, whose beam b `visit(b, q, h)` tests whole, returning the visit's time weight |
-| `guide::GuideView`, `FeedbackView` | `gpu::Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
-| `gpu::DepositSlots<R>` | `gpu::Deposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
-| `gpu::BeamSlots<R>` | `gpu::Beams<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
-| `gpu::PairsView` | `gpu::Pairs::view()` | a find's batch, in `use`'s kernels: pair k is `query(k)` and `deposit(k)`, a beam after a beam find |
-| `gpu::Records<R>` | `gpu::PhotonMap::records<R>()`, `gpu::records(DepositArrays)` | a pair's deposit, `[deposit(k)]` and `host_bits(deposit(k))`, under any accel; or a store's deposit, a query, `[query(k)]` and `host_bits(query(k))`: a kd-order build reorders the map's, so never `[deposit(k)]` |
-| `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
+| `optix::Photons<R>` | `PhotonMap::photons<R>()` | `csk::optix::pick`, `gather`; empty for a NONE map |
+| `PhotonMapView<R>` | a GPU map's `PhotonMap::view<R>()` | the core's kd walk (`csk::pick`, `csk::gather`) in a kernel or raygen; empty but for a NONE map, uploaded, copied or built on the device |
+| `BeamMapView<R>` | a GPU map's `BeamMap::view<R>()` | the host's beam programs, over `handle()`: primitive p is a piece of beam `beam(p)`, which `hit(p, q, h)` tests; or a beam find's pairs, whose beam b `visit(b, q, h)` tests whole, returning the visit's time weight |
+| `guide::GuideView`, `FeedbackView` | a GPU device's `Guide::view()`, `feedback()` | `guide::sample`, `aim`; `guide::credit` |
+| `PhotonSlots<R>` | `PhotonDeposits<R>::slots()` | `store(i, …)`: slot i is the wave's photon i |
+| `BeamSlots<R>` | `BeamDeposits<R>::slots()` | `append(key, …)`: from any thread in any order, the key the beam's place in the store; false past the slots |
+| `PairsView` | `GpuPairs::view()` | a find's batch, in `use`'s kernels: pair k is `query(k)` and `deposit(k)`, a beam after a beam find |
+| `Records<R>` | `PhotonMap::records<R>()`, `records(PhotonArrays)` | a pair's deposit, `[deposit(k)]` and `host_bits(deposit(k))`, under any accel; or a store's deposit, a query, `[query(k)]` and `host_bits(query(k))`: a kd-order build reorders the map's, so never `[deposit(k)]` |
+| `CullMaskView` | a GPU device's `CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
 - A map's and a guide's pointers stay valid until their next upload, copy, build or clear,
   and a guide's view until its next update or reset too, a beam store's slots until a Compact grows
@@ -266,13 +261,12 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   have finished: `cudaFree`, the default free, synchronizes the device (CUDA Programming
   Guide §4.3; its API reference says only that it may), and a host's free is
   stream-ordered (`CSKGpuFreeFunction`).
-- `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
-  Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two 32 B
-  sectors at any alignment, and `report` (`optix_programs.h`) loads them before its radius
-  test. `m[i]` (the record), `node(i)` and `host_bits(i)` read photon i. A record for a GPU
-  map is aligned to at most 8 B (`gpu.h` asserts it). A NONE map, the kd walk's, holds two
-  arrays as a CPU map's, uploaded or built on the device, whose nodes the walk reads 24 B
-  apart.
+- `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node. For an
+  `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two 32 B sectors at
+  any alignment, and `report` (`optix_programs.h`) loads them before its radius test. `m[i]`
+  (the record), `node(i)` and `host_bits(i)` read photon i. A record for a GPU map is
+  aligned to at most 8 B (`gpu.h` asserts it). A NONE map, the kd walk's, holds two arrays
+  as a CPU map's, uploaded or built on the device, whose nodes the walk reads 24 B apart.
 - Each view is standard layout and trivially copyable (`gpu.h`:132-157 asserts it for all
   but `PhotonMapView`, whose members are plain: `photon.h`:90-100), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values
@@ -303,12 +297,12 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   attribute 1.
 - Hit group: the map's GAS has one SBT record, so OptiX's SBT index is the instance's
   offset plus `Trace::sbt_offset`. Under `CSK_GPU_ACCEL_IAS` the instance's offset and
-  visibility mask are `CSKGpuMapDesc`'s `sbt_offset` and `visibility_mask` (by default 0
+  visibility mask are `CSKGpuAccelDesc`'s `sbt_offset` and `visibility_mask` (by default 0
   and 0xFF, within OptiX's limits on the device); under `CSK_GPU_ACCEL_GAS` they are the
   host's instance's. A lookup reaches the map only where its mask and the instance's
   share a bit (`OptixLink.ThroughAnInstancesOffsetAndMask`).
-- The structures' build preference (`CSKGpuMapDesc::build_quality`, Embree's qualities
-  as `CSKBeamMapDesc`'s): by default HIGH, OptiX's `PREFER_FAST_TRACE`; MEDIUM is no
+- The structures' build preference (the map desc's `build_quality`, a
+  `CSKBuildQuality`): by default HIGH, OptiX's `PREFER_FAST_TRACE`; MEDIUM is no
   preference and LOW `PREFER_FAST_BUILD`, which builds faster with a smaller peak. The
   order OptiX visits primitives in changes with it, so images do too.
 
@@ -317,14 +311,14 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - OptiX 7.0's headers or later for `optix_programs.h`, 7.1's or later for the runtime
   (each release to 9.1 checked). With an OptiX context the device takes the host's
   function table and `OPTIX_ABI_VERSION`, which must be the runtime's
-  (`CSK_ERROR_VERSION_MISMATCH`). `gpu::DeviceDesc` fills both where OptiX 9's
+  (`CSK_ERROR_VERSION_MISMATCH`). `GpuDeviceDesc` fills both where OptiX 9's
   `<optix_function_table.h>` is included first, as a host compiler's `<optix.h>` does
   (nvcc's has the device API only); before OptiX 9 the host passes `&g_optixFunctionTable`
   and the version itself.
 - Custom primitives (`usesPrimitiveTypeFlags` 0, or with
   `OPTIX_PRIMITIVE_TYPE_FLAGS_CUSTOM`), and `traversableGraphFlags` that allow the
   handle: single-level instancing for an IAS, a single GAS for a bare GAS traced alone.
-- The GAS's flags (`CSKGpuMapDesc::geometry_flags`): by default
+- The GAS's flags (`CSKGpuAccelDesc::geometry_flags`): by default
   `REQUIRE_SINGLE_ANYHIT_CALL`, without which OptiX may call a primitive's any-hit more
   than once; a host whose intersection programs sum and report nothing may set
   `DISABLE_ANYHIT`, and the library's finds and pick then refuse the map, as they do one
@@ -337,7 +331,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - A miss program, which may be empty; `maxTraceDepth` 2 where a closest-hit looks up.
   Direct callables cannot trace, so a host that shades there or in plain kernels walks
   `view<R>()`, credits a find's pairs (`find_pairs`), takes the library's picks (`pick`) or
-  drains a lookup queue in a raygen (PLAN.md 6).
+  drains a lookup queue in a raygen.
 
 ### Bits
 
@@ -348,7 +342,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   `csk::gather` does, their weights' `FixedSum` the CPU's bitwise, at OptiX's level 0 and
   its default (`OptixLink.IeeeModules`, `OptixTest.DeviceBuildsFindAsTheCpuBuild`), for
   queries whose squared distance to each photon is not within 1e-3 r² of its kernel's r².
-- `cskPhotonMapBuildWith`'s map is `cskPhotonMapBuild`'s bit for bit: the CPU stage and the
+- A CPU `Knn` build with a `knn_device` is the build without one bit for bit: the CPU stage and the
   kernel compile one search (`src/knn.h`), neither with a fused multiply-add (the kernel
   under `-fmad=false`, the CPU's under `-ffp-contract=off` or, with MSVC, `/fp:precise` at an
   instruction set without one), and both square roots are IEEE's
@@ -364,7 +358,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   equally far at the last of the M + 1 a width searches, the two walks may meet them in
   another order (within a leaf, or at coordinates equal along a split's axis) and keep
   different ones.
-- A device beam build's time widths (`cskGpuBeamMapBuild`) are `cskBeamMapBuild`'s bit for bit
+- A device beam build's time widths (a GPU beam map's build) are a CPU one's bit for bit
   under the same terms (`GpuBeamMap.BuildsTimeWidthsOnTheDevice`): both take the segment
   distance from `src/beam_widths.h` and settle a tie in time the same, but the CPU's Embree
   query and the device's walk (`range_walk`) meet beams in different orders, and the search's
@@ -373,7 +367,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   computed closest point of a beam may lie outside its segment's box by its coordinates'
   rounding, which the box's growth by the beam's radius covers unless the radius is smaller,
   so such a beam that near the search's radius may be culled by either.
-- Under `--use_fast_math` (mr-sanders' module flags), measured on driver 615.78.08 with
+- Under `--use_fast_math`, measured on driver 615.78.08 with
   OptiX 9.1 (commits c42f0c8, 9c02ed6):
   - fast math implies `-fmad=true`, and OptiX contracts differently at level 0 and at
     its default: the guide's emission (`guide::sample`, `aim`) differs by 1-2 ulps in

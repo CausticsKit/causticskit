@@ -1,8 +1,6 @@
-// The CPU photon map, a balanced kd-tree [Jen01c 2.2.2] over the split layout (Q17). Its nodes,
-// radii, widths and reach are mr-sanders' bits (tests/mrs/photon_map_ref.h) but where neighbours
-// tie in distance at the time widths' M + 1-th or images in time at their Np + 1-th (knn.h
-// time_width). The recursion runs level by level through parallel_for; disjoint ranges are
-// independent, so every schedule gives the same tree.
+// The CPU photon map, a balanced kd-tree [Jen01c 2.2.2] over nodes apart from records. The
+// recursion runs level by level through parallel_for; disjoint ranges are independent, so every
+// schedule gives the same tree.
 #include "photon_map.h"
 
 #include <causticskit/radius.h>
@@ -21,14 +19,11 @@
 #include "knn.h"
 #include "run_passes.h"
 
-CSK_API_NAMESPACE_BEGIN
+CSK_NAMESPACE_BEGIN
+namespace detail {
 
 namespace {
 
-using csk::PhotonNode;
-using csk::detail::Buffer;
-using csk::detail::kLeaf;
-using csk::detail::OverwriteBuffer;
 
 // The copies and fills of up to this many deposits (unsourced) run on the calling thread, so
 // a Global, PerQuery or Deposited build below it and kTreeTask wakes no worker: "The grainsize
@@ -73,7 +68,7 @@ template <class F> void for_level(CSKDeviceImpl* d, uint32_t n, uint32_t level, 
     }
     d->parallel_for(1u << level, [&](uint32_t j) {
         uint32_t lo, hi;
-        csk::detail::level_range(n, level, j, lo, hi);
+        level_range(n, level, j, lo, hi);
         fn(lo, hi);
     });
 }
@@ -83,21 +78,21 @@ template <class F> void for_top(uint32_t n, uint32_t levels, F const& fn) {
     for (uint32_t l = levels; l-- > 0;)
         for (uint32_t j = 0; j < 1u << l; ++j) {
             uint32_t lo, hi;
-            csk::detail::level_range(n, l, j, lo, hi);
+            level_range(n, l, j, lo, hi);
             fn(lo, hi);
         }
 }
 
-csk::detail::Bounds3f range_bounds(PhotonNode const* e, uint32_t lo, uint32_t hi) {
-    csk::detail::Bounds3f b;
+Bounds3f range_bounds(PhotonNode const* e, uint32_t lo, uint32_t hi) {
+    Bounds3f b;
     for (uint32_t i = lo; i < hi; ++i)
-        b = csk::detail::expand(b, e[i].pos);
+        b = expand(b, e[i].pos);
     return b;
 }
 
 // build_range's step [Jen01c 2.2.2]: a range's median along its widest axis is its
 // node; false for a leaf. `box`, if given, is the range's bounds.
-bool split(PhotonNode* e, uint32_t lo, uint32_t hi, csk::detail::Bounds3f const* box = nullptr) {
+bool split(PhotonNode* e, uint32_t lo, uint32_t hi, Bounds3f const* box = nullptr) {
     if (hi - lo <= kLeaf)
         return false;
     int const axis = (box ? *box : range_bounds(e, lo, hi)).max_extent();
@@ -119,22 +114,21 @@ constexpr uint32_t kWideLevels = 2;
 
 // range_bounds over the device's tasks: min and max do not round, and the chunks' boxes
 // join in order, so the box is the serial one.
-csk::detail::Bounds3f range_bounds(CSKDeviceImpl* d, PhotonNode const* e, uint32_t lo,
-                                   uint32_t hi) {
+Bounds3f range_bounds(CSKDeviceImpl* d, PhotonNode const* e, uint32_t lo, uint32_t hi) {
     uint32_t const n = hi - lo;
-    Buffer<csk::detail::Bounds3f> part(d);
+    Buffer<Bounds3f> part(d);
     part.resize(n / kChunk + 1, "photon map: bounds"); // the last may be left empty
     for_chunks(d, n, kSerialRange,
                [&](uint32_t a, uint32_t b) { part[a / kChunk] = range_bounds(e, lo + a, lo + b); });
-    csk::detail::Bounds3f box;
-    for (csk::detail::Bounds3f const& b : part)
+    Bounds3f box;
+    for (Bounds3f const& b : part)
         box = {(csk::min)(box.lo, b.lo), (csk::max)(box.hi, b.hi)};
     return box;
 }
 
 // Deposits [lo, hi)'s headers into e[lo, hi).
-void copy_headers(CSKPassImpl::Taken const& s, PhotonNode* e, uint32_t lo, uint32_t hi) {
-    s.each(lo, hi, [&](CSKPassImpl::Taken::Run const& x, uint32_t from, uint32_t to) {
+void copy_headers(Pass::Taken const& s, PhotonNode* e, uint32_t lo, uint32_t hi) {
+    s.each(lo, hi, [&](Pass::Taken::Run const& x, uint32_t from, uint32_t to) {
         std::memcpy(&e[from], x.headers + std::size_t{from - x.first} * sizeof(PhotonNode),
                     (to - from) * sizeof(PhotonNode));
     });
@@ -147,8 +141,8 @@ void copy_headers(CSKPassImpl::Taken const& s, PhotonNode* e, uint32_t lo, uint3
 // into the keys below p, equal to p, between, equal to q and above q. A median among the
 // equal keys is found; else rounds narrow to its part, which excludes p's and q's, until
 // nth_element can finish it. The chunks do not depend on the threads, nor does the order.
-void split_wide(CSKDeviceImpl* d, PhotonNode* e, CSKPassImpl::Taken const& s, uint32_t lo,
-                uint32_t hi, csk::detail::Bounds3f const* box = nullptr) {
+void split_wide(CSKDeviceImpl* d, PhotonNode* e, Pass::Taken const& s, uint32_t lo, uint32_t hi,
+                Bounds3f const* box = nullptr) {
     int const axis = (box ? *box : range_bounds(d, e, lo, hi)).max_extent();
     uint32_t const mid = lo + (hi - lo) / 2;
     uint32_t a = lo, b = hi;
@@ -197,14 +191,14 @@ void split_wide(CSKDeviceImpl* d, PhotonNode* e, CSKPassImpl::Taken const& s, ui
             } slot[kParts]; // a copy: the tasks' slots share cache lines
             for (uint32_t k = 0; k < kParts; ++k) {
                 uint32_t const i = at[kParts * c + k], r = s.run_of(i);
-                CSKPassImpl::Taken::Run const x = s.run(r);
+                Pass::Taken::Run const x = s.run(r);
                 slot[k] = {r, x.headers + std::size_t{i - x.first} * sizeof(PhotonNode),
                            x.headers + std::size_t{x.n} * sizeof(PhotonNode)};
             }
             for (uint32_t i = a + c * kChunk, end = std::min(b, i + kChunk); i < end; ++i) {
                 Slot& to = slot[part(e[i])];
                 if (to.next == to.end) {
-                    CSKPassImpl::Taken::Run const x = s.run(++to.run);
+                    Pass::Taken::Run const x = s.run(++to.run);
                     to = {to.run, x.headers, x.headers + std::size_t{x.n} * sizeof(PhotonNode)};
                 }
                 std::memcpy(to.next, &e[i], sizeof(PhotonNode));
@@ -227,8 +221,7 @@ void split_wide(CSKDeviceImpl* d, PhotonNode* e, CSKPassImpl::Taken const& s, ui
     e[mid].csk_axis = static_cast<uint16_t>(axis);
 }
 
-void build_range(PhotonNode* e, uint32_t lo, uint32_t hi,
-                 csk::detail::Bounds3f const* box = nullptr) {
+void build_range(PhotonNode* e, uint32_t lo, uint32_t hi, Bounds3f const* box = nullptr) {
     if (!split(e, lo, hi, box))
         return;
     uint32_t const mid = lo + (hi - lo) / 2;
@@ -274,7 +267,7 @@ void knn_radii(CSKDeviceImpl* d, PhotonNode* p, uint32_t n, uint32_t knn, float 
         Buffer<float> heap(d);
         heap.resize(std::min<uint64_t>(N, n), "photon map: neighbour heap"); // n at most found
         for (uint32_t i = lo; i < hi; ++i)
-            p[i].radius = std::sqrt(csk::detail::knn_radius2(p, n, i, N, cap2, heap.data()));
+            p[i].radius = std::sqrt(knn_radius2(p, n, i, N, cap2, heap.data()));
     });
 }
 
@@ -284,19 +277,19 @@ void knn_radii(CSKDeviceImpl* d, PhotonNode* p, uint32_t n, uint32_t knn, float 
 // holds) or fails there or here, of which d is warned: `radii` finds the same.
 bool knn_radii(CSKDeviceImpl* d, CSKDeviceImpl* gpu, PhotonNode* p, uint32_t n, uint32_t knn,
                float cap2) {
-    if (n == 0 || knn >= csk::detail::kKnnHeap)
+    if (n == 0 || knn >= kKnnHeap)
         return false;
     try {
-        csk::detail::OverwriteBuffer<float> radii(d);
+        OverwriteBuffer<float> radii(d);
         radii.resize_for_overwrite(n, "photon map: radii");
-        csk::detail::gpu_knn_radii(gpu, p, n, knn, cap2, radii.data());
+        gpu_knn_radii(gpu, p, n, knn, cap2, radii.data());
         float const* const r = radii.data();
         for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
             for (uint32_t i = lo; i < hi; ++i)
                 p[i].radius = r[i];
         });
         return true;
-    } catch (csk::detail::Failure const& f) {
+    } catch (Failure const& f) {
         d->warn(f.code, f.what());
     } catch (std::bad_alloc const&) {
         d->warn(CSK_ERROR_OUT_OF_MEMORY, "photon map: radii");
@@ -309,8 +302,8 @@ bool knn_radii(CSKDeviceImpl* d, CSKDeviceImpl* gpu, PhotonNode* p, uint32_t n, 
 // time_width where it finds a width; any other deposit's radius is its Knn radius (knn_radius2;
 // knn_radii's loop where none is timed), unless already found `on_gpu`. Times, where given, are
 // flagged before the loop writes their h.
-void radii(CSKDeviceImpl* d, PhotonNode* p, csk::PhotonTime* times, uint32_t n, uint32_t knn,
-           float cap2, bool on_gpu) {
+void radii(CSKDeviceImpl* d, PhotonNode* p, PhotonTime* times, uint32_t n, uint32_t knn, float cap2,
+           bool on_gpu) {
     Buffer<uint8_t> timed(d);
     uint32_t n_timed = 0;
     if (times) {
@@ -323,33 +316,33 @@ void radii(CSKDeviceImpl* d, PhotonNode* p, csk::PhotonTime* times, uint32_t n, 
             knn_radii(d, p, n, knn, cap2);
         return;
     }
-    uint64_t const N = csk::detail::time_neighbours(knn, n_timed), kept = uint64_t{knn} + 1;
+    uint64_t const N = time_neighbours(knn, n_timed), kept = uint64_t{knn} + 1;
     uint64_t const room = std::min<uint64_t>(N, n_timed); // n_timed at most found
     for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
         Buffer<float> heap(d);
-        Buffer<csk::detail::TimeNeighbour> nb(d);
-        Buffer<csk::detail::TimeImage> images(d);
+        Buffer<TimeNeighbour> nb(d);
+        Buffer<TimeImage> images(d);
         if (!on_gpu)
             heap.resize(std::min<uint64_t>(kept, n), "photon map: neighbour heap");
         nb.resize(room, "photon map: time neighbours");
         images.resize(std::min(kept, room), "photon map: time neighbours");
         for (uint32_t i = lo; i < hi; ++i) {
             float r2;
-            if (timed[i] && csk::detail::time_width(
+            if (timed[i] && time_width(
                                 p, n, i, times, [&](uint32_t j) { return timed[j] != 0; }, N, kept,
                                 cap2, nb.data(), images.data(), r2, times[i].h))
                 p[i].radius = std::sqrt(r2);
             else if (!on_gpu)
-                p[i].radius = std::sqrt(csk::detail::knn_radius2(p, n, i, kept, cap2, heap.data()));
+                p[i].radius = std::sqrt(knn_radius2(p, n, i, kept, cap2, heap.data()));
         }
     });
 }
 
-// PLAN.md 3.3: v1 defines time widths for Knn only, so the pass is not taken.
-void refuse_timed(CSKPassImpl const& pass, CSKRadiusDesc const& radius) {
+// Time widths are defined for Knn only, so the pass is not taken.
+void refuse_timed(Pass const& pass, CSKRadiusDesc const& radius) {
     if (pass.desc.timed && radius.policy != CSK_RADIUS_KNN)
-        throw csk::detail::Failure(CSK_ERROR_UNSUPPORTED,
-                                   "cskPhotonMapBuild: timed deposits take the Knn policy only");
+        throw Failure(CSK_ERROR_UNSUPPORTED,
+                      "cskPhotonMapBuild: timed deposits take the Knn policy only");
 }
 
 // A build's phases, timed in this order; they sum to "photon_map.build_seconds".
@@ -360,8 +353,47 @@ constexpr char const* kPhases[] = {"photon_map.take_seconds",    "photon_map.cop
 
 } // namespace
 
-void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
-                             [[maybe_unused]] CSKDeviceImpl* gpu) {
+void check_radius(CSKRadiusDesc const* r) {
+    auto const check = [](bool ok, char const* message) {
+        if (!ok)
+            throw Failure(CSK_ERROR_INVALID_ARGUMENT, message);
+    };
+    check(r && r->size >= sizeof(CSKRadiusDesc),
+          "CSKRadiusDesc: not initialized by cskRadiusDescInit");
+    check(r->policy >= CSK_RADIUS_KNN && r->policy <= CSK_RADIUS_DEPOSITED,
+          "CSKRadiusDesc: unknown policy");
+    check(r->knn >= 1 && r->max_radius > 0.0f, "CSKRadiusDesc: knn < 1 or max_radius <= 0");
+    if (r->policy == CSK_RADIUS_GLOBAL)
+        check(r->r0 > 0.0f && r->r0 < 3.40282347e38f && r->alpha > 0.0f && r->alpha <= 1.0f &&
+                  (r->dims == 2 || r->dims == 3),
+              "CSKRadiusDesc: Global needs 0 < r0 < inf, 0 < alpha <= 1, dims 2 or 3");
+}
+
+void check_build(Object const& map, Store const* store, CSKRadiusDesc const* radius,
+                 char const* what) {
+    check_store(map, store, what);
+    check_radius(radius);
+}
+
+CpuPhotonMap::CpuPhotonMap(CSKDeviceImpl* d, CSKDeviceImpl* knn)
+    : CSKPhotonMapImpl(d), knn_(knn), nodes_(d), records_(d), times_(d) {
+    if (knn_)
+        retain(knn_);
+}
+
+CpuPhotonMap::~CpuPhotonMap() {
+    if (knn_)
+        release(knn_);
+}
+
+void CpuPhotonMap::build(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* radius) {
+    clear();
+    check_build(*this, store, radius, "cskPhotonMapBuild");
+    build(static_cast<CpuStore<CSKPhotonDepositsImpl>&>(*store).p, *radius);
+}
+
+void CpuPhotonMap::build(Pass& pass, CSKRadiusDesc const& radius) {
+    [[maybe_unused]] CSKDeviceImpl* const gpu = knn_;
     policy_ = radius.policy;
     try {
         refuse_timed(pass, radius);
@@ -375,8 +407,8 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
             phase[k++] = std::chrono::duration<double>(now - t).count();
             t = now;
         };
-        csk::detail::FtzScope const ftz; // the serial steps' mode, as every task's
-        CSKPassImpl::Taken taken = pass.take();
+        FtzScope const ftz; // the serial steps' mode, as every task's
+        Pass::Taken taken = pass.take();
         taken.index();
         lap();
         uint32_t const n = taken.n;
@@ -399,30 +431,30 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
                 // 0 is never found and inf takes the query's; NaN would hide its whole range
                 // from the walk, and a negative radius squares to a positive one.
                 else if (policy == CSK_RADIUS_DEPOSITED && !(p[i].radius >= 0.0f))
-                    throw csk::detail::Failure(CSK_ERROR_INVALID_ARGUMENT,
-                                               "cskPhotonMapBuild: a Deposited radius is NaN or "
-                                               "negative");
+                    throw Failure(CSK_ERROR_INVALID_ARGUMENT,
+                                  "cskPhotonMapBuild: a Deposited radius is NaN or "
+                                  "negative");
             }
         });
         record_bytes_ = pass.desc.record_bytes;
         lap();
 
         // The root's box: its split's, and the walk's start.
-        csk::detail::Bounds3f const box =
-            n >= kWide ? range_bounds(device, p, 0, n) : range_bounds(p, 0, n);
-        lo_ = n ? box.lo : csk::Vec3f(csk::detail::kInfinity);
-        hi_ = n ? box.hi : csk::Vec3f(-csk::detail::kInfinity);
+        Bounds3f const box = n >= kWide ? range_bounds(device, p, 0, n) : range_bounds(p, 0, n);
+        lo_ = n ? box.lo : Vec3f(kInfinity);
+        hi_ = n ? box.hi : Vec3f(-kInfinity);
         uint32_t levels = 0;
         while (n >> levels >= kTreeTask)
             ++levels;
-        // Knn takes split alone, for mr-sanders' bits. The pass's headers, copied, are the scratch.
+        // Knn takes split alone, keeping its maps as at 0.5.0: split_wide orders the leaves
+        // otherwise, and so timed radii at ties. The pass's headers, copied, are the scratch.
         bool const knn = policy == CSK_RADIUS_KNN;
         for (uint32_t l = 0; l < levels; ++l) {
-            csk::detail::Bounds3f const* const b = l ? nullptr : &box;
+            Bounds3f const* const b = l ? nullptr : &box;
             if (!knn && l < kWideLevels && n >> l >= kWide)
                 for (uint32_t r = 0; r < 1u << l; ++r) {
                     uint32_t lo, hi;
-                    csk::detail::level_range(n, l, r, lo, hi);
+                    level_range(n, l, r, lo, hi);
                     split_wide(device, p, taken, lo, hi, b);
                 }
             else
@@ -434,12 +466,12 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
         // loads are independent; csk_reach, set by reach_range on a range's middle only, zeroed.
         std::size_t const rb = record_bytes_;
         OverwriteBuffer<uint8_t> records(device);
-        OverwriteBuffer<csk::PhotonTime> times(device);
+        OverwriteBuffer<PhotonTime> times(device);
         records.resize_for_overwrite(n * rb, "photon map: records");
         times.resize_for_overwrite(pass.desc.timed ? n : 0, "photon map: times");
         auto const payload = [&](uint32_t i) {
             uint32_t const s = source(p[i]);
-            CSKPassImpl::Taken::Run const x = taken.run(taken.run_of(s));
+            Pass::Taken::Run const x = taken.run(taken.run_of(s));
             if (rb)
                 std::memcpy(records.data() + i * rb, x.records + (s - x.first) * rb, rb);
             if (!times.empty())
@@ -493,56 +525,42 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
     }
 }
 
-void CSKPhotonMapImpl::run(CSKPassImpl& pass, CSKRadiusDesc const& radius, uint64_t count,
-                           CSKPhotonRangeFunction trace, CSKPhotonRangeFunction use, void* user) {
+void CpuPhotonMap::run(CSKPhotonDepositsImpl* store, CSKRadiusDesc const* r, uint64_t count,
+                       CSKRangeFunction trace, CSKRangeFunction use, void* user) {
+    clear();
+    check_build(*this, store, r, "cskPhotonMapRunPasses");
+    if (!trace || !use)
+        throw Failure(CSK_ERROR_INVALID_ARGUMENT, "cskPhotonMapRunPasses: null function");
+    Pass& pass = static_cast<CpuStore<CSKPhotonDepositsImpl>&>(*store).p;
+    CSKRadiusDesc const& radius = *r;
     refuse_timed(pass, radius);
     // A Knn radius depends on the other deposits stored, so a range's map would give a
-    // different estimate: such a run fails as a whole (PLAN.md 7).
-    csk::detail::run_passes(
+    // different estimate: such a run fails as a whole.
+    run_passes(
         *device, pass.run_photons, pass.retrying, radius.policy != CSK_RADIUS_KNN, count,
         [&] { clear(); }, [&](uint64_t a, uint64_t b) { trace(user, a, b); },
         [&] { build(pass, radius); }, [&](uint64_t a, uint64_t b) { use(user, a, b); });
 }
 
-CSKPhotonMapData CSKPhotonMapImpl::data() const {
+CSKPhotonMapData CpuPhotonMap::data() const {
     return {reinterpret_cast<CSKPhotonHeader const*>(nodes_.data()),
             records_.data(),
+            nullptr,
             reinterpret_cast<CSKPhotonTime const*>(times_.empty() ? nullptr : times_.data()),
             static_cast<uint32_t>(nodes_.size()),
             record_bytes_,
-            generation_};
+            generation_,
+            0,
+            {lo_.x, lo_.y, lo_.z},
+            {hi_.x, hi_.y, hi_.z}};
 }
 
-void CSKPhotonMapImpl::gather(CSKQuery const& q, CSKKernel k, CSKGatherFunction visit,
-                              void* user) const {
-    csk::PhotonMapView<uint8_t> const m{nodes_.data(),
-                                        records_.data(),
-                                        times_.empty() ? nullptr : times_.data(),
-                                        static_cast<uint32_t>(nodes_.size()),
-                                        lo_,
-                                        hi_};
-    csk::Query query;
-    query.x = {q.x[0], q.x[1], q.x[2]};
-    query.u = q.u;
-    query.r = q.r;
-    query.time = q.time;
-    csk::gather(m, query, k == CSK_KERNEL_CONE ? csk::Kernel::Cone : csk::Kernel::Uniform,
-                [&](uint32_t i, float w) { visit(user, i, w); });
-}
-
-void CSKPhotonMapImpl::clear() noexcept {
-    generation_ = csk::detail::next_generation();
+void CpuPhotonMap::clear() noexcept {
+    generation_ = next_generation();
     discard();
 }
 
-void CSKPhotonMapImpl::bounds(float lo[3], float hi[3]) const {
-    for (int a = 0; a < 3; ++a) {
-        lo[a] = lo_[a];
-        hi[a] = hi_[a];
-    }
-}
-
-CSKPhotonMapImpl::Arrays CSKPhotonMapImpl::receive(uint32_t n, uint32_t record_bytes, bool timed) {
+CpuPhotonMap::Arrays CpuPhotonMap::receive(uint32_t n, uint32_t record_bytes, bool timed) {
     clear();
     nodes_.resize_for_overwrite(n, "photon map: nodes");
     records_.resize_for_overwrite(std::size_t{n} * record_bytes, "photon map: records");
@@ -551,21 +569,22 @@ CSKPhotonMapImpl::Arrays CSKPhotonMapImpl::receive(uint32_t n, uint32_t record_b
     return {nodes_.data(), records_.data(), timed ? times_.data() : nullptr};
 }
 
-void CSKPhotonMapImpl::take(float const lo[3], float const hi[3], CSKRadiusPolicy policy,
-                            uint32_t generation) noexcept {
-    lo_ = csk::Vec3f(lo[0], lo[1], lo[2]);
-    hi_ = csk::Vec3f(hi[0], hi[1], hi[2]);
+void CpuPhotonMap::take(float const lo[3], float const hi[3], CSKRadiusPolicy policy,
+                        uint32_t generation) noexcept {
+    lo_ = Vec3f(lo[0], lo[1], lo[2]);
+    hi_ = Vec3f(hi[0], hi[1], hi[2]);
     policy_ = policy;
     generation_ = generation;
 }
 
-void CSKPhotonMapImpl::discard() noexcept {
-    lo_ = csk::Vec3f(csk::detail::kInfinity);
-    hi_ = csk::Vec3f(-csk::detail::kInfinity);
+void CpuPhotonMap::discard() noexcept {
+    lo_ = Vec3f(kInfinity);
+    hi_ = Vec3f(-kInfinity);
     nodes_.reset();
     records_.reset();
     times_.reset();
     record_bytes_ = 0;
 }
 
-CSK_API_NAMESPACE_END
+} // namespace detail
+CSK_NAMESPACE_END
