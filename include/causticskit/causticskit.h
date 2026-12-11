@@ -400,11 +400,13 @@ typedef struct CSKEmitter {
 } CSKEmitter;
 
 /* A caster of infinite radius is the whole sphere around each light, a light's Pair a direction
-   histogram over it (csk::guide::aim) and an infinite light's a positional one over the scene
-   (aim_infinite); with id 0xFFFFFFFF (csk::kNone), one such caster and each light's power as its
-   weight, the guide needs no casters and its first pass samples as Power's. */
+   histogram over it (csk::guide::aim) and a directional light's a positional one over the scene
+   (aim_infinite). With id 0xFFFFFFFF (csk::kNone) as the only caster and each light's power as
+   its weight, the guide needs no casters: its first pass picks lights as Power does, each
+   light's directions uniform over its sphere. */
 typedef struct CSKCaster {
-    uint32_t id; /* the host's id, which a Pairs photon's first hit must be; 0xFFFFFFFF: any */
+    uint32_t id; /* the host's id, which a Pairs photon's first hit must be; 0xFFFFFFFF: any, for
+                    the only caster */
     float center[3];
     float radius; /* >= 0, or INFINITY */
 } CSKCaster;

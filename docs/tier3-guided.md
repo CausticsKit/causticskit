@@ -56,7 +56,8 @@ cone. This page covers them.
    - **The first-hit test.** Pairs' cones overlap, so CK20 rejects rather than accounts for
      the overlap (§4.1, Fig. 5). The walk traces the photon's first ray, and if the first
      surface hit is not caster `l.target` (your id from `CSKCaster::id`), the photon stores
-     nothing and ends. Each light path is then counted by its own pair only. S0's walk
+     nothing and ends; `l.target` kNone, the only caster, takes any hit. Each light path is
+     then counted by its own pair only. S0's walk
      drops those photons without a test, because it stores only after a mirror bounce; a
      scene with several casters needs the test.
    - `l.id` goes into the record (`csk::RgbPhoton::guide`, or your own field) so that a

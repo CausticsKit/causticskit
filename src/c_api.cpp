@@ -588,6 +588,7 @@ CSK_API bool cskGpuGuideUpdate(CSKGpuGuide g, uint32_t pass) CSK_NOEXCEPT {
     if (!g)
         return false;
     return guarded(g->device, false, [&] {
+        check(pass >= 1, "cskGpuGuideUpdate: pass < 1");
         g->update(pass);
         return true;
     });

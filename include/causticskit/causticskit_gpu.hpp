@@ -273,7 +273,7 @@ class Guide : public Handle<CSKGpuGuide, cskRetainGpuGuide, cskReleaseGpuGuide> 
                 uint32_t parts = CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK) {
         return cskGpuGuideUpload(get(), g.get(), parts);
     }
-    // Device pointers, valid until the next upload.
+    // Device pointers, valid until the next upload or update.
     guide::GuideView view() const {
         CSKGuideData d{};
         return cskGpuGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};

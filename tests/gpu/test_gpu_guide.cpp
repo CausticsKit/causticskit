@@ -532,9 +532,11 @@ float differs(Table const& a, Table const& b) {
 // cskGpuGuideUpdate is cskGuideUpdate of the same credits [CK20 eqs. 6-7]: from a fresh guide
 // with none, the priors; then with the visibility a CPU pass learned, over passes with credits
 // and one without. The tables agree but for one sum's order (within 1e-6), the feedback tables
-// are zeroed, the generation is new, and an update allocates nothing. Each of the visibility's
-// upload's allocations refused leaves the guide empty. Refused: no visibility (or one an emission
-// upload dropped), a Power guide, feedback tables of other cells.
+// are zeroed, the generation is new, and an update allocates nothing; so too at 128 x 128 cells a
+// pair, where CUB's reductions span blocks and the marginal's 512 rows two of build_cdf_1d's.
+// Each of the visibility's upload's allocations refused leaves the guide empty; after an update,
+// the CPU guide's visibility is not copied again. Refused: pass 0, no visibility (or one an
+// emission upload dropped), feedback tables of other cells. A Power guide's update does nothing.
 TEST(GpuGuide, UpdatesAsTheCpuDoes) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -585,11 +587,30 @@ TEST(GpuGuide, UpdatesAsTheCpuDoes) {
                   cudaSuccess);
         EXPECT_EQ(fb, std::vector<uint64_t>(fb.size(), 0));
     }
+    ASSERT_TRUE(host_error()); // so a copy would fail
+    EXPECT_TRUE(gg.upload(want, CSK_GPU_GUIDE_VISIBILITY));
+    EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+    {
+        csk::Guide big = built(cpu, 128);
+        csk::gpu::Guide gb(gdev);
+        ASSERT_TRUE(gb.upload(big, kAll));
+        uint32_t const nb = big.feedback().n;
+        for (uint32_t pass = 1; pass < 3; ++pass) {
+            std::vector<Credit> const c = credits(nb, 1u << 16, 20 + pass);
+            Credited const on_device(gb, c, s);
+            ASSERT_TRUE(gb.update(pass));
+            add(big, c);
+            ASSERT_TRUE(big.update(pass));
+            EXPECT_LE(differs(table(data(gb), true), table(data(big), false)), 1e-6f);
+        }
+    }
 
     auto const refused = [&](csk::gpu::Guide& g) {
         EXPECT_FALSE(g.update(5));
         EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_OPERATION);
     };
+    EXPECT_FALSE(gg.update(0));
+    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
     ASSERT_TRUE(want.update(5));
     ASSERT_TRUE(gg.upload(want, CSK_GPU_GUIDE_EMISSION)); // drops the visibility
     refused(gg);
@@ -606,7 +627,7 @@ TEST(GpuGuide, UpdatesAsTheCpuDoes) {
     ASSERT_TRUE(power.build(csk::GuideDesc::power(em.data(), 1, &one)));
     csk::gpu::Guide powered(gdev);
     ASSERT_TRUE(powered.upload(power, kAll));
-    refused(powered);
+    EXPECT_TRUE(powered.update(5));
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 

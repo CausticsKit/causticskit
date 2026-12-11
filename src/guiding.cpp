@@ -160,6 +160,9 @@ void CSKGuideImpl::build(CSKGuideDesc const& desc) {
             check(csk::detail::is_finite(k.center[0]) && csk::detail::is_finite(k.center[1]) &&
                       csk::detail::is_finite(k.center[2]) && k.radius >= 0.0f,
                   "CSKGuideDesc: a caster's center is not finite, or its radius not >= 0");
+            // Else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1].
+            check(k.id != csk::kNone || desc.n_casters == 1,
+                  "CSKGuideDesc: a caster with id kNone is not the only one");
         }
         for (uint64_t i = 0; i < n; ++i)
             check(csk::detail::is_finite(desc.weights[i]) && desc.weights[i] >= 0.0f,
@@ -211,7 +214,8 @@ void CSKGuideImpl::build(CSKGuideDesc const& desc) {
                 p->light = desc.emitters[e].light;
                 p->target = k.id;
                 std::memcpy(p->center, k.center, sizeof p->center);
-                p->radius = k.radius;
+                // The headers test < 0, which a host's -ffinite-math-only keeps.
+                p->radius = csk::detail::is_finite(k.radius) ? k.radius : -1.0f;
                 p->prior = desc.weights[e * n_casters + c] / running;
                 p->infinite = desc.emitters[e].infinite != 0;
                 ++p;

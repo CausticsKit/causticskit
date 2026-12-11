@@ -275,11 +275,12 @@ CSK_API bool cskGpuGuideDiscard(CSKGpuGuide guide) CSK_NOEXCEPT;
 /* cskGuideUpdate on the copy, for a host whose credits stay on the device: after the work queued
    on the stream before it, folds the feedback tables into the visibility and the table [CK20
    eqs. 6-7] and zeroes them, then syncs to read the table's integral, which the views take by
-   value. The copy's generation is then its own, which a later upload of the CPU guide replaces.
-   The table is the CPU's fold of the same credits but for the order of one sum, in its last
-   bits. Refused (CSK_ERROR_INVALID_OPERATION) without a Pairs emission, its visibility, and
-   feedback tables of its cells. A failed update leaves the copy without emission and
-   visibility. */
+   value, so a view taken before it is stale. The copy's generation is then its own, which a
+   later upload of the CPU guide replaces. The table is the CPU's fold of the same credits but
+   for the order of one sum, in its last bits. A Power copy's does nothing, as the CPU's.
+   Refused: pass < 1 (CSK_ERROR_INVALID_ARGUMENT); without an emission, or without a Pairs one's
+   visibility and feedback tables of its cells (CSK_ERROR_INVALID_OPERATION). A failed update
+   leaves the copy without emission and visibility. */
 CSK_API bool cskGpuGuideUpdate(CSKGpuGuide guide, uint32_t pass) CSK_NOEXCEPT;
 
 /* ---------------------------------------------------------------- deposits */

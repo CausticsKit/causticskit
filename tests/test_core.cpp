@@ -1181,10 +1181,11 @@ TEST(Math, FrameAndDisksMatchMrs) {
     }
 }
 
+// Up to kCdfBlock values, the most build_cdf_1d sums serially.
 TEST(Math, Cdf1dMatchesMrs) {
     Rng rng{20};
     for (int set = 0; set < 2000; ++set) {
-        int const n = 1 + set % 40;
+        int const n = set % 100 == 99 ? detail::kCdfBlock : 1 + set % 40;
         auto const size = static_cast<size_t>(n);
         std::vector<float> f(size), c1(size + 1), c2(size + 1);
         for (float& x : f)
@@ -1218,6 +1219,29 @@ TEST(Math, Cdf1dMatchesMrs) {
                       mrs::upper_bound_index(c2.data(), n + 1, u));
         }
     }
+}
+
+// Past kCdfBlock values, FABsum's order [Blanchard, Higham and Mary 2020]: the integral within
+// (kCdfBlock + 1) u of the exact sum, and each value about twice that, where a serial float
+// sum's error grows with n.
+TEST(Math, Cdf1dSumsInBlocks) {
+    Rng rng{21};
+    int const n = 1 << 18;
+    auto const size = static_cast<size_t>(n);
+    std::vector<float> f(size), cdf(size + 1);
+    for (float& x : f)
+        x = rng.log_in(-3.0f, 3.0f);
+    float integral;
+    detail::build_cdf_1d(f.data(), n, cdf.data(), integral);
+    std::vector<double> exact(size + 1, 0.0);
+    for (size_t i = 0; i < size; ++i)
+        exact[i + 1] = exact[i] + static_cast<double>(f[i] / static_cast<float>(n));
+    double const u = std::ldexp(1.0, -24), bound = (detail::kCdfBlock + 1) * u;
+    EXPECT_LE(std::abs(static_cast<double>(integral) - exact[size]) / exact[size], bound);
+    for (size_t i = 0; i <= size; ++i)
+        ASSERT_LE(std::abs(static_cast<double>(cdf[i]) - exact[i] / exact[size]),
+                  2.0 * bound + 2.0 * u)
+            << i;
 }
 
 TEST(Math, StreamPickMatchesMrs) {

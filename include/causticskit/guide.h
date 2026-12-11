@@ -41,10 +41,10 @@ enum class Kind : uint32_t {
 
 // One (light, caster) pair [CK20 4.1].
 struct Pair {
-    uint32_t light;  // the host's light id
-    uint32_t target; // the host's caster id, for the first-hit test
-    Vec3f center;    // the caster's bounding sphere
-    float radius;
+    uint32_t light;    // the host's light id
+    uint32_t target;   // the host's caster id, for the first-hit test; kNone: none
+    Vec3f center;      // the caster's bounding sphere
+    float radius;      // < 0: the whole sphere, a caster of infinite radius
     float prior;       // its share, normalised over the pairs [CK20 4.2]
     uint32_t infinite; // an infinite light: a disk over the caster, from outside the scene
 };
@@ -67,7 +67,7 @@ struct GuideView {
 struct Sample {
     uint32_t light = kNone;  // the host's light id; kNone: no photon
     uint32_t id = kNone;     // the feedback cell (Pairs); kNone where nothing learns
-    uint32_t target = kNone; // Pairs: the caster the first hit must be
+    uint32_t target = kNone; // Pairs: the caster the first hit must be; kNone: any
     bool infinite = false;
     Vec2f u_point;        // for the host's point (or, infinite, direction) on the light
     Vec2f u_dir;          // Pairs: the point in the cell's tile; Power: passes through
@@ -125,19 +125,20 @@ struct Aim {
 };
 
 // A local light's photon from light_point: a direction uniform in solid angle over the
-// cone to the caster's bounds, or the whole sphere from inside them [CK20 4.3]. An infinite
-// caster's sphere is in a fixed world frame, so that a cell is one set of directions from
-// every point of the light. The host offsets the origin off its emitter.
+// cone to the caster's bounds [CK20 4.3], or, which CK20 does not treat, the whole sphere from
+// inside them. A whole-sphere caster's sphere is in a fixed world frame, so that a cell is one
+// set of directions from every point of the light. The host offsets the origin off its emitter.
 CSK_HD inline Aim aim(GuideView const& g, Sample const& s, Vec3f light_point) {
     Pair const& pr = g.pairs[s.id / g.cells];
+    bool const whole = pr.radius < 0.f;
     Vec3f const to_c = pr.center - light_point;
     float const dist = length(to_c);
     float cone = 2.f; // 1 - cos of its half angle
-    if (dist > pr.radius) {
+    if (!whole && dist > pr.radius) {
         float const s2 = (pr.radius / dist) * (pr.radius / dist);
         cone = s2 / (1.f + std::sqrt(1.f - s2));
     }
-    bool const fixed = !(dist > 0.f) || !detail::is_finite(pr.radius);
+    bool const fixed = whole || !(dist > 0.f);
     float const cos_t = 1.f - s.u_dir.x * cone;
     float const sin_t = std::sqrt((detail::max)(0.f, 1.f - cos_t * cos_t));
     float const phi = two_pi<float> * s.u_dir.y;
@@ -151,11 +152,12 @@ CSK_HD inline Aim aim(GuideView const& g, Sample const& s, Vec3f light_point) {
 }
 
 // An infinite light's photon along `dir`: through a disk over the caster, or over the scene's
-// bounding sphere for an infinite caster, from outside that sphere.
+// bounding sphere for a whole-sphere caster, from outside that sphere. The disk turns with dir,
+// so a cell is one place in the scene only for a directional light.
 CSK_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, Vec3f scene_center,
                                float scene_radius) {
     Pair const& pr = g.pairs[s.id / g.cells];
-    bool const scene = !detail::is_finite(pr.radius);
+    bool const scene = pr.radius < 0.f;
     Vec3f const center = scene ? scene_center : pr.center;
     float const radius = scene ? scene_radius : pr.radius;
     Vec2f const d = detail::concentric_disk_sample(s.u_dir) * radius;

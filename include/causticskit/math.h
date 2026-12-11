@@ -182,18 +182,42 @@ CSK_HD inline Vec2f concentric_disk_sample(Vec2f u) {
     return {r * std::cos(phi), r * std::sin(phi)};
 }
 
+// build_cdf_1d sums blocks of kCdfBlock values in float and the blocks' totals in double:
+// FABsum [Blanchard, Higham and Mary 2020], whose error does not grow with n, and whose blocks a
+// device sums in parallel (cskGpuGuideUpdate). Up to kCdfBlock values it is the serial sum.
+constexpr int kCdfBlock = 256;
+
+// The block from lo: cdf[i + 1] = (f[lo] + ... + f[i]) / n.
+CSK_HD inline void cdf_block(float const* f, int n, float* cdf, int lo) {
+    int const hi = (min)(lo + kCdfBlock, n);
+    float s = 0.0f;
+    for (int i = lo; i < hi; ++i)
+        cdf[i + 1] = s = s + f[i] / static_cast<float>(n);
+}
+
+// cdf[i] from its block's sum and the blocks' before it.
+CSK_HD inline float cdf_value(float sum, double before, float func_int, int i, int n) {
+    return func_int > 0.0f ? static_cast<float>(before + static_cast<double>(sum)) / func_int
+                           : static_cast<float>(i) / static_cast<float>(n);
+}
+
 // One piecewise-constant row over caller storage; `cdf` has n + 1 entries.
 CSK_HD inline void build_cdf_1d(float const* f, int n, float* cdf, float& func_int) {
     cdf[0] = 0.0f;
-    for (int i = 0; i < n; ++i)
-        cdf[i + 1] = cdf[i] + f[i] / static_cast<float>(n);
-    func_int = cdf[n];
-    if (func_int > 0.0f)
-        for (int i = 1; i <= n; ++i)
-            cdf[i] /= func_int;
-    else
-        for (int i = 1; i <= n; ++i)
-            cdf[i] = static_cast<float>(i) / static_cast<float>(n);
+    double total = 0.0;
+    for (int lo = 0; lo < n; lo += kCdfBlock) {
+        cdf_block(f, n, cdf, lo);
+        total += static_cast<double>(cdf[(min)(lo + kCdfBlock, n)]);
+    }
+    func_int = static_cast<float>(total);
+    double before = 0.0;
+    for (int lo = 0; lo < n; lo += kCdfBlock) {
+        int const hi = (min)(lo + kCdfBlock, n);
+        float const block = cdf[hi];
+        for (int i = lo + 1; i <= hi; ++i)
+            cdf[i] = cdf_value(cdf[i], before, func_int, i, n);
+        before += static_cast<double>(block);
+    }
 }
 
 // The first of n sorted values not less than x; std::lower_bound misbehaves in device code.

@@ -80,15 +80,19 @@ struct Refuser {
         refuse = persistent ? -1 : 0;
         return false;
     }
-    static void* alloc(void* u, void*, std::size_t bytes, std::size_t) {
+    // Memory aligned as asked and no more, as a pool may return it: below cudaMalloc's 256 B,
+    // that far past it.
+    static std::size_t pad(std::size_t alignment) { return alignment < 256 ? alignment : 0; }
+    static void* alloc(void* u, void*, std::size_t bytes, std::size_t alignment) {
         auto& r = *static_cast<Refuser*>(u);
         void* p = nullptr;
         if (!r.take())
             return nullptr;
-        if (cudaMalloc(&p, bytes) != cudaSuccess) {
+        if (cudaMalloc(&p, bytes + pad(alignment)) != cudaSuccess) {
             (void)cudaGetLastError();
             return nullptr;
         }
+        p = static_cast<unsigned char*>(p) + pad(alignment);
         if (r.dirty) {
             EXPECT_EQ(cudaMemset(p, 0xFF, bytes), cudaSuccess);
         }
@@ -97,9 +101,10 @@ struct Refuser {
         r.peak = std::max(r.peak, r.held);
         return p;
     }
-    static void free(void* u, void*, void* p, std::size_t bytes, std::size_t) {
+    static void free(void* u, void*, void* p, std::size_t bytes, std::size_t alignment) {
         auto& r = *static_cast<Refuser*>(u);
-        EXPECT_TRUE(cudaFree(p) == cudaSuccess || r.faulted);
+        EXPECT_TRUE(cudaFree(static_cast<unsigned char*>(p) - pad(alignment)) == cudaSuccess ||
+                    r.faulted);
         ++r.frees;
         r.held -= static_cast<int64_t>(bytes);
     }

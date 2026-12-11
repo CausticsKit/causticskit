@@ -1452,29 +1452,38 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
 **A guide without casters.**
 - **Why.** The fork's hybrid has no caster ids. The user (2026-12-10) accepted FG+'s structure, a light histogram then a direction histogram per light, ideally as CK20's pair table with each light's whole sphere of directions in place of a caster.
 - **How.** A `CSKCaster` of infinite radius, with no new kind or desc field:
-  - `aim` samples the whole sphere, CK20 4.3's case from inside the bounds. It does so in a fixed world frame, so that a cell is one set of directions from every point of an area light; the cone's frame turns with the point on the light.
-  - `aim_infinite` takes the scene's sphere as its disk.
-  - A caster id of `0xFFFFFFFF` means no first-hit test.
-  - The host passes the lights' powers as weights, so the first pass samples as Power. CK20's prior, Ω·S(p) [eqs. 1-2], means nothing here: Ω is 4π for every light.
+  - `aim` samples the whole sphere, as from inside a caster's bounds, a case CK20 4.3 does not treat. It does so in a fixed world frame, so that a cell is one set of directions from every point of an area light; the cone's frame turns with the point on the light.
+  - `aim_infinite` takes the scene's sphere as its disk. The disk turns with the direction, so a cell is one place in the scene only for a directional light.
+  - The build stores the infinite radius as -1, which the headers test: GCC's `-ffinite-math-only`, in a host's build of them, folds `is_finite` to true but keeps `< 0`.
+  - A caster id of `0xFFFFFFFF` means no first-hit test, so it must be the only caster: else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1].
+  - The host passes the lights' powers as weights, so the first pass picks lights as Power does. Each light's directions are uniform over its sphere, so a one-sided or spot light sends some of its photons where it emits nothing until the guide learns. With one target, CK20's prior Ω·S(p)·w [eqs. 1-2] has one Ω for every pair, so the powers stand for S·w.
   - The table's marginal over pairs is the light histogram, and each tile is a direction histogram over the sphere.
-- **Departures from CK20.** CK20 has casters; this replaces them, as the user decided. CK20 does not describe the frame inside the bounds; the fixed frame is ours. Finite casters keep their frame, so mr-sanders' guide is unchanged.
+- **Departures from CK20.** CK20 has casters; this replaces them, as the user decided. The whole sphere and its fixed frame are ours. Finite casters keep their frame, so mr-sanders' guide is unchanged.
+- **Open, for the user** (review GU1 M4): FG+ guides each light's own sampling domain instead (`PhotonGuiding.slang`). A whole-sphere pair could pass `u_dir` to the host's emission warp, as Power does, with the host dividing by `s.density`: its first pass is then exactly Power, and no photon leaves the back of a light; the host then computes the footprint [CK20 eq. 5] from its own pdf.
 - **Tested** (`Guide.AnInfiniteCasterIsEachLightsSphere`):
   - A pair a light, each with no target and the light's power share as its prior.
   - Lights picked by power (χ²).
   - A local light's directions the same, bit for bit, from two points of the light.
   - E[power_scale] 4π a local light, and the scene disk's area for an infinite one.
+  - The radius stored as -1; a kNone caster beside another refused (`Guide.RefusesInvalidDescs`).
 
 **The guide's update on the device** (`cskGpuGuideUpdate`).
 - **Why.** A host whose credits stay on the GPU, as the fork's hybrid does, learns with no host round trip. Before this, the credits were collected to the CPU, folded there, and the table uploaded every pass.
 - **How.**
-  - The upload part `CSK_GPU_GUIDE_VISIBILITY` copies the CPU guide's visibility [CK20 eq. 6] with the emission: 16 B a cell, plus CUB's scratch. mr-sanders' uploads do not ask for it, so they copy no more than before.
+  - The upload part `CSK_GPU_GUIDE_VISIBILITY` copies the CPU guide's visibility [CK20 eq. 6] with the emission: 16 B a cell, plus the fold's scratch, at a double's alignment, and kept while its size is. mr-sanders' uploads do not ask for it, so they copy no more than before.
   - The update queues its steps:
     - a kernel adds the feedback to the visibility and zeroes the feedback;
     - CUB reduces each channel's maximum and the visibility's sum;
-    - kernels blend eq. 7 into the table, build each row's CDF (a thread a row) and the marginal (one thread, serial as the CPU's).
-  - Each cell's arithmetic is the CPU's: no fused multiply-add, and FTZ as the CPU's `FtzScope`.
+    - kernels blend eq. 7 into the table, build each row's CDF (a thread a row) and the marginal in `build_cdf_1d`'s blocks (below).
+  - Each cell's arithmetic is the CPU's: no fused multiply-add, and FTZ for float as the CPU's `FtzScope`.
+  - `pass` < 1 is refused, and a Power copy's update does nothing, as the CPU's.
   - It then reads back the table's 4 B integral, which the views take by value.
-  - Only the visibility's sum is added in another order than the CPU's serial loop. The tables agree within 1e-6, and exactly for the priors.
+  - Only the visibility's sum is added in another order than the CPU's serial loop. The tables agree within 1e-6, and exactly for the priors; the review's probe found them equal bit for bit at 65k to 4M cells.
+- **The CDFs' sums** (`build_cdf_1d`, CPU and device): FABsum [Blanchard, Higham and Mary 2020], blocks of 256 values in float and their totals in double, whose error bound, (256 + 1)u, does not grow with n.
+  - Why: the marginal has a row per light and tile row, 262,144 at 16,384 lights, which one GPU thread summed serially in 48 ms, and whose serial float integral was 1.6e-3 off, a bias in every photon's power. Now 2.4e-7.
+  - Up to 256 values it is the serial sum, so mr-sanders' tables are unchanged.
+  - The device sums the blocks in parallel, one thread their totals, then a thread a value.
+  - Measured (the review's probe, one pair a light, 16 x 16 cells, RTX 4070 laptop GPU): an update at 256, 4,096 and 16,384 lights takes 0.19, 1.66 and 6.5 ms, against 0.80, 10.4 and 52.8 ms before and the CPU fold's 1.4, 23 and 93 ms on one core.
 - **Not done.**
   - xpu keeps the CPU's update; a download of a table learned on the device waits for a host that needs it.
   - An update that does not wait needs the integral in device memory, a change to the views, for M8's reorganisation.
@@ -1482,5 +1491,10 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
   - The first update of a fresh guide equals the CPU's, which is the priors.
   - After a CPU pass, three passes, one of them without credits, are the CPU's within 1e-6, with the feedback zeroed and a new generation.
   - An update allocates nothing, and each of the visibility upload's allocations, refused, leaves the guide empty.
-  - The refusals: no visibility, including one dropped by an emission upload; a Power guide; feedback tables of other cells.
+  - The refusals: pass 0; no visibility, including one dropped by an emission upload; feedback tables of other cells. A Power guide's update succeeds.
+  - At 128 x 128 cells a pair, 65,536 cells: CUB's reductions over blocks, and the marginal's 512 rows in two.
+  - After an update, an upload of the CPU guide's visibility copies nothing.
+  - `Math.Cdf1dSumsInBlocks`: the bound at 2^18 values; `Math.Cdf1dMatchesMrs` at 256.
+  - The tests' allocator returns memory aligned as asked and no more, so every GPU object's tests check the contract; at 4 B the update fails, as review GU1 H1 found.
+- **Not tested:** the update's failure path, which needs a CUDA error raised during it; a fault before it is refused at entry.
 

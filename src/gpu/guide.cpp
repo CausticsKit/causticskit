@@ -40,10 +40,10 @@ cudaStream_t stream(Gpu const& g) {
     return static_cast<cudaStream_t>(g.desc.stream);
 }
 
-// The visibility's allocation for n cells: 2n sums, the fold's three and its integral, then
-// CUB's scratch.
+// The visibility's allocation for n cells, of doubles: 2n sums, the fold's three and its
+// integral, then the fold's scratch.
 std::size_t scratch_at(std::size_t n) {
-    return aligned((2 * n + 4) * sizeof(double));
+    return (2 * n + 4) * sizeof(double);
 }
 
 } // namespace
@@ -102,10 +102,12 @@ void CSKGpuGuideImpl::upload(CSKGuideImpl const& cpu, uint32_t parts) {
             std::size_t const n = h.n_feedback, bytes = n * sizeof(double);
             csk::detail::GuideFold f{};
             f.n = h.n_feedback;
+            f.nv = static_cast<uint32_t>(h.table_nv);
             check_cuda(csk::detail::guide_fold(f, 0.0f, nullptr, scratch_bytes_, stream(g)),
                        "a GPU guide's fold");
-            visibility_.allocate(device, scratch_at(n) + scratch_bytes_, kAlign,
-                                 "a GPU guide's visibility");
+            if (visibility_.bytes() != scratch_at(n) + scratch_bytes_)
+                visibility_.allocate(device, scratch_at(n) + scratch_bytes_, alignof(double),
+                                     "a GPU guide's visibility");
             auto* const seen = static_cast<unsigned char*>(visibility_.get());
             for (CSKChannel c : {CSK_CHANNEL_SURFACE, CSK_CHANNEL_BEAM})
                 if (n)
@@ -195,6 +197,8 @@ csk::detail::GuideFold CSKGpuGuideImpl::fold() const {
 // The table's integral is read back for the views, which take it by value.
 void CSKGpuGuideImpl::update(uint32_t pass) {
     CSKGuideData const& d = emission_data_;
+    if (emission_.get() && d.kind == CSK_GUIDE_POWER)
+        return; // as cskGuideUpdate: Power learns nothing
     if (d.kind != CSK_GUIDE_PAIRS || !visibility_.get() || n_ != d.n_pairs * d.cells)
         throw csk::detail::Failure(CSK_ERROR_INVALID_OPERATION,
                                    "cskGpuGuideUpdate: no Pairs emission with its visibility, or "

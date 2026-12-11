@@ -204,7 +204,8 @@ struct GuideFold {
 };
 // Queues on `stream` CSKGuideImpl's fold with t (guiding.cpp), each cell's arithmetic the CPU's:
 // the feedback added to `seen` and zeroed, the table's func eq. 7's blend, and its CDFs. With
-// scratch null, only CUB's scratch bytes. A cudaError_t.
+// scratch null, only the scratch's bytes, CUB's or the marginal's block totals, at a double's
+// alignment. A cudaError_t.
 int guide_fold(GuideFold const& f, float t, void* scratch, std::size_t& bytes,
                void* stream) noexcept;
 

@@ -50,9 +50,36 @@ __global__ void rows_kernel(GuideFold f) {
     build_cdf_1d(f.func + r * nu, static_cast<int>(nu), f.cdf + r * (nu + 1), f.row_int[r]);
 }
 
-// The marginal over the rows, serial as the CPU's: a few thousand rows.
-__global__ void marginal_kernel(GuideFold f) {
-    build_cdf_1d(f.row_int, static_cast<int>(f.nv), f.marg_cdf, *f.marg_int);
+// The marginal over the rows in build_cdf_1d's order: a thread a block, one thread for the
+// blocks' totals, then a thread a value.
+__global__ void marginal_blocks_kernel(GuideFold f) {
+    uint32_t const lo = (blockIdx.x * blockDim.x + threadIdx.x) * uint32_t{kCdfBlock};
+    if (lo >= f.nv)
+        return;
+    if (lo == 0)
+        f.marg_cdf[0] = 0.0f;
+    cdf_block(f.row_int, static_cast<int>(f.nv), f.marg_cdf, static_cast<int>(lo));
+}
+
+__global__ void marginal_totals_kernel(GuideFold f, double* before) {
+    double total = 0.0;
+    for (uint32_t lo = 0; lo < f.nv; lo += kCdfBlock) {
+        before[lo / kCdfBlock] = total;
+        total += static_cast<double>(f.marg_cdf[(min)(lo + kCdfBlock, f.nv)]);
+    }
+    *f.marg_int = static_cast<float>(total);
+}
+
+__global__ void marginal_values_kernel(GuideFold f, double const* before) {
+    uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x + 1;
+    if (i > f.nv)
+        return;
+    f.marg_cdf[i] = cdf_value(f.marg_cdf[i], before[(i - 1) / kCdfBlock], *f.marg_int,
+                              static_cast<int>(i), static_cast<int>(f.nv));
+}
+
+uint32_t cdf_blocks(uint32_t n) {
+    return (n + kCdfBlock - 1) / kCdfBlock;
 }
 
 } // namespace
@@ -68,7 +95,7 @@ int guide_fold(GuideFold const& f, float t, void* scratch, std::size_t& bytes,
         cudaError_t e = cub::DeviceReduce::Max(nullptr, max_bytes, f.seen, f.sums, n, s);
         if (e == cudaSuccess)
             e = cub::DeviceReduce::Sum(nullptr, sum_bytes, v, f.sums + 2, n, s);
-        bytes = (max)(max_bytes, sum_bytes);
+        bytes = (max)((max)(max_bytes, sum_bytes), cdf_blocks(f.nv) * sizeof(double));
         return e;
     }
     take_kernel<<<blocks(2 * uint64_t{f.n}), kBlock, 0, s>>>(f.feedback, f.seen, 2 * f.n);
@@ -81,7 +108,11 @@ int guide_fold(GuideFold const& f, float t, void* scratch, std::size_t& bytes,
         return e;
     blend_kernel<<<blocks(f.n), kBlock, 0, s>>>(f, vis, t);
     rows_kernel<<<blocks(f.nv), kBlock, 0, s>>>(f);
-    marginal_kernel<<<1, 1, 0, s>>>(f);
+    // CUB is done with the scratch.
+    auto* const before = static_cast<double*>(scratch);
+    marginal_blocks_kernel<<<blocks(cdf_blocks(f.nv)), kBlock, 0, s>>>(f);
+    marginal_totals_kernel<<<1, 1, 0, s>>>(f, before);
+    marginal_values_kernel<<<blocks(f.nv), kBlock, 0, s>>>(f, before);
     return cudaPeekAtLastError();
 }
 

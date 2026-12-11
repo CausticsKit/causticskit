@@ -314,6 +314,7 @@ TEST(Guide, AnInfiniteCasterIsEachLightsSphere) {
     for (uint32_t p = 0; p < 3; ++p) {
         EXPECT_EQ(d.pairs[p].light, em[p].light);
         EXPECT_EQ(d.pairs[p].target, csk::kNone);
+        EXPECT_LT(d.pairs[p].radius, 0.0f); // the whole sphere
         EXPECT_EQ(d.pairs[p].prior, power[p] / 8.0f);
     }
     csk::guide::GuideView const v = g.view();
@@ -833,6 +834,7 @@ TEST(Guide, RefusesInvalidDescs) {
     refused([](Scene& s, D&) { s.casters[1].radius = -1.0f; });
     refused([nan](Scene& s, D&) { s.casters[1].radius = nan; });
     refused([nan](Scene& s, D&) { s.casters[1].center[2] = nan; });
+    refused([](Scene& s, D&) { s.casters[1].id = csk::kNone; }); // not the only caster
     refused([](Scene&, D& d) { d.tile_res = 1u << 16; }, CSK_ERROR_OUT_OF_MEMORY);
     refused([](Scene&, D& d) { d.tile_res = 32768; }, CSK_ERROR_OUT_OF_MEMORY);
     refused([](Scene&, D& d) {

@@ -225,8 +225,9 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   or copy at the map's generation, a guide upload with nothing to copy, a deposits' Compact
   of 0, an empty store's Download, a Collect or Discard without feedback tables. A beams'
   Compact always makes one: it reads the wave's count.
-- Compact, Collect and the builds read what device code wrote once the work queued on
-  the device's stream before them is done; the host orders other streams' work first.
+- Compact, Collect, a guide's Update and the builds read what device code wrote once the
+  work queued on the device's stream before them is done; the host orders other streams'
+  work first.
 - A call that finds a CUDA error pending that is not the library's does nothing and fails
   with `CSK_ERROR_DEVICE`, leaving the error to its owner; releases and map clears still
   free, and `cskPhotonMapBuildWith`, whose GPU device only helps, warns its map's device
@@ -252,8 +253,9 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | `gpu::Records<R>` | `gpu::PhotonMap::records<R>()`, `gpu::records(DepositArrays)` | a pair's deposit, `[deposit(k)]` and `host_bits(deposit(k))`, under any accel; or a store's deposit, a query, `[query(k)]` and `host_bits(query(k))`: a kd-order build reorders the map's, so never `[deposit(k)]` |
 | `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
-- A map's and a guide's pointers stay valid until their next upload, copy, build or clear, a
-  beam store's slots until a Compact grows them, a find's pairs until its next batch's
+- A map's and a guide's pointers stay valid until their next upload, copy, build or clear,
+  and a guide's view until its next update too, a beam store's slots until a Compact grows
+  them, a find's pairs until its next batch's
   search and the last batch's until a later find passes its checks, a photon store's slots
   and a cull mask's
   bits until the release. The call that replaces or clears them frees or overwrites them
