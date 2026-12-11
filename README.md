@@ -19,7 +19,7 @@ Status: pre-release (0.x).
 ## Quickstart
 
 ```cmake
-find_package(CausticsKit 0.5 REQUIRED CONFIG)
+find_package(CausticsKit 0.6 REQUIRED CONFIG)
 target_link_libraries(my_renderer PRIVATE CausticsKit::runtime)
 ```
 

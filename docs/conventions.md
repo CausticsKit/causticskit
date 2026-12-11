@@ -1,6 +1,6 @@
 # Conventions
 
-What the library's numbers mean and what a host must supply, for CausticsKit 0.5.
+What the library's numbers mean and what a host must supply, for CausticsKit 0.6.
 These are the places an integration goes wrong without a crash. Bracketed keys are in
 [references](references.md).
 
