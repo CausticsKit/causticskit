@@ -62,15 +62,16 @@ void fill(csk::BeamPass<RgbBeam> const& pass, std::vector<Header> const& hs, boo
 }
 
 // A build alone, its beams already pushed by the host's tasks: a timed pass's finds every
-// beam's width in time too; quality is Embree's (CSKBeamMapDesc).
-void build(benchmark::State& state, uint32_t n, uint32_t threads, bool timed, uint32_t quality) {
+// beam's width in time too.
+void build(benchmark::State& state, uint32_t n, uint32_t threads, bool timed,
+           CSKBuildQuality quality) {
     std::vector<Header> const hs = beams(n);
     csk::DeviceDesc dd;
     dd.threads = threads;
     csk::Device const dev(dd);
     csk::BeamPass<RgbBeam> const pass(dev, n, timed);
     csk::BeamMapDesc bd;
-    bd.rtc_build_quality = quality;
+    bd.build_quality = quality;
     csk::BeamMap map(dev, bd);
     for (auto _ : state) {
         fill(pass, hs, timed);
@@ -142,9 +143,10 @@ void gather(benchmark::State& state, uint32_t n) {
             struct {
                 char const* name;
                 bool timed;
-                uint32_t quality;
-            } const builds[] = {
-                {"build", false, 2}, {"build_timed", true, 2}, {"build_low", false, 0}};
+                CSKBuildQuality quality;
+            } const builds[] = {{"build", false, CSK_BUILD_QUALITY_HIGH},
+                                {"build_timed", true, CSK_BUILD_QUALITY_HIGH},
+                                {"build_low", false, CSK_BUILD_QUALITY_LOW}};
             for (auto const& b : builds)
                 benchmark::RegisterBenchmark(std::string("beams/") + b.name + at +
                                                  (t ? "/threads:1" : "/threads:all"),

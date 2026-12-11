@@ -30,6 +30,11 @@ RTC_NAMESPACE_USE // an Embree built with EMBREE_API_NAMESPACE
 
 CSK_API_NAMESPACE_BEGIN
 
+static_assert(CSK_BUILD_QUALITY_LOW == int{RTC_BUILD_QUALITY_LOW} &&
+                  CSK_BUILD_QUALITY_MEDIUM == int{RTC_BUILD_QUALITY_MEDIUM} &&
+                  CSK_BUILD_QUALITY_HIGH == int{RTC_BUILD_QUALITY_HIGH},
+              "CSKBuildQuality is Embree's");
+
 namespace {
 
 using csk::Vec3f;
@@ -302,14 +307,14 @@ struct CSKBeamMapImpl::State {
     }
 
     // The gathers' BVH, on a library task: Embree's builder [Emb rtcBuildBVH] over the pieces'
-    // boxes, at desc.rtc_build_quality. With no split function HIGH builds as MEDIUM does,
+    // boxes, at desc.build_quality. With no split function HIGH builds as MEDIUM does,
     // which is what a scene's user geometry got. The pieces are freed with it.
     void build_bvh() {
         uint32_t const m = static_cast<uint32_t>(prims.size());
         begin();
         bvh = rtcNewBVH(rtc);
         RTCBuildArguments a = rtcDefaultBuildArguments();
-        a.buildQuality = static_cast<RTCBuildQuality>(desc.rtc_build_quality);
+        a.buildQuality = static_cast<RTCBuildQuality>(desc.build_quality);
         // Embree's own settings for leaves of M side by side (BVHNBuilderSAH<N, TriangleM>:
         // the SAH's block and the least leaf are M), which fill a leaf.
         a.maxBranchingFactor = a.sahBlockSize = a.minLeafSize = a.maxLeafSize = kBeamWide;
@@ -352,7 +357,7 @@ struct CSKBeamMapImpl::State {
         begin();
         Scene scene(rtcNewScene(rtc));
         rtcSetSceneFlags(scene.get(), static_cast<RTCSceneFlags>(desc.rtc_scene_flags));
-        rtcSetSceneBuildQuality(scene.get(), static_cast<RTCBuildQuality>(desc.rtc_build_quality));
+        rtcSetSceneBuildQuality(scene.get(), static_cast<RTCBuildQuality>(desc.build_quality));
         RTCGeometry geom = rtcNewGeometry(rtc, RTC_GEOMETRY_TYPE_USER);
         rtcSetGeometryUserPrimitiveCount(geom, n);
         rtcSetGeometryUserData(geom, headers.data());

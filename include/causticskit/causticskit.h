@@ -504,6 +504,14 @@ CSK_API bool cskGuideDiscard(CSKGuide guide) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------------- beams */
 
+/* Embree's RTCBuildQuality values: a beam map's Embree build; a GPU map's OptiX build
+   preference. */
+typedef enum CSKBuildQuality {
+    CSK_BUILD_QUALITY_LOW = 0,
+    CSK_BUILD_QUALITY_MEDIUM,
+    CSK_BUILD_QUALITY_HIGH
+} CSKBuildQuality;
+
 typedef struct CSKBeamMapDesc {
     uint32_t size;
     /* An RTCDevice whose memory monitor accounts for ours; null: the library's own. Embree
@@ -520,10 +528,10 @@ typedef struct CSKBeamMapDesc {
     /* RTCSceneFlags for a timed build's scene, which finds the time neighbours and is
        released with the build; 0 */
     uint32_t rtc_scene_flags;
-    /* RTC_BUILD_QUALITY_LOW, MEDIUM or HIGH (0 to 2) for that scene and for the BVH, which
-       rtcBuildBVH builds at HIGH as at MEDIUM. LOW's BVH builds sooner and keeps about half
-       as many bytes again (PLAN.md 7); HIGH, Embree's for final-frame rendering */
-    uint32_t rtc_build_quality;
+    /* for that scene and for the BVH, which rtcBuildBVH builds at HIGH as at MEDIUM. LOW's BVH
+       builds sooner and keeps about half as many bytes again (PLAN.md 7); HIGH, Embree's for
+       final-frame rendering */
+    CSKBuildQuality build_quality;
     CSKPixelFootprint pixel_footprint; /* the beams' (csk::beam::width): none */
 } CSKBeamMapDesc;
 
@@ -531,7 +539,7 @@ static inline void cskBeamMapDescInit(CSKBeamMapDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
     d->np = 16;
-    d->rtc_build_quality = 2;
+    d->build_quality = CSK_BUILD_QUALITY_HIGH;
 }
 
 typedef struct CSKBeamMapImpl* CSKBeamMap;

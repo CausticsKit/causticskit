@@ -101,14 +101,6 @@ typedef enum CSKGpuAccel {
    programs gather and report nothing may set DISABLE_ANYHIT. */
 #define CSK_GPU_GEOMETRY_FLAGS_DEFAULT 0xFFFFFFFFu
 
-/* CSKGpuMapDesc.build_quality, Embree's RTCBuildQuality values: the structures' OptiX
-   PREFER_FAST_BUILD, no preference or PREFER_FAST_TRACE. */
-typedef enum CSKBuildQuality {
-    CSK_BUILD_QUALITY_LOW = 0,
-    CSK_BUILD_QUALITY_MEDIUM,
-    CSK_BUILD_QUALITY_HIGH
-} CSKBuildQuality;
-
 typedef struct CSKGpuMapDesc {
     uint32_t size;
     CSKGpuAccel accel;
@@ -118,7 +110,8 @@ typedef struct CSKGpuMapDesc {
     bool compact;             /* compacted after the build, where that is smaller */
     uint32_t np; /* a beam map's built time widths: CSKBeamMapDesc's np (16); a photon map's
                     radius desc has its own */
-    CSKBuildQuality build_quality; /* HIGH */
+    /* OptiX PREFER_FAST_BUILD, no preference or PREFER_FAST_TRACE (HIGH) */
+    CSKBuildQuality build_quality;
     /* a beam map's device builds' beams' (csk::beam::width), as CSKBeamMapDesc's; an upload
        takes the CPU map's. None */
     CSKPixelFootprint pixel_footprint;

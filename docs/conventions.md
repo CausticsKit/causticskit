@@ -305,7 +305,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   and 0xFF, within OptiX's limits on the device); under `CSK_GPU_ACCEL_GAS` they are the
   host's instance's. A lookup reaches the map only where its mask and the instance's
   share a bit (`OptixLink.ThroughAnInstancesOffsetAndMask`).
-- The structures' build preference (`CSKGpuMapDesc::build_quality`, Embree's qualities
+- The structures' build preference (`CSKGpuMapDesc::build_quality`, a `CSKBuildQuality`
   as `CSKBeamMapDesc`'s): by default HIGH, OptiX's `PREFER_FAST_TRACE`; MEDIUM is no
   preference and LOW `PREFER_FAST_BUILD`, which builds faster with a smaller peak. The
   order OptiX visits primitives in changes with it, so images do too.

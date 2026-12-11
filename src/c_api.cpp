@@ -1136,8 +1136,8 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice d, CSKBeamMapDesc const* desc) CSK_NO
         // qualities.
         check(desc->np >= 1 && desc->np <= (INT_MAX - 3) / 6,
               "CSKBeamMapDesc: np < 1 or > (INT_MAX - 3) / 6");
-        check(desc->rtc_build_quality <= 2, // RTC_BUILD_QUALITY_HIGH
-              "CSKBeamMapDesc: rtc_build_quality not LOW, MEDIUM or HIGH");
+        check(static_cast<uint32_t>(desc->build_quality) <= CSK_BUILD_QUALITY_HIGH,
+              "CSKBeamMapDesc: build_quality not LOW, MEDIUM or HIGH");
         check_footprint(desc->pixel_footprint, "CSKBeamMapDesc");
         return new CSKBeamMapImpl(d, *desc);
     });

@@ -1161,10 +1161,10 @@ TEST(Beams, ClearEmptiesTheMap) {
 TEST(Beams, WrapperTakesTheDesc) {
     Beams const b = random_beams(20000, 0.01f, 13);
     auto const q = query({0.5f, 0.5f, -1.f}, {0.f, 0.f, 1.f}, 3.f);
-    auto const bytes = [&](uint32_t quality, uint32_t flags, bool timed) {
+    auto const bytes = [&](CSKBuildQuality quality, uint32_t flags, bool timed) {
         csk::Device d{csk::DeviceDesc()};
         csk::BeamMapDesc bd;
-        bd.rtc_build_quality = quality;
+        bd.build_quality = quality;
         bd.rtc_scene_flags = flags;
         csk::BeamMap m(d, bd);
         EXPECT_TRUE(m.build(fill(d, b.h, timed ? &b.t : nullptr), kInf));
@@ -1173,9 +1173,9 @@ TEST(Beams, WrapperTakesTheDesc) {
         expect_same(v, brute_force(m.view<RgbBeam>(), q));
         return d.stat("memory.bytes");
     };
-    EXPECT_NE(bytes(RTC_BUILD_QUALITY_LOW, 0, false), bytes(RTC_BUILD_QUALITY_HIGH, 0, false));
-    bytes(RTC_BUILD_QUALITY_MEDIUM, RTC_SCENE_FLAG_COMPACT, true);
-    bytes(RTC_BUILD_QUALITY_LOW, RTC_SCENE_FLAG_COMPACT, true);
+    EXPECT_NE(bytes(CSK_BUILD_QUALITY_LOW, 0, false), bytes(CSK_BUILD_QUALITY_HIGH, 0, false));
+    bytes(CSK_BUILD_QUALITY_MEDIUM, RTC_SCENE_FLAG_COMPACT, true);
+    bytes(CSK_BUILD_QUALITY_LOW, RTC_SCENE_FLAG_COMPACT, true);
 }
 
 // A desc's address does not pass for an RTCDevice.
@@ -1194,10 +1194,10 @@ TEST(Beams, DescIsValidated) {
     EXPECT_EQ(cskNewBeamMap(d.get(), &bd), nullptr);
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
     bd.np = 16;
-    bd.rtc_build_quality = RTC_BUILD_QUALITY_REFIT;
+    bd.build_quality = static_cast<CSKBuildQuality>(RTC_BUILD_QUALITY_REFIT);
     EXPECT_EQ(cskNewBeamMap(d.get(), &bd), nullptr);
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
-    bd.rtc_build_quality = RTC_BUILD_QUALITY_HIGH;
+    bd.build_quality = CSK_BUILD_QUALITY_HIGH;
     for (int k = 0; k < 3; ++k) { // a finite eye and an angle >= 0
         CSKBeamMapDesc f = bd;
         if (k == 0)
