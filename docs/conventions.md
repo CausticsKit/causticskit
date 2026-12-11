@@ -215,10 +215,10 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
   return: `cskNewGpuDeposits`, `cskNewGpuBeams`, `cskNewGpuCullMask`, the uploads, the
-  builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuGuideUpdate` (for the table's
-  integral), `cskGpuPhotonMapDownload` and `CopyFrom`, both stores' Compact and Download, and
-  each search of `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its pairs'
-  count. `cskGpuGuideDiscard`, both stores' Clear, `cskGpuCullMaskClear` and
+  builds, `cskPhotonMapBuildWith`, `cskGpuGuideCollect`, `cskGpuGuideUpdate` and `Reset` (for
+  the table's integral), `cskGpuPhotonMapDownload` and `CopyFrom`, both stores' Compact and
+  Download, and each search of `cskGpuPhotonMapFindPairs` and `cskGpuBeamMapFindPairs`, for its
+  pairs' count. `cskGpuGuideDiscard`, both stores' Clear, `cskGpuCullMaskClear` and
   `cskGpuPhotonMapPick` queue their work and return, but for a picks object's first pick
   under an IAS or GAS, whose pipeline waits. A map's clear queues none, though its
   free may wait for the device (below). A pairs or picks object that has made an OptiX
@@ -227,17 +227,18 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   or copy at the map's generation, a guide upload with nothing to copy, a deposits' Compact
   of 0, an empty store's Download, a Collect or Discard without feedback tables. A beams'
   Compact always makes one: it reads the wave's count.
-- Compact, Collect, a guide's Update and the builds read what device code wrote once the
-  work queued on the device's stream before them is done; the host orders other streams'
-  work first.
+- Compact, Collect, a guide's Update and Reset and the builds read what device code wrote
+  once the work queued on the device's stream before them is done; the host orders other
+  streams' work first.
 - A call that finds a CUDA error pending that is not the library's does nothing and fails
   with `CSK_ERROR_DEVICE`, leaving the error to its owner; releases and map clears still
-  free, and `cskPhotonMapBuildWith`, whose GPU device only helps, warns its map's device
-  of this or any failure there and finds the radii on the CPU. The library consumes its
-  own errors, and a sticky fault fails every later call that makes a CUDA call
-  (`GpuDevice.LeavesAnErrorNotItsOwn`, `GpuFault.ReleasesEveryObjectAfterAStickyFault`).
-  The library links CUDA's shared runtime, so the rule sees the host's errors where the
-  host's CUDA code links it too (CMake's default is the static one).
+  free, a GPU guide's build still empties it, and `cskPhotonMapBuildWith`, whose GPU device
+  only helps, warns its map's device of this or any failure there and finds the radii on the
+  CPU. The library consumes its own errors, and a sticky fault fails every later call that
+  makes a CUDA call (`GpuDevice.LeavesAnErrorNotItsOwn`,
+  `GpuFault.ReleasesEveryObjectAfterAStickyFault`). The library links CUDA's shared runtime,
+  so the rule sees the host's errors where the host's CUDA code links it too (CMake's default
+  is the static one).
 - Calls on one object must not overlap; separate objects may be used from separate
   threads (`causticskit_gpu.h`:18-19).
 
@@ -256,7 +257,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 | `CullMaskView` | `gpu::CullMask::view()` | `mark` where lookups will be, `keeps` before a photon is stored (`cull.h`), from any thread of any launch |
 
 - A map's and a guide's pointers stay valid until their next upload, copy, build or clear,
-  and a guide's view until its next update too, a beam store's slots until a Compact grows
+  and a guide's view until its next update or reset too, a beam store's slots until a Compact grows
   them, a find's pairs until its next batch's
   search and the last batch's until a later find passes its checks, a photon store's slots
   and a cull mask's

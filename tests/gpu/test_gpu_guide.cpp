@@ -55,6 +55,36 @@ CSKGuideData data(csk::gpu::Guide const& g) {
     return d;
 }
 
+// A copy's emission, d, is the CPU guide's, h, bit for bit.
+void same_emission(CSKGuideData const& d, CSKGuideData const& h) {
+    EXPECT_EQ(d.kind, h.kind);
+    EXPECT_EQ(d.n_pairs, h.n_pairs);
+    EXPECT_EQ(d.cells, h.cells);
+    EXPECT_EQ(d.table_nu, h.table_nu);
+    EXPECT_EQ(d.table_nv, h.table_nv);
+    EXPECT_EQ(d.table_marg_int, h.table_marg_int);
+    EXPECT_EQ(d.power_int, h.power_int);
+    EXPECT_EQ(d.n_lights, h.n_lights);
+    auto const same = [](void const* device, void const* host, std::size_t bytes) {
+        if (!bytes)
+            return !device && !host;
+        std::vector<unsigned char> v(bytes);
+        EXPECT_EQ(cudaMemcpy(v.data(), device, bytes, cudaMemcpyDeviceToHost), cudaSuccess);
+        return std::memcmp(v.data(), host, bytes) == 0;
+    };
+    auto const nu = static_cast<std::size_t>(h.table_nu), nv = static_cast<std::size_t>(h.table_nv),
+               nl = std::size_t{h.n_lights};
+    EXPECT_TRUE(same(d.pairs, h.pairs, h.n_pairs * sizeof(CSKGuidePair)));
+    EXPECT_TRUE(same(d.table_func, h.table_func, nu * nv * sizeof(float)));
+    EXPECT_TRUE(same(d.table_cdf, h.table_cdf, (nu + 1) * nv * sizeof(float)));
+    EXPECT_TRUE(same(d.table_row_int, h.table_row_int, nv * sizeof(float)));
+    EXPECT_TRUE(same(d.table_marg_cdf, h.table_marg_cdf, (nv ? nv + 1 : 0) * sizeof(float)));
+    EXPECT_TRUE(same(d.power, h.power, nl * sizeof(float)));
+    EXPECT_TRUE(same(d.power_cdf, h.power_cdf, (nl ? nl + 1 : 0) * sizeof(float)));
+    EXPECT_TRUE(same(d.lights, h.lights, nl * sizeof(uint32_t)));
+    EXPECT_TRUE(same(d.infinite, h.infinite, nl));
+}
+
 // n credits on both channels over the cells and past them, with what quantize takes apart:
 // nothing, negative, NaN, past 1e6, +inf.
 std::vector<Credit> credits(uint32_t cells, uint32_t n, uint32_t seed) {
@@ -307,34 +337,9 @@ TEST(GpuGuide, EmissionIsTheGuidesArrays) {
         ASSERT_TRUE(gg.upload(*g, CSK_GPU_GUIDE_EMISSION));
         EXPECT_GT(gdev.stat("memory.bytes"), 0.0);
         CSKGuideData const h = data(*g), d = data(gg);
-        EXPECT_EQ(d.kind, h.kind);
         EXPECT_EQ(d.generation, h.generation);
-        EXPECT_EQ(d.n_pairs, h.n_pairs);
-        EXPECT_EQ(d.cells, h.cells);
-        EXPECT_EQ(d.table_nu, h.table_nu);
-        EXPECT_EQ(d.table_nv, h.table_nv);
-        EXPECT_EQ(d.table_marg_int, h.table_marg_int);
-        EXPECT_EQ(d.power_int, h.power_int);
-        EXPECT_EQ(d.n_lights, h.n_lights);
         EXPECT_EQ(d.n_feedback, 0u);
-        auto const same = [](void const* device, void const* host, std::size_t bytes) {
-            if (!bytes)
-                return !device && !host;
-            std::vector<unsigned char> v(bytes);
-            EXPECT_EQ(cudaMemcpy(v.data(), device, bytes, cudaMemcpyDeviceToHost), cudaSuccess);
-            return std::memcmp(v.data(), host, bytes) == 0;
-        };
-        auto const nu = static_cast<std::size_t>(h.table_nu),
-                   nv = static_cast<std::size_t>(h.table_nv), nl = std::size_t{h.n_lights};
-        EXPECT_TRUE(same(d.pairs, h.pairs, h.n_pairs * sizeof(CSKGuidePair)));
-        EXPECT_TRUE(same(d.table_func, h.table_func, nu * nv * sizeof(float)));
-        EXPECT_TRUE(same(d.table_cdf, h.table_cdf, (nu + 1) * nv * sizeof(float)));
-        EXPECT_TRUE(same(d.table_row_int, h.table_row_int, nv * sizeof(float)));
-        EXPECT_TRUE(same(d.table_marg_cdf, h.table_marg_cdf, (nv ? nv + 1 : 0) * sizeof(float)));
-        EXPECT_TRUE(same(d.power, h.power, nl * sizeof(float)));
-        EXPECT_TRUE(same(d.power_cdf, h.power_cdf, (nl ? nl + 1 : 0) * sizeof(float)));
-        EXPECT_TRUE(same(d.lights, h.lights, nl * sizeof(uint32_t)));
-        EXPECT_TRUE(same(d.infinite, h.infinite, nl));
+        same_emission(d, h);
     }
     EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
@@ -629,6 +634,99 @@ TEST(GpuGuide, UpdatesAsTheCpuDoes) {
     csk::gpu::Guide powered(gdev);
     ASSERT_TRUE(powered.upload(power, kAll));
     EXPECT_TRUE(powered.update(5));
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// cskGpuGuideBuild is cskGuideBuild then an upload of every part, the emission bit for bit, with a
+// generation of its own: Pairs (a pair of weight 0 left out, an infinite light, 300 rows) and
+// Power. Its first collect makes the parent's host copy and gives the CPU's sums; refused, it keeps
+// the credits. It learns as an uploaded copy does, and cskGpuGuideReset, with credits queued,
+// remakes the priors' table and zeroes the feedback. Each allocation refused, and a desc the CPU
+// refuses, leave it empty.
+TEST(GpuGuide, BuildsAsTheCpuDoes) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    Refuser r;
+    csk::Device const parent = r.parent();
+    Stream s;
+    csk::gpu::Device const gdev = on(s, &parent, &r);
+    std::vector<CSKEmitter> const em{{7, 0}, {9, 1}};
+    std::vector<CSKCaster> const ca{{3, {0.0f, 0.0f, 0.0f}, 0.5f}, {4, {2.0f, 1.0f, 0.0f}, 0.25f}};
+    std::vector<float> const w{1.0f, 0.0f, 3.0f, 4.0f}, powers{1.0f, 5.0f}, negative{-1.0f, 1.0f};
+    csk::GuideDesc const pairs = csk::GuideDesc::pairs(em.data(), 2, ca.data(), 2, w.data(), 100),
+                         power = csk::GuideDesc::power(em.data(), 2, powers.data());
+    auto const empty = [&](csk::gpu::Guide const& g) {
+        EXPECT_EQ(data(g).generation, 0u);
+        EXPECT_EQ(gdev.stat("memory.bytes"), 0.0);
+        EXPECT_EQ(parent.stat("memory.bytes"), 0.0);
+    };
+    for (csk::GuideDesc const* desc : {&pairs, &power}) {
+        bool const is_pairs = desc == &pairs;
+        SCOPED_TRACE(testing::Message() << "pairs " << is_pairs);
+        csk::Guide want(cpu);
+        ASSERT_TRUE(want.build(*desc));
+        csk::gpu::Guide gg(gdev);
+        // the host's pairs, or Power's four arrays, the parent's; the emission; with pairs the
+        // tables and the visibility
+        EXPECT_EQ(each_refusal(
+                      r, gdev, [&] { return gg.build(*desc); }, [&] { empty(gg); }),
+                  is_pairs ? 4 : 5);
+        CSKGuideData const d = data(gg), h = data(want);
+        EXPECT_GT(d.generation, h.generation);
+        EXPECT_EQ(d.n_feedback, h.n_feedback);
+        same_emission(d, h);
+        uint32_t const generation = d.generation;
+        ASSERT_TRUE(gg.reset());
+        EXPECT_GT(data(gg).generation, generation);
+        if (!is_pairs)
+            continue;
+        EXPECT_EQ(h.n_pairs, 3u);
+        uint32_t const n = h.n_feedback;
+        {
+            csk::Guide got(cpu), sums(cpu);
+            ASSERT_TRUE(got.build(*desc));
+            ASSERT_TRUE(sums.build(*desc));
+            std::vector<Credit> const c = credits(n, 1u << 12, 5);
+            Credited const on_device(gg, c, s);
+            double const before = parent.stat("memory.bytes");
+            EXPECT_EQ(each_refusal(r, gdev, [&] { return gg.collect(got); }, [] {}), 1);
+            EXPECT_EQ(parent.stat("memory.bytes"), before + 16.0 * n);
+            add(sums, c);
+            EXPECT_EQ(differ(got, sums), 0);
+        }
+        std::vector<Credit> const c = credits(n, 1u << 12, 3);
+        {
+            Credited const on_device(gg, c, s);
+            ASSERT_TRUE(gg.update(1));
+        }
+        add(want, c);
+        ASSERT_TRUE(want.update(1));
+        EXPECT_LE(differs(table(data(gg), true), table(data(want), false)), 1e-6f);
+        {
+            Credited const on_device(gg, c, s); // a reset drops them
+            ASSERT_TRUE(gg.reset());
+        }
+        add(want, c);
+        ASSERT_TRUE(want.reset());
+        same_emission(data(gg), data(want));
+        std::vector<uint64_t> fb(2 * std::size_t{n});
+        ASSERT_EQ(cudaMemcpy(fb.data(), gg.feedback().surface, fb.size() * sizeof(uint64_t),
+                             cudaMemcpyDeviceToHost),
+                  cudaSuccess);
+        EXPECT_EQ(fb, std::vector<uint64_t>(fb.size(), 0));
+    }
+    csk::gpu::Guide gg(gdev);
+    ASSERT_TRUE(gg.build(power));
+    EXPECT_FALSE(gg.build(csk::GuideDesc::power(em.data(), 2, negative.data())));
+    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
+    empty(gg);
+    ASSERT_TRUE(gg.build(power));
+    EXPECT_FALSE(cskGpuGuideBuild(gg.get(), nullptr));
+    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_ARGUMENT);
+    empty(gg);
+    EXPECT_FALSE(gg.reset());
+    EXPECT_EQ(gdev.error(), CSK_ERROR_INVALID_OPERATION);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 

@@ -1499,3 +1499,9 @@ The user's decision of 2026-12-10: the fork's hybrid follows CK20 as published, 
   - The tests' allocator returns memory aligned as asked and no more, so every GPU object's tests check the contract; at 4 B the update fails, as review GU1 H1 found.
 - **Not tested:** the update's failure path, which needs a CUDA error raised during it; a fault before it is refused at entry.
 
+**The guide's build on the device** (`cskGpuGuideBuild`, `cskGpuGuideReset`; 2026-12-11, branch `m7-gpuguide`).
+- **Why.** A pure-GPU host needed a CPU guide only to build it and upload it once a scene: the table, its visibility and feedback, and the upload's host copy of the feedback, about 56 B a cell on the host. The device holds about 40 B a cell and the fold's scratch either way.
+- **How.** `cskGuideBuild`'s checks and its pair list, or Power's arrays, are one function both builds call (`csk::detail::GuideLists`). The device copies them and makes the table by its update's fold over zeroed visibility and feedback, which gives the priors as the CPU's reset does. `cskGpuGuideReset` zeroes them and folds again. A built copy's first `cskGpuGuideCollect` makes the feedback's host copy.
+- **Tested** (`GpuGuide.BuildsAsTheCpuDoes`, RTX 4070): the emission equals the CPU build's bit for bit, Pairs at 100 × 100 cells with a pair of weight 0 left out and Power. A collect from the built copy equals the CPU's add of the same credits and makes the parent's 16 B a cell; refused, it keeps the credits. A device update then matches the CPU's within 1e-6, and both resets, with credits queued, give the priors bit for bit again and zeroed feedback. Each allocation refused, a desc the CPU refuses and a null desc leave the copy empty; an empty copy's reset is refused.
+- **Not tested:** reset's failure path, as the update's.
+

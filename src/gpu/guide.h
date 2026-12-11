@@ -1,6 +1,6 @@
-// A CPU guide's copy on a GPU device (oc-work plan-m3 2.3 Guide): the emission arrays
-// guide::sample and aim read, the feedback tables guide::credit adds to and, for a guide that
-// learns on the device, its visibility.
+// A CPU guide's copy on a GPU device (oc-work plan-m3 2.3 Guide), or one built there
+// (cskGpuGuideBuild): the emission arrays guide::sample and aim read, the feedback tables
+// guide::credit adds to and, for a guide that learns on the device, its visibility.
 #pragma once
 
 #include <cstdint>
@@ -14,16 +14,29 @@ CSK_API_NAMESPACE_BEGIN
 struct CSKGpuGuideImpl : csk::detail::Object {
     explicit CSKGpuGuideImpl(CSKDeviceImpl* d) : Object(d), staging_(d->gpu->parent) {}
 
-    // Each throws a Failure; cskGpuGuideUpload, Collect and Discard say what they do.
+    // Each throws a Failure; the cskGpuGuide calls say what they do.
     void upload(CSKGuideImpl const& cpu, uint32_t parts);
+    void build(CSKGuideDesc const& desc);
     void collect(CSKGuideImpl& cpu, uint32_t channels);
     void discard();
     void update(uint32_t pass);
+    void reset();
     CSKGuideData data() const;
+    // Empties the copy: cskGpuGuideBuild's first step.
+    void clear() noexcept;
 
   private:
+    // Allocates the emission and queues its copy; d's arrays become the copy's, a null one (the
+    // table) only allocated.
+    void copy_emission(CSKGuideData& d);
+    void allocate_feedback(uint32_t n); // zeroed
+    void allocate_visibility(CSKGuideData const& h);
     // The fold over the emission, the visibility and the feedback tables.
     csk::detail::GuideFold fold() const;
+    // Folds at t, the visibility and feedback zeroed first if `zero`; a new generation. A failure
+    // leaves the copy without emission and visibility.
+    void fold_table(float t, bool zero);
+    void check_foldable(char const* what) const;
 
     CSKGuideData emission_data_{}; // device pointers; no feedback
     csk::detail::DeviceMemory emission_;

@@ -54,10 +54,9 @@ uint64_t take(uint64_t& v) {
 
 } // namespace
 
-struct CSKGuideImpl::State {
+struct CSKGuideImpl::State : csk::detail::GuideLists {
     explicit State(CSKDeviceImpl* d)
-        : pairs(d), table(d), vis(d), vis_beam(d), seen(d), seen_beam(d), power(d), power_cdf(d),
-          lights(d), infinite(d) {}
+        : GuideLists(d), table(d), vis(d), vis_beam(d), seen(d), seen_beam(d) {}
 
     bool empty() const { return pairs.empty() && lights.empty(); }
 
@@ -106,19 +105,11 @@ struct CSKGuideImpl::State {
         fold(0.5f); // t unused: nothing seen
     }
 
-    CSKGuideKind kind = CSK_GUIDE_POWER;
-    uint32_t n_emitters = 0, res = 0, cells = 0;
-    // Pairs [CK20 4.1-4.2]: every pair's tile in one table, pair p's at rows p * res;
-    // this pass's visibility by cell, surface and beam, and every pass's (eq. 6 V).
-    Buffer<CSKGuidePair> pairs;
+    // Pairs: every pair's tile in one table, pair p's at rows p * res; this pass's visibility by
+    // cell, surface and beam, and every pass's [CK20 eq. 6]'s V.
     csk::detail::Distribution2D table;
     Buffer<uint64_t> vis, vis_beam;
     Buffer<double> seen, seen_beam;
-    // Power [Jen96]: the host's powers, their cdf, ids and infinite flags.
-    Buffer<float> power, power_cdf;
-    float power_int = 0.0f;
-    Buffer<uint32_t> lights;
-    Buffer<uint8_t> infinite;
 };
 
 CSKGuideImpl::CSKGuideImpl(CSKDeviceImpl* d) : Object(d), s_(new State(d)) {}
@@ -131,109 +122,131 @@ void CSKGuideImpl::clear() noexcept {
     *s_ = State(device);
 }
 
+void csk::detail::GuideLists::build(CSKGuideDesc const& desc) {
+    FtzScope const ftz;
+    bool const is_pairs = desc.kind == CSK_GUIDE_PAIRS;
+    check(is_pairs || desc.kind == CSK_GUIDE_POWER, "CSKGuideDesc: unknown kind");
+    check(desc.n_emitters && desc.emitters, "CSKGuideDesc: no emitters");
+    check(!is_pairs || (desc.n_casters && desc.casters), "CSKGuideDesc: no casters");
+    check(desc.weights, "CSKGuideDesc: no weights");
+    // Cells are int in the table and its samples.
+    uint32_t const tile = desc.tile_res ? desc.tile_res : 16;
+    uint64_t const n_casters = is_pairs ? desc.n_casters : 1;
+    uint64_t const n = desc.n_emitters * n_casters;
+    uint64_t const n_cells = is_pairs ? uint64_t{tile} * tile : 1;
+    uint64_t constexpr limit = std::numeric_limits<int32_t>::max() - 1;
+    if (n_cells > limit || n > limit / n_cells)
+        throw Failure(CSK_ERROR_OUT_OF_MEMORY, "CSKGuideDesc: more than 2^31 - 2 cells");
+    for (uint32_t e = 0; e < desc.n_emitters; ++e)
+        check(desc.emitters[e].light != csk::kNone, "CSKGuideDesc: an emitter's id is kNone");
+    for (uint32_t c = 0; is_pairs && c < desc.n_casters; ++c) {
+        CSKCaster const& k = desc.casters[c];
+        check(is_finite(k.center[0]) && is_finite(k.center[1]) && is_finite(k.center[2]) &&
+                  k.radius >= 0.0f,
+              "CSKGuideDesc: a caster's center is not finite, or its radius not >= 0");
+        // Else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1],
+        // or a host tells an infinite one's samples from the others'.
+        check((k.id != csk::kNone && is_finite(k.radius)) || desc.n_casters == 1,
+              "CSKGuideDesc: a caster with id kNone or an infinite radius is not the only one");
+    }
+    for (uint64_t i = 0; i < n; ++i)
+        check(is_finite(desc.weights[i]) && desc.weights[i] >= 0.0f,
+              "CSKGuideDesc: a weight is negative or not finite");
+
+    kind = desc.kind;
+    n_emitters = desc.n_emitters;
+    if (!is_pairs) {
+        power.resize(n, "guide powers");
+        power_cdf.resize(n + 1, "guide powers");
+        lights.resize(n, "guide powers");
+        infinite.resize(n, "guide powers");
+        for (uint32_t e = 0; e < n; ++e) {
+            power[e] = desc.weights[e];
+            lights[e] = desc.emitters[e].light;
+            infinite[e] = desc.emitters[e].infinite != 0;
+        }
+        build_cdf_1d(power.data(), static_cast<int>(n), power_cdf.data(), power_int);
+        // sample()'s density divides by n * power_int.
+        check(power_int > 0.0f && is_finite(static_cast<float>(n) * power_int),
+              "CSKGuideDesc: the weights' sum is 0 or not finite");
+        return;
+    }
+
+    // A pair per (emitter, caster), emitter-major, its prior its weight over their sum
+    // [CK20 4.2]. A pair whose prior per cell is 0 in float (its weight 0, or too small)
+    // has no mass, so it is left out, as is a light NEE never draws, which path tracing
+    // alone weighs [CK20 eq. 8].
+    float running = 0.f;
+    for (uint64_t i = 0; i < n; ++i)
+        running += desc.weights[i];
+    check(running > 0.f && is_finite(running), "CSKGuideDesc: the weights' sum is 0 or not finite");
+    auto const kept = [&](uint64_t i) {
+        return desc.weights[i] / running / static_cast<float>(n_cells) > 0.f;
+    };
+    uint64_t n_kept = 0;
+    for (uint64_t i = 0; i < n; ++i)
+        n_kept += kept(i);
+    pairs.resize(n_kept, "guide pairs");
+    CSKGuidePair* p = pairs.data();
+    for (uint32_t e = 0; e < desc.n_emitters; ++e)
+        for (uint32_t c = 0; c < desc.n_casters; ++c) {
+            if (!kept(e * n_casters + c))
+                continue;
+            CSKCaster const& k = desc.casters[c];
+            p->light = desc.emitters[e].light;
+            p->target = k.id;
+            std::memcpy(p->center, k.center, sizeof p->center);
+            p->radius = k.radius;
+            p->prior = desc.weights[e * n_casters + c] / running;
+            p->infinite = desc.emitters[e].infinite != 0;
+            ++p;
+        }
+    res = tile;
+    cells = tile * tile;
+}
+
+CSKGuideData csk::detail::GuideLists::data() const {
+    CSKGuideData d{};
+    d.kind = kind;
+    if (kind == CSK_GUIDE_PAIRS) {
+        d.pairs = pairs.data();
+        d.n_pairs = static_cast<uint32_t>(pairs.size());
+        d.cells = cells;
+        d.table_nu = static_cast<int32_t>(res);
+        d.table_nv = static_cast<int32_t>(pairs.size() * res);
+    } else {
+        d.power = power.data();
+        d.power_cdf = power_cdf.data();
+        d.power_int = power_int;
+        d.lights = lights.data();
+        d.infinite = infinite.data();
+        d.n_lights = static_cast<uint32_t>(lights.size());
+    }
+    return d;
+}
+
 void CSKGuideImpl::build(CSKGuideDesc const& desc) {
     csk::detail::FtzScope const ftz;
     auto const start = std::chrono::steady_clock::now();
-    auto const built = [&] {
-        std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
-        device->add_stat("guide.build_seconds", seconds.count());
-    };
     try {
-        bool const is_pairs = desc.kind == CSK_GUIDE_PAIRS;
-        check(is_pairs || desc.kind == CSK_GUIDE_POWER, "CSKGuideDesc: unknown kind");
-        check(desc.n_emitters && desc.emitters, "CSKGuideDesc: no emitters");
-        check(!is_pairs || (desc.n_casters && desc.casters), "CSKGuideDesc: no casters");
-        check(desc.weights, "CSKGuideDesc: no weights");
-        // Cells are int in the table and its samples.
-        uint32_t const res = desc.tile_res ? desc.tile_res : 16;
-        uint64_t const n_casters = is_pairs ? desc.n_casters : 1;
-        uint64_t const n = desc.n_emitters * n_casters;
-        uint64_t const cells = is_pairs ? uint64_t{res} * res : 1;
-        uint64_t constexpr limit = std::numeric_limits<int32_t>::max() - 1;
-        if (cells > limit || n > limit / cells)
-            throw Failure(CSK_ERROR_OUT_OF_MEMORY, "CSKGuideDesc: more than 2^31 - 2 cells");
-        for (uint32_t e = 0; e < desc.n_emitters; ++e)
-            check(desc.emitters[e].light != csk::kNone, "CSKGuideDesc: an emitter's id is kNone");
-        for (uint32_t c = 0; is_pairs && c < desc.n_casters; ++c) {
-            CSKCaster const& k = desc.casters[c];
-            check(csk::detail::is_finite(k.center[0]) && csk::detail::is_finite(k.center[1]) &&
-                      csk::detail::is_finite(k.center[2]) && k.radius >= 0.0f,
-                  "CSKGuideDesc: a caster's center is not finite, or its radius not >= 0");
-            // Else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1],
-            // or a host tells an infinite one's samples from the others'.
-            check((k.id != csk::kNone && csk::detail::is_finite(k.radius)) || desc.n_casters == 1,
-                  "CSKGuideDesc: a caster with id kNone or an infinite radius is not the only one");
-        }
-        for (uint64_t i = 0; i < n; ++i)
-            check(csk::detail::is_finite(desc.weights[i]) && desc.weights[i] >= 0.0f,
-                  "CSKGuideDesc: a weight is negative or not finite");
-
         State& s = *s_;
-        s.n_emitters = desc.n_emitters;
-        if (!is_pairs) {
-            s.power.resize(n, "guide powers");
-            s.power_cdf.resize(n + 1, "guide powers");
-            s.lights.resize(n, "guide powers");
-            s.infinite.resize(n, "guide powers");
-            for (uint32_t e = 0; e < n; ++e) {
-                s.power[e] = desc.weights[e];
-                s.lights[e] = desc.emitters[e].light;
-                s.infinite[e] = desc.emitters[e].infinite != 0;
-            }
-            csk::detail::build_cdf_1d(s.power.data(), static_cast<int>(n), s.power_cdf.data(),
-                                      s.power_int);
-            // sample()'s density divides by n * power_int.
-            check(s.power_int > 0.0f && csk::detail::is_finite(static_cast<float>(n) * s.power_int),
-                  "CSKGuideDesc: the weights' sum is 0 or not finite");
-            built();
-            return;
+        s.build(desc);
+        if (s.kind == CSK_GUIDE_PAIRS) {
+            std::size_t const n = s.pairs.size() * s.cells;
+            s.table.resize(static_cast<int>(s.res), static_cast<int>(s.pairs.size() * s.res),
+                           "guide table");
+            s.vis.resize(n, "guide feedback");
+            s.vis_beam.resize(n, "guide feedback");
+            s.seen.resize(n, "guide feedback");
+            s.seen_beam.resize(n, "guide feedback");
+            s.reset();
         }
-
-        // A pair per (emitter, caster), emitter-major, its prior its weight over their sum
-        // [CK20 4.2]. A pair whose prior per cell is 0 in float (its weight 0, or too small)
-        // has no mass, so it is left out, as is a light NEE never draws, which path tracing
-        // alone weighs [CK20 eq. 8].
-        float running = 0.f;
-        for (uint64_t i = 0; i < n; ++i)
-            running += desc.weights[i];
-        check(running > 0.f && csk::detail::is_finite(running),
-              "CSKGuideDesc: the weights' sum is 0 or not finite");
-        auto const kept = [&](uint64_t i) {
-            return desc.weights[i] / running / static_cast<float>(cells) > 0.f;
-        };
-        uint64_t n_kept = 0;
-        for (uint64_t i = 0; i < n; ++i)
-            n_kept += kept(i);
-        s.pairs.resize(n_kept, "guide pairs");
-        CSKGuidePair* p = s.pairs.data();
-        for (uint32_t e = 0; e < desc.n_emitters; ++e)
-            for (uint32_t c = 0; c < desc.n_casters; ++c) {
-                if (!kept(e * n_casters + c))
-                    continue;
-                CSKCaster const& k = desc.casters[c];
-                p->light = desc.emitters[e].light;
-                p->target = k.id;
-                std::memcpy(p->center, k.center, sizeof p->center);
-                p->radius = k.radius;
-                p->prior = desc.weights[e * n_casters + c] / running;
-                p->infinite = desc.emitters[e].infinite != 0;
-                ++p;
-            }
-
-        s.res = res;
-        s.cells = res * res;
-        s.table.resize(static_cast<int>(res), static_cast<int>(n_kept * res), "guide table");
-        s.vis.resize(n_kept * cells, "guide feedback");
-        s.vis_beam.resize(n_kept * cells, "guide feedback");
-        s.seen.resize(n_kept * cells, "guide feedback");
-        s.seen_beam.resize(n_kept * cells, "guide feedback");
-        s.kind = CSK_GUIDE_PAIRS;
-        s.reset();
-        built();
     } catch (...) {
         *s_ = State(device);
         throw;
     }
+    std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
+    device->add_stat("guide.build_seconds", seconds.count());
 }
 
 void CSKGuideImpl::update(uint32_t pass) {
@@ -270,31 +283,18 @@ void CSKGuideImpl::add_feedback(CSKChannel channel, void const* fixed, uint32_t 
 
 CSKGuideData CSKGuideImpl::data() const {
     State& s = *s_;
-    CSKGuideData d{};
-    d.kind = s.kind;
+    CSKGuideData d = s.data();
     d.generation = generation_;
     if (s.kind == CSK_GUIDE_PAIRS) {
-        d.pairs = s.pairs.data();
-        d.n_pairs = static_cast<uint32_t>(s.pairs.size());
-        d.cells = s.cells;
         csk::detail::Distribution2DView const t = s.table.view();
         d.table_func = t.func;
         d.table_cdf = t.cdf;
         d.table_row_int = t.row_int;
         d.table_marg_cdf = t.marg_cdf;
         d.table_marg_int = t.marg_int;
-        d.table_nu = t.nu;
-        d.table_nv = t.nv;
         d.feedback_surface = s.vis.data();
         d.feedback_beam = s.vis_beam.data();
         d.n_feedback = static_cast<uint32_t>(s.vis.size());
-    } else {
-        d.power = s.power.data();
-        d.power_cdf = s.power_cdf.data();
-        d.power_int = s.power_int;
-        d.lights = s.lights.data();
-        d.infinite = s.infinite.data();
-        d.n_lights = static_cast<uint32_t>(s.lights.size());
     }
     return d;
 }

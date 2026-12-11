@@ -593,6 +593,24 @@ CSK_API bool cskGpuGuideUpdate(CSKGpuGuide g, uint32_t pass) CSK_NOEXCEPT {
         return true;
     });
 }
+CSK_API bool cskGpuGuideBuild(CSKGpuGuide g, CSKGuideDesc const* desc) CSK_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        g->clear();
+        check_desc(desc, "CSKGuideDesc: not initialized by cskGuideDescInit");
+        g->build(*desc);
+        return true;
+    });
+}
+CSK_API bool cskGpuGuideReset(CSKGpuGuide g) CSK_NOEXCEPT {
+    if (!g)
+        return false;
+    return guarded(g->device, false, [&] {
+        g->reset();
+        return true;
+    });
+}
 #else
 CSK_API CSKGpuGuide cskNewGpuGuide(CSKDevice d) CSK_NOEXCEPT {
     if (d)
@@ -614,6 +632,12 @@ CSK_API bool cskGpuGuideDiscard(CSKGpuGuide) CSK_NOEXCEPT {
     return false;
 }
 CSK_API bool cskGpuGuideUpdate(CSKGpuGuide, uint32_t) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuGuideBuild(CSKGpuGuide, CSKGuideDesc const*) CSK_NOEXCEPT {
+    return false;
+}
+CSK_API bool cskGpuGuideReset(CSKGpuGuide) CSK_NOEXCEPT {
     return false;
 }
 #endif

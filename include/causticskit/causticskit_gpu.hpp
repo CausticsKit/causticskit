@@ -261,7 +261,8 @@ class BeamMap : public Handle<CSKGpuBeamMap, cskRetainGpuBeamMap, cskReleaseGpuB
     }
 };
 
-// A CPU guide's copy on the device (cskGpuGuideUpload): views for the host's device code.
+// A CPU guide's copy on the device (cskGpuGuideUpload), or one built there (cskGpuGuideBuild):
+// views for the host's device code.
 class Guide : public Handle<CSKGpuGuide, cskRetainGpuGuide, cskReleaseGpuGuide> {
   public:
     static constexpr uint32_t kBothChannels = 1u << CSK_CHANNEL_SURFACE | 1u << CSK_CHANNEL_BEAM;
@@ -273,7 +274,7 @@ class Guide : public Handle<CSKGpuGuide, cskRetainGpuGuide, cskReleaseGpuGuide> 
                 uint32_t parts = CSK_GPU_GUIDE_EMISSION | CSK_GPU_GUIDE_FEEDBACK) {
         return cskGpuGuideUpload(get(), g.get(), parts);
     }
-    // Device pointers, valid until the next upload or update.
+    // Device pointers, valid until the next upload, build, update or reset.
     guide::GuideView view() const {
         CSKGuideData d{};
         return cskGpuGuideGetData(get(), &d) ? detail::guide_view(d) : guide::GuideView{};
@@ -287,6 +288,8 @@ class Guide : public Handle<CSKGpuGuide, cskRetainGpuGuide, cskReleaseGpuGuide> 
     }
     bool discard() { return cskGpuGuideDiscard(get()); }
     bool update(uint32_t pass) { return cskGpuGuideUpdate(get(), pass); }
+    bool build(GuideDesc const& g) { return cskGpuGuideBuild(get(), &g); }
+    bool reset() { return cskGpuGuideReset(get()); }
 };
 
 inline bool PhotonMap::pick(Queries const& q, PickDesc const& d, Picks& p, Guide const* g) const {

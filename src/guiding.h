@@ -8,6 +8,34 @@
 
 #include "object.h"
 
+CSK_NAMESPACE_BEGIN
+namespace detail {
+
+// cskGuideBuild's checks and the arrays it makes from its desc: the pairs, or Power's powers, cdf,
+// lights and flags.
+struct GuideLists {
+    explicit GuideLists(CSKDeviceImpl* d)
+        : pairs(d), power(d), power_cdf(d), lights(d), infinite(d) {}
+
+    // Throws a Failure on refusal.
+    void build(CSKGuideDesc const& desc);
+    // The table's size, not its arrays; no feedback.
+    CSKGuideData data() const;
+
+    CSKGuideKind kind = CSK_GUIDE_POWER;
+    uint32_t n_emitters = 0, res = 0, cells = 0;
+    // Pairs [CK20 4.1-4.2].
+    Buffer<CSKGuidePair> pairs;
+    // Power [Jen96]: the host's powers, their cdf, ids and infinite flags.
+    Buffer<float> power, power_cdf;
+    float power_int = 0.0f;
+    Buffer<uint32_t> lights;
+    Buffer<uint8_t> infinite;
+};
+
+} // namespace detail
+CSK_NAMESPACE_END
+
 CSK_API_NAMESPACE_BEGIN
 
 struct CSKGuideImpl : csk::detail::Object {
