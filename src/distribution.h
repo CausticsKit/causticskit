@@ -1,5 +1,5 @@
-// The build side of the core's Distribution2DView: mr-sanders math/sampling.h
-// Distribution2D, over buffers the device accounts for.
+// The build side of the core's Distribution2DView (pbrt-v4 PiecewiseConstant2D), over buffers
+// the device accounts for.
 #pragma once
 
 #include <causticskit/math.h>

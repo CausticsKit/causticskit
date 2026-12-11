@@ -118,7 +118,7 @@ int64_t automatic_gpu_budget(Gpu const& g) {
     Scope const s(g);
     std::size_t free_b = 0, total_b = 0;
     check_cuda(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-    std::size_t const reserve = std::size_t{256} << 20; // mr-sanders gpu/device.h kMemoryReserve
+    std::size_t const reserve = std::size_t{256} << 20; // unsourced (causticskit.h)
     if (free_b <= reserve)
         throw Failure(CSK_ERROR_OUT_OF_MEMORY,
                       "the automatic budget: " + std::to_string(free_b >> 20) +

@@ -1,5 +1,4 @@
-// The emission guide: Power [Jen96] or CK20's pairs with visibility learning (mr-sanders
-// caustic_guiding.cpp).
+// The emission guide: Power [Jen96] or CK20's pairs with visibility learning [CK20 4-5].
 #pragma once
 
 #include <causticskit/guide.h>

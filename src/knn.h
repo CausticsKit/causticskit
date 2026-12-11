@@ -14,7 +14,7 @@ namespace detail {
 // scenes, one of them also rendered on the GPU (PLAN.md 23); a timed build, 0.91-0.96 of its
 // time at kLeaf's on the CPU and 0.82-0.87 on an RTX 3090 (PLAN.md 37).
 inline constexpr uint32_t kKnnScan = 32;
-// gpu/knn.cu's heap: a deposit and its neighbours (64: unsourced; mr-sanders takes 16).
+// gpu/knn.cu's heap: a deposit and its neighbours (64: unsourced; the default Np is 16).
 inline constexpr uint32_t kKnnHeap = 65;
 
 // A max-heap's top replaced by a smaller x in one sift down, where a pop and a push sift
@@ -40,9 +40,9 @@ template <class Heap, class Index> CSK_HD inline void sift_up(Heap heap, Index n
     heap[i] = x;
 }
 
-// MRS build: the squared distance from node i to its Np-th neighbour, capped [Jar08 5,
-// BMP77], by Jensen's heap search [Jen01c 2.3.4] in d2's min(N, n) floats; the N = Np + 1
-// nearest count the deposit itself. It is the N-th smallest d2, whatever order the walk
+// The squared distance from node i to its Np-th neighbour, capped [Jar08 5, BMP77], by
+// Jensen's heap search [Jen01c 2.3.4] in d2's min(N, n) floats; the N = Np + 1 nearest count
+// the deposit itself. It is the N-th smallest d2, whatever order the walk
 // finds them in, so every caller's is the same bit for bit where none contracts a product
 // and a sum (CausticsKitOptions.cmake; CMakeLists.txt for gpu/knn.cu) and no squared
 // coordinate difference is subnormal, which the CPU's builds flush to zero (fp_env.h) and a
@@ -103,8 +103,8 @@ CSK_HD inline void add_images(Images images, Index kept, Index& m, float t, Time
         add_image(images, kept, m, TimeImage{x, e.d2});
 }
 
-// MRS build: a timed deposit's Np + 1 nearest in time among its M + 1 nearest timed ones
-// (itself included) set both its radius and its half width [CJ02 7.1, where M = 2 Np], a
+// A timed deposit's Np + 1 nearest in time among its M + 1 nearest timed ones (itself
+// included) set both its radius and its half width [CJ02 7.1, where M = 2 Np], a
 // neighbour counted with its mirror images at the shutter's ends [Sil86 2.10]. For node i, its
 // N = M + 1 nearest timed (timed(j)) in nb, as knn_radius2's, and their kept = Np + 1 nearest
 // images in time in a heap, so that a tie in time keeps the nearer. False with fewer than kept
@@ -146,7 +146,7 @@ CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, Photo
 }
 
 // time_width's N = M + 1 neighbours, M = max(2 Np, cube root of the timed count) for Np = knn
-// (the cube root unsourced, mr-sanders, PLAN.md 2).
+// (the cube root unsourced, PLAN.md 2).
 inline uint64_t time_neighbours(uint32_t knn, uint32_t n_timed) {
     return (max)(2 * uint64_t{knn},
                  static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed)))) +

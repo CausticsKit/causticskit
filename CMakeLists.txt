@@ -33,10 +33,10 @@ if(NOT CSK_LIBRARY_NAME)
     endif()
 endif()
 
-# mr-sanders' (cmake/Gpu.cmake): PTX only, which the driver compiles for the GPU it runs on.
+# PTX only, which the driver compiles for the GPU it runs on.
 set(CAUSTICSKIT_CUDA_ARCHITECTURES "75-virtual" CACHE STRING "CUDA_ARCHITECTURES of the GPU runtime")
 set(CAUSTICSKIT_OPTIX_INCLUDE "" CACHE PATH
-    "A host's OptiX headers (empty: the GPU runtime fetches NVIDIA/optix-dev v9.1.0, as mr-sanders does)")
+    "A host's OptiX headers (empty: the GPU runtime fetches NVIDIA/optix-dev v9.1.0)")
 
 if(NOT CAUSTICSKIT_TASKING MATCHES "^(TBB|HOST)$")
     message(FATAL_ERROR "CAUSTICSKIT_TASKING is TBB or HOST, got '${CAUSTICSKIT_TASKING}'")
@@ -85,12 +85,12 @@ set(CSK_OPTIX_INCLUDE "${CAUSTICSKIT_OPTIX_INCLUDE}")
 if(CAUSTICSKIT_ENABLE_GPU)
     enable_language(CUDA)
     find_package(CUDAToolkit 12 REQUIRED)
-    # Every target here links the shared CUDA runtime, not CMake's static default, as
-    # mr-sanders' optix target does (cmake/Gpu.cmake): one runtime, and so one last-error state,
-    # for the library and its host. CUDA::cudart carries it to the host (src/CMakeLists.txt).
+    # Every target here links the shared CUDA runtime, not CMake's static default: one runtime,
+    # and so one last-error state (cudaGetLastError's), for the library and its host.
+    # CUDA::cudart carries it to the host (src/CMakeLists.txt).
     set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
     if(NOT CSK_OPTIX_INCLUDE)
-        # Headers only, never installed (PLAN.md 8): the commit mr-sanders' v9.1.0 tag names.
+        # Headers only, never installed (PLAN.md 8): the commit optix-dev's tag v9.1.0 names.
         include(FetchContent)
         FetchContent_Declare(csk_optix
             URL https://github.com/NVIDIA/optix-dev/archive/f1f6dd803f3159992d248178f6e09421c6eb8b6d.tar.gz

@@ -23,7 +23,7 @@ production host, in mr-sanders' order.
 
    `caster_pdf` is the caster BSDF's pdf of the camera's direction there: from the
    receiver's side toward the light, the photon's path reversed. A delta lobe passes `true`
-   and keeps the light's pdf. A delta light's pdf is ∞ (mr-sanders `light_list.h`:743-752):
+   and keeps the light's pdf. A delta light's pdf is ∞, as no random ray hits it [GeoTR §5.3]:
    pl is then the caster's pdf, or stays ∞ through a delta caster, where W_p = 1.
 
 2. **The pick at a receiver** (a non-delta surface), weighted W_p:
@@ -38,9 +38,8 @@ production host, in mr-sanders' order.
    }
    ```
 
-   `footprint` is the pixel's footprint at x (mr-sanders `integrator.cpp`:836): it clips
-   each photon's `Knn` radius. `u` is a uniform number for the pick, `time` the camera's
-   (or −1).
+   `footprint` is the pixel's footprint at x [CK20 §6.1]: it clips each photon's `Knn`
+   radius. `u` is a uniform number for the pick, `time` the camera's (or −1).
 
 3. **The chain in the path tracer** (`pt.h` `trace_path`):
 
@@ -58,8 +57,8 @@ production host, in mr-sanders' order.
    `light_pdf` and `bsdf_pdf` are that last vertex's pdfs toward the light, and
    `max_caster_bounces` is the photon walk's limit. W_l multiplies the light's contribution
    on top of the path tracer's own NEE/BSDF weight. A path after the receiver that the
-   photons cover but MIS does not weigh is the host's to drop (mr-sanders
-   `bounce_kernel.h`:130-137 `suppress_caustic`).
+   photons cover but MIS does not weigh is the host's to drop, as Jensen's caustics are
+   never path traced [Jen01c §2.4.3].
 
 With Pairs emission (tier 3), the pick's contribution also credits `ph.guide`. In a medium,
 a scatter's chain is `csk::mis::scatter(phase_pdf)`, against beams only: no source weighs

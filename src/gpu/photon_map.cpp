@@ -37,7 +37,7 @@ std::size_t node_offset(uint32_t record_bytes) {
 
 CSKGpuPhotonMapImpl::CSKGpuPhotonMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc)
     : Object(d), desc_(desc), data_(empty_data()) {
-    // csk::optix's pick and gather (optix_programs.h), as mr-sanders' (path_pool.cpp:689)
+    // csk::optix's pick and gather need one any-hit call a primitive (optix_programs.h)
     if (desc_.geometry_flags == CSK_GPU_GEOMETRY_FLAGS_DEFAULT)
         desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;
 }
@@ -78,9 +78,9 @@ void CSKGpuPhotonMapImpl::upload(CSKPhotonMapImpl const& cpu) {
     take(s, "cskGpuPhotonMapUpload");
 }
 
-// mr-sanders AoPool::upload_caustics (path_pool.cpp:670-693). Under an accel it interleaves on
-// the device, as that did on the host: the records' staging is freed before the nodes' is
-// allocated, the boxes overwrite the latter, and the structure is built last, as over arrays.
+// Under an accel the upload interleaves on the device (Q17): the records' staging is freed
+// before the nodes' is allocated, the boxes overwrite the latter, and the structure is built
+// last, as over arrays.
 void CSKGpuPhotonMapImpl::take(Source const& m, char const* what) {
     if (m.generation == data_.generation)
         return; // critic G9: no CUDA call

@@ -30,9 +30,9 @@ struct Box {
 };
 
 // Queues the boxes of n > 0 deposits' balls (PhotonNodes) on `stream` (a cudaStream_t): pos -+
-// radius, as mr-sanders' (path_pool.cpp:682-684), clamped to -+FLT_MAX where it overflows, as an
-// infinite radius's does (plan-m3 graft 10: OptiX documents no infinite box); `boxes` may be
-// `nodes`, each box over its node. The launch's cudaError_t.
+// radius, clamped to -+FLT_MAX where it overflows, as an infinite radius's does (plan-m3 graft
+// 10: OptiX documents no infinite box); `boxes` may be `nodes`, each box over its node. The
+// launch's cudaError_t.
 int photon_boxes(void const* nodes, uint32_t n, Box* boxes, void* stream) noexcept;
 // The cut of n > 0 beam::Headers under f into pieces k widths long (beam_cut.h), queued on
 // `stream`: cut_count sets counts[i] to beam i's pieces; piece_offsets, CUB's exclusive sum of

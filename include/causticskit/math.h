@@ -1,5 +1,6 @@
-// The core's math, copied from mr-sanders (math/vec.h, frame.h, bounds.h,
-// sampling.h, lights/reservoir.h) so results match it bit for bit.
+// The core's math: vectors, frames, bounds, disk samples, piecewise-constant distributions and
+// a stream pick, whose results are mr-sanders' bit for bit but a CDF past kCdfBlock values
+// (tests/test_core.cpp).
 #pragma once
 
 #include <causticskit/common.h>
@@ -160,12 +161,14 @@ CSK_HD inline Bounds3f expand(Bounds3f b, Vec3f p) {
     return {(csk::min)(b.lo, p), (csk::max)(b.hi, p)};
 }
 
+// pbrt-v4 SampleUniformDiskPolar.
 CSK_HD inline Vec2f uniform_disk_sample(Vec2f u) {
     float r = std::sqrt(u.x);
     float phi = two_pi<float> * u.y;
     return {r * std::cos(phi), r * std::sin(phi)};
 }
 
+// Shirley and Chiu 1997's concentric map (pbrt-v4 SampleUniformDiskConcentric).
 CSK_HD inline Vec2f concentric_disk_sample(Vec2f u) {
     float a = 2.0f * u.x - 1.0f;
     float b = 2.0f * u.y - 1.0f;
@@ -201,7 +204,8 @@ CSK_HD inline float cdf_value(float sum, double before, float func_int, int i, i
                            : static_cast<float>(i) / static_cast<float>(n);
 }
 
-// One piecewise-constant row over caller storage; `cdf` has n + 1 entries.
+// One piecewise-constant row (pbrt-v4 PiecewiseConstant1D) over caller storage; `cdf` has
+// n + 1 entries.
 CSK_HD inline void build_cdf_1d(float const* f, int n, float* cdf, float& func_int) {
     cdf[0] = 0.0f;
     double total = 0.0;
@@ -259,8 +263,8 @@ CSK_HD inline float sample_cdf_1d(float const* f, float const* cdf, int n, float
     return (static_cast<float>(off) + dv) / static_cast<float>(n);
 }
 
-// A piecewise-constant 2D distribution over storage someone else owns: nv rows of nu,
-// then the marginal over the rows' integrals.
+// A piecewise-constant 2D distribution (pbrt-v4 PiecewiseConstant2D) over storage someone else
+// owns: nv rows of nu, then the marginal over the rows' integrals.
 struct Distribution2DView {
     float const* func = nullptr;
     float const* cdf = nullptr;
@@ -288,8 +292,8 @@ struct Distribution2DView {
     }
 };
 
-// Single-sample reservoir over a stream: keeps each item with probability w / sum,
-// reusing the uniform.
+// Single-sample reservoir over a stream (Chao 1982): keeps each item with probability w / sum,
+// reusing the uniform as pbrt-v4's BVHLightSampler::Sample remaps it.
 struct StreamPick {
     float sum = 0.0f;
     float u = 0.0f;

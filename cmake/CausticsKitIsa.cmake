@@ -1,6 +1,5 @@
 # A kernel's second object for x86-64-v3 (AVX2: eight lanes of Embree's SIMD), which a device
-# picks on a CPU of that level (src/isa.h). mr-sanders cmake/IsaDispatch.cmake (5dd3702) for
-# one variant beside the library's own flags.
+# picks on a CPU of that level (src/isa.h).
 #
 # The link keeps one copy of an inline function for all its callers, so the variant's would
 # run on CPUs it was not picked for (Tallam, "COMDAT Safe Module Level Multi versioning",

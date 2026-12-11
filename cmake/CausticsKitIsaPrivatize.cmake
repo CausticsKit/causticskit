@@ -1,7 +1,7 @@
 # cmake -DOBJ=<object> -DSUFFIX=<suffix> -DREADELF=<readelf> -DOBJCOPY=<objcopy>
 #       -P CausticsKitIsaPrivatize.cmake
 #
-# mr-sanders cmake/IsaPrivatize.cmake (9298d4a), with the library's minimum CMake version.
+# The local copies Biener suggested (CausticsKitIsa.cmake).
 # Renames an instruction-set variant's code COMDATs to <name><SUFFIX>, leaving its data
 # shared, and fails where its code could still run for other callers or CPUs: LTO bytecode,
 # which objcopy cannot rename; an IFUNC; COMDAT data pointing at renamed code, as the library

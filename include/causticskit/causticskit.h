@@ -63,10 +63,9 @@ typedef struct CSKDeviceImpl* CSKDevice;
 /* OIDN's maxMemoryMB -1: the library picks the budget. On the CPU that is the physical RAM,
    or 1 GiB where it cannot be read; it sets nothing aside for the host, so a host that wants
    passes split before the machine runs short sets a budget. A GPU device takes its CUDA
-   device's free memory (cudaMemGetInfo) less 256 MiB (mr-sanders gpu/device.h
-   kMemoryReserve), plus what it holds, so that its room is the free memory less 256 MiB; it
-   refuses with CSK_ERROR_OUT_OF_MEMORY where no more than 256 MiB is free, as mr-sanders'
-   guiding fit does (path_pool.cpp fit_add). */
+   device's free memory (cudaMemGetInfo) less a reserve of 256 MiB, plus what it holds, so that
+   its room is the free memory less 256 MiB; it refuses with CSK_ERROR_OUT_OF_MEMORY where no
+   more than 256 MiB is free (the reserve unsourced). */
 #define CSK_MEMORY_BUDGET_AUTO INT64_C(-1)
 
 typedef struct CSKDeviceDesc {
@@ -236,8 +235,8 @@ CSK_API int64_t cskPassCapacity(CSKPass pass) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------- photon maps */
 
-/* Knn: a deposit with fewer than knn others within max_radius gets max_radius, which at
-   its default (FLT_MAX) is infinite, as mr-sanders: hosts pass the scene's radius.
+/* Knn: a deposit with fewer than knn others within max_radius gets max_radius, infinite at its
+   default (FLT_MAX, unsourced): hosts pass one [Jen01c 2.3.4], e.g. the scene's radius.
    Deposited: a radius of 0 is never found; NaN or negative fails the build with
    CSK_ERROR_INVALID_ARGUMENT. An infinite radius (Knn's default, or a deposited +inf) is
    found by every query with r > 0, its kernel radius r (csk::kernel_radius); a query
@@ -533,7 +532,7 @@ typedef struct CSKBeamMapDesc {
     uint32_t rtc_scene_flags;
     /* RTC_BUILD_QUALITY_LOW, MEDIUM or HIGH (0 to 2) for that scene and for the BVH, which
        rtcBuildBVH builds at HIGH as at MEDIUM. LOW's BVH builds sooner and keeps about half
-       as many bytes again (PLAN.md 7); HIGH, mr-sanders' */
+       as many bytes again (PLAN.md 7); HIGH, Embree's for final-frame rendering */
     uint32_t rtc_build_quality;
     CSKPixelFootprint pixel_footprint; /* the beams' (csk::beam::width): none */
 } CSKBeamMapDesc;
@@ -582,7 +581,7 @@ typedef struct CSKBeamHit {
 } CSKBeamHit;
 
 /* Called for every beam the query's window meets whose time kernel, time_weight, is > 0:
-   a timed beam whose weight is 0 is not visited, as mr-sanders. It must not throw: if it
+   a timed beam whose weight is 0, which adds nothing, is not visited. It must not throw: if it
    does, the gather visits no more and returns false with the error set. */
 typedef void (*CSKBeamVisitFunction)(void* user, uint32_t index, const CSKBeamHit* hit,
                                      float time_weight);

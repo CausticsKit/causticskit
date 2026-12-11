@@ -10,7 +10,7 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// MRS beam_neighbour_cb: the squared distance from x to the nearest point of b's segment.
+// The squared distance from x to the nearest point of b's segment.
 CSK_HD inline float segment_distance2(beam::Header const& b, Vec3f x) {
     Vec3f const d = b.p1 - b.p0;
     float const s = clamp(dot(x - b.p0, d) / (max)(dot(d, d), 1e-20f), 0.0f, 1.0f);
@@ -64,7 +64,7 @@ CSK_HD inline void beam_walk(Bounds3f const* boxes, uint32_t n, Vec3f x, Bound2&
     }
 }
 
-// MRS set_time_radii_ for beam i of n, the tree's beams[index[p]] at kd position p: its half
+// The CPU's set_time_radii for beam i of n, the tree's beams[index[p]] at kd position p: its half
 // width from the Np + 1 = kept nearest in time among its own photon's images and those of the
 // M nearest timed beams with another t (`times[j].h < 1`, read alone), by distance from its
 // midpoint to their segments, the search's radius starting at max_radius and, once M are held,

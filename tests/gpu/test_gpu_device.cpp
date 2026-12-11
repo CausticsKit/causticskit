@@ -1,5 +1,5 @@
 // The GPU device on a CUDA device: creation, refusals, contexts, errors, budget, OptiX's ABI.
-// The OptiX table is this host's, as mr-sanders' (gpu/device.cpp) and pbrt-v4's are.
+// The OptiX table is this host's, as pbrt-v4's is (gpu/optix/aggregate.cpp).
 #include <optix_function_table_definition.h>
 #include <optix_stubs.h>
 // After OptiX's headers, so that gpu::DeviceDesc fills in their table.

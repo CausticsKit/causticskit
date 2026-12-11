@@ -60,9 +60,9 @@ if(CAUSTICSKIT_ENABLE_GPU)
     # The guide's fold as the CPU's, which runs under FTZ and DAZ (fp_env.h).
     set_source_files_properties(gpu/guide.cu PROPERTIES COMPILE_OPTIONS
         "${_csk_no_fma};$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-ftz=true,-fgpu-flush-denormals-to-zero>")
-    # The library's OptiX modules, PTX for the lowest architecture's virtual one, embedded
-    # (mr-sanders cmake/Gpu.cmake): CMake emits OptiX-IR only from 3.27. Pairs and picks are
-    # separate modules, since OptiX checks each program against its pipeline's payload words.
+    # The library's OptiX modules, PTX for the lowest architecture's virtual one, embedded:
+    # CMake emits OptiX-IR only from 3.27. Pairs and picks are separate modules, since OptiX
+    # checks each program against its pipeline's payload words.
     set(_csk_arch "")
     foreach(_a IN LISTS CAUSTICSKIT_CUDA_ARCHITECTURES)
         string(REGEX REPLACE "-(real|virtual)$" "" _a "${_a}")
@@ -90,7 +90,8 @@ if(CAUSTICSKIT_ENABLE_GPU)
                     -P "${PROJECT_SOURCE_DIR}/cmake/CausticsKitEmbed.cmake"
             DEPENDS "$<TARGET_OBJECTS:${_t}>" "${PROJECT_SOURCE_DIR}/cmake/CausticsKitEmbed.cmake"
             VERBATIM)
-        # $<TARGET_OBJECTS> in DEPENDS orders nothing under Makefiles (mr-sanders cmake/Gpu.cmake).
+        # $<TARGET_OBJECTS> in DEPENDS orders nothing under Makefiles; add_custom_command
+        # documents a target-level dependency only for a target's name.
         add_dependencies(causticskit ${_t})
         target_sources(causticskit PRIVATE "${_csk_ptx}")
     endforeach()

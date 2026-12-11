@@ -4,9 +4,9 @@
 //
 // A lookup is a ray of length FLT_MIN at the query point, which each photon whose kernel holds
 // it reports (Evangelou et al. 2021's inverse radius search, as Kern et al. 2023 sec. 3.6
-// collect photons; mr-sanders' call sites are shade.cu:351-372). Its any-hit ignores every hit, so
-// tmax never shrinks and traversal visits every box that holds the point. Only an any-hit is
-// promised one call a primitive, so the GAS needs OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL.
+// collect photons). Its any-hit ignores every hit, so tmax never shrinks and traversal visits
+// every box that holds the point. Only an any-hit is promised one call a primitive, so the GAS
+// needs OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL.
 // The pipeline needs custom primitives, one attribute word (two for photon_intersection_seen), the
 // payload words below, a miss program, which may be empty, and a trace depth of 2 where a
 // closest-hit looks up. Launch params that hold a Photons are declared extern __constant__, as the
@@ -129,8 +129,8 @@ __forceinline__ __device__ Picked pick(M const& m, Query const& q,
     return csk::detail::is_finite(s) ? Picked{k, s} : Picked{};
 }
 
-// pick's intersection program, for its H: weight(m[i], H const&) and accept(uint32_t, H const&)
-// (mr-sanders __intersection__photon, shade.cu:369-371). M as report's.
+// pick's intersection program, for its H: weight(m[i], H const&) and accept(uint32_t, H const&).
+// M as report's.
 template <class H = uint32_t, class M, class W, class A = AcceptAll>
 __forceinline__ __device__ void photon_intersection(M const& m, Kernel k, W const& weight,
                                                     A const& accept = {}) {
@@ -153,8 +153,8 @@ __forceinline__ __device__ void photon_intersection_seen(M const& m, Kernel k, W
         [&](uint32_t i) { return accept(i, h); });
 }
 
-// pick's any-hit program (mr-sanders __anyhit__photon, shade.cu:372); with seen, that of a
-// pick with seen, which calls seen(i, weight at the own radius, host data) first.
+// pick's any-hit program; with seen, that of a pick with seen, which calls seen(i, weight at the
+// own radius, host data) first.
 template <class H = uint32_t, class S = SeeNone>
 __forceinline__ __device__ void photon_anyhit(S const& seen = {}) {
     uint32_t const i = optixGetPrimitiveIndex();

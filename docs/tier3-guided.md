@@ -32,8 +32,8 @@ cone. This page covers them.
      Ω is the caster's solid angle seen from the camera (`sphere_solid_angle` gives 2π, a
      hemisphere, from inside the sphere). p is the light's average NEE pdf from the caster's
      centre, and w the mean of radiance / pdf over those samples [CK20 §4.2]. mr-sanders
-     averages p over the centre and six points on its sphere, and takes w as the light's
-     power over p (`caustic_guiding.cpp`:59-70).
+     departs from it, with no source: it averages p over the centre and six points on its
+     sphere, and takes w as the light's power over p.
    - The priors, normalised, are the first pass's table, and keep a share 1/(k + 1) of
      pass k's, the rest learned [CK20 eq. 7]. A pair with prior 0 is left out.
 
@@ -67,9 +67,9 @@ cone. This page covers them.
      lookup can credit it.
    - Optionally, `csk::Radius::deposited()` with each photon's footprint is CK20's own
      radius [CK20 eq. 5]. `Aim`'s cone is one photon's, so with n photons a pass the
-     footprint is `(a.cone_radius + a.cone_spread · distance) / sqrt(n)` (mr-sanders
-     `photon_beams.h` with `photon_tracer.cpp`'s `beam_cone`, for its beams, whose n is the
-     n_photons · p_beam photons that keep them).
+     footprint is `(a.cone_radius + a.cone_spread · distance) / sqrt(n)`, a disk of 1/n of
+     the cone's area [CK20 §4.3]. For beams, n is the n_photons · p_beam photons that keep
+     them (unsourced).
 
 3. **Credits** at every lookup, from any thread: the luminance a photon adds, to its cell.
 

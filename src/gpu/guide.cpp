@@ -1,6 +1,6 @@
 // A CPU guide's copy on a GPU device: its emission arrays in one allocation, and its feedback
-// tables, drained as mr-sanders drains them (path_pool.cpp:1870-1877): read, then cleared; or,
-// with its visibility, folded into its table on the device.
+// tables, drained: read, then cleared; or, with its visibility, folded into its table on the
+// device.
 #include "guide.h"
 
 #include <cuda_runtime_api.h>

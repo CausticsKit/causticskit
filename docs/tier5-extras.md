@@ -38,9 +38,8 @@ L *= camera_transmittance_to_t0;                                     // the host
 
 ## Beams
 
-Beams are the other route, mr-sanders' [Jar11 §7.3, CK20 §6.2]. The walk pushes each
-straight segment through the medium as a beam, and the lookup gathers the beams a camera
-segment crosses.
+Beams are the other route [Jar11 §7.3, CK20 §6.2]. The walk pushes each straight segment
+through the medium as a beam, and the lookup gathers the beams a camera segment crosses.
 
 ```cpp
 csk::BeamPass<csk::RgbBeam> beams(dev);

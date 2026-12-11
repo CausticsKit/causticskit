@@ -19,12 +19,11 @@ CSKGpuBeamMapImpl::CSKGpuBeamMapImpl(CSKDeviceImpl* d, CSKGpuMapDesc const& desc
         desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;
 }
 
-// mr-sanders AoPool::upload_beams (path_pool.cpp:903-925)
 void CSKGpuBeamMapImpl::upload(CSKBeamMapData const& m) {
     if (m.generation == data_.generation)
         return; // critic G9: no CUDA call
     csk::detail::Scope const scope(*device->gpu);
-    clear(); // a failure leaves no generation, so the next upload copies (:923)
+    clear(); // a failure leaves no generation, so the next upload copies
     char const* const what = "cskGpuBeamMapUpload";
     csk::detail::GpuMap::check_capacity(*device->gpu, desc_, what, "beams",
                                         m.count); // pieces >= beams

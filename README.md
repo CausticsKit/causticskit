@@ -86,7 +86,7 @@ S1's modes (`s1`, `c3`, `c2`, `motion`, `fog`) take `aa`, which calibrates their
 The integration pages walk through what each tier adds:
 [tier 3, guided emission](docs/tier3-guided.md); [tier 4, the hybrid with path
 tracing](docs/tier4-hybrid.md); [SPPM](docs/sppm.md); [tier 5, volumes, motion blur and the
-GPU](docs/tier5-extras.md). They cite sources as PLAN.md 1 does, mr-sanders at 230e2ac.
+GPU](docs/tier5-extras.md). They cite sources as PLAN.md 1 does.
 
 `docs/conventions.md` says what a deposit's flux, the kernel weights and `Picked::scale`
 mean, which side the cosine is on, what the walk owes adjoint scattering, what a volume

@@ -1,5 +1,5 @@
-// The OptiX test harness (optix_harness.h), after mr-sanders' Pipeline::build and Device
-// (gpu/pipeline.cpp, gpu/device.cpp). This binary's OptiX table.
+// The OptiX test harness (optix_harness.h): a pipeline as the OptiX Programming Guide (6)
+// creates one. This binary's OptiX table.
 #include <optix_function_table_definition.h>
 #include <optix_stubs.h>
 

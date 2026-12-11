@@ -1,4 +1,4 @@
-// Photon beams on the CPU (mr-sanders photon_beams.cpp): a BVH over the segments by Embree
+// Photon beams [Jar11 7.3, CK20 6.2] on the CPU: a BVH over the segments by Embree
 // 4's builder (beam_bvh.h), a timed pass's widths by point queries on an Embree scene, and a
 // gather that hands every beam a window meets to the host.
 #include "beam_map.h"
@@ -60,7 +60,8 @@ CSKError code_of(RTCError e) {
     }
 }
 
-// The time widths' boxes: MRS beam_bounds_cb's, widened by the cone, which only enlarges them.
+// The time widths' boxes: beam::bounds, cone included: more than the segment distance
+// needs, which is safe.
 void beam_bounds_cb(RTCBoundsFunctionArguments const* args) {
     auto const b = csk::beam::bounds(beams_at(args->geometryUserPtr)[args->primID]);
     args->bounds_o->lower_x = b.lo.x;
@@ -76,7 +77,7 @@ struct ReleaseScene {
 };
 using Scene = std::unique_ptr<RTCSceneTy, ReleaseScene>;
 
-// MRS: the M timed beams of other photons nearest a point, by their distance from it.
+// The M timed beams of other photons nearest a point, by their distance from it.
 struct BeamNeighbours {
     struct Near {
         float d2, t;
@@ -91,7 +92,7 @@ struct BeamNeighbours {
     int k = 0;
 };
 
-// MRS beam_neighbour_cb.
+// rtcPointQuery's callback: a max-heap of the M nearest [Jen01c 2.3.4], the radius the M-th's.
 bool beam_neighbour_cb(RTCPointQueryFunctionArguments* args) {
     auto& n = *static_cast<BeamNeighbours*>(args->userPtr);
     Header const& b = n.beams[args->primID];
@@ -345,8 +346,8 @@ struct CSKBeamMapImpl::State {
         prims.reset();
     }
 
-    // A timed pass's scene for set_time_radii's point queries: MRS PhotonBeamBvh::build
-    // with bvh::new_scene's options, on a library task.
+    // A timed pass's scene for set_time_radii's point queries (rtcPointQuery), with the desc's
+    // flags and quality, on a library task.
     Scene build_scene() {
         begin();
         Scene scene(rtcNewScene(rtc));
@@ -364,7 +365,7 @@ struct CSKBeamMapImpl::State {
         return scene;
     }
 
-    // MRS set_time_radii_: a timed beam's time kernel as a surface photon's (PhotonMap::build):
+    // A timed beam's time kernel as a surface photon's (knn.h time_width; on beams unsourced):
     // the Np nearest in time, its own photon's included, of its photon and the M timed beams
     // of other photons nearest its middle, each with its mirror images.
     void set_time_radii(RTCScene scene, float max_radius) {
@@ -523,7 +524,7 @@ CSKBeamMapData CSKBeamMapImpl::data() const {
             s.desc.pixel_footprint};
 }
 
-// MRS PhotonBeamBvh::gather_: one ray over the window.
+// One ray over the window.
 void CSKBeamMapImpl::gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const {
     csk::beam::Query const b{{q.origin[0], q.origin[1], q.origin[2]},
                              {q.dir[0], q.dir[1], q.dir[2]},

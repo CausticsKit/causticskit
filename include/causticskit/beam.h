@@ -49,9 +49,9 @@ CSK_HD inline float width(Header const& b, PixelFootprint const& f, Vec3f const&
     return (detail::max)(b.radius + b.cone_slope * s, f.angle * length(x - f.eye));
 }
 
-// The box the kernel reaches along the whole beam (mr-sanders beam_gather.h beam_bounds): its
-// width is largest at an end, the cone's being linear and the footprint's convex. Its lo and
-// hi are the API; the rest of detail::Bounds3f is the library's.
+// The box the kernel reaches along the whole beam: its width is largest at an end, the cone's
+// being linear and the footprint's convex. Its lo and hi are the API; the rest of
+// detail::Bounds3f is the library's.
 CSK_HD inline detail::Bounds3f bounds(Header const& b, PixelFootprint const& f = {}) {
     float const w = (detail::max)(width(b, f, b.p0, 0.0f), width(b, f, b.p1, length(b.p1 - b.p0)));
     Vec3f const r{w, w, w};
@@ -61,7 +61,7 @@ CSK_HD inline detail::Bounds3f bounds(Header const& b, PixelFootprint const& f =
 // One window of a camera ray.
 struct Query {
     Vec3f origin, dir;
-    float t_near = 0.0f;  // >= 0, as Embree's ray segments and MRS's windows
+    float t_near = 0.0f;  // >= 0, as Embree's ray segments
     float t_far = 0.0f;   // at the culling distance or the window's end
     float u_width = 0.0f; // one width draw for every beam [CK20 6.2.1]
     float w_pixel = 0.0f; // the pixel's footprint; <= 0: the map's at the hit
@@ -170,8 +170,8 @@ template <class R> struct BeamMapView {
 };
 
 // N channels summed in 32.32 fixed point, so a sum does not depend on the order the
-// traversal visits beams in (neither the CPU map's nor OptiX's is specified). As mr-sanders, a
-// term is clamped at 1e6, +Inf too, so a firefly cannot overflow; NaN and non-positive
+// traversal visits beams in (neither the CPU map's nor OptiX's is specified). A term is
+// clamped at 1e6 (unsourced), +Inf too, so a firefly cannot overflow; NaN and non-positive
 // terms add nothing. A term rounds to the nearest 2^-32, ties to even, as AMBER's SPFP
 // rounds forces (pmemd.cuda's fast_llrintf), so small terms sum without bias (mr-sanders
 // truncates: about half a unit low an add). The split into integer and fraction is exact,

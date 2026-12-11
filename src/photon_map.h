@@ -1,5 +1,5 @@
-// The CPU photon map: mr-sanders' kd build over the split layout (Q17), radii by policy,
-// time widths and reach.
+// The CPU photon map: a balanced kd build [Jen01c 2.2.2] over the split layout (Q17), radii by
+// policy, time widths and reach.
 #pragma once
 
 #include <causticskit/photon.h>

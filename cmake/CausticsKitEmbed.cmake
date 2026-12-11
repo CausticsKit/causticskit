@@ -1,5 +1,5 @@
-# Script mode: writes OUTPUT, a .cpp defining csk::detail::<NAME> and <NAME>_size over the bytes
-# of INPUT (mr-sanders cmake/embed_binary.cmake).
+# Script mode: writes OUTPUT, a .cpp defining csk::detail::<NAME> and <NAME>_size over INPUT's
+# bytes.
 file(READ "${INPUT}" _hex HEX)
 string(LENGTH "${_hex}" _n)
 math(EXPR _n "${_n} / 2")

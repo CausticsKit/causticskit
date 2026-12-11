@@ -483,12 +483,12 @@ TEST(GpuPhotonMap, PeaksWithinOptixsSizing) {
     }
 }
 
-// Plan-m3 GL5 and GL11: a refused allocation anywhere leaves the map empty, without a
-// generation, with every byte returned and no CUDA error pending, and a retry uploads; but a
-// refused compacted buffer keeps the structure uncompacted, as mr-sanders (accel.cpp:43), and
-// warns, which each_refusal would reject. Without compaction a build allocates no size word and
-// no compacted buffer. Each with every later allocation refused too (plan-m5 GH3e), where a GAS's
-// refused compacted buffer warns and then fails an IAS at its instance.
+// Plan-m3 GL5 and GL11: a refused allocation anywhere leaves the map empty, without a generation,
+// with every byte returned and no CUDA error pending, and a retry uploads; but a refused compacted
+// buffer keeps the structure uncompacted, and warns, which each_refusal would reject. Without
+// compaction a build allocates no size word and no compacted buffer. Each with every later
+// allocation refused too (plan-m5 GH3e), where a GAS's refused compacted buffer warns and then
+// fails an IAS at its instance.
 TEST(GpuPhotonMap, ARefusalLeavesItEmpty) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

@@ -1,9 +1,8 @@
-// mr-sanders photon_map.cpp (230e2ac) over the split layout (Q17): the same arithmetic
-// in the same order but for knn_radius2's and time_width's searches, so the nodes, radii, widths
-// and reach are its bits but where neighbours tie in distance at the time widths' M + 1-th or
-// images in time at their Np + 1-th (knn.h time_width). Its recursion by tbb::parallel_invoke runs
-// here level by level through parallel_for; disjoint ranges are independent, so every schedule
-// gives the same tree.
+// The CPU photon map, a balanced kd-tree [Jen01c 2.2.2] over the split layout (Q17). Its nodes,
+// radii, widths and reach are mr-sanders' bits (tests/mrs/photon_map_ref.h) but where neighbours
+// tie in distance at the time widths' M + 1-th or images in time at their Np + 1-th (knn.h
+// time_width). The recursion runs level by level through parallel_for; disjoint ranges are
+// independent, so every schedule gives the same tree.
 #include "photon_map.h"
 
 #include <causticskit/radius.h>
@@ -31,10 +30,9 @@ using csk::detail::Buffer;
 using csk::detail::kLeaf;
 using csk::detail::OverwriteBuffer;
 
-// MRS kSerialRange (unsourced, mr-sanders): the copies and fills of up to this many
-// deposits run on the calling thread, so a Global, PerQuery or Deposited build below it
-// and kTreeTask wakes no worker: "The grainsize sets a minimum threshold for
-// parallelization" [oneTBB Developer Guide, Controlling Chunking].
+// The copies and fills of up to this many deposits (unsourced) run on the calling thread, so
+// a Global, PerQuery or Deposited build below it and kTreeTask wakes no worker: "The grainsize
+// sets a minimum threshold for parallelization" [oneTBB Developer Guide, Controlling Chunking].
 constexpr uint32_t kSerialRange = 1u << 14;
 // Deposits per task (unsourced). Copies and fills in tasks halved from 100,000 instead
 // [ibid.] built 10^5 and 10^6 deposits as fast on twelve threads from 6,250 down; above it,
@@ -97,7 +95,7 @@ csk::detail::Bounds3f range_bounds(PhotonNode const* e, uint32_t lo, uint32_t hi
     return b;
 }
 
-// MRS build_range's step [Jen01c 2.2.2]: a range's median along its widest axis is its
+// build_range's step [Jen01c 2.2.2]: a range's median along its widest axis is its
 // node; false for a leaf. `box`, if given, is the range's bounds.
 bool split(PhotonNode* e, uint32_t lo, uint32_t hi, csk::detail::Bounds3f const* box = nullptr) {
     if (hi - lo <= kLeaf)
@@ -238,8 +236,8 @@ void build_range(PhotonNode* e, uint32_t lo, uint32_t hi,
     build_range(e, mid + 1, hi);
 }
 
-// MRS reach_range: the widest radius in [lo, hi), stored on its node (the scalar form of
-// Jarosz et al. 2008 Algorithm 1).
+// The widest radius in [lo, hi), stored on its node (the scalar form of Jarosz et al. 2008
+// Algorithm 1).
 float reach_range(PhotonNode* p, uint32_t lo, uint32_t hi) {
     if (lo >= hi)
         return 0.0f;
@@ -417,7 +415,7 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
         uint32_t levels = 0;
         while (n >> levels >= kTreeTask)
             ++levels;
-        // Knn keeps MRS's splits, and so its bits. The pass's headers, copied, are the scratch.
+        // Knn takes split alone, for mr-sanders' bits. The pass's headers, copied, are the scratch.
         bool const knn = policy == CSK_RADIUS_KNN;
         for (uint32_t l = 0; l < levels; ++l) {
             csk::detail::Bounds3f const* const b = l ? nullptr : &box;
@@ -433,7 +431,7 @@ void CSKPhotonMapImpl::build(CSKPassImpl& pass, CSKRadiusDesc const& radius,
         lap();
 
         // Records (rb bytes each) and times into their nodes' order, out of place so the
-        // loads are independent; csk_reach, which MRS leaves 0 off a range's middle, zeroed.
+        // loads are independent; csk_reach, set by reach_range on a range's middle only, zeroed.
         std::size_t const rb = record_bytes_;
         OverwriteBuffer<uint8_t> records(device);
         OverwriteBuffer<csk::PhotonTime> times(device);

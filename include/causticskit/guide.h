@@ -165,8 +165,8 @@ CSK_HD inline Aim aim_infinite(GuideView const& g, Sample const& s, Vec3f dir, V
     return a;
 }
 
-// The solid angle of a sphere seen from `eye`, as mr-sanders computes Omega: 2 pi, a
-// hemisphere, from inside it, which is CK20 4.2's clamp to the camera plane.
+// The solid angle of a sphere seen from `eye`, 2 pi (1 - cos theta_max) (pbrt-v4 Sphere::PDF):
+// 2 pi, a hemisphere, from inside it, which is CK20 4.2's clamp to the camera plane.
 CSK_HD inline float sphere_solid_angle(Vec3f eye, Vec3f center, float radius) {
     float const d = length(center - eye);
     float const sin_t = d > radius ? radius / d : 1.0f;
@@ -190,8 +190,8 @@ struct FeedbackView {
     uint32_t n = 0;
 };
 
-// A credit in 2^24 fixed point, so sums do not depend on their order. As mr-sanders, a
-// NaN or non-positive credit adds nothing and one above 1e6, +Inf too, adds 1e6.
+// A credit in 2^24 fixed point, so sums do not depend on their order [CK20 5]. A NaN or
+// non-positive credit adds nothing and one above 1e6, +Inf too, adds 1e6 (2^24, 1e6: unsourced).
 CSK_HD inline uint64_t quantize(float w) {
     constexpr float kFix = 16777216.0f;
     if (!(w > 0.0f))

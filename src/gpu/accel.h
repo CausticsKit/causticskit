@@ -1,5 +1,5 @@
-// mr-sanders' OptiX acceleration structures (gpu/accel.h at e081502), built through the host's
-// OptiX table on the device's context and stream, in memory charged to the device.
+// OptiX acceleration structures (OptiX Programming Guide 5), built through the host's OptiX
+// table on the device's context and stream, in memory charged to the device.
 #pragma once
 
 #include <cstdint>
@@ -15,7 +15,7 @@ namespace detail {
 void check_optix(OptixFunctionTable const& t, OptixResult r, char const* call);
 
 // One GAS, or one IAS over instance inputs, compacted into a second allocation where that is
-// smaller (mr-sanders gpu/accel.h:51-66).
+// smaller (OptiX Programming Guide 5.9).
 class Accel {
   public:
     // Frees the old structure first; compacts where `flags` allow it. Waits for the build;
@@ -32,8 +32,8 @@ class Accel {
     OptixTraversableHandle handle_ = 0;
 };
 
-// Custom primitives' boxes in a GAS under one identity instance, or the bare GAS (mr-sanders
-// gpu/accel.h:68-80, the instance's offset and mask and the GAS's flags the desc's).
+// Custom primitives' boxes in a GAS under one identity instance, or the bare GAS (the
+// instance's offset and mask and the GAS's flags the desc's).
 class BoxAccel {
   public:
     // Takes n boxes (OptixAabbs) in device memory, freed once the GAS is built.

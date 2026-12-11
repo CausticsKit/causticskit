@@ -120,7 +120,7 @@ struct SeeNone {
 namespace detail {
 
 // Nodes in implicit kd order [Jen01c 2.2]: [lo, hi)'s node is its middle, and ranges of
-// kLeaf or fewer are leaves (8: unsourced, mr-sanders).
+// kLeaf or fewer are leaves (8: unsourced).
 inline constexpr uint32_t kLeaf = 8;
 
 // [lo, hi), the range numbered `code` at `depth` of that tree over n nodes, its first split in
@@ -199,14 +199,14 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
 
 } // namespace detail
 
-// One photon chosen in proportion to kernel x weight(i) x time kernel, among those gather
-// would visit, the product finite, and the scale that turns its flux into the gather's
-// estimate: flux * scale (Conty & Kulla 2020 sec. 6.1; weight per mr-sanders 2bdc5f3, e.g.
-// the luminance a camera path sees); no photon where the scale would not be finite. With
-// `seen`, the walk also reaches each photon's own radius, unclipped, and calls seen(i, kernel x
-// weight x time kernel there) for each photon within it that accept takes, for the visibility
-// a guide learns from (CK20 6.1: "we only use the large radius for accumulating the visibility
-// signal and clip the rendering radius to the pixel footprint").
+// One photon chosen in proportion to kernel x weight(i) x time kernel, among those gather would
+// visit, the product finite, and the scale that turns its flux into the gather's estimate: flux *
+// scale (Conty & Kulla 2020 sec. 6.1's energy / r^2 for the uniform kernel; kernel x weight in
+// general, derived; weight e.g. the luminance a camera path sees); no photon where the scale would
+// not be finite. With `seen`, the walk also reaches each photon's own radius, unclipped, and calls
+// seen(i, kernel x weight x time kernel there) for each photon within it that accept takes, for the
+// visibility a guide learns from (CK20 6.1: "we only use the large radius for accumulating the
+// visibility signal and clip the rendering radius to the pixel footprint").
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;

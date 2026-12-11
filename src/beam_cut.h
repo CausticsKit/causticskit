@@ -31,8 +31,8 @@ CSK_HD inline bool valid_beam(beam::Header const& b, beam::PixelFootprint const&
 }
 
 // push(Piece) for beam i's pieces k widths long, in order. The rest of the beam within 1e-5
-// joins the last piece, as it joined mr-sanders' last chunk. A beam of width 0 at p0 (radius 0,
-// no footprint) is one piece.
+// joins the last piece (1e-5: unsourced). A beam of width 0 at p0 (radius 0, no footprint) is
+// one piece.
 template <class Push>
 CSK_HD inline uint32_t cut(beam::Header const& b, beam::PixelFootprint const& f, float k,
                            uint32_t i, Push&& push) {

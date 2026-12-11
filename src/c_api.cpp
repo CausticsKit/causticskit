@@ -1345,7 +1345,7 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice d, CSKBeamMapDesc const* desc) CSK_NO
     return guarded(d, CSKBeamMap{}, [&] {
         check_cpu(d, "cskNewBeamMap: a GPU device");
         check_desc(desc, "CSKBeamMapDesc: not initialized by cskBeamMapDescInit");
-        // The time widths' arithmetic is MRS's, in int; a scene takes these three qualities.
+        // The widths' arithmetic is in int (set_time_radii); a scene takes these three qualities.
         check(desc->np >= 1 && desc->np <= (INT_MAX - 3) / 6,
               "CSKBeamMapDesc: np < 1 or > (INT_MAX - 3) / 6");
         check(desc->rtc_build_quality <= 2, // RTC_BUILD_QUALITY_HIGH

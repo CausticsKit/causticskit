@@ -135,8 +135,8 @@ TEST(GpuMemory, GoesThroughTheHookAndTheBudget) {
     EXPECT_EQ(cudaStreamDestroy(stream), cudaSuccess);
 }
 
-// Without hooks, cudaMalloc's failure is the library's, so it is consumed (mr-sanders
-// path.cu:367).
+// Without hooks, cudaMalloc's failure is the library's, so it is consumed (cudaGetLastError
+// resets it).
 TEST(GpuMemory, ConsumesItsOwnCudaError) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -292,9 +292,9 @@ TEST(GpuDevice, ReadsOptixLimits) {
     EXPECT_EQ(optixDeviceContextDestroy(optix), OPTIX_SUCCESS);
 }
 
-// Plan-m3 GL5: the device's boxes are the host's pos -+ r (mr-sanders path_pool.cpp:682-684)
-// bit for bit, an infinite radius's at -+FLT_MAX (graft 10), subnormal positions included.
-// 1025 deposits, so the last block is partial.
+// Plan-m3 GL5: the device's boxes are the host's pos -+ r bit for bit, an infinite radius's
+// at -+FLT_MAX (graft 10), subnormal positions included. 1025 deposits, so the last block is
+// partial.
 TEST(GpuBoxes, AreTheHostsPosMinusPlusRadius) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";

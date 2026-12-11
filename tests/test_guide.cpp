@@ -842,8 +842,8 @@ TEST(Guide, RefusesInvalidDescs) {
     });
 }
 
-// A pair without mass is left out, as mr-sanders leaves out the lights NEE never draws,
-// so no sample, even at the ends of [0, 1), has density 0.
+// A pair without mass is left out, as is a light NEE never draws [CK20 eq. 8], so no
+// sample, even at the ends of [0, 1), has density 0.
 TEST(Guide, PairsWithoutMassAreLeftOut) {
     float constexpr top = csk::detail::one_minus_epsilon;
     csk::Device dev(csk::DeviceDesc::defaults());

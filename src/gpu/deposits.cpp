@@ -1,7 +1,6 @@
-// A wave's deposit slots and their store. mr-sanders compacts each wave into a kept buffer of the
-// slots' size, reads its count and photons back and pushes them into the wave's block
-// (gpu/path_pool.cpp:865-880 at e081502). The store is that buffer, which keeps its deposits
-// until a Download, so a host may also compact several waves and use them on the device.
+// A wave's deposit slots and their store, which each wave is compacted into (deposits.cu) and
+// which keeps its deposits until a Download, so a host may also compact several waves and use
+// them on the device.
 #include "deposits.h"
 
 #include <cuda_runtime_api.h>

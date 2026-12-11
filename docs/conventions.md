@@ -73,7 +73,8 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
 
 - `RayQuery` is o + t d with d unit length, and t0 ≥ 0. A photon counts when its
   projection tᵢ = (xᵢ − o)·d is in [t0, t1), the cylinder of Jar08 eq. 18, so segments that
-  tile a ray count each photon once. (`beam::Query`'s window is closed, as mr-sanders'.)
+  tile a ray count each photon once. (`beam::Query`'s window is closed, keeping mr-sanders'
+  results.)
 - Its kernel radius is its own, clipped as `Query::r` clips, by r(tᵢ) = r0 + dr tᵢ with
   dr ≥ 0: a cone from a ray differential when dr > 0 [Šik25 §4.1], which then needs r0 > 0.
   r0 = dr = 0, or r0 = +inf, leaves the photons' radii (`Knn`'s are Jar08 §4's).
@@ -266,19 +267,19 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   stream-ordered (`CSKGpuFreeFunction`).
 - `Photons<R>` holds one array of `optix::Photon<R>`, each record and its node (PLAN.md
   Q17). For an `RgbPhoton` the bytes a lookup reads (flux, position, radius) lie in two
-  32 B sectors at any alignment, as in mr-sanders' `SurfacePhoton`, and `report`
-  (`optix_programs.h`) loads them before its radius test. `m[i]` (the record), `node(i)`
+  32 B sectors at any alignment, and `report` (`optix_programs.h`) loads them before its
+  radius test. `m[i]` (the record), `node(i)`
   and `host_bits(i)` read photon i. A record for a GPU map is aligned to at most 8 B
   (`gpu.h` asserts it). A NONE map, the kd walk's, holds two arrays as a CPU map's, uploaded or
   built on the device, whose nodes the walk reads 24 B apart.
 - Each view is standard layout and trivially copyable (`gpu.h`:132-157 asserts it for all
   but `PhotonMapView`, whose members are plain: `photon.h`:90-100), so params copy it as
   bytes and `offsetof` names its fields for OptiX bound values
-  (`OptixModuleCompileOptions::boundValues`). mr-sanders binds its map's count to 0
-  without surface caustics and its times to null in an untimed render
-  (`path_pool.cpp`:1406-1431 at e081502): `Photons`' `n` and `times`.
-- Declare params that hold a view, as the OptiX Programming Guide (6.6) and mr-sanders
-  (`shade.cu`:38) do: `extern "C" __constant__ Params params;`. The views' default
+  (`OptixModuleCompileOptions::boundValues`). A host may bind a map's count to 0
+  without surface caustics and its times to null in an untimed render: `Photons`' `n`
+  and `times`.
+- Declare params that hold a view, as the OptiX Programming Guide (6.6) does:
+  `extern "C" __constant__ Params params;`. The views' default
   member initializers make a definition's initialization dynamic, which nvcc and clang
   refuse for `__constant__`, unless every member of `Params` has an initializer.
 
@@ -385,6 +386,6 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
     `csk::HgMedium` multiplies within its block (`records.h`:83);
   - given nvcc's PTX rather than OptiX-IR, OptiX compiled `div.approx(x, sqrt.approx(y))`
     differently with the sqrt in another block (16604 of 52411 hits differ). Give OptiX
-    OptiX-IR, as mr-sanders does.
+    OptiX-IR.
 
   Fast math permits each of these.

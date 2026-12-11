@@ -2,7 +2,7 @@
 // (cmake/CausticsKitIsa.cmake, CSK_ISA_V3) a kernel's source is compiled a second time for
 // x86-64-v3, its definitions in detail::v3 beside the library's own, and a device picks by
 // its CPU's level. Per source and not per function: Embree's SIMD types resolve with #if,
-// so a target_clones clone would stay four lanes wide (mr-sanders core/cpu_isa.h).
+// so a target_clones clone would stay four lanes wide.
 #pragma once
 
 #include <causticskit/common.h>
@@ -66,7 +66,7 @@ inline Cpuid cpuid(unsigned leaf) noexcept {
 
 // The x86-64 psABI level the CPU and OS support, 1 to 4 (v3: AVX2, and YMM state saved), as
 // glibc's get-isa-level.h counts it by CPUID and XGETBV: GCC before 12 and Clang before 18
-// cannot name the levels to __builtin_cpu_supports (mr-sanders core/x86_level.h, 28ec0ec).
+// cannot name the levels to __builtin_cpu_supports.
 // 0 where the build has no variant to pick by it.
 inline int isa_level() noexcept {
 #if CSK_ISA_V3

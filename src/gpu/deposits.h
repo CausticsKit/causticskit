@@ -1,6 +1,5 @@
-// A wave's deposit slots on a GPU device and the store they are compacted into (oc-work plan-m3
-// 2.3 Deposits): mr-sanders' photon stage, its compaction and download (gpu/path_pool.cpp:
-// 526-536, 781-791, 865-880 at e081502).
+// A wave's deposit slots on a GPU device, the store they are compacted into and its download
+// (oc-work plan-m3 2.3 Deposits).
 #pragma once
 
 #include <causticskit/causticskit_gpu.h>

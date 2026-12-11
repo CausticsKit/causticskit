@@ -1,5 +1,4 @@
-// The emission guide: Power [Jen96], or CK20's pairs with visibility learning, moved
-// from mr-sanders render/caustics/caustic_guiding.cpp (230e2ac).
+// The emission guide: Power [Jen96], or CK20's pairs with visibility learning [CK20 4-5].
 #include "guiding.h"
 
 #include <algorithm>
@@ -70,9 +69,9 @@ struct CSKGuideImpl::State {
         return {lights[i], csk::kNone, infinite[i]};
     }
 
-    // mr-sanders CausticGuiding::update_from_feedback, given its t: eq. 7 with U each
-    // pair's prior and V every pass's (eq. 6); surface and beam visibility each over its
-    // maximum, the larger kept [CK20 5]. The table is rebuilt in place; Power learns nothing.
+    // CK20 eq. 7, given t, with U each pair's prior and V every pass's (eq. 6); surface and
+    // beam visibility each over its maximum, the larger kept [CK20 5]. The table is rebuilt in
+    // place; Power learns nothing.
     void fold(float t) {
         if (pairs.empty())
             return;
@@ -98,13 +97,13 @@ struct CSKGuideImpl::State {
         table.build();
     }
 
-    // mr-sanders CausticGuiding::reset: nothing seen, so the table is the priors.
+    // Nothing seen, so the table is the priors [CK20 eq. 7's M^1 = U].
     void reset() {
         std::fill(vis.begin(), vis.end(), uint64_t{0});
         std::fill(vis_beam.begin(), vis_beam.end(), uint64_t{0});
         std::fill(seen.begin(), seen.end(), 0.0);
         std::fill(seen_beam.begin(), seen_beam.end(), 0.0);
-        fold(0.5f); // its update_from_feedback(0)
+        fold(0.5f); // t unused: nothing seen
     }
 
     CSKGuideKind kind = CSK_GUIDE_POWER;
@@ -190,10 +189,10 @@ void CSKGuideImpl::build(CSKGuideDesc const& desc) {
             return;
         }
 
-        // mr-sanders build: a pair per (emitter, caster), emitter-major, its prior its
-        // weight over their sum [CK20 4.2]. A pair whose prior per cell is 0 in float (its
-        // weight 0, or too small) has no mass, so it is left out, as mr-sanders leaves out
-        // the lights NEE never draws [CK20 eq. 8].
+        // A pair per (emitter, caster), emitter-major, its prior its weight over their sum
+        // [CK20 4.2]. A pair whose prior per cell is 0 in float (its weight 0, or too small)
+        // has no mass, so it is left out, as is a light NEE never draws, which path tracing
+        // alone weighs [CK20 eq. 8].
         float running = 0.f;
         for (uint64_t i = 0; i < n; ++i)
             running += desc.weights[i];
@@ -241,7 +240,7 @@ void CSKGuideImpl::update(uint32_t pass) {
     if (s_->kind != CSK_GUIDE_PAIRS)
         return; // Power learns nothing: its generation stays, so no copy is redone
     csk::detail::FtzScope const ftz;
-    // mr-sanders' t = 1 / (pass_index + 2) with pass_index = pass - 1 [CK20 5: 1/n].
+    // Photon pass k is CK20's pass n = k + 1: t = 1/n [CK20 5].
     s_->fold(1.0f / static_cast<float>(uint64_t{pass} + 1));
     generation_ = csk::detail::next_generation();
 }
@@ -252,9 +251,9 @@ void CSKGuideImpl::reset() {
     generation_ = csk::detail::next_generation();
 }
 
-// mr-sanders add_visibility: credit()'s add, so sums are exact, or 2^64 - 1 past it, in any
-// order (PLAN.md 6). Each word is copied out as bytes: a uint64_t (unsigned long on LP64)
-// glvalue may not read an unsigned long long ([basic.lval] p11), but unsigned char may.
+// credit()'s add, so sums are exact, or 2^64 - 1 past it, in any order (PLAN.md 6). Each word
+// is copied out as bytes: a uint64_t (unsigned long on LP64) glvalue may not read an unsigned
+// long long ([basic.lval] p11), but unsigned char may.
 void CSKGuideImpl::add_feedback(CSKChannel channel, void const* fixed, uint32_t n) {
     if (s_->kind != CSK_GUIDE_PAIRS)
         throw Failure(CSK_ERROR_INVALID_OPERATION, "cskGuideAddFeedback: not a Pairs guide");

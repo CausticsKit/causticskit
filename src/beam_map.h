@@ -1,4 +1,4 @@
-// Photon beams on the CPU (mr-sanders photon_beams.cpp): a BVH over the segments, time
+// Photon beams [Jar11 7.3, CK20 6.2] on the CPU: a BVH over the segments, time
 // widths, and a gather that hands every hit to the host.
 #pragma once
 

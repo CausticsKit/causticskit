@@ -1,7 +1,6 @@
 // A CPU guide's copy on a GPU device (oc-work plan-m3 2.3 Guide): the emission arrays
-// guide::sample and aim read, and the feedback tables guide::credit adds to, which mr-sanders
-// allocates, drains and clears in its path pool (path_pool.cpp:146-147, 885-899, 1870-1877);
-// and, for a guide that learns on the device, its visibility.
+// guide::sample and aim read, the feedback tables guide::credit adds to and, for a guide that
+// learns on the device, its visibility.
 #pragma once
 
 #include <cstdint>

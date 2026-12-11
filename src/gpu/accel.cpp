@@ -13,10 +13,10 @@ CUdeviceptr ptr(DeviceMemory const& m) {
 
 } // namespace
 
-// mr-sanders Accel::build (gpu/accel.cpp:8-50), but for three things. The build preference and
-// compaction are the desc's (PREFER_FAST_BUILD and always compacted in mr-sanders), and the temp
-// buffer is freed before the compacted one is allocated (Cycles; plan-m3 graft 9), so the peak is
-// max(temp + output, output + compacted).
+// A build, then a compaction where that is smaller (OptiX Programming Guide 5.9). The build
+// preference and compaction are the desc's, and the temp buffer is freed before the compacted
+// one is allocated (Cycles; plan-m3 graft 9), so the peak is max(temp + output, output +
+// compacted).
 void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, unsigned flags) {
     reset();
     Gpu const& g = *d->gpu;
@@ -65,7 +65,7 @@ void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, unsigned flags
     try {
         small.allocate(d, compacted, OPTIX_ACCEL_BUFFER_BYTE_ALIGNMENT,
                        "a compacted acceleration structure");
-    } catch (Failure const& f) { // mr-sanders keeps the structure uncompacted
+    } catch (Failure const& f) { // compaction is optional: the structure stays uncompacted
         if (f.code != CSK_ERROR_OUT_OF_MEMORY)
             throw;
         d->warn(f.code, f.what());
@@ -77,9 +77,8 @@ void Accel::build(CSKDeviceImpl* d, OptixBuildInput const& input, unsigned flags
     storage_ = std::move(small);
 }
 
-// mr-sanders BoxAccel::build (gpu/accel.cpp:52-77) and the inputs of custom_input and
-// instance_input (gpu/accel.h:22-44). The boxes are freed once the GAS is built: a build keeps
-// no reference to its inputs (OptiX Programming Guide, "Acceleration structures").
+// The boxes are freed once the GAS is built: a build keeps no reference to its inputs (OptiX
+// Programming Guide, "Acceleration structures").
 void BoxAccel::build(CSKDeviceImpl* d, DeviceMemory boxes, uint32_t n, CSKGpuMapDesc const& desc) {
     reset();
     // The desc's quality, LOW to HIGH.
@@ -128,9 +127,8 @@ void GpuMap::check_capacity(Gpu const& g, CSKGpuMapDesc const& desc, char const*
                                               std::to_string(g.max_primitives_per_gas) + ")");
 }
 
-// mr-sanders AoPool::upload_caustics and upload_beams (path_pool.cpp:670-693, 903-925) after
-// their generation checks, less their interleave (the device reads the library's arrays) and
-// their host-side boxes.
+// A map's arrays copied as the library holds them, after the caller's generation check, and its
+// structure built over boxes made on the device.
 void GpuMap::upload(CSKDeviceImpl* d, CSKGpuMapDesc const& desc, char const* what, char const* item,
                     void const* from, std::size_t item_bytes, void const* records_from,
                     uint32_t record_bytes, void const* times_from, uint32_t n, Boxes boxes) {
