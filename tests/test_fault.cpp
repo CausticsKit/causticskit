@@ -443,7 +443,7 @@ TEST(EveryNew, GuideBuild) {
 
 #if CSK_ENABLE_BEAMS
 // A failed build: false, the map empty and the pass's deposits taken (cskBeamMapBuild), timed
-// so its widths are swept too. The BVH builds on Embree's tasking, so the map takes a host
+// so the join's times are swept too. The BVH builds on Embree's tasking, so the map takes a host
 // device of one thread (CSKBeamMapDesc.rtc_device; Embree rtcNewDevice "threads=1"), whose
 // allocations the countdown sees only if they all come from the calling thread. Embree
 // reports its own failures to the device's error function [Emb rtcSetDeviceErrorFunction];
@@ -520,7 +520,10 @@ TEST(EveryNew, BeamMapBuild) {
         }).join();
         return hit;
     });
-    EXPECT_GE(sites, 7); // the library's: Embree's own may come from another runtime's new
+    // The library's: the join's headers and times, the pieces' offsets and the pieces; not the
+    // primitives, 32-byte aligned, whose aligned new this file doesn't replace. Embree's count
+    // too where they reach this file's new, as a Linux shared object's do and a DLL's don't.
+    EXPECT_GE(sites, 4);
     rtcReleaseDevice(rtc);
 }
 #endif
