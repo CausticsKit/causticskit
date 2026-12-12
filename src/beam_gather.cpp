@@ -94,7 +94,7 @@ void gather_beams(uintptr_t root, beam::PixelFootprint const& f, beam::Query con
             F const cone = F::load(l.radius + h) + F::load(l.cone_slope + h) * s;
             F const foot = f.angle * embree::sqrt(dot3(xe, xe));
             F const w = select(cone < foot, foot, cone);
-            F const wpx = pixel ? F(q.w_pixel) : select(0.0f < foot, foot, 0.05f * w);
+            F const wpx = pixel ? F(q.w_pixel) : select(0.0f < foot, foot, w);
             F const wp = select(w < wpx, w, wpx); // unqualified: vfloat4's is a friend
             F const wr = wp + (w - wp) * sqrt_u;
             F const e[3] = {(o[0] + u[0] * tc) - x[0], (o[1] + u[1] * tc) - x[1],

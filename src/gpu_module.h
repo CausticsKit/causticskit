@@ -23,8 +23,8 @@ class Module {
         char const *raygen, *intersection, *anyhit;
     };
 
-    // A photon map's find and a beam map's, each in a pipeline of its own.
-    static Layout const kPairs, kBeamPairs;
+    // A photon map's find, a PerQuery photon map's and a beam map's, each in a pipeline of its own.
+    static Layout const kPairs, kPairsByDeposit, kBeamPairs;
     // A photon map's pick, as optix::pick with seen.
     static Layout const kPicks;
 

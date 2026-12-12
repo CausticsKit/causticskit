@@ -30,8 +30,8 @@ cone. This page covers them.
      never emitted by that pair, which biases the image.
    - `ck20_prior(Ω, p, w)` is CK20 eq. 2, Ω·S(p)·w with S = 1 / (1 + 1/p²) (eq. 1).
      Ω is the caster's solid angle seen from the camera (`sphere_solid_angle` gives 2π, a
-     hemisphere, from inside the sphere). p is the light's average NEE pdf from the caster's
-     centre, and w the mean of radiance / pdf over those samples [CK20 §4.2].
+     hemisphere, from inside the sphere). p is the light's average NEE pdf, in solid angle,
+     from the caster's centre, and w the mean of radiance / pdf over those samples [CK20 §4.2].
    - The priors, normalised, are the first pass's table, and keep a share 1/(k + 1) of
      pass k's, the rest learned [CK20 eq. 7]. A pair with prior 0 is left out.
 
@@ -68,7 +68,8 @@ cone. This page covers them.
      radius [CK20 eq. 5]. `Aim`'s cone is one photon's, so with n photons a pass the
      footprint is `(a.cone_radius + a.cone_spread · distance) / sqrt(n)`, a disk of 1/n of
      the cone's area [CK20 §4.3]. For beams, n is the n_photons · p_beam photons that keep
-     them (unsourced).
+     them (derived): eq. 5's density counts the photons that represent the cone, and CK20's
+     beams, sized "similarly to surface photons" (§6.2), are the case p_beam = 1.
 
 3. **Credits** at every lookup, from any thread: the luminance a photon adds, to its cell.
 
@@ -77,7 +78,28 @@ cone. This page covers them.
    csk::guide::credit(fb, csk::guide::Channel::Surface, rec.guide, lum(contribution));
    ```
 
-   Beams credit `Channel::Beam`; volume points credit `Channel::Surface`.
+   CK20 credits every photon whose own radius holds the lookup, the pick keeping the clipped
+   radius (§4.3; §6.1: "we only use the large radius for accumulating the visibility signal
+   and clip the rendering radius to the pixel footprint"). `csk::pick`'s `seen` does so in
+   place of the credit above, with kernel × weight × time kernel at each photon's own radius
+   (`weight` = `FluxLuminance`: eq. 6's credit); on the GPU, `GpuPickDesc::credit` at 1 a
+   query, `energy` the weight (`map.pick(queries, desc, &guide)`), or
+   `csk::optix::photon_intersection_seen` and `photon_anyhit(seen)`, whose `seen` takes
+   (i, w, host). On nine scenes, the picked photon's credit alone tested better on the image
+   (1.037x the GPU efficiency) and tied on the caustic (1.011x [0.997, 1.024]), and `seen`
+   adds 10-23% CPU time.
+
+   ```cpp
+   csk::Picked const k = csk::pick(view, q, kernel, weight, csk::AcceptAll{},
+                                   [&](uint32_t i, float w) {
+       csk::guide::credit(fb, csk::guide::Channel::Surface, view[i].guide, w);
+   });
+   ```
+
+   Beams credit `Channel::Beam`; volume points credit `Channel::Surface`. Credits are summed
+   in fixed point, rounded to the nearest 2⁻³² and clamped below 2³², so one of at most 2⁻³³
+   is lost, and a cell's sum over a pass saturates at 2³²: where they are that small or that
+   large, scale them all by one constant, which the fold's normalisation cancels [CK20 §5].
 
 4. **Learning**, between passes: `guide.update(k)` before photon pass k ≥ 1 folds the
    credits in [CK20 eq. 7]. `guide.view()` and `guide.feedback()` are then valid until the

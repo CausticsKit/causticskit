@@ -267,8 +267,7 @@ struct KdOrder {
     }
 };
 
-// n beams in the unit cube, the same whether timed or not; a timed map's widths are its
-// neighbours'.
+// n beams in the unit cube, the same whether timed or not.
 csk::BeamMap cpu_beams(csk::Device const& d, uint32_t n, bool timed = false,
                        CSKPixelFootprint const& f = {}) {
     std::mt19937 rng(n);
@@ -289,7 +288,7 @@ csk::BeamMap cpu_beams(csk::Device const& d, uint32_t n, bool timed = false,
     BeamMapDesc bd;
     bd.pixel_footprint = f;
     csk::BeamMap m(d, bd);
-    EXPECT_TRUE(m.build(pass, 0.1f));
+    EXPECT_TRUE(m.build(pass));
     return m;
 }
 
@@ -322,7 +321,7 @@ csk::BeamMap cpu_beams(csk::Device const& d, std::vector<Appended> const& w) {
             b.push(a.b, a.record);
     }
     csk::BeamMap m(d);
-    EXPECT_TRUE(m.build(pass, 0.1f));
+    EXPECT_TRUE(m.build(pass));
     return m;
 }
 
@@ -674,30 +673,23 @@ TEST(GpuPhotonMap, KnnDeviceLivesWithItsMap) {
     EXPECT_TRUE(used == map_bytes(cpu_map(dev, w, csk::Radius::knn())));
 }
 
-// A PerQuery map's radii are its queries', so it has no boxes; it is copied for the kd walk (NONE)
-// and refused with an acceleration structure. Empty, cleared or built so, it uploads under any.
-TEST(GpuPhotonMap, TakesPerQueryWithoutAccel) {
+// A PerQuery map's radii are its queries', so it uploads under every accel with no structure for
+// csk::optix's programs: its finds box the queries.
+TEST(GpuPhotonMap, TakesPerQueryUnderEveryAccel) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Optix const optix;
     csk::Device const dev(csk::DeviceDesc::defaults());
     csk::Device const gd = gpu_device(optix.context);
-    csk::PhotonMap m = cpu_map(dev, 100, csk::Radius::per_query());
+    csk::PhotonMap const m = cpu_map(dev, 100, csk::Radius::per_query());
     for (CSKGpuAccel accel : kAccels) {
         csk::PhotonMap g(gd, with(accel));
-        bool const none = accel == CSK_GPU_ACCEL_NONE;
-        EXPECT_EQ(g.upload(m), none);
-        EXPECT_EQ(gd.error(), none ? CSK_ERROR_NONE : CSK_ERROR_UNSUPPORTED);
-        EXPECT_EQ(g.size(), none ? 100u : 0u);
-        EXPECT_EQ(g.generation(), none ? m.generation() : 0u);
+        EXPECT_TRUE(g.upload(m));
+        EXPECT_EQ(g.size(), 100u);
+        EXPECT_EQ(g.generation(), m.generation());
+        EXPECT_EQ(g.handle(), 0u);
+        EXPECT_EQ(g.photons<RgbPhoton>().n, 0u);
     }
-    m.clear();
-    csk::PhotonMap g(gd);
-    EXPECT_TRUE(g.upload(m));
-    EXPECT_EQ(g.generation(), m.generation());
-    ASSERT_TRUE(m.build(csk::PhotonDeposits<RgbPhoton>(dev), csk::Radius::per_query()));
-    EXPECT_TRUE(g.upload(m));
-    EXPECT_EQ(g.generation(), m.generation());
 }
 
 // What the builds pass OptiX, seen through the host's table, which the runtime calls OptiX through.
@@ -967,7 +959,7 @@ TEST(GpuPhotonMap, DownloadsAsTheCpuBuildsIt) {
 // under every accel on either side and every policy, at its generation, with the download's
 // box; between accels it makes no kd order the build made none of (its box empty); a second
 // copy makes no CUDA call.
-// A PerQuery map is refused under an accel (CSK_ERROR_UNSUPPORTED), which empties the map; a
+// A PerQuery map copies to and from an accel's, which holds no structure, as it downloads; a
 // failure on the other device (its budget) leaves both maps as they were.
 TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
     if (cuda_devices() == 0)
@@ -1033,11 +1025,14 @@ TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
     ASSERT_TRUE(per_query.build(a, csk::Radius::per_query()));
     ASSERT_TRUE(knn.build(a, csk::Radius::knn(8, 0.1f)));
     ASSERT_TRUE(global.build(a, kPolicies[1]));
-    ASSERT_TRUE(g.copy_from(knn));
-    EXPECT_FALSE(g.copy_from(per_query));
-    EXPECT_EQ(here.error(), CSK_ERROR_UNSUPPORTED);
-    EXPECT_EQ(g.size(), 0u);
-    EXPECT_EQ(g.generation(), 0u);
+    ASSERT_TRUE(g.copy_from(per_query));
+    EXPECT_EQ(g.size(), n);
+    EXPECT_EQ(g.handle(), 0u);
+    csk::PhotonMap back(there, with(CSK_GPU_ACCEL_NONE)), want(dev), got(dev);
+    ASSERT_TRUE(back.copy_from(g));
+    ASSERT_TRUE(per_query.download(want));
+    ASSERT_TRUE(back.download(got));
+    EXPECT_EQ(map_bytes(got), map_bytes(want));
     ASSERT_TRUE(g.copy_from(knn));
     ASSERT_TRUE(there.set_memory_budget(static_cast<int64_t>(there.stat("memory.bytes")) + 1));
     EXPECT_FALSE(g.copy_from(global)); // its layout's
@@ -1169,7 +1164,9 @@ TEST(GpuPhotonMap, BuildsOnTheDevice) {
         EXPECT_EQ(g.handle(), 0u);
     };
     refused(a, csk::Radius::knn(65, 0.1f), CSK_ERROR_UNSUPPORTED);
-    refused(a, csk::Radius::per_query(), CSK_ERROR_UNSUPPORTED);
+    ASSERT_TRUE(g.build(a, csk::Radius::per_query()));
+    EXPECT_EQ(g.size(), n);
+    EXPECT_EQ(g.handle(), 0u);
     std::vector<PhotonTime> t(n);
     DeviceArray<PhotonTime> const times(t);
     refused({dn.get(), dr.get(), times.get(), n}, csk::Radius::deposited(), CSK_ERROR_UNSUPPORTED,
@@ -1317,6 +1314,7 @@ void expect_kd_order(csk::Device const& dev, csk::Device const& gd, Refuser& h, 
 TEST(GpuKdOrder, IsTheCpuBuildsOnTheDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
+    uint32_t constexpr L = csk::detail::kLeaf;
     csk::Device const dev(csk::DeviceDesc::defaults());
     for (int device = 0; device < cuda_devices(); ++device) {
         Stream const stream(device);
@@ -1324,7 +1322,8 @@ TEST(GpuKdOrder, IsTheCpuBuildsOnTheDevice) {
         {
             csk::Device const gd = on(stream, nullptr, &h);
             ASSERT_TRUE(gd);
-            for (uint32_t const n : {0u, 1u, 8u, 9u, 17u, 18u, 37u, 3000u, 150000u, 200000u})
+            for (uint32_t const n :
+                 {0u, 1u, L, L + 1, 2 * L + 1, 2 * L + 2, 4 * L + 5, 3000u, 150000u, 200000u})
                 for (Spread const s : {Spread::Apart, Spread::Lattice, Spread::Point})
                     for (csk::Radius const& r : {csk::Radius::global(0.05f, 2.0f / 3.0f, 5),
                                                  csk::Radius::deposited(), csk::Radius::per_query(),
@@ -1349,7 +1348,8 @@ TEST(GpuPhotonMap, BuildsKnnRadiiOnTheDevice) {
     {
         csk::Device const gd = gpu_device(optix.context, &h);
         ASSERT_TRUE(gd);
-        for (uint32_t const n : {0u, 1u, 9u, 18u, 3000u, 200000u})
+        for (uint32_t const n :
+             {0u, 1u, csk::detail::kLeaf + 1, 2 * csk::detail::kLeaf + 2, 3000u, 200000u})
             for (CSKGpuAccel const accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS})
                 for (csk::Radius const& r : {csk::Radius::knn(8), csk::Radius::knn(64, 0.02f)})
                     expect_kd_order(dev, gd, h, accel, n, Spread::Apart, r);
@@ -1381,9 +1381,8 @@ std::vector<unsigned char> widths(std::vector<Stored> const& w, PhotonNode const
 
 // Knn's time widths on the device, under each accel and over a store: each deposit's radius
 // and time are the CPU build's bit for bit (no tie among its neighbours changes them), from 1
-// to 200,000 deposits, as many timed as cube roots take M past 2 Np, too few for a width, or
-// none; the times are the map's own, beside its nodes. Under NONE the device holds no more
-// than causticskit.h says meanwhile.
+// to 200,001 deposits, most timed, too few for a width, or none; the times are the map's own,
+// beside its nodes. Under NONE the device holds no more than causticskit.h says meanwhile.
 TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1393,7 +1392,7 @@ TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
     {
         csk::Device const gd = gpu_device(optix.context, &h);
         ASSERT_TRUE(gd);
-        for (uint32_t const n : {1u, 17u, 3000u, 200000u})
+        for (uint32_t const n : {1u, 17u, 3000u, 200001u}) // 200,000: a tie at knn 8's 17th
             for (Timed const timed : {Timed::Most, Timed::Few, Timed::None})
                 for (csk::Radius const& r : {csk::Radius::knn(8), csk::Radius::knn(16, 0.05f)})
                     for (CSKGpuAccel const accel : kAccels) {
@@ -1439,10 +1438,7 @@ TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
                             // the map; then the copies and scratch of the order or the widths
                             int64_t const map = n * (sizeof(PhotonNode) + sizeof(RgbPhoton) +
                                                      sizeof(PhotonTime)),
-                                          N = std::max<int64_t>(2 * r.desc.knn,
-                                                                static_cast<int64_t>(
-                                                                    std::cbrt(double(n_timed)))) +
-                                              1,
+                                          N = 2 * int64_t{r.desc.knn} + 1,
                                           heaps = (n + 255) / 256 * 256 * (N + r.desc.knn + 1) * 8;
                             EXPECT_EQ(h.held - before, map);
                             EXPECT_LE(h.peak - before,
@@ -1907,8 +1903,10 @@ std::vector<Vec3f> positions(std::vector<QueryRecord> const& q) {
 
 // A find's pairs are those the CPU's gather visits, each once, under every accel: a Deposited map
 // at packed points; a Global map at strided points whose radii clip some deposits'; a timed Knn map
-// at strided points with times. A buffer of one pair grows and the batch is searched again, and a
-// second find fills it as it is.
+// at strided points with times; a PerQuery map, whose query balls an accel boxes. Five queries'
+// radii are 0, -1, NaN, inf and 1e30, which clip nothing and find nothing in the PerQuery map, and
+// a sixth is at x = NaN. A buffer of one pair grows and the batch is searched again, and a second
+// find fills it as it is.
 TEST(GpuPairs, AreTheCpuGathersVisits) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1921,7 +1919,12 @@ TEST(GpuPairs, AreTheCpuGathersVisits) {
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     for (Stored& s : w)
         s.t = {u01(rng), 1.0f};
-    std::vector<QueryRecord> const qr = query_records(nq);
+    std::vector<QueryRecord> qr = query_records(nq);
+    float const odd[] = {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(),
+                         std::numeric_limits<float>::infinity(), 1e30f};
+    for (uint32_t i = 0; i < std::size(odd); ++i)
+        qr[i].r = odd[i];
+    qr[std::size(odd)].x.x = std::numeric_limits<float>::quiet_NaN();
     DeviceArray<QueryRecord> const dq(qr);
     DeviceArray<Vec3f> const dx(positions(qr));
     struct Case {
@@ -1930,13 +1933,17 @@ TEST(GpuPairs, AreTheCpuGathersVisits) {
     };
     for (Case const& c : {Case{csk::Radius::deposited(), false, false},
                           Case{csk::Radius::global(0.05f, 0.5f, 0), true, false},
-                          Case{csk::Radius::knn(8, 0.1f), true, true}}) {
+                          Case{csk::Radius::knn(8, 0.1f), true, true},
+                          Case{csk::Radius::per_query(), true, false}}) {
         csk::PhotonMap const m = cpu_map(dev, w, c.r, c.timed);
         std::vector<Query> qs(nq);
         for (uint32_t i = 0; i < nq; ++i)
             qs[i] = {qr[i].x, 0.0f, c.clipped ? qr[i].r : 0.0f, c.timed ? qr[i].time : -1.0f};
         PairList const want = gathered_pairs(m, qs);
-        EXPECT_GT(want.size(), nq / 2);
+        ASSERT_GT(want.size(), nq / 2);
+        if (c.r.desc.policy == CSK_RADIUS_PER_QUERY) {
+            EXPECT_GT(want.front().first, std::size(odd)) << "the odd queries find nothing";
+        }
         csk::GpuQueries q;
         if (c.clipped) {
             q = strided(dq.get(), nq, c.timed);
@@ -2076,6 +2083,53 @@ TEST(GpuPairs, HalveTheBatchForARefusedBuffer) {
                       },
                       [&] { EXPECT_EQ(held.view().count, 0u); }),
                   optix_map ? 4 : 2); // the count, the buffer, the pipeline's records and params
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// A PerQuery map's find under an accel builds one uncompacted GAS of a batch's query balls: a
+// refused allocation of its boxes, its build or, after it, the pairs' buffer halves the batch.
+TEST(GpuPairs, PerQueryHalvesTheBatchForARefusedBuild) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    Hook h;
+    csk::Device const gd = gpu_device(optix.context, &h);
+    uint32_t const nq = 400;
+    csk::PhotonMap const m = cpu_map(dev, deposits(2000), csk::Radius::per_query());
+    std::vector<QueryRecord> const qr = query_records(nq);
+    std::vector<Query> qs(nq);
+    for (uint32_t i = 0; i < nq; ++i)
+        qs[i] = {qr[i].x, 0.0f, qr[i].r};
+    PairList const want = gathered_pairs(m, qs);
+    ASSERT_FALSE(want.empty());
+    DeviceArray<QueryRecord> const dq(qr);
+    csk::GpuQueries const q = strided(dq.get(), nq, false);
+    csk::GpuQueries none = q;
+    none.count = 0;
+    for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS}) {
+        csk::PhotonMap g(gd, with(accel));
+        ASSERT_TRUE(g.upload(m));
+        for (int k = 1; k <= 4; ++k) { // the boxes, the build's temp, its output, the buffer
+            SCOPED_TRACE(testing::Message() << "accel " << accel << " allocation " << k);
+            csk::GpuPairs p(gd, 1);
+            ASSERT_TRUE(find(g, none, p).ok); // its pipeline
+            int const warnings = h.warnings;
+            h.refuse = k;
+            Found const f = find(g, q, p);
+            EXPECT_EQ(h.refuse, 0);
+            ASSERT_TRUE(f.ok);
+            EXPECT_EQ(h.warnings, warnings + 1);
+            EXPECT_EQ(h.warned, CSK_ERROR_OUT_OF_MEMORY);
+            EXPECT_EQ(f.batches, (Batches{{0, nq / 2}, {nq / 2, nq}}));
+            EXPECT_EQ(f.pairs, want);
+        }
+        csk::GpuPairs big(gd, static_cast<uint32_t>(want.size()));
+        ASSERT_TRUE(find(g, none, big).ok);
+        int const allocs = h.allocs;
+        ASSERT_TRUE(find(g, q, big).ok);
+        EXPECT_EQ(h.allocs - allocs, 3); // the boxes, the build's temp and its output
     }
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
@@ -2313,9 +2367,8 @@ TEST(GpuBeamMap, ARefusalLeavesItEmpty) {
 // A map built on the device over the host's arrays or a store's beams holds the CPU build's arrays
 // of the same beams, in their order and csk_reserved zeroed, under every accel, compacted or not,
 // with a generation of its own and the default flags; over a store it empties it, which keeps its
-// memory. Refused, leaving the map empty and the store as it was: max_radius <= 0, another device's
-// store, none, and a beam cskBeamMapBuild refuses; with the host's CUDA error pending a build does
-// nothing.
+// memory. Refused, leaving the map empty and the store as it was: another device's store, none,
+// and a beam cskBeamMapBuild refuses; with the host's CUDA error pending a build does nothing.
 TEST(GpuBeamMap, BuildsOnTheDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2350,7 +2403,7 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
             SCOPED_TRACE(testing::Message()
                          << "accel " << accel << " over the store " << over_store);
             builds.clear();
-            ASSERT_TRUE(over_store ? g.build(dep, 0.1f) : g.build(a, 0.1f));
+            ASSERT_TRUE(over_store ? g.build(dep) : g.build(a));
             EXPECT_NE(g.generation(), 0u);
             EXPECT_NE(g.generation(), last);
             last = g.generation();
@@ -2375,7 +2428,7 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
     }
 
     csk::BeamMap g(gd);
-    ASSERT_TRUE(g.build(a, 0.1f));
+    ASSERT_TRUE(g.build(a));
     auto const refused = [&](bool ok, CSKError e) {
         EXPECT_FALSE(ok);
         EXPECT_EQ(gd.error(), e);
@@ -2384,17 +2437,16 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
     };
     csk::BeamDeposits<RgbBeam> others(other, gpu_desc(n));
     ASSERT_TRUE(compact(others, stored.get()));
-    refused(g.build(dep, 0.0f), CSK_ERROR_INVALID_ARGUMENT);
-    refused(g.build(others, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
-    refused(cskBeamMapBuild(g.get(), nullptr, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
-    refused(cskBeamMapBuildArrays(g.get(), nullptr, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
+    refused(g.build(others), CSK_ERROR_INVALID_ARGUMENT);
+    refused(cskBeamMapBuild(g.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
+    refused(cskBeamMapBuildArrays(g.get(), nullptr), CSK_ERROR_INVALID_ARGUMENT);
     CSKGpuBeamArrays c{};
     ASSERT_TRUE(cskBeamDepositsGetArrays(dep.get(), &c));
     CSKGpuBeamArrays no_headers = c, small = c;
     no_headers.headers = nullptr;
     small.size = sizeof(small) - 1;
-    refused(cskBeamMapBuildArrays(g.get(), &no_headers, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
-    refused(cskBeamMapBuildArrays(g.get(), &small, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
+    refused(cskBeamMapBuildArrays(g.get(), &no_headers), CSK_ERROR_INVALID_ARGUMENT);
+    refused(cskBeamMapBuildArrays(g.get(), &small), CSK_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(dep.arrays().count, n);
     EXPECT_EQ(others.arrays().count, n);
     // cskBeamMapBuild's refusals: a radius or cone_slope < 0 or NaN, an end +- its width past
@@ -2414,7 +2466,7 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
         DeviceArray<Appended> const bad(b);
         ASSERT_TRUE(dep.clear());
         ASSERT_TRUE(compact(dep, bad.get()));
-        refused(g.build(dep, 0.1f), CSK_ERROR_INVALID_ARGUMENT);
+        refused(g.build(dep), CSK_ERROR_INVALID_ARGUMENT);
         EXPECT_EQ(dep.arrays().count, n);
     }
     ASSERT_TRUE(dep.clear());
@@ -2423,15 +2475,15 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
         csk::BeamMapDesc md;
         md.pixel_footprint = {{0.0f, 0.0f, 0.0f}, 1e30f};
         csk::BeamMap far(gd, md);
-        EXPECT_FALSE(far.build(a, 0.1f));
+        EXPECT_FALSE(far.build(a));
         EXPECT_EQ(gd.error(), CSK_ERROR_INVALID_ARGUMENT);
         EXPECT_EQ(far.size(), 0u);
     }
-    ASSERT_TRUE(g.build(a, 0.1f));
+    ASSERT_TRUE(g.build(a));
     uint32_t const built = g.generation();
     for (bool const over_store : {false, true}) {
         ASSERT_TRUE(host_error());
-        EXPECT_FALSE(over_store ? g.build(dep, 0.1f) : g.build(a, 0.1f));
+        EXPECT_FALSE(over_store ? g.build(dep) : g.build(a));
         EXPECT_EQ(gd.error(), CSK_ERROR_DEVICE);
         EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
         EXPECT_EQ(g.size(), n);
@@ -2469,35 +2521,14 @@ std::vector<Appended> timed_beams(uint32_t n, Timed timed) {
     return w;
 }
 
-// Whether timed beam i's width may differ between two searches that meet the beams in other
-// orders (cskBeamMapBuildArrays): by the squared distance from its midpoint to the segment of a
-// timed beam at another time, as the library takes it, the M-th nearest within max_radius lies
-// within 1e-6 relative of the next.
-bool near_tie(std::vector<Appended> const& w, uint32_t i, uint32_t M, float max_radius) {
-    Vec3f const at = 0.5f * (w[i].b.p0 + w[i].b.p1);
-    std::vector<float> d2;
-    for (Appended const& a : w) {
-        if (!(a.t.h < 1.0f) || a.t.t == w[i].t.t)
-            continue;
-        Vec3f const d = a.b.p1 - a.b.p0;
-        float const s = std::clamp(dot(at - a.b.p0, d) / std::max(dot(d, d), 1e-20f), 0.0f, 1.0f);
-        d2.push_back(length_squared(a.b.p0 + d * s - at));
-    }
-    std::sort(d2.begin(), d2.end());
-    return d2.size() > M && d2[M - 1] < max_radius * max_radius &&
-           d2[M] - d2[M - 1] <= 1e-6f * d2[M];
-}
-
 } // namespace
 
-// Timed beams' widths built on the device are cskBeamMapBuild's for the same np, bit for bit but
-// where a near tie lets either build keep another neighbour (at most one timed beam in 1000), with
-// each beam's time, header and record: Np 16 and 2 (whose M is the cube root of 125 timed beams and
-// more), from 1 to 40,000 beams, all, most, a few or none timed, max_radius 0.1 and a scene's 2000,
-// under each accel and over a store. Under NONE the device holds no more than causticskit.h says
-// meanwhile. A time that is not finite is refused (INVALID_ARGUMENT), and a timed pass past INT_MAX
-// beams under NONE (CAPACITY), the map left empty.
-TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
+// A device build keeps each beam's header, record and time as cskBeamMapBuild does, the times as
+// the host gave them: from 1 to 40,000 beams, all, most, a few or none timed, under each accel and
+// over a store. Under NONE the device's peak meanwhile is at most the map plus the larger of the
+// check's flag and the pieces' tree and scratch. A time that is not finite is refused
+// (INVALID_ARGUMENT), the map left empty.
+TEST(GpuBeamMap, KeepsTheHostsTimes) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Optix const optix;
@@ -2512,107 +2543,71 @@ TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
             uint32_t n;
             Timed timed;
         };
-        for (float const max_radius : {0.1f, 2000.0f})
-            for (uint32_t const np : {16u, 2u})
-                for (Case const c :
-                     {Case{1, Timed::All}, Case{17, Timed::Most}, Case{125, Timed::All},
-                      Case{3375, Timed::All}, Case{3375, Timed::Few}, Case{3375, Timed::None},
-                      Case{40000, Timed::Most}}) {
-                    uint32_t const n = c.n;
-                    std::vector<Appended> const w = timed_beams(n, c.timed);
-                    std::vector<beam::Header> headers;
-                    std::vector<RgbBeam> records;
-                    std::vector<PhotonTime> times;
-                    csk::BeamDeposits<RgbBeam> pass(dev, cpu_desc(true));
-                    {
-                        auto b = pass.block(0);
-                        for (Appended const& a : w) {
-                            b.push(a.b, a.record, a.t);
-                            headers.push_back(a.b);
-                            records.push_back(a.record);
-                            times.push_back(a.t);
-                        }
-                    }
-                    csk::BeamMapDesc bd;
-                    bd.np = np;
-                    csk::BeamMap cpu(dev, bd);
-                    ASSERT_TRUE(cpu.build(pass, max_radius));
-                    BeamMapView<RgbBeam> const v = cpu.view<RgbBeam>();
-                    ASSERT_EQ(v.n, n);
-                    uint32_t n_timed = 0, widths = 0;
-                    for (uint32_t i = 0; i < n; ++i) {
-                        n_timed += w[i].t.h < 1.0f;
-                        widths += v.times[i].h < 1.0f;
-                    }
-                    // Some widths below 1: at radius 0.1 among thousands timed, at a scene's from
-                    // 125 timed, or from a few at Np 2.
-                    bool const scene = max_radius > 1.0f;
-                    if (c.timed != Timed::None && n >= 125 &&
-                        (c.timed == Timed::Few ? scene && np == 2 : scene || n >= 3375)) {
-                        EXPECT_GT(widths, 0u) << "np " << np << " n " << n;
-                    }
-                    uint32_t const M =
-                        std::max(2 * np, static_cast<uint32_t>(std::cbrt(double(n_timed))));
-                    auto const same = [&](BeamMapView<RgbBeam> const& gv) {
-                        EXPECT_EQ(device_bytes(gv.headers, n), host_bytes(v.headers, n));
-                        EXPECT_EQ(device_bytes(gv.records, n), host_bytes(v.records, n));
-                        ASSERT_NE(gv.times, nullptr);
-                        std::vector<PhotonTime> const got = download(gv.times, n);
-                        uint32_t ties = 0;
-                        for (uint32_t i = 0; i < n; ++i) {
-                            if (std::memcmp(&got[i], &v.times[i], sizeof(PhotonTime)) == 0)
-                                continue;
-                            bool const tie = w[i].t.h < 1.0f && near_tie(w, i, M, max_radius);
-                            ties += tie;
-                            EXPECT_TRUE(tie)
-                                << "beam " << i << ": " << got[i].h << " for " << v.times[i].h;
-                        }
-                        EXPECT_LE(ties * 1000, n_timed);
-                    };
-                    DeviceArray<beam::Header> const dh(headers);
-                    DeviceArray<RgbBeam> const dr(records);
-                    DeviceArray<PhotonTime> const dt(times);
-                    csk::BeamArrays<RgbBeam> const a{dh.get(), dr.get(), dt.get(), n};
-                    for (CSKGpuAccel const accel : kAccels) {
-                        SCOPED_TRACE(testing::Message()
-                                     << "max_radius " << max_radius << " np " << np << " n " << n
-                                     << " timed " << static_cast<int>(c.timed) << " accel "
-                                     << accel);
-                        csk::BeamMapDesc md = with<csk::BeamMapDesc>(accel);
-                        md.np = np;
-                        csk::BeamMap g(gd, md);
-                        int64_t const before = h.held;
-                        h.peak = before;
-                        ASSERT_TRUE(g.build(a, max_radius));
-                        same(g.view<RgbBeam>());
-                        if (accel != CSK_GPU_ACCEL_NONE)
-                            continue;
-                        // the map and its pieces' tree (piece_tree: a piece 48 B, its box 24 B, at
-                        // least one a beam); then the check's flags, or the midpoints, the kd
-                        // order and its scratch, the tree and the heaps; then the cut pieces and
-                        // their boxes, centres and kd order
-                        int64_t const map = n * int64_t{sizeof(beam::Header) + sizeof(RgbBeam) +
-                                                        sizeof(PhotonTime)},
-                                      heaps = (n + 127) / 128 * 128 * int64_t{M + np + 1} * 8,
-                                      tree = h.held - before - map, pieces = tree / 72;
-                        EXPECT_EQ(tree % 72, 0);
-                        EXPECT_GE(pieces, n);
-                        EXPECT_LE(
-                            h.peak - before,
-                            map + std::max(n_timed ? n * int64_t{24 + 31 + 24} + kCub + heaps
-                                                   : int64_t{8},
-                                           tree + pieces * (72 + int64_t{sizeof(PhotonNode)} + 31) +
-                                               kCub));
-                        if (n != 3375 || c.timed != Timed::All)
-                            continue;
-                        csk::BeamDeposits<RgbBeam> store(gd, gpu_desc(n, true));
-                        DeviceArray<Appended> const st(w);
-                        queue_appends(store.slots(), st.get(), n, nullptr);
-                        ASSERT_TRUE(store.compact());
-                        ASSERT_TRUE(g.build(store, max_radius));
-                        same(g.view<RgbBeam>());
-                    }
+        for (Case const c :
+             {Case{1, Timed::All}, Case{17, Timed::Most}, Case{3375, Timed::All},
+              Case{3375, Timed::Few}, Case{3375, Timed::None}, Case{40000, Timed::Most}}) {
+            uint32_t const n = c.n;
+            std::vector<Appended> const w = timed_beams(n, c.timed);
+            std::vector<beam::Header> headers;
+            std::vector<RgbBeam> records;
+            std::vector<PhotonTime> times;
+            csk::BeamDeposits<RgbBeam> pass(dev, cpu_desc(true));
+            {
+                auto b = pass.block(0);
+                for (Appended const& a : w) {
+                    b.push(a.b, a.record, a.t);
+                    headers.push_back(a.b);
+                    records.push_back(a.record);
+                    times.push_back(a.t);
                 }
+            }
+            csk::BeamMap cpu(dev);
+            ASSERT_TRUE(cpu.build(pass));
+            BeamMapView<RgbBeam> const v = cpu.view<RgbBeam>();
+            ASSERT_EQ(v.n, n);
+            ASSERT_EQ(std::memcmp(v.times, times.data(), n * sizeof(PhotonTime)), 0);
+            auto const same = [&](BeamMapView<RgbBeam> const& gv) {
+                EXPECT_EQ(device_bytes(gv.headers, n), host_bytes(v.headers, n));
+                EXPECT_EQ(device_bytes(gv.records, n), host_bytes(v.records, n));
+                ASSERT_NE(gv.times, nullptr);
+                EXPECT_EQ(device_bytes(gv.times, n), host_bytes(v.times, n));
+            };
+            DeviceArray<beam::Header> const dh(headers);
+            DeviceArray<RgbBeam> const dr(records);
+            DeviceArray<PhotonTime> const dt(times);
+            csk::BeamArrays<RgbBeam> const a{dh.get(), dr.get(), dt.get(), n};
+            for (CSKGpuAccel const accel : kAccels) {
+                SCOPED_TRACE(testing::Message() << "n " << n << " timed "
+                                                << static_cast<int>(c.timed) << " accel " << accel);
+                csk::BeamMap g(gd, with<csk::BeamMapDesc>(accel));
+                int64_t const before = h.held;
+                h.peak = before;
+                ASSERT_TRUE(g.build(a));
+                same(g.view<RgbBeam>());
+                if (accel != CSK_GPU_ACCEL_NONE)
+                    continue;
+                // the map and its pieces' tree (piece_tree: a piece 48 B, its box 24 B, at least
+                // one a beam); then the check's flag; then the cut pieces and their boxes, centres
+                // and kd order
+                int64_t const map = n * int64_t{sizeof(beam::Header) + sizeof(RgbBeam) +
+                                                sizeof(PhotonTime)},
+                              tree = h.held - before - map, pieces = tree / 72;
+                EXPECT_EQ(tree % 72, 0);
+                EXPECT_GE(pieces, n);
+                EXPECT_LE(
+                    h.peak - before,
+                    map + std::max(int64_t{4},
+                                   tree + pieces * (72 + int64_t{sizeof(PhotonNode)} + 31) + kCub));
+                if (n != 3375 || c.timed != Timed::All)
+                    continue;
+                csk::BeamDeposits<RgbBeam> store(gd, gpu_desc(n, true));
+                DeviceArray<Appended> const st(w);
+                queue_appends(store.slots(), st.get(), n, nullptr);
+                ASSERT_TRUE(store.compact());
+                ASSERT_TRUE(g.build(store));
+                same(g.view<RgbBeam>());
+            }
+        }
         uint32_t const n = 1000;
         std::vector<Appended> const w = timed_beams(n, Timed::All);
         std::vector<beam::Header> headers;
@@ -2631,28 +2626,13 @@ TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
             else if (k == 1)
                 times[n / 3].h = std::numeric_limits<float>::infinity();
             DeviceArray<PhotonTime> const dt(times);
-            bool const ok =
-                g.build(csk::BeamArrays<RgbBeam>{dh.get(), dr.get(), dt.get(), n}, 0.1f);
+            bool const ok = g.build(csk::BeamArrays<RgbBeam>{dh.get(), dr.get(), dt.get(), n});
             EXPECT_EQ(ok, k == 2);
             if (k < 2) {
                 EXPECT_EQ(gd.error(), CSK_ERROR_INVALID_ARGUMENT);
             }
             EXPECT_EQ(g.size(), k == 2 ? n : 0u);
         }
-        // more than the kd order's sort counts, refused before anything is allocated or read
-        csk::BeamMap none(gd, with<csk::BeamMapDesc>(CSK_GPU_ACCEL_NONE));
-        DeviceArray<PhotonTime> const dt{std::vector<PhotonTime>(n, PhotonTime{0.5f, 0.5f})};
-        ASSERT_TRUE(none.build(csk::BeamArrays<RgbBeam>{dh.get(), dr.get(), dt.get(), n}, 0.1f));
-        h.refuse = 1;
-        EXPECT_FALSE(
-            none.build(csk::BeamArrays<RgbBeam>{dh.get(), dr.get(), dt.get(), 0x80000000u}, 0.1f));
-        EXPECT_EQ(h.refuse, 1);
-        h.refuse = 0;
-        std::string message;
-        EXPECT_EQ(gd.error(&message), CSK_ERROR_CAPACITY);
-        EXPECT_NE(message.find("INT_MAX"), std::string::npos) << message;
-        EXPECT_EQ(none.size(), 0u);
-        EXPECT_EQ(none.generation(), 0u);
     }
     EXPECT_EQ(h.held, 0);
     EXPECT_EQ(h.allocs, h.frees);
@@ -2661,9 +2641,8 @@ TEST(GpuBeamMap, BuildsTimeWidthsOnTheDevice) {
 
 // As GpuPhotonMap.EachBuildRefusalCanBeRetried: each of a device beam build's allocations refused
 // in turn leaves the map empty, the store as it was and every other byte returned, and a retry
-// builds: the flags, the beams and records, a timed store's times and its widths' midpoints, kd
-// order, tree and heaps, then with an accel the boxes and the structures; over arrays and over a
-// store alike, with every later allocation refused too.
+// builds: the flag, the beams and records, a timed store's times, then with an accel the boxes and
+// the structures; over arrays and over a store alike, with every later allocation refused too.
 TEST(GpuBeamMap, EachBuildRefusalCanBeRetried) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2695,12 +2674,11 @@ TEST(GpuBeamMap, EachBuildRefusalCanBeRetried) {
             int const sites = (accel == CSK_GPU_ACCEL_NONE  ? 9
                                : accel == CSK_GPU_ACCEL_GAS ? 7
                                                             : 10) +
-                              (timed ? 5 : 0);
+                              (timed ? 1 : 0);
             csk::BeamArrays<RgbBeam> const a = dep.arrays();
             for (bool const over_store : {false, true}) {
                 EXPECT_EQ(each_refusal(
-                              h, gd,
-                              [&] { return over_store ? g.build(dep, 0.1f) : g.build(a, 0.1f); },
+                              h, gd, [&] { return over_store ? g.build(dep) : g.build(a); },
                               [&] {
                                   EXPECT_EQ(g.size(), 0u);
                                   EXPECT_EQ(g.generation(), 0u);
@@ -2719,8 +2697,7 @@ TEST(GpuBeamMap, EachBuildRefusalCanBeRetried) {
     EXPECT_EQ(h.allocs, h.frees);
 }
 
-// As a photon map's, a GPU device's, with an acceleration structure only on one with OptiX, and np
-// as CSKBeamMapDesc's.
+// As a photon map's, a GPU device's, with an acceleration structure only on one with OptiX.
 TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -2750,16 +2727,6 @@ TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
             d.pixel_footprint.eye[1] = std::numeric_limits<float>::quiet_NaN();
         EXPECT_FALSE(csk::BeamMap(with_optix, d)) << k;
         EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
-    }
-    // CSKBeamMapDesc's np, 1 to (INT_MAX - 3) / 6
-    for (uint32_t const np : {0u, 1u, (INT_MAX - 3) / 6u, (INT_MAX - 3) / 6u + 1}) {
-        csk::BeamMapDesc d;
-        d.np = np;
-        bool const ok = np >= 1 && np <= (INT_MAX - 3) / 6u;
-        EXPECT_EQ(bool(csk::BeamMap(with_optix, d)), ok) << np;
-        if (!ok) {
-            EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
-        }
     }
     csk::BeamMap g(with_optix);
     EXPECT_FALSE(cskBeamMapUpload(g.get(), nullptr));
@@ -3110,7 +3077,8 @@ TEST(GpuPicks, AreTheCpuPicks) {
     std::vector<float> u(nq), credit(nq);
     for (uint32_t i = 0; i < nq; ++i) {
         u[i] = u01(rng);
-        credit[i] = u01(rng);
+        // past 2^32 in fixed point, and clamped, to saturate cells (round_fixed)
+        credit[i] = u01(rng) * (i % 4 == 0 ? 0x1p32f : i % 4 == 1 ? 0x1p8f : 0x1p-8f);
     }
     DeviceArray<QueryRecord> const dq(qr);
     DeviceArray<float> const du(u), dc(credit);
@@ -3129,6 +3097,13 @@ TEST(GpuPicks, AreTheCpuPicks) {
         for (uint32_t i = 0; i < nq; ++i)
             qs[i] = {qr[i].x, u[i], qr[i].r, timed ? qr[i].time : -1.0f};
         CpuPicks const want = cpu_picks(m, qs, credit, live, k, cells);
+        std::size_t big = 0, full = 0; // cells past 2^32, and saturated ones
+        for (uint64_t const c : want.credits) {
+            big += c > 0xffffffffu && c < ~uint64_t{0};
+            full += c == ~uint64_t{0};
+        }
+        EXPECT_GT(big, 10u);
+        EXPECT_GT(full, 0u);
         std::size_t picked = 0;
         for (Picked const& p : want.picks)
             picked += bool(p);
@@ -3188,9 +3163,9 @@ TEST(GpuPicks, AreTheCpuPicks) {
 
 // Refused, changing nothing: null queries or desc; a guide of another device; a short desc, an
 // unknown kernel, energy channels not 1 to 4, null or misaligned arrays; energy or a credited
-// guide cell beyond the record or between its floats; and an OptiX map whose geometry flags skip
-// its any-hit or may call it twice. An empty map picks none, under every accel; no queries,
-// nothing.
+// guide cell beyond the record or between its floats; an OptiX map whose geometry flags skip
+// its any-hit or may call it twice, and a PerQuery one, which has no structure. An empty map picks
+// none, under every accel; no queries, nothing.
 TEST(GpuPicks, RefuseWhatTheyCannotPick) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -3264,6 +3239,9 @@ TEST(GpuPicks, RefuseWhatTheyCannotPick) {
         ASSERT_TRUE(f.upload(m));
         refused(f, &q, &d, gg.get(), CSK_ERROR_UNSUPPORTED);
     }
+    csk::PhotonMap per_query(gd, with(CSK_GPU_ACCEL_GAS));
+    ASSERT_TRUE(per_query.upload(cpu_map(dev, deposits(500), csk::Radius::per_query())));
+    refused(per_query, &q, &d, gg.get(), CSK_ERROR_UNSUPPORTED);
 
     csk::GpuQueries none = q;
     none.count = 0;

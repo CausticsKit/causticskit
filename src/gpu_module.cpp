@@ -51,12 +51,20 @@ CUdeviceptr ptr(DeviceMemory const& m) {
 } // namespace
 
 // The photon find: gather's pointer in two payload words, report's weight in one attribute. The
-// beam find: the beam in one attribute, and as many payload words, since OptiX checks every
-// program of the module against them (OPTIX_ERROR_INVALID_PAYLOAD_ACCESS). The pick: optix::pick's
-// six words, photon_intersection_seen's two attributes.
+// PerQuery and beam finds: as many, since OptiX checks every program of the module against them
+// (OPTIX_ERROR_INVALID_PAYLOAD_ACCESS). The pick: optix::pick's six words,
+// photon_intersection_seen's two attributes.
 Module::Layout const Module::kPairs{
     pairs_ptx, &pairs_ptx_size,   sizeof(PairParams),      2,
     1,         "__raygen__pairs", "__intersection__pairs", "__anyhit__pairs"};
+Module::Layout const Module::kPairsByDeposit{pairs_ptx,
+                                             &pairs_ptx_size,
+                                             sizeof(PairParams),
+                                             2,
+                                             1,
+                                             "__raygen__pairs_by_deposit",
+                                             "__intersection__pairs_by_deposit",
+                                             "__anyhit__pairs_by_deposit"};
 Module::Layout const Module::kBeamPairs{
     pairs_ptx, &pairs_ptx_size,        sizeof(PairParams),           2,
     1,         "__raygen__beam_pairs", "__intersection__beam_pairs", "__anyhit__beam_pairs"};

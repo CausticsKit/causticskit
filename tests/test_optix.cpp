@@ -477,7 +477,7 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1, bool built =
     csk::BeamMapDesc bd;
     bd.pixel_footprint = {{0.5f, 0.5f, -1.0f}, 0.02f};
     csk::BeamMap map(dev, bd);
-    ASSERT_TRUE(map.build(pass, 0.1f));
+    ASSERT_TRUE(map.build(pass));
     BeamMapView<RgbBeam> const v = map.view<RgbBeam>();
     std::vector<beam::Query> queries(1024);
     for (beam::Query& q : queries) {
@@ -508,8 +508,7 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1, bool built =
             std::vector<beam::Header>(v.headers, v.headers + v.n));
         DeviceArray<RgbBeam> const records(std::vector<RgbBeam>(v.records, v.records + v.n));
         ASSERT_TRUE(
-            built ? gmap.build(csk::BeamArrays<RgbBeam>{headers.get(), records.get(), nullptr, v.n},
-                               0.1f)
+            built ? gmap.build(csk::BeamArrays<RgbBeam>{headers.get(), records.get(), nullptr, v.n})
                   : gmap.upload(map));
         uint32_t const words = (v.n + 31) / 32, n = static_cast<uint32_t>(queries.size());
         DeviceArray<beam::Query> const q(queries);

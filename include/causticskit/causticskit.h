@@ -69,8 +69,12 @@ typedef void (*CSKRangeFunction)(void* user, uint64_t first, uint64_t last);
 typedef struct CSKDeviceImpl* CSKDevice;
 
 /* OIDN's maxMemoryMB -1: the library picks the budget. CPU: the physical RAM, or 1 GiB where it
-   cannot be read. GPU: the CUDA device's free memory less 256 MiB (unsourced), plus what the
-   device holds; refused where no more is free. */
+   cannot be read. GPU: the CUDA device's free memory less 225 MiB, plus what the device holds;
+   refused where no more is free. 225 MiB is TensorFlow's MinSystemMemory below 2 GiB free
+   (core/common_runtime/gpu/gpu_device.cc), here at any size: the driver, runtime and OptiX took
+   at most 36 MiB after the budget was read, on an RTX 4070 Laptop, where TensorFlow's tier
+   for compute capability 8 (1536 MiB) would leave 1.3 GiB more unused. A host with large device
+   allocations of its own makes them resident before it makes the device. */
 #define CSK_MEMORY_BUDGET_AUTO INT64_C(-1)
 
 typedef struct CSKDeviceDesc {
@@ -191,8 +195,10 @@ typedef struct CSKPixelFootprint {
 } CSKPixelFootprint;
 
 /* A timed deposit's path time and kernel half width, fractions of the shutter
-   (csk::PhotonTime). The host leaves h below 1 where the path met something that moves, and
-   the build sets it; h = 1 is the whole shutter. */
+   (csk::PhotonTime); h = 1 is the whole shutter. A photon's: the host leaves h below 1 where
+   the path met something that moves, and the build sets it. A beam's h is the host's, kept as
+   given (outside (0, 1): the whole shutter); e.g. csk::radius::global(h0, alpha, pass, 2), with
+   its radius global(r0, alpha, pass, 2) [Mar19 eq. 18, sec. 5: beta_R = beta_T = 1/2]. */
 typedef struct CSKPhotonTime {
     float t;
     float h;
@@ -324,10 +330,13 @@ CSK_API bool cskBeamDepositsDownload(CSKBeamDeposits deposits, CSKBeamDeposits i
 
 /* ------------------------------------------------------------- photon maps */
 
-/* Knn: a deposit with fewer than knn others within max_radius gets max_radius (infinite by
-   default: pass one, e.g. the scene's radius [Jen01c 2.3.4]). Deposited: a radius of 0 is never
-   found; NaN or negative fails the build. An infinite radius is found by every query with
-   r > 0. */
+/* Knn: a deposit with fewer than knn others within max_radius gets max_radius: infinite by
+   default, no source: on S0's caustic at 2^12-2^18 photons, its efficiency 1 / (MSE x pass
+   time) was 5.6, 2.0, 0.90 and 1.04x that under Mitsuba 0.6's cap (photonmapper.cpp
+   causticLookupRadius), and 0.80-1.15x that under Jen01c 5.2.3's, which needs display units. A
+   cap prunes the search [Jen01c 2.3.4] and maintains the quality in dim regions [CJ02 7.1].
+   Deposited: a radius of 0 is never found; NaN or negative fails the build. An infinite radius
+   is found by every query with r > 0. */
 typedef enum CSKRadiusPolicy {
     CSK_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
     CSK_RADIUS_GLOBAL,    /* csk::radius::global(r0, alpha, pass, dims) for every deposit */
@@ -338,7 +347,7 @@ typedef enum CSKRadiusPolicy {
 typedef struct CSKRadiusDesc {
     uint32_t size;
     CSKRadiusPolicy policy;
-    uint32_t knn;     /* Knn: Np (16) */
+    uint32_t knn;     /* Knn: Np (16, CK20 7.1's photons merged a lookup) */
     float max_radius; /* Knn: the cap; also the time search's */
     float r0;         /* Global */
     float alpha;      /* Global (2/3) */
@@ -421,7 +430,7 @@ typedef struct CSKPhotonMapData {
     /* 0 at first. A CPU build or clear takes one no other map or guide has had; a GPU map takes
        the copied map's, a device build its own, and a clear 0. */
     uint32_t generation;
-    uint64_t handle;    /* the OptixTraversableHandle; 0 with NONE, on the CPU or when empty */
+    uint64_t handle; /* the OptixTraversableHandle; 0 with NONE or PerQuery, on the CPU or empty */
     float lo[3], hi[3]; /* the deposits' box; lo > hi when empty or unknown */
 } CSKPhotonMapData;
 
@@ -434,9 +443,9 @@ CSK_API void cskReleasePhotonMap(CSKPhotonMap map) CSK_NOEXCEPT;
    map, so a refused or failed one leaves it empty. A failed store fails the build with its error
    and is emptied. Refused arguments leave the store as it was:
    timed deposits take Knn only (CSK_ERROR_UNSUPPORTED). On a GPU: Knn of at most 64 neighbours,
-   PerQuery only under NONE, and the map's kd order (under NONE or for Knn) differs from the
-   CPU's within leaves and at ties. A host retries CSK_ERROR_CAPACITY or OUT_OF_MEMORY over
-   fewer photons, as cskPhotonMapRunPasses does. */
+   no structure for PerQuery under an IAS or GAS (FindPairs boxes the queries), and the map's kd
+   order (under NONE or for Knn) differs from the CPU's within leaves and at ties. A host retries
+   CSK_ERROR_CAPACITY or OUT_OF_MEMORY over fewer photons, as cskPhotonMapRunPasses does. */
 CSK_API bool cskPhotonMapBuild(CSKPhotonMap map, CSKPhotonDeposits deposits,
                                const CSKRadiusDesc* radius) CSK_NOEXCEPT;
 
@@ -459,8 +468,8 @@ CSK_API bool cskPhotonMapGetData(CSKPhotonMap map, CSKPhotonMapData* data) CSK_N
 /* GPU. As Build, over the host's own arrays in the map's device's memory, which it copies. */
 CSK_API bool cskPhotonMapBuildArrays(CSKPhotonMap map, const CSKGpuPhotonArrays* arrays,
                                      const CSKRadiusDesc* radius) CSK_NOEXCEPT;
-/* GPU. Copies a CPU map in its kd order and builds the structure over the deposits' balls; at
-   the CPU map's generation, no CUDA call. PerQuery radii need NONE. The CPU map must not change
+/* GPU. Copies a CPU map in its kd order and builds the structure over the deposits' balls (not
+   for PerQuery, as Build); at the CPU map's generation, no CUDA call. The CPU map must not change
    meanwhile. */
 CSK_API bool cskPhotonMapUpload(CSKPhotonMap map, CSKPhotonMap cpu) CSK_NOEXCEPT;
 /* GPU. Copies the map into a CPU map as a CPU build would hold it, at its generation. */
@@ -476,21 +485,17 @@ typedef enum CSKKernel { CSK_KERNEL_CONE = 0, CSK_KERNEL_UNIFORM } CSKKernel;
 /* A field its device does not use is ignored. */
 typedef struct CSKBeamMapDesc {
     uint32_t size;
-    uint32_t np; /* the time kernel's neighbours, 1 to (INT_MAX - 3) / 6 (16) */
-    /* the BVH's and a timed build's scene's (HIGH); on a GPU, OptiX's preference */
-    CSKBuildQuality build_quality;
+    CSKBuildQuality build_quality;     /* the BVH's (HIGH); on a GPU, OptiX's preference */
     CSKPixelFootprint pixel_footprint; /* the beams' (csk::beam::width); none */
     /* CPU: an RTCDevice whose memory monitor accounts for ours, or NULL for the library's own.
        Ours asks Embree for all threads: a host that caps them with "threads=N" passes its own. */
     void* rtc_device;
-    uint32_t rtc_scene_flags; /* CPU: a timed build's scene's RTCSceneFlags */
     CSKGpuAccelDesc gpu;
 } CSKBeamMapDesc;
 
 static inline void cskBeamMapDescInit(CSKBeamMapDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
-    d->np = 16;
     d->build_quality = CSK_BUILD_QUALITY_HIGH;
     d->gpu.accel = CSK_GPU_ACCEL_IAS;
     d->gpu.visibility_mask = 0xFF;
@@ -545,19 +550,16 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice device, const CSKBeamMapDesc* desc) C
 CSK_API void cskRetainBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 CSK_API void cskReleaseBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 /* Builds over a store of the map's device, taking its beams, as cskPhotonMapBuild; a timed
-   store's widths come from other photons' beams within max_radius (> 0). The beams are cut
-   under the pixel footprint into pieces (CPU: 16 widths long; GPU: 8), so the structure grows
-   with their lengths over their widths. */
-CSK_API bool cskBeamMapBuild(CSKBeamMap map, CSKBeamDeposits deposits,
-                             float max_radius) CSK_NOEXCEPT;
+   store's times as they are. The beams are cut under the pixel footprint into pieces (CPU: 16
+   widths long; GPU: 8), so the structure grows with their lengths over their widths. */
+CSK_API bool cskBeamMapBuild(CSKBeamMap map, CSKBeamDeposits deposits) CSK_NOEXCEPT;
 CSK_API void cskBeamMapClear(CSKBeamMap map) CSK_NOEXCEPT;
 CSK_API bool cskBeamMapGetData(CSKBeamMap map, CSKBeamMapData* data) CSK_NOEXCEPT;
 /* CPU, any thread. */
 CSK_API bool cskBeamMapGather(CSKBeamMap map, const CSKBeamQuery* query, CSKBeamVisitFunction visit,
                               void* user) CSK_NOEXCEPT;
 /* GPU. As Build, over the host's own arrays in the map's device's memory. */
-CSK_API bool cskBeamMapBuildArrays(CSKBeamMap map, const CSKGpuBeamArrays* arrays,
-                                   float max_radius) CSK_NOEXCEPT;
+CSK_API bool cskBeamMapBuildArrays(CSKBeamMap map, const CSKGpuBeamArrays* arrays) CSK_NOEXCEPT;
 /* GPU. Copies a CPU beam map and builds its pieces and structure; at its generation, no CUDA
    call. */
 CSK_API bool cskBeamMapUpload(CSKBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
@@ -618,7 +620,8 @@ CSK_API bool cskGpuPairsGetData(CSKGpuPairs pairs, CSKGpuPairsData* data) CSK_NO
    consecutive queries [first, last) as the buffer and memory allow: use(user, first, last) reads
    each batch with pairs, in device work it queues on the stream. A batch whose pairs outgrow the
    buffer grows it and is searched again; one the memory refuses is halved, and the pairs keep
-   the smaller batch. NONE walks the kd tree; an IAS or GAS uses the library's OptiX module. */
+   the smaller batch. NONE walks the kd tree; an IAS or GAS uses the library's OptiX module, which
+   for a PerQuery map builds a GAS over each batch's query balls and traces the deposits. */
 CSK_API bool cskPhotonMapFindPairs(CSKPhotonMap map, const CSKGpuQueries* queries,
                                    CSKGpuPairs pairs, CSKRangeFunction use,
                                    void* user) CSK_NOEXCEPT;
@@ -639,7 +642,8 @@ typedef struct CSKRecordEnergy {
 typedef struct CSKGpuPickDesc {
     uint32_t size;
     /* UNIFORM (the default): CK20 6.1's CDF and credits under a box kernel. CONE picks in
-       proportion to the cone's estimate, with lower variance where deposits are alike. */
+       proportion to the cone's estimate: less efficient than UNIFORM in two hosts (0.92x over
+       six scenes, 0.95x over nine). */
     CSKKernel kernel;
     CSKRecordEnergy energy;
     const float* u; /* each query's uniform in [0, 1) */
@@ -669,8 +673,9 @@ typedef struct CSKGuideImpl* CSKGuide;
 /* GPU. For each query, csk::pick's one deposit, in proportion to the kernel at its clipped
    radius times its energy and time kernel [CK20 6.1], with the scale that turns its flux into
    the estimate; with credits, the visibility of every deposit within its own radius. Queued
-   without waiting, but a map's first OptiX pick makes its pipeline and waits. Any thread; picks
-   in one map may overlap. The map, guide and arrays must stay until the work is done. */
+   without waiting, but a map's first OptiX pick makes its pipeline and waits. A non-empty
+   PerQuery map picks under NONE only. Any thread; picks in one map may overlap. The map, guide
+   and arrays must stay until the work is done. */
 CSK_API bool cskPhotonMapPick(CSKPhotonMap map, const CSKGpuQueries* queries,
                               const CSKGpuPickDesc* desc, CSKGuide guide) CSK_NOEXCEPT;
 

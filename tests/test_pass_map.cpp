@@ -283,11 +283,11 @@ TEST(PhotonMap, DroppedDeposits) {
 // The arena at one thread and at all, and host dispatchers in any order (causticskit.h,
 // CSKDispatchFunction), build the same map.
 TEST(PhotonMap, SameMapWhateverTheThreads) {
-    // 12000 splits in tasks (kTreeTask 2^10) and copies serially (kSerialRange 2^14);
+    // 4000 splits in tasks (kTreeTask 2^10) and copies serially (kSerialRange 2^12);
     // 300000 splits its root and level 1 by all threads (kWide 2^17).
     CSKDispatchFunction const dispatch[] = {nullptr, nullptr, csktest::pool_dispatch,
                                             csktest::reverse_dispatch, csktest::shuffle_dispatch};
-    for (uint32_t n : {12000u, 40000u, 300000u})
+    for (uint32_t n : {4000u, 40000u, 300000u})
         for (CSKRadiusDesc const& r : {knn(), policy(CSK_RADIUS_DEPOSITED),
                                        policy(CSK_RADIUS_GLOBAL), policy(CSK_RADIUS_PER_QUERY)}) {
             Input input = random_input(n, 3, r.policy == CSK_RADIUS_KNN);
@@ -431,7 +431,7 @@ TEST(PhotonMap, InPlaceIsTheJoinedMap) {
     }
 }
 
-// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^10) and kSerialRange (2^14) runs
+// A build below the tree's task grain (photon_map.cpp kTreeTask, 2^10) and kSerialRange (2^12) runs
 // on the calling thread and hands the device's tasks nothing, so it wakes no worker;
 // "device.dispatches" counts the dispatcher's calls.
 TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
@@ -448,7 +448,7 @@ TEST(PhotonMap, SmallBuildsRunOnTheCallingThread) {
     dd.dispatch_user = &count;
     Device d = new_device(dd);
     Map map = new_map(d.get());
-    for (uint32_t n : {(1u << 10) - 1, (1u << 14) - 1, 40000u})
+    for (uint32_t n : {(1u << 10) - 1, (1u << 12) - 1, 40000u})
         for (CSKRadiusPolicy p : {CSK_RADIUS_GLOBAL, CSK_RADIUS_PER_QUERY, CSK_RADIUS_DEPOSITED}) {
             count.tasks = 0;
             Store pass = fill(d.get(), random_input(n, 7, false));
@@ -508,10 +508,10 @@ TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
 }
 
 // Each deposit's radius and h against brute force of knn.h's rule [CJ02 7.1; Sil86 2.10]: of a
-// timed one's N = max(2 Np, cube root of the timed count) + 1 nearest timed deposits within
-// max_radius, itself included, the Np + 1 nearest in time (then in distance) among their images
-// about its time; r reaches the farthest of those, and h is the last's time difference, at most
-// 1. Any other, or one finding fewer than Np + 1: Knn's radius over all deposits, and h = 1.
+// timed one's N = 2 Np + 1 nearest timed deposits within max_radius, itself included, the Np + 1
+// nearest in time (then in distance) among their images about its time; r reaches the farthest
+// of those, and h is the last's time difference, at most 1. Any other, or one finding fewer than
+// Np + 1: Knn's radius over all deposits, and h = 1.
 // Positions are untied, so the walk's order does not matter; half the times step by 1/8.
 TEST(PhotonMap, TimeWidthsAreBruteForce) {
     Device d = new_device();
@@ -532,13 +532,7 @@ TEST(PhotonMap, TimeWidthsAreBruteForce) {
             ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
             Built const b(map.get());
             auto const timed = [&](uint32_t j) { return in.times[b.records[j].index].h < 1.0f; };
-            uint32_t n_timed = 0;
-            for (uint32_t j = 0; j < b.nodes.size(); ++j)
-                n_timed += timed(j);
-            std::size_t const N =
-                std::max<std::size_t>(2 * np,
-                                      static_cast<std::size_t>(std::cbrt(double(n_timed)))) +
-                1;
+            std::size_t const N = 2 * np + 1;
             for (uint32_t i = 0; i < b.nodes.size(); i += 7) {
                 std::vector<std::pair<float, float>> nb; // d2, t
                 for (uint32_t j = 0; j < b.nodes.size(); ++j) {
@@ -1649,7 +1643,8 @@ std::vector<csk::Vec3f> queries(Input const& in, uint32_t seed) {
 TEST(PhotonMap, RootBoxLookupsAreBruteForce) {
     Device d = new_device();
     Map map = new_map(d.get());
-    for (uint32_t n : {0u, 1u, 2u, 5u, 8u, 9u, 17u, 300u, 40000u}) {
+    uint32_t constexpr L = csk::detail::kLeaf;
+    for (uint32_t n : {0u, 1u, 2u, 5u, L, L + 1, 2 * L + 1, 300u, 40000u}) {
         SCOPED_TRACE(testing::Message() << "n " << n);
         Input const in = deposited_input(n, n + 1);
         Store p = fill(d.get(), in);
@@ -1815,7 +1810,7 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
     Device d = new_device();
     Map map = new_map(d.get());
     for (CSKRadiusPolicy pol : {CSK_RADIUS_KNN, CSK_RADIUS_DEPOSITED, CSK_RADIUS_PER_QUERY})
-        for (uint32_t n : {9u, 300u, 40000u}) {
+        for (uint32_t n : {csk::detail::kLeaf + 1, 300u, 40000u}) {
             SCOPED_TRACE(testing::Message() << "policy " << pol << " n " << n);
             Input const in = deposited_input(n, 3 * n + static_cast<uint32_t>(pol));
             Store p = fill(d.get(), in);
@@ -1921,7 +1916,7 @@ TEST(PhotonMap, WalkFindsTheSameAtAnyScan) {
     Map map = new_map(d.get());
     std::size_t found = 0;
     for (CSKRadiusPolicy pol : {CSK_RADIUS_KNN, CSK_RADIUS_DEPOSITED, CSK_RADIUS_PER_QUERY})
-        for (uint32_t n : {9u, 300u, 40000u}) {
+        for (uint32_t n : {csk::detail::kLeaf + 1, 300u, 40000u}) {
             SCOPED_TRACE(testing::Message() << "policy " << pol << " n " << n);
             ASSERT_LT(n, 1u << 16); // the last Scan holds the map
             Input const in = deposited_input(n, 5 * n + static_cast<uint32_t>(pol));
@@ -1933,7 +1928,8 @@ TEST(PhotonMap, WalkFindsTheSameAtAnyScan) {
             for (csk::Vec3f const& x : queries(in, n + 11)) {
                 SCOPED_TRACE(testing::Message() << "query " << q);
                 float const radii[] = {0.0f, 0.004f, 0.03f, 1.0f};
-                found += expect_scans<9, csk::detail::kGatherScan, 32, 64, 1u << 16>(
+                found += expect_scans<csk::detail::kLeaf + 1, csk::detail::kGatherScan, 32, 64,
+                                      1u << 16>(
                     v, x, radii[q++ / 4 % 4]); // every kind of query at every radius
             }
         }

@@ -84,18 +84,13 @@ void GpuPhotonMap::upload(CpuPhotonMap const& cpu) {
 }
 
 // Under an accel the upload interleaves on the device: the records' staging is freed before the
-// nodes' is allocated, the boxes overwrite the latter, and the structure is built last, as over
-// arrays.
+// nodes' is allocated, the boxes overwrite the latter, and the structure (none for PerQuery) is
+// built last, as over arrays.
 void GpuPhotonMap::take(Source const& m, char const* what) {
     if (m.generation == data_.generation)
         return; // no CUDA call
     Scope const scope(*device->gpu);
     empty(); // a refusal or failure leaves no generation, so the next upload copies
-    // A PerQuery map's radii are infinite until its query's; an empty map, whatever its last
-    // build, has none.
-    if (desc_.accel != CSK_GPU_ACCEL_NONE && m.n && m.policy == CSK_RADIUS_PER_QUERY)
-        throw Failure(CSK_ERROR_UNSUPPORTED,
-                      std::string(what) + ": a PerQuery map takes CSK_GPU_ACCEL_NONE");
     uint32_t const n = m.n;
     if (desc_.accel == CSK_GPU_ACCEL_NONE) {
         map_.upload(device, desc_, what, "deposits", m.nodes, sizeof(PhotonNode), m.records,
@@ -116,7 +111,8 @@ void GpuPhotonMap::take(Source const& m, char const* what) {
             DeviceMemory nodes;
             nodes.upload(device, m.nodes, n * sizeof(PhotonNode), (w + "deposits").c_str());
             interleave(nodes.get(), sizeof(PhotonNode), node_offset(m.record_bytes), n);
-            build_accel(std::move(nodes), n, what);
+            if (m.policy != CSK_RADIUS_PER_QUERY)
+                build_accel(std::move(nodes), n, what);
             if (n) // only a call that copies waits
                 check_cuda(cudaStreamSynchronize(stream(device)), "cudaStreamSynchronize");
         } catch (...) {
@@ -236,8 +232,8 @@ void GpuPhotonMap::copy_from(GpuPhotonMap const& from) {
 // Kern et al. 2023 sec. 3.5's per-iteration build, from deposits of a known count, all on the
 // device: the radius of the policy; without an accel, or for the Knn radii, the kd order
 // (gpu_kd.cu), the time widths and those radii; without an accel the reach, with one the
-// interleave, the boxes and the GAS. Each readback waits for what reads the arrays freed after
-// it, so that no free waits.
+// interleave, and but for PerQuery the boxes and the GAS. Each readback waits for what reads the
+// arrays freed after it, so that no free waits.
 void GpuPhotonMap::make(CSKGpuPhotonArrays const& a, CSKRadiusDesc const& radius,
                         char const* what) {
     std::string const w = std::string(what) + ": ";
@@ -309,7 +305,7 @@ void GpuPhotonMap::make(CSKGpuPhotonArrays const& a, CSKRadiusDesc const& radius
                 scratch.reset();
                 // The time widths' memory, now that no work is queued, or the times as they are.
                 uint32_t const kept = radius.knn + 1,
-                               N = static_cast<uint32_t>(time_neighbours(radius.knn, seen[1]));
+                               N = static_cast<uint32_t>(time_neighbours(radius.knn));
                 uint32_t threads = 0;
                 if (seen[1]) {
                     std::size_t bytes = 0;
@@ -341,7 +337,8 @@ void GpuPhotonMap::make(CSKGpuPhotonArrays const& a, CSKRadiusDesc const& radius
                 map_.records = std::move(sorted);
             } else {
                 interleave(nodes.get(), sizeof(PhotonNode), node_offset(a.record_bytes), n);
-                build_accel(std::move(nodes), n, what);
+                if (radius.policy != CSK_RADIUS_PER_QUERY)
+                    build_accel(std::move(nodes), n, what);
             }
             check_cuda(cudaStreamSynchronize(stream(device)), "cudaStreamSynchronize");
         }
@@ -373,8 +370,6 @@ void GpuPhotonMap::check(char const* what, uint32_t n, bool timed, CSKRadiusDesc
     static_assert(kKnnHeap == 65, "the message names 64");
     refuse(knn && r.knn >= kKnnHeap, CSK_ERROR_UNSUPPORTED,
            ": Knn radii of more than 64 neighbours need the CPU map");
-    refuse(accel && n && r.policy == CSK_RADIUS_PER_QUERY, CSK_ERROR_UNSUPPORTED,
-           ": a PerQuery map takes CSK_GPU_ACCEL_NONE");
     refuse((!accel || knn) && n > static_cast<uint32_t>(INT_MAX), CSK_ERROR_CAPACITY,
            ": more deposits than the kd order's sort counts (INT_MAX)");
     GpuMap::check_capacity(*device->gpu, desc_, what, "deposits", n);

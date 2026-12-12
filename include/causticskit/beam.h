@@ -64,7 +64,7 @@ struct Query {
     float t_near = 0.0f;  // >= 0, as Embree's ray segments
     float t_far = 0.0f;   // at the culling distance or the window's end
     float u_width = 0.0f; // one width draw for every beam [CK20 6.2.1]
-    float w_pixel = 0.0f; // the pixel's footprint; <= 0: the map's at the hit
+    float w_pixel = 0.0f; // the pixel's footprint; <= 0: the map's at the hit, else w
     float time = -1.0f;   // the camera path's, a fraction of the shutter; < 0 for none
 };
 
@@ -98,8 +98,8 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h, PixelFootprint c
 
     float const uv = dot(u, v);
     float const denom = 1.0f - uv * uv; // sin^2 between the lines
-    // A parallel pair has no closest approach; sin^2 < 1e-5: unsourced (SmallUPBP's test),
-    // and Jar11 7.3.1 finds 1/sin causes no numerical trouble.
+    // A parallel pair has no closest approach: GPUUPBP's test [MJ23], |cos^2 - 1| < 1e-5
+    // (kernel/intersection.cuh:153); Jar11 7.3.1 finds 1/sin causes no numerical trouble.
     if (denom < 1e-5f)
         return false;
 
@@ -114,12 +114,13 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h, PixelFootprint c
         return false;
 
     // A width between the pixel's and the beam's own [CK20 6.2.1, Appendix A]. An unknown
-    // pixel width is the footprint's at the hit, or where that is 0, 0.05 w (unsourced).
+    // pixel width is the footprint's at the hit, or where that is 0, w: the beam's own width
+    // unrandomised, as Jar11 8.1's (on cskref's fog, a lower RMSE than Appendix A's 0 from 128
+    // passes on).
     Vec3f const x = b.p0 + v * s;
     float const w = width(b, f, x, s);
     float const foot = f.angle * length(x - f.eye);
-    float const wp =
-        (detail::min)(q.w_pixel > 0.0f ? q.w_pixel : foot > 0.0f ? foot : 0.05f * w, w);
+    float const wp = (detail::min)(q.w_pixel > 0.0f ? q.w_pixel : foot > 0.0f ? foot : w, w);
     float const wr = wp + (w - wp) * std::sqrt(detail::clamp(q.u_width, 0.0f, 1.0f));
     if (!(wr > 1e-7f)) // a NaN u_width too, which clamp keeps: no width
         return false;
@@ -169,13 +170,13 @@ template <class R> struct BeamMapView {
     }
 };
 
-// N channels summed in 32.32 fixed point, so a sum does not depend on the order the
-// traversal visits beams in (neither the CPU map's nor OptiX's is specified). A term is
-// clamped at 1e6 (unsourced), +Inf too, so a firefly cannot overflow; NaN and non-positive
-// terms add nothing. A term rounds to the nearest 2^-32, ties to even, as AMBER's SPFP
-// rounds forces (pmemd.cuda's fast_llrintf), so small terms sum without bias (truncation
-// is about half a unit low an add). The split into integer and fraction is exact,
-// so the bits are the same on a device and on a host in any rounding mode.
+// N channels summed in unsigned fixed point at 2^32 (OpenMM's scale, platforms/cuda/src/kernels/
+// common.cu realToFixedPoint), so a sum does not depend on the order the traversal visits beams
+// in (neither the CPU map's nor OptiX's is specified). A term rounds to the nearest 2^-32
+// (detail::round_fixed), so one of at most 2^-33 adds nothing; one of 2^32 or more, +Inf too, is
+// clamped below it, where the cast is defined; NaN and non-positive terms add nothing. A sum
+// saturates at 2^64 - 1 (2^32), as detail::atomic_add's does. A host scales its terms into range.
+// On the CPU, cskref fog's beam gather took 1.37x as long as with float sums.
 template <std::size_t N> struct FixedSum {
     static constexpr float kFix = 4294967296.0f; // 2^32, so the products are exact in float
     uint64_t fx[N] = {};
@@ -184,10 +185,8 @@ template <std::size_t N> struct FixedSum {
         // A guard, not an early return on !(v > 0), which GCC's -ffinite-math-only folds to
         // v <= 0, letting a NaN in.
         if (v > 0.0f) {
-            float const x = (detail::min)(v, 1.0e6f) * kFix;
-            uint64_t const i = static_cast<uint64_t>(x);
-            float const f = x - static_cast<float>(i);
-            fx[c] += i + uint64_t{f > 0.5f || (f == 0.5f && (i & 1u))};
+            uint64_t const s = fx[c] + detail::round_fixed((detail::min)(v, 0x1.fffffep31f) * kFix);
+            fx[c] = s < fx[c] ? ~uint64_t{0} : s; // the add first (docs/conventions.md, Bits)
         }
     }
     CSK_HD float value(int c) const { return static_cast<float>(fx[c]) / kFix; }

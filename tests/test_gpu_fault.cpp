@@ -49,9 +49,9 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
         h.p1 = {1.0f, 0.0f, 0.0f};
         h.radius = 0.1f;
         pass.block(0).push(h, {});
-        ASSERT_TRUE(bm.build(pass, 0.1f));
+        ASSERT_TRUE(bm.build(pass));
         pass.block(0).push(h, {});
-        ASSERT_TRUE(bm_again.build(pass, 0.1f));
+        ASSERT_TRUE(bm_again.build(pass));
     }
     CSKEmitter const em{7, 0};
     CSKCaster const ca{3, {0.0f, 0.0f, 0.0f}, 0.5f};
@@ -155,8 +155,8 @@ TEST(GpuFault, ReleasesEveryObjectAfterAStickyFault) {
                 csk::BeamDeposits<csk::RgbBeam> beam_pass(cpu);
                 fails(o[i].beams.compact());
                 fails(o[i].beams.download(beam_pass, 0));
-                fails(o[i].bm.build(o[i].beams, 0.1f), true);
-                fails(o[i].bm.build(o[i].beams.arrays(), 0.1f), true);
+                fails(o[i].bm.build(o[i].beams), true);
+                fails(o[i].bm.build(o[i].beams.arrays()), true);
                 fails(o[i].beams.clear());
             }
             csk::PhotonDeposits<RgbPhoton> one(cpu);

@@ -245,8 +245,7 @@ TEST(Device, MapsAndGuidesNeverShareAGeneration) {
                 ASSERT_TRUE(cskGuideGetData(guides[i].get(), &d));
                 next(last[2 + i], d.generation);
 #if CSK_ENABLE_BEAMS
-                ASSERT_TRUE(beams[i].build(csk::BeamDeposits<uint32_t>(devices[i]),
-                                           std::numeric_limits<float>::infinity()));
+                ASSERT_TRUE(beams[i].build(csk::BeamDeposits<uint32_t>(devices[i])));
                 next(last[4 + i], beams[i].generation());
 #endif
             }

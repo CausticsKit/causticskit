@@ -46,13 +46,11 @@ int cut_write(void const* beams, uint32_t n, beam::PixelFootprint f, float k, ui
               beam::GpuPiece* pieces, Box* boxes, void* stream) noexcept;
 // Queues a device beam build's check of n > 0 beam::Headers under f on `stream`: their
 // csk_reserved zeroed; found[0] = 1 where cskBeamMapBuild refuses one or, of the PhotonTimes
-// `times` if not null, a time is not finite, and found[1] counts the timed (h < 1). The
-// launch's cudaError_t.
+// `times` if not null, a time is not finite. The launch's cudaError_t.
 int beam_check(void* beams, uint32_t n, beam::PixelFootprint f, void const* times, uint32_t* found,
                void* stream) noexcept;
-// Queues n > 0 beams' midpoints, or boxes' centres, as PhotonNodes into `nodes` on `stream`, for
-// their kd order. The launch's cudaError_t.
-int beam_nodes(void const* beams, uint32_t n, void* nodes, void* stream) noexcept;
+// Queues n > 0 boxes' centres as PhotonNodes into `nodes` on `stream`, for their kd order. The
+// launch's cudaError_t.
 int box_nodes(Box const* boxes, uint32_t n, void* nodes, void* stream) noexcept;
 // Queues a device build's radii for n > 0 deposits' PhotonNodes on `stream`: `radius` for each
 // (Global's) or, if it is negative, each one's own (Deposited's), and their reserved fields
@@ -81,17 +79,6 @@ int time_width_heaps(uint32_t n, uint32_t N, uint32_t kept, uint32_t& threads,
 int time_widths(void* nodes, uint32_t n, void const* in, void* out, unsigned char* set, uint32_t N,
                 uint32_t kept, float cap2, void* heaps, uint32_t threads, void* stream) noexcept;
 
-// beam_widths' threads for n > 0 beams, as time_width_heaps', and the bytes of their heaps of M
-// and kept (a cudaError_t).
-int beam_width_heaps(uint32_t n, uint32_t M, uint32_t kept, uint32_t& threads,
-                     std::size_t& bytes) noexcept;
-// Queues beam_widths.h's beam_time_width over n > 0 beams on `stream`, in that many threads, by
-// their kd order's index (kd_order of beam_nodes) and its boxes (kd_beam_boxes): `in`, their
-// times, is not written, and `out` takes them with their widths, from M neighbours
-// (time_neighbours - 1) and kept = Np + 1. The launch's cudaError_t.
-int beam_widths(void const* beams, uint32_t const* index, Bounds3f const* boxes, uint32_t n,
-                void const* in, void* out, uint32_t M, uint32_t kept, float max_radius, void* heaps,
-                uint32_t threads, void* stream) noexcept;
 // A kd order of deposits (gpu_kd.cu), in kd_order's scratch: the deposit of each node, each node's
 // split axis, and the bits of the deposits' box (kd_box).
 struct KdOrder {
@@ -113,11 +100,8 @@ int kd_rows(void const* from, uint32_t bytes, KdOrder const& order, uint32_t n, 
             std::size_t pitch, void* stream) noexcept;
 // Queues reach (photon_map.cpp reach_range) over n > 0 nodes in kd order, their radii set.
 int kd_reach(void* nodes, uint32_t n, void* stream) noexcept;
-// Queues the boxes of the beams' tree in their kd order into n boxes, a range's at its middle
-// (beam_widths.h range_walk).
-int kd_beam_boxes(void const* beams, KdOrder const& order, uint32_t n, Bounds3f* boxes,
-                  void* stream) noexcept;
-// As kd_beam_boxes, of n pieces' boxes (cut_write's) in their kd order.
+// Queues the boxes of the tree of n pieces' boxes (cut_write's) in their kd order into n boxes, a
+// range's at its middle (range_walk.h).
 int kd_piece_boxes(Box const* pieces, KdOrder const& order, uint32_t n, Bounds3f* boxes,
                    void* stream) noexcept;
 // A GPU deposits' or beams' slots or store (gpu_deposits.cu): headers (PhotonNodes or
@@ -194,6 +178,10 @@ struct PairSink {
 // (csk::gather). A cudaError_t.
 int find_pairs_kd(PhotonMapView<unsigned char> const& m, QueryArrays const& q, uint32_t first,
                   uint32_t n, PairSink const& sink, void* stream) noexcept;
+// Queues on `stream` the boxes of queries [first, first + n), n > 0: x -+ r as photon_boxes', or
+// a point box at the origin where gather finds nothing (r not > 0 and finite, or x not finite).
+int query_boxes(QueryArrays const& q, uint32_t first, uint32_t n, Box* boxes,
+                void* stream) noexcept;
 
 // A Pairs guide's table and learning on a GPU device (cskGuideUpdate): n cells, `cells` a
 // pair, in nv rows of nu.

@@ -59,7 +59,8 @@ struct BeamParams {
     uint32_t words;
 };
 
-// test_optix_guide.cpp's photons (optix_guide.cu): photon i's guide::sample and aim.
+// test_optix_guide.cpp's photons (optix_guide.cu): photon i's guide::sample and aim; and credit i
+// by guide::credit.
 struct GuideInput {
     csk::Vec2f u_point, u_dir;
     csk::Vec3f light_point, light_dir;
@@ -74,6 +75,8 @@ struct GuideParams {
     float radius;
     GuideInput const* in;
     GuideOutput* out;
+    csk::guide::FeedbackView feedback;
+    float const* credit;
 };
 
 // The pick test (optix_pick.cu): query i's photon by csk::optix::pick with the hero channel in its

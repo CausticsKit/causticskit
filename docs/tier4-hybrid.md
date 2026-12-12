@@ -28,7 +28,7 @@ Phong) caster above a diffuse floor (`s1.h`).
 2. **The pick at a receiver** (a non-delta surface), weighted W_p:
 
    ```cpp
-   csk::Picked const k = csk::pick(view, {x, u, footprint, time}, csk::Kernel::Cone,
+   csk::Picked const k = csk::pick(view, {x, u, footprint, time}, csk::Kernel::Uniform,
                                    csk::FluxLuminance<csk::RgbPhoton>{view, lum});
    if (k) {
        csk::RgbPhoton const& ph = view[k.index];
@@ -37,8 +37,9 @@ Phong) caster above a diffuse floor (`s1.h`).
    }
    ```
 
-   `footprint` is the pixel's footprint at x [CK20 §6.1]: it clips each photon's `Knn`
-   radius. `u` is a uniform number for the pick, `time` the camera's (or −1).
+   `Kernel::Uniform` is CK20 §6.1's pick, energy / r². `footprint` is the pixel's footprint
+   at x [CK20 §6.1]: it clips each photon's `Knn` radius. `u` is a uniform number for the
+   pick, `time` the camera's (or −1).
 
 3. **The chain in the path tracer** (`pt.h` `trace_path`):
 
@@ -60,8 +61,9 @@ Phong) caster above a diffuse floor (`s1.h`).
    never path traced [Jen01c §2.4.3].
 
 With Pairs emission (tier 3), the pick's contribution also credits `ph.guide`. In a medium,
-a scatter's chain is `csk::mis::scatter(phase_pdf)`, against beams only: no source weighs
-volume points.
+a scatter's chain is `csk::mis::scatter(phase_pdf)`, against beams only. UPBP's weights
+[KGH14] also weigh volume points against paths and beams, from each subpath's pdfs (GPUUPBP
+[MJ23], kernel/pde/functs_pp.cuh:84-135); not compared here.
 
 ## Checks every new host runs first
 

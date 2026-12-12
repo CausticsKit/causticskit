@@ -489,11 +489,12 @@ class PhotonMap : public Handle<CSKPhotonMap, cskRetainPhotonMap, cskReleasePhot
         return {static_cast<unsigned char const*>(d.records),
                 reinterpret_cast<unsigned char const*>(d.nodes), sizeof(R), sizeof(PhotonNode)};
     }
-    // csk::optix's programs' map (IAS or GAS); empty if R is not the map's record, or under NONE.
+    // csk::optix's programs' map (IAS or GAS); empty if R is not the map's record, or with no
+    // structure (NONE, PerQuery).
     template <class R> optix::Photons<R> photons() const {
         static_assert(detail::is_record<R>());
         CSKPhotonMapData const d = data();
-        if (d.count && (!d.photons || d.record_bytes != sizeof(R)))
+        if (d.count && (!d.handle || d.record_bytes != sizeof(R)))
             return {};
         return {static_cast<optix::Photon<R> const*>(d.photons),
                 reinterpret_cast<PhotonTime const*>(d.times), d.handle, d.count};
@@ -626,15 +627,15 @@ class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
         : Handle(cskNewBeamMap(d.get(), &desc)) {}
 
     // As PhotonMap::build.
-    template <class R> bool build(BeamDeposits<R> const& s, float max_radius) {
-        return cskBeamMapBuild(get(), s.get(), max_radius);
+    template <class R> bool build(BeamDeposits<R> const& s) {
+        return cskBeamMapBuild(get(), s.get());
     }
     // GPU: over the host's own arrays, which it copies.
-    template <class R> bool build(BeamArrays<R> const& a, float max_radius) {
+    template <class R> bool build(BeamArrays<R> const& a) {
         CSKGpuBeamArrays const c{sizeof(c), reinterpret_cast<CSKBeamHeader const*>(a.headers),
                                  a.records, reinterpret_cast<CSKPhotonTime const*>(a.times),
                                  a.count,   sizeof(R)};
-        return cskBeamMapBuildArrays(get(), &c, max_radius);
+        return cskBeamMapBuildArrays(get(), &c);
     }
     void clear() { cskBeamMapClear(get()); }
     // GPU: a CPU map's copy; at its generation, no CUDA call.

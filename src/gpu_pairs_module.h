@@ -60,7 +60,8 @@ struct PairParams {
     QueryArrays queries;
     BeamFind beams;
     PairSink sink;
-    uint32_t first; // the batch's first query, at launch index 0
+    uint32_t first;       // the batch's first query, at launch index 0 or primitive 0
+    uint64_t queries_gas; // a PerQuery map's find: the batch's query balls
 };
 
 // A deposit's energy (CSKRecordEnergy) from its record's first byte.

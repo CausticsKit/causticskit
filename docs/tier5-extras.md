@@ -48,7 +48,7 @@ beam_block.push({p0, p1, radius, 0, 0, cone_slope}, {flux_at_p0, sigma_t}); // b
 csk::BeamMapDesc desc;
 desc.pixel_footprint = {{eye.x, eye.y, eye.z}, pixel_angle};        // optional
 csk::BeamMap map(dev, desc);
-map.build(beams, max_radius);
+map.build(beams);
 auto const view = map.view<csk::RgbBeam>();
 csk::beam::Query const q{o, d, t_near, t_far, u_width, pixel_width};
 csk::FixedSum<3> sum;                                                // order-free
@@ -62,11 +62,17 @@ map.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
   and never narrower than the pixel's footprint where the camera sees it [CK20 §6.2.1]. The
   map cuts it into pieces for its structure; a hit counts in one of them.
 - `u_width` is one uniform number for every beam of the query [CK20 §6.2.1]; 1 keeps each
-  beam's own width.
+  beam's own width, unrandomised as Jar11 §8.1's, as does any `u_width` where neither
+  `pixel_width` nor the footprint gives a pixel width.
 - A beam's progressive radius is the host's: `csk::radius::global(r0, alpha, pass, 1)`
-  [PPB11 eqs. 16-17].
+  [PPB11 eqs. 16-17]. So is a timed beam's half width h. With h, the radius and h both
+  shrink as `csk::radius::global(x0, alpha, pass, 2)` [Mar19 eq. 18, §5: β_R = β_T = 1/2;
+  Mar19's time is light's travel time, its kernel the same]. A host that traces each pass's
+  photons and camera rays at one time, as pbrt-v4's SPPM does (`RadicalInverse(2, iter)`,
+  src/pbrt/cpu/integrators.cpp, `SPPMIntegrator::Render`), needs no times.
 - `FixedSum` rounds each term to the nearest 2⁻³², ties to even, so small terms sum without
-  bias; a term of at most 2⁻³³ adds nothing.
+  bias; a term of at most 2⁻³³ adds nothing, and a sum saturates at 2³²: scale the terms into
+  that range.
 
 ## Motion blur
 
@@ -81,11 +87,12 @@ desc.timed = true;
 csk::PhotonDeposits<csk::RgbPhoton> pass(dev, desc);
 block.push({x}, rec, csk::PhotonTime{u_path, met_motion ? 0.0f : 1.0f});
 map.build(pass, csk::Radius::knn());                                 // timed: Knn only
-csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Cone, weight);
+csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Uniform, weight);
 ```
 
 - h = 1 means the path met nothing that moves: its deposit counts at every time. Below 1,
-  the build sets h from the deposit's neighbours in time.
+  a photon map's build sets h from the deposit's neighbours in time [CJ02 §7.1]; a beam map
+  keeps the host's h (Beams, above).
 - A timed pass whose every h is 1 builds and looks up bitwise as an untimed one
   (`cskref motion --static`, `PhotonMap.StaticTimedIsUntimed`, `Beams.StaticTimedIsUntimed`).
 
@@ -94,7 +101,7 @@ csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Cone, weight);
 The GPU runtime copies a CPU-built map to a device, or builds one there over the deposits
 the host's device code stores in a GPU `csk::PhotonDeposits` (`gmap.build(deposits, radius)`)
 or the beams it appends to a GPU `csk::BeamDeposits`, each with a key that orders them as the CPU
-tracer would (`gbeams.build(beams, max_radius)`; a wave that outgrows its slots is appended
+tracer would (`gbeams.build(beams)`; a wave that outgrows its slots is appended
 anew), and builds an OptiX acceleration structure over it; the host's own OptiX programs call
 `csk::optix`'s bodies, one line each. `examples/gpu.cu` is tier 1 on the device; the
 library's GPU tests in `tests/` show the rest. `docs/conventions.md`'s GPU section gives the
@@ -125,7 +132,8 @@ other_gmap.copy_from(gmap);                           // another GPU device's ma
 gmap.download(map);                                   // as a CPU build of it
 ```
 
-**Device side** (`tests/optix_link_raygen.cu`, `optix_link_hit.cu`, `optix_klist.cu`):
+**Device side** (`tests/optix_link_raygen.cu`, `optix_link_hit.cu`, `optix_klist.cu`, whose
+pick is the cone's, to test its weights):
 
 ```cpp
 extern "C" __constant__ Params params;
@@ -136,7 +144,7 @@ extern "C" __global__ void __raygen__render() {
     csk::optix::gather(params.photons, q, visit, {1, 1, 0, 0xFF});
 }
 extern "C" __global__ void __intersection__pick() {
-    csk::optix::photon_intersection(params.photons, csk::Kernel::Cone, params.weight);
+    csk::optix::photon_intersection(params.photons, csk::Kernel::Uniform, params.weight);
 }
 extern "C" __global__ void __anyhit__pick() { csk::optix::photon_anyhit(); }
 extern "C" __global__ void __intersection__gather() {

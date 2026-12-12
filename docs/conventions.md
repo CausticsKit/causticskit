@@ -127,13 +127,12 @@ does, and then:
 
 ## Determinism
 
-- Photon map builds (node order, radii, reach, time widths) and beam maps' time widths
-  are bitwise the same for any thread count and with a host dispatcher, whatever order it
-  runs the tasks in, given the same deposits in the same blocks, each in the same order:
-  a build takes blocks in increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
-  `Beams.TimeWidthsAreTheSameOnAnyThreads`, whose dispatchers include one that runs
-  the tasks last first and one that shuffles them). So a host assigns photons to blocks by
-  index, not by thread.
+- Photon map builds (node order, radii, reach, time widths) and beam maps' times are bitwise
+  the same for any thread count and with a host dispatcher, whatever order it runs the tasks
+  in, given the same deposits in the same blocks, each in the same order: a build takes
+  blocks in increasing index (tests `PhotonMap.SameMapWhateverTheThreads`,
+  `Beams.TimesAreTheHosts`, whose dispatchers include one that runs the tasks last first and
+  one that shuffles them). So a host assigns photons to blocks by index, not by thread.
 - Credits add in fixed point, stopping at 2^64 - 1, so the guide's update does not depend
   on their order or threads (`Guide.CreditOrderDoesNotMatter`; at 2^64 - 1,
   `Credit.SumsDoNotDependOnOrderOrThreads`; saturating, `Guide.CreditsAndSumsSaturate` and
@@ -204,8 +203,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   desc gives none, and its budget accounts for the host copies GPU objects keep
   (`cskGuideCollect`'s, `cskPhotonDepositsDownload`'s, `cskBeamDepositsDownload`'s). The GPU
   device's own budget counts device memory; `CSK_MEMORY_BUDGET_AUTO` is the free memory
-  less 256 MiB, plus what the device holds, so that its room is the free memory less
-  256 MiB. A call its object's device cannot do fails with `CSK_ERROR_INVALID_OPERATION`;
+  less 225 MiB, plus what the device holds, so that its room is the free memory less
+  225 MiB. A call its object's device cannot do fails with `CSK_ERROR_INVALID_OPERATION`;
   a CPU map's `knn_device` finds its `Knn` radii on a GPU device. CPU maps, guides and
   stores of any CPU device go to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
@@ -358,15 +357,6 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   equally far at the last of the M + 1 a width searches, the two walks may meet them in
   another order (within a leaf, or at coordinates equal along a split's axis) and keep
   different ones.
-- A device beam build's time widths (a GPU beam map's build) are a CPU one's bit for bit
-  under the same terms (`GpuBeamMap.BuildsTimeWidthsOnTheDevice`): both take the segment
-  distance from `src/beam_widths.h` and settle a tie in time the same, but the CPU's Embree
-  query and the device's walk (`range_walk`) meet beams in different orders, and the search's
-  radius is the square root of the M-th distance, squared again for its test, so where a
-  further timed beam lies as near as an ulp or two of the M-th, either may keep it. The
-  computed closest point of a beam may lie outside its segment's box by its coordinates'
-  rounding, which the box's growth by the beam's radius covers unless the radius is smaller,
-  so such a beam that near the search's radius may be culled by either.
 - Under `--use_fast_math`, measured on driver 615.78.08 with
   OptiX 9.1 (commits c42f0c8, 9c02ed6):
   - fast math implies `-fmad=true`, and OptiX contracts differently at level 0 and at
@@ -383,3 +373,9 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
     OptiX-IR.
 
   Fast math permits each of these.
+- At OptiX 9.1's default level (driver 615.78.08), `FixedSum`'s sums from OptiX-IR came out
+  with the low word 0xffffffff in two other forms of its add: tested before the add, and with
+  `detail::round_fixed` returning the conversion alone past 2^24 (`OptixLink.*`,
+  `OptixTest.Beams*`; level 0 was right). The form in
+  `beam.h` and `math.h` passes. `guide::credit` gives the CPU's sums from OptiX-IR in each form
+  (`OptixTest.GuideCreditsAreTheCpus`).

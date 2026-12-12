@@ -25,11 +25,13 @@ namespace detail {
 namespace {
 
 
-// The copies and fills of up to this many deposits (unsourced) run on the calling thread, so
-// a Global, PerQuery or Deposited build below it and kTreeTask wakes no worker: "The grainsize
-// sets a minimum threshold for parallelization" [oneTBB Developer Guide, Controlling Chunking].
-constexpr uint32_t kSerialRange = 1u << 14;
-// Deposits per task (unsourced). Copies and fills in tasks halved from 100,000 instead
+// The copies and fills of up to this many deposits run on the calling thread, so a Global,
+// PerQuery or Deposited build below it and kTreeTask wakes no worker: "The grainsize sets a
+// minimum threshold for parallelization" [oneTBB Developer Guide, Controlling Chunking]. No
+// source; Global builds of S0's 4.3k deposits took 0.94x 2^14's time, of 17k-281k 0.97-1.0x (one
+// run of 35k: 1.18x), and 2^16's up to 1.5x.
+constexpr uint32_t kSerialRange = 1u << 12;
+// Deposits per task (no source). Copies and fills in tasks halved from 100,000 instead
 // [ibid.] built 10^5 and 10^6 deposits as fast on twelve threads from 6,250 down; above it,
 // 10^5 up to 13% slower. Open question: neither constant is the guide's grainsize, one G
 // that is both the threshold and the tasks' size, whose tasks take "at least 100,000 clock
@@ -104,7 +106,7 @@ bool split(PhotonNode* e, uint32_t lo, uint32_t hi, Bounds3f const* box = nullpt
     return true;
 }
 
-// Ranges of at least this many deposits split by all threads at once (unsourced). Of 2^15,
+// Ranges of at least this many deposits split by all threads at once (no source). Of 2^15,
 // 2^16 and 2^17, 2^17 built the bench's SPPM builds fastest on twelve threads, through TBB
 // and a pool; below it, a range's passes over memory cost more than its nth_element.
 constexpr uint32_t kWide = 1u << 17;
@@ -316,7 +318,7 @@ void radii(CSKDeviceImpl* d, PhotonNode* p, PhotonTime* times, uint32_t n, uint3
             knn_radii(d, p, n, knn, cap2);
         return;
     }
-    uint64_t const N = time_neighbours(knn, n_timed), kept = uint64_t{knn} + 1;
+    uint64_t const N = time_neighbours(knn), kept = uint64_t{knn} + 1;
     uint64_t const room = std::min<uint64_t>(N, n_timed); // n_timed at most found
     for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
         Buffer<float> heap(d);
