@@ -89,9 +89,11 @@ cone. This page covers them.
    (`weight` = `FluxLuminance`: eq. 6's credit); on the GPU, `GpuPickDesc::credit` at 1 a
    query, `energy` the weight (`map.pick(queries, desc, &guide)`), or
    `csk::optix::photon_intersection_seen` and `photon_anyhit(seen)`, whose `seen` takes
-   (i, w, host). On nine scenes, the picked photon's credit alone tested better on the image
-   (1.037x the GPU efficiency) and tied on the caustic (1.011x [0.997, 1.024]), and `seen`
-   adds 10-23% CPU time. A gather's visitor or a kernel over a find's pairs credits each pair,
+   (i, w, host). A per-query map's photons have no radius of their own, so there `seen` is
+   never called and `credit` is refused: credit the picked photon, or a gather's pairs. On nine
+   scenes, the picked photon's credit alone tested better on the image (1.037x the GPU
+   efficiency) and tied on the caustic (1.011x [0.997, 1.024]), and `seen` adds 10-23% CPU
+   time. A gather's visitor or a kernel over a find's pairs credits each pair,
    an atomic add each; the picked photon's credit alone takes one a query.
 
    ```cpp

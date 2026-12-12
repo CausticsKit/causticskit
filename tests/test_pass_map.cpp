@@ -184,9 +184,11 @@ testing::AssertionResult newer(uint32_t g, uint32_t& last) {
 }
 
 csk::PhotonMapView<Payload> view(CSKPhotonMapData const& d) {
-    return {reinterpret_cast<csk::PhotonNode const*>(d.nodes),
-            static_cast<Payload const*>(d.records),
-            reinterpret_cast<csk::PhotonTime const*>(d.times), d.count};
+    csk::PhotonMapView<Payload> v{reinterpret_cast<csk::PhotonNode const*>(d.nodes),
+                                  static_cast<Payload const*>(d.records),
+                                  reinterpret_cast<csk::PhotonTime const*>(d.times), d.count};
+    v.per_query = d.policy == CSK_RADIUS_PER_QUERY;
+    return v;
 }
 
 csk::PhotonMapView<Payload> bounded_view(CSKPhotonMap m) {
@@ -1866,12 +1868,15 @@ TEST(PhotonMap, WalkVisitsTheSameInOrder) {
                         return true;
                     };
                     if (k == 0) {
+                        // a PerQuery map's at no radius: none (PerQueryLookupsNeedAFiniteRadius)
+                        bool const none = v.per_query && !(qr > 0.0f);
                         csk::gather(v, query, csk::Kernel::Cone, [](uint32_t, float) {}, record);
-                        ASSERT_EQ(seen, visits(scan, v.nodes, qr, k, r_max).accepted);
+                        ASSERT_EQ(seen, none ? std::vector<uint32_t>{}
+                                             : visits(scan, v.nodes, qr, k, r_max).accepted);
                         seen.clear();
                         csk::pick(
                             v, query, csk::Kernel::Cone, [](uint32_t) { return 1.0f; }, record);
-                        ASSERT_EQ(seen, a.accepted);
+                        ASSERT_EQ(seen, none ? std::vector<uint32_t>{} : a.accepted);
                     } else {
                         std::vector<csk::HeapEntry> heap(k);
                         csk::gather_knn(
@@ -1940,6 +1945,140 @@ TEST(PhotonMap, WalkFindsTheSameAtAnyScan) {
             }
         }
     EXPECT_GT(found, 100000u);
+}
+
+namespace {
+
+// A query's lookups of m, each lookup's accept, weight and seen calls summed, and what they
+// found: gather's photons, and pick's without seen and with it.
+struct Calls {
+    int accept = 0, weight = 0, seen = 0, credited = 0; // credited: seen at a weight not 0
+    std::vector<uint32_t> found;
+    csk::Picked picked, seeing;
+};
+template <class R> Calls lookups(csk::PhotonMapView<R> const& m, csk::Query const& q) {
+    Calls c;
+    auto const accept = [&](uint32_t) {
+        ++c.accept;
+        return true;
+    };
+    auto const weight = [&](uint32_t) {
+        ++c.weight;
+        return 1.0f;
+    };
+    csk::gather(m, q, csk::Kernel::Cone, [&](uint32_t i, float) { c.found.push_back(i); }, accept);
+    c.picked = csk::pick(m, q, csk::Kernel::Uniform, weight, accept);
+    c.seeing = csk::pick(m, q, csk::Kernel::Uniform, weight, accept, [&](uint32_t, float w) {
+        ++c.seen;
+        c.credited += w != 0.0f;
+    });
+    return c;
+}
+
+bool same_pick(csk::Picked const& a, csk::Picked const& b) {
+    return a.index == b.index && bits(a.scale) == bits(b.scale);
+}
+
+} // namespace
+
+// A PerQuery map's lookup at an r that is not finite and > 0 (0, -1, NaN, inf) returns at once: no
+// accept, weight or seen call and nothing found, where a view without the flag tests every photon
+// first. At a finite r > 0 each finds what that view finds, and pick picks its photon with seen
+// too, which it never calls: the photons have no radius of their own. That view calls seen for
+// every photon, at weight 0 at its infinite radius, so the guide loses no credit; with the flag,
+// weight runs only for the photons within r.
+TEST(PhotonMap, PerQueryLookupsNeedAFiniteRadius) {
+    csk::Device dev(csk::DeviceDesc::defaults());
+    csk::PhotonDeposits<csk::RgbPhoton> pass(dev);
+    int const n = 4000;
+    std::mt19937 rng(9);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    {
+        auto b = pass.block(0);
+        for (int i = 0; i < n; ++i)
+            b.push(csk::Deposit{{u(rng), u(rng), u(rng)}}, csk::RgbPhoton{});
+    }
+    csk::PhotonMap map(dev);
+    ASSERT_TRUE(map.build(pass, csk::Radius::per_query()));
+    csk::PhotonMapView<csk::RgbPhoton> const v = map.view<csk::RgbPhoton>();
+    ASSERT_TRUE(v.per_query);
+    csk::PhotonMapView<csk::RgbPhoton> every = v;
+    every.per_query = false;
+    for (float const r : {0.0f, -1.0f, kNan, kInf, 0.05f, 0.2f}) {
+        SCOPED_TRACE(testing::Message() << "r " << r);
+        csk::Query q;
+        q.x = {0.5f, 0.4f, 0.6f};
+        q.u = 0.3f;
+        q.r = r;
+        Calls const got = lookups(v, q), old = lookups(every, q);
+        EXPECT_EQ(got.found, old.found);
+        EXPECT_TRUE(same_pick(got.picked, old.picked));
+        EXPECT_TRUE(same_pick(got.seeing, old.picked));
+        EXPECT_EQ(got.seen, 0);
+        EXPECT_EQ(old.seen, n);
+        EXPECT_EQ(old.credited, 0);
+        if (!(r > 0.0f && r < kInf)) {
+            EXPECT_EQ(got.accept, 0);
+            EXPECT_EQ(got.weight, 0);
+            EXPECT_TRUE(old.found.empty() && !old.picked);
+            EXPECT_EQ(old.accept, 3 * n);
+            continue;
+        }
+        int within = 0;
+        for (uint32_t i = 0; i < v.n; ++i)
+            within += csk::length_squared(v.nodes[i].pos - q.x) < r * r;
+        EXPECT_GT(within, 0);
+        EXPECT_EQ(got.found.size(), static_cast<size_t>(within));
+        EXPECT_TRUE(got.picked);
+        EXPECT_EQ(got.weight, 2 * within);
+    }
+}
+
+// Under Knn, Global and Deposited (radii 0 and inf among them) a query without a finite r > 0
+// takes each photon's own radius, as before: the map's policy is reported, its view has no
+// per_query flag, gather finds brute force's photons, and pick's seen sees each photon within its
+// own radius.
+TEST(PhotonMap, OtherPoliciesTakeTheirOwnRadiiWithoutAQueryRadius) {
+    Device d = new_device();
+    Map map = new_map(d.get());
+    Input const in = deposited_input(3000, 23);
+    std::mt19937 rng(4);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    for (CSKRadiusDesc const& r :
+         {knn(8, 0.05f), policy(CSK_RADIUS_GLOBAL), policy(CSK_RADIUS_DEPOSITED)}) {
+        SCOPED_TRACE(testing::Message() << "policy " << r.policy);
+        Store p = fill(d.get(), in);
+        ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
+        EXPECT_EQ(data(map.get()).policy, r.policy);
+        csk::PhotonMapView<Payload> const v = bounded_view(map.get());
+        EXPECT_FALSE(v.per_query);
+        float const radii[] = {0.0f, -1.0f, kNan, kInf};
+        size_t found = 0;
+        for (int k = 0; k < 40; ++k) {
+            csk::Query q;
+            q.x = k % 2 ? pos(in.headers[rng() % in.size()]) : csk::Vec3f{u(rng), u(rng), u(rng)};
+            q.u = u(rng);
+            q.r = radii[k % 4];
+            std::vector<std::pair<uint32_t, float>> got;
+            csk::gather(v, q, csk::Kernel::Cone,
+                        [&](uint32_t i, float w) { got.push_back({i, w}); });
+            std::sort(got.begin(), got.end());
+            ASSERT_EQ(got, csktest::brute_gather(v.nodes, v.times, v.n, q, csk::Kernel::Cone)) << k;
+            found += got.size();
+            std::vector<uint32_t> seen, want;
+            csk::pick(
+                v, q, csk::Kernel::Cone, [](uint32_t) { return 1.0f; }, csk::AcceptAll{},
+                [&](uint32_t i, float) { seen.push_back(i); });
+            std::sort(seen.begin(), seen.end());
+            for (uint32_t i = 0; i < v.n; ++i) {
+                float const own = v.nodes[i].radius;
+                if (csk::length_squared(v.nodes[i].pos - q.x) < own * own)
+                    want.push_back(i);
+            }
+            ASSERT_EQ(seen, want) << k;
+        }
+        EXPECT_GT(found, 10u);
+    }
 }
 
 // ---- volume points: gather_ray

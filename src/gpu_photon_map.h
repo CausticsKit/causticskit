@@ -37,7 +37,11 @@ struct GpuPhotonMap final : CSKPhotonMapImpl {
     // Empties the map, keeping its photons' memory for the next upload, copy or build.
     void empty() noexcept;
     void clear() noexcept override;
-    CSKPhotonMapData data() const override { return data_; }
+    CSKPhotonMapData data() const override {
+        CSKPhotonMapData d = data_;
+        d.policy = policy_;
+        return d;
+    }
     MapDesc const& desc() const { return desc_; }
     CSKRadiusPolicy policy() const { return policy_; }
     // Under an IAS or GAS: its GAS, and a photon's bytes.

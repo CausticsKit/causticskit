@@ -27,6 +27,7 @@
 #include "gpu_credit.h"
 #include "gpu_deposit.h"
 #include "gpu_devices.h"
+#include "gpu_lookup.h"
 #include "optix_harness.h"
 #include "spectral.h"
 #include "support.h"
@@ -3689,6 +3690,107 @@ TEST(GpuPicks, RefuseWhatTheyCannotPick) {
         csk::PhotonMap empty(gd, with(accel));
         EXPECT_TRUE(empty.pick(q, d, &gg));
         EXPECT_EQ(download(out.get(), nq), std::vector<PickOut>(nq, PickOut{kNone, 0.0f}));
+    }
+    std::vector<uint64_t> const credits = download(gg.feedback().surface, gg.feedback().n);
+    EXPECT_EQ(credits, std::vector<uint64_t>(credits.size(), 0));
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// A PerQuery map's lookups at an r that is not finite and > 0 (0, -1, NaN, inf) return at once on
+// the device too: in a kernel over its NONE view, csk::gather and csk::pick with seen call no
+// accept or weight and find nothing, and so do a find and a pick; at a finite r > 0 the kernel's
+// calls are the CPU's, and seen's none. A pick that credits a guide is refused
+// (CSK_ERROR_UNSUPPORTED), changing nothing, as the deposits have no radius of their own, in an
+// empty PerQuery map too; with credit weights but no guide it credits nothing, and runs.
+TEST(GpuPicks, PerQueryNeedsAFiniteRadius) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::Device const gd = gpu_device(optix.context);
+    uint32_t const nq = 200;
+    csk::PhotonMap const m = cpu_map(dev, deposits(2000), csk::Radius::per_query());
+    csk::PhotonMap g(gd, with(CSK_GPU_ACCEL_NONE));
+    ASSERT_TRUE(g.upload(m));
+    PhotonMapView<RgbPhoton> const v = m.view<RgbPhoton>(), gv = g.view<RgbPhoton>();
+    ASSERT_TRUE(v.per_query && gv.per_query);
+    csk::PhotonMap empty(gd, with(CSK_GPU_ACCEL_NONE));
+    ASSERT_TRUE(empty.upload(cpu_map(dev, 0u, csk::Radius::per_query())));
+    DeviceArray<float> const du(std::vector<float>(nq, 0.5f));
+    csk::Guide const cpu_guide = pairs_guide(dev);
+    csk::Guide gg(gd);
+    ASSERT_TRUE(gg.upload(cpu_guide, CSK_GPU_GUIDE_FEEDBACK));
+    csk::GpuPairs p(gd);
+    for (float const r : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(),
+                          std::numeric_limits<float>::infinity(), 0.1f}) {
+        SCOPED_TRACE(testing::Message() << "r " << r);
+        std::vector<QueryRecord> qr = query_records(nq);
+        std::vector<Query> qs(nq);
+        LookupCalls want{};
+        for (uint32_t i = 0; i < nq; ++i) {
+            qr[i].r = r;
+            qs[i] = {qr[i].x, 0.5f, r, -1.0f};
+            auto const accept = [&](uint32_t) {
+                ++want.accept;
+                return true;
+            };
+            gather(v, qs[i], Kernel::Uniform, [&](uint32_t, float) { ++want.found; }, accept);
+            want.picked += bool(pick(
+                v, qs[i], Kernel::Uniform,
+                [&](uint32_t) {
+                    ++want.weight;
+                    return 1.0f;
+                },
+                accept, [&](uint32_t, float) { ++want.seen; }));
+        }
+        if (r == 0.1f) { // about 8 deposits a query
+            EXPECT_GT(want.found, nq);
+            EXPECT_GT(want.picked, nq / 2);
+        } else {
+            EXPECT_EQ(want.accept + want.weight + want.found + want.picked, 0u);
+        }
+        EXPECT_EQ(want.seen, 0u);
+        DeviceArray<Query> const dqs(qs);
+        DeviceArray<LookupCalls> const calls(1);
+        queue_counted_lookups(gv, dqs.get(), nq, calls.get(), nullptr);
+        EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+        LookupCalls const got = download(calls.get(), 1)[0];
+        EXPECT_EQ(got.accept, want.accept);
+        EXPECT_EQ(got.weight, want.weight);
+        EXPECT_EQ(got.seen, 0u);
+        EXPECT_EQ(got.found, want.found);
+        EXPECT_EQ(got.picked, want.picked);
+
+        DeviceArray<QueryRecord> const dq(qr);
+        csk::GpuQueries const q = strided(dq.get(), nq, false);
+        Found const f = find(g, q, p);
+        ASSERT_TRUE(f.ok);
+        EXPECT_EQ(f.pairs.size(), want.found);
+        DeviceArray<PickOut> const out(nq);
+        csk::GpuPickDesc d;
+        d.energy = kFluxEnergy;
+        d.u = du.get();
+        d.index = &out.get()->index;
+        d.scale = &out.get()->scale;
+        d.index_stride = d.scale_stride = sizeof(PickOut);
+        ASSERT_TRUE(g.pick(q, d));
+        std::vector<PickOut> const picks = download(out.get(), nq);
+        EXPECT_EQ(
+            static_cast<unsigned>(std::count_if(picks.begin(), picks.end(),
+                                                [](PickOut const& k) { return k.index != kNone; })),
+            want.picked);
+        ASSERT_EQ(cudaMemset(out.get(), 0x7F, nq * sizeof(PickOut)), cudaSuccess); // no NaN
+        std::vector<PickOut> const unset = download(out.get(), nq);
+        d.credit = du.get();
+        d.guide_offset = offsetof(RgbPhoton, guide);
+        EXPECT_FALSE(g.pick(q, d, &gg));
+        EXPECT_EQ(gd.error(), CSK_ERROR_UNSUPPORTED);
+        EXPECT_FALSE(empty.pick(q, d, &gg));
+        EXPECT_EQ(gd.error(), CSK_ERROR_UNSUPPORTED);
+        EXPECT_EQ(download(out.get(), nq), unset);
+        ASSERT_TRUE(g.pick(q, d));
+        EXPECT_EQ(download(out.get(), nq), picks);
     }
     std::vector<uint64_t> const credits = download(gg.feedback().surface, gg.feedback().n);
     EXPECT_EQ(credits, std::vector<uint64_t>(credits.size(), 0));

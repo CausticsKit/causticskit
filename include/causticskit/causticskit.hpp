@@ -401,6 +401,16 @@ namespace detail {
 template <class F> void range(void* u, uint64_t a, uint64_t b) {
     (*static_cast<F*>(u))(a, b);
 }
+// A map's kd walk from its data, R its record or bytes (PhotonMap::view, a GPU NONE map's).
+template <class R> PhotonMapView<R> view(CSKPhotonMapData const& d) {
+    return {reinterpret_cast<PhotonNode const*>(d.nodes),
+            static_cast<R const*>(d.records),
+            reinterpret_cast<PhotonTime const*>(d.times),
+            d.count,
+            {d.lo[0], d.lo[1], d.lo[2]},
+            {d.hi[0], d.hi[1], d.hi[2]},
+            d.policy == CSK_RADIUS_PER_QUERY};
+}
 } // namespace detail
 
 class Guide;
@@ -465,12 +475,7 @@ class PhotonMap : public Handle<CSKPhotonMap, cskRetainPhotonMap, cskReleasePhot
         CSKPhotonMapData const d = data();
         if (d.count && (!d.nodes || d.record_bytes != sizeof(R)))
             return {};
-        return {reinterpret_cast<PhotonNode const*>(d.nodes),
-                static_cast<R const*>(d.records),
-                reinterpret_cast<PhotonTime const*>(d.times),
-                d.count,
-                {d.lo[0], d.lo[1], d.lo[2]},
-                {d.hi[0], d.hi[1], d.hi[2]}};
+        return detail::view<R>(d);
     }
     // A pair's deposit, its record and host bits, under any accel; empty if R is not the map's
     // record.
