@@ -194,6 +194,10 @@ struct PairSink {
 // (csk::gather). A cudaError_t.
 int find_pairs_kd(PhotonMapView<unsigned char> const& m, QueryArrays const& q, uint32_t first,
                   uint32_t n, PairSink const& sink, void* stream) noexcept;
+// Queues on `stream` the boxes of queries [first, first + n), n > 0: x -+ r as photon_boxes', or
+// a point box at the origin where gather finds nothing (r not > 0 and finite, or x not finite).
+int query_boxes(QueryArrays const& q, uint32_t first, uint32_t n, Box* boxes,
+                void* stream) noexcept;
 
 // A Pairs guide's table and learning on a GPU device (cskGuideUpdate): n cells, `cells` a
 // pair, in nv rows of nu.

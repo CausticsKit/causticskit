@@ -1,6 +1,7 @@
 // The GPU photon map: a CPU or GPU map's deposits copied, or a pass's built on the device, each
-// record and node interleaved (optix::Photon), and the acceleration structure over their balls;
-// under NONE, the kd walk's, two arrays as a CPU map's.
+// record and node interleaved (optix::Photon), and the acceleration structure over their balls
+// but for PerQuery, whose balls are the queries'; under NONE, the kd walk's, two arrays as a CPU
+// map's.
 #pragma once
 
 #include <causticskit/causticskit.h>
@@ -38,6 +39,7 @@ struct GpuPhotonMap final : CSKPhotonMapImpl {
     void clear() noexcept override;
     CSKPhotonMapData data() const override { return data_; }
     MapDesc const& desc() const { return desc_; }
+    CSKRadiusPolicy policy() const { return policy_; }
     // Under an IAS or GAS: its GAS, and a photon's bytes.
     uint64_t gas() const { return map_.accel.gas(); }
     std::size_t pitch() const { return pitch_; }

@@ -44,6 +44,30 @@ extern "C" __global__ void __anyhit__pairs() {
 
 extern "C" __global__ void __miss__() {}
 
+// A PerQuery map's find: Evangelou et al. 2021 sec. 3.2's alternative, the queries' balls boxed and
+// a ray from each deposit, so that each box takes its query's radius, not the largest (Kern et al.
+// 2023 sec. 3.2). The paper's objection, atomic updates of per-query lists, does not hold for
+// appended pairs. A deposit's pairs are those whose gather visits it (photon.h). A pipeline of its
+// own.
+extern "C" __global__ void __raygen__pairs_by_deposit() {
+    csk::optix::detail::trace(params.queries_gas, params.map.node(optixGetLaunchIndex().x).pos, {});
+}
+
+extern "C" __global__ void __intersection__pairs_by_deposit() {
+    uint32_t const i = optixGetLaunchIndex().x;
+    csk::Query const q = params.queries[params.first + optixGetPrimitiveIndex()];
+    csk::PhotonNode const& n = params.map.node(i);
+    float const r = csk::kernel_radius(n.radius, q.r), d2 = csk::length_squared(n.pos - q.x);
+    float const w = csk::kernel(csk::Kernel::Uniform, 1.0f, d2, r); // a PerQuery map is untimed
+    if (d2 < r * r && w > 0.0f && csk::detail::is_finite(w))
+        optixReportIntersection(optixGetRayTmax(), 0);
+}
+
+extern "C" __global__ void __anyhit__pairs_by_deposit() {
+    params.sink.add(params.first + optixGetPrimitiveIndex(), optixGetLaunchIndex().x);
+    optixIgnoreIntersection();
+}
+
 // A beam's pair is appended by its any-hit, the one program OptiX calls once a primitive
 // (OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL), from the beam the intersection program
 // reports as attribute 0. A pipeline of its own (gpu_module.cpp).

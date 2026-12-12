@@ -49,10 +49,10 @@ struct CSKGpuPairsImpl : csk::detail::Object {
     csk::detail::DeviceMemory pairs_, counter_;
     uint64_t capacity_ = 0;
     uint32_t count_ = 0;        // the last batch's
-    uint64_t run_ = UINT64_MAX; // queries a batch: 2^30 once an OptiX find caps it, halved by
-                                // refusals (run_passes)
-    // Each made at its first find over deposits or beams.
-    std::unique_ptr<csk::detail::Module> photons_, beams_;
+    uint64_t run_ = UINT64_MAX; // queries a batch: capped by an OptiX find, halved by refusals
+                                // (run_passes)
+    // Each made at its first find over deposits, a PerQuery map's or beams.
+    std::unique_ptr<csk::detail::Module> photons_, by_deposit_, beams_;
 };
 
 CSK_API_NAMESPACE_END

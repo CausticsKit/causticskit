@@ -421,7 +421,7 @@ typedef struct CSKPhotonMapData {
     /* 0 at first. A CPU build or clear takes one no other map or guide has had; a GPU map takes
        the copied map's, a device build its own, and a clear 0. */
     uint32_t generation;
-    uint64_t handle;    /* the OptixTraversableHandle; 0 with NONE, on the CPU or when empty */
+    uint64_t handle; /* the OptixTraversableHandle; 0 with NONE or PerQuery, on the CPU or empty */
     float lo[3], hi[3]; /* the deposits' box; lo > hi when empty or unknown */
 } CSKPhotonMapData;
 
@@ -434,9 +434,9 @@ CSK_API void cskReleasePhotonMap(CSKPhotonMap map) CSK_NOEXCEPT;
    map, so a refused or failed one leaves it empty. A failed store fails the build with its error
    and is emptied. Refused arguments leave the store as it was:
    timed deposits take Knn only (CSK_ERROR_UNSUPPORTED). On a GPU: Knn of at most 64 neighbours,
-   PerQuery only under NONE, and the map's kd order (under NONE or for Knn) differs from the
-   CPU's within leaves and at ties. A host retries CSK_ERROR_CAPACITY or OUT_OF_MEMORY over
-   fewer photons, as cskPhotonMapRunPasses does. */
+   no structure for PerQuery under an IAS or GAS (FindPairs boxes the queries), and the map's kd
+   order (under NONE or for Knn) differs from the CPU's within leaves and at ties. A host retries
+   CSK_ERROR_CAPACITY or OUT_OF_MEMORY over fewer photons, as cskPhotonMapRunPasses does. */
 CSK_API bool cskPhotonMapBuild(CSKPhotonMap map, CSKPhotonDeposits deposits,
                                const CSKRadiusDesc* radius) CSK_NOEXCEPT;
 
@@ -459,8 +459,8 @@ CSK_API bool cskPhotonMapGetData(CSKPhotonMap map, CSKPhotonMapData* data) CSK_N
 /* GPU. As Build, over the host's own arrays in the map's device's memory, which it copies. */
 CSK_API bool cskPhotonMapBuildArrays(CSKPhotonMap map, const CSKGpuPhotonArrays* arrays,
                                      const CSKRadiusDesc* radius) CSK_NOEXCEPT;
-/* GPU. Copies a CPU map in its kd order and builds the structure over the deposits' balls; at
-   the CPU map's generation, no CUDA call. PerQuery radii need NONE. The CPU map must not change
+/* GPU. Copies a CPU map in its kd order and builds the structure over the deposits' balls (not
+   for PerQuery, as Build); at the CPU map's generation, no CUDA call. The CPU map must not change
    meanwhile. */
 CSK_API bool cskPhotonMapUpload(CSKPhotonMap map, CSKPhotonMap cpu) CSK_NOEXCEPT;
 /* GPU. Copies the map into a CPU map as a CPU build would hold it, at its generation. */
@@ -618,7 +618,8 @@ CSK_API bool cskGpuPairsGetData(CSKGpuPairs pairs, CSKGpuPairsData* data) CSK_NO
    consecutive queries [first, last) as the buffer and memory allow: use(user, first, last) reads
    each batch with pairs, in device work it queues on the stream. A batch whose pairs outgrow the
    buffer grows it and is searched again; one the memory refuses is halved, and the pairs keep
-   the smaller batch. NONE walks the kd tree; an IAS or GAS uses the library's OptiX module. */
+   the smaller batch. NONE walks the kd tree; an IAS or GAS uses the library's OptiX module, which
+   for a PerQuery map builds a GAS over each batch's query balls and traces the deposits. */
 CSK_API bool cskPhotonMapFindPairs(CSKPhotonMap map, const CSKGpuQueries* queries,
                                    CSKGpuPairs pairs, CSKRangeFunction use,
                                    void* user) CSK_NOEXCEPT;
@@ -669,8 +670,9 @@ typedef struct CSKGuideImpl* CSKGuide;
 /* GPU. For each query, csk::pick's one deposit, in proportion to the kernel at its clipped
    radius times its energy and time kernel [CK20 6.1], with the scale that turns its flux into
    the estimate; with credits, the visibility of every deposit within its own radius. Queued
-   without waiting, but a map's first OptiX pick makes its pipeline and waits. Any thread; picks
-   in one map may overlap. The map, guide and arrays must stay until the work is done. */
+   without waiting, but a map's first OptiX pick makes its pipeline and waits. A non-empty
+   PerQuery map picks under NONE only. Any thread; picks in one map may overlap. The map, guide
+   and arrays must stay until the work is done. */
 CSK_API bool cskPhotonMapPick(CSKPhotonMap map, const CSKGpuQueries* queries,
                               const CSKGpuPickDesc* desc, CSKGuide guide) CSK_NOEXCEPT;
 

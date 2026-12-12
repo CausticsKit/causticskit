@@ -674,30 +674,23 @@ TEST(GpuPhotonMap, KnnDeviceLivesWithItsMap) {
     EXPECT_TRUE(used == map_bytes(cpu_map(dev, w, csk::Radius::knn())));
 }
 
-// A PerQuery map's radii are its queries', so it has no boxes; it is copied for the kd walk (NONE)
-// and refused with an acceleration structure. Empty, cleared or built so, it uploads under any.
-TEST(GpuPhotonMap, TakesPerQueryWithoutAccel) {
+// A PerQuery map's radii are its queries', so it uploads under every accel with no structure for
+// csk::optix's programs: its finds box the queries.
+TEST(GpuPhotonMap, TakesPerQueryUnderEveryAccel) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     Optix const optix;
     csk::Device const dev(csk::DeviceDesc::defaults());
     csk::Device const gd = gpu_device(optix.context);
-    csk::PhotonMap m = cpu_map(dev, 100, csk::Radius::per_query());
+    csk::PhotonMap const m = cpu_map(dev, 100, csk::Radius::per_query());
     for (CSKGpuAccel accel : kAccels) {
         csk::PhotonMap g(gd, with(accel));
-        bool const none = accel == CSK_GPU_ACCEL_NONE;
-        EXPECT_EQ(g.upload(m), none);
-        EXPECT_EQ(gd.error(), none ? CSK_ERROR_NONE : CSK_ERROR_UNSUPPORTED);
-        EXPECT_EQ(g.size(), none ? 100u : 0u);
-        EXPECT_EQ(g.generation(), none ? m.generation() : 0u);
+        EXPECT_TRUE(g.upload(m));
+        EXPECT_EQ(g.size(), 100u);
+        EXPECT_EQ(g.generation(), m.generation());
+        EXPECT_EQ(g.handle(), 0u);
+        EXPECT_EQ(g.photons<RgbPhoton>().n, 0u);
     }
-    m.clear();
-    csk::PhotonMap g(gd);
-    EXPECT_TRUE(g.upload(m));
-    EXPECT_EQ(g.generation(), m.generation());
-    ASSERT_TRUE(m.build(csk::PhotonDeposits<RgbPhoton>(dev), csk::Radius::per_query()));
-    EXPECT_TRUE(g.upload(m));
-    EXPECT_EQ(g.generation(), m.generation());
 }
 
 // What the builds pass OptiX, seen through the host's table, which the runtime calls OptiX through.
@@ -967,7 +960,7 @@ TEST(GpuPhotonMap, DownloadsAsTheCpuBuildsIt) {
 // under every accel on either side and every policy, at its generation, with the download's
 // box; between accels it makes no kd order the build made none of (its box empty); a second
 // copy makes no CUDA call.
-// A PerQuery map is refused under an accel (CSK_ERROR_UNSUPPORTED), which empties the map; a
+// A PerQuery map copies to and from an accel's, which holds no structure, as it downloads; a
 // failure on the other device (its budget) leaves both maps as they were.
 TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
     if (cuda_devices() == 0)
@@ -1033,11 +1026,14 @@ TEST(GpuPhotonMap, CopiesAnotherGpusMap) {
     ASSERT_TRUE(per_query.build(a, csk::Radius::per_query()));
     ASSERT_TRUE(knn.build(a, csk::Radius::knn(8, 0.1f)));
     ASSERT_TRUE(global.build(a, kPolicies[1]));
-    ASSERT_TRUE(g.copy_from(knn));
-    EXPECT_FALSE(g.copy_from(per_query));
-    EXPECT_EQ(here.error(), CSK_ERROR_UNSUPPORTED);
-    EXPECT_EQ(g.size(), 0u);
-    EXPECT_EQ(g.generation(), 0u);
+    ASSERT_TRUE(g.copy_from(per_query));
+    EXPECT_EQ(g.size(), n);
+    EXPECT_EQ(g.handle(), 0u);
+    csk::PhotonMap back(there, with(CSK_GPU_ACCEL_NONE)), want(dev), got(dev);
+    ASSERT_TRUE(back.copy_from(g));
+    ASSERT_TRUE(per_query.download(want));
+    ASSERT_TRUE(back.download(got));
+    EXPECT_EQ(map_bytes(got), map_bytes(want));
     ASSERT_TRUE(g.copy_from(knn));
     ASSERT_TRUE(there.set_memory_budget(static_cast<int64_t>(there.stat("memory.bytes")) + 1));
     EXPECT_FALSE(g.copy_from(global)); // its layout's
@@ -1169,7 +1165,9 @@ TEST(GpuPhotonMap, BuildsOnTheDevice) {
         EXPECT_EQ(g.handle(), 0u);
     };
     refused(a, csk::Radius::knn(65, 0.1f), CSK_ERROR_UNSUPPORTED);
-    refused(a, csk::Radius::per_query(), CSK_ERROR_UNSUPPORTED);
+    ASSERT_TRUE(g.build(a, csk::Radius::per_query()));
+    EXPECT_EQ(g.size(), n);
+    EXPECT_EQ(g.handle(), 0u);
     std::vector<PhotonTime> t(n);
     DeviceArray<PhotonTime> const times(t);
     refused({dn.get(), dr.get(), times.get(), n}, csk::Radius::deposited(), CSK_ERROR_UNSUPPORTED,
@@ -1907,8 +1905,10 @@ std::vector<Vec3f> positions(std::vector<QueryRecord> const& q) {
 
 // A find's pairs are those the CPU's gather visits, each once, under every accel: a Deposited map
 // at packed points; a Global map at strided points whose radii clip some deposits'; a timed Knn map
-// at strided points with times. A buffer of one pair grows and the batch is searched again, and a
-// second find fills it as it is.
+// at strided points with times; a PerQuery map, whose query balls an accel boxes. Five queries'
+// radii are 0, -1, NaN, inf and 1e30, which clip nothing and find nothing in the PerQuery map, and
+// a sixth is at x = NaN. A buffer of one pair grows and the batch is searched again, and a second
+// find fills it as it is.
 TEST(GpuPairs, AreTheCpuGathersVisits) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1921,7 +1921,12 @@ TEST(GpuPairs, AreTheCpuGathersVisits) {
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     for (Stored& s : w)
         s.t = {u01(rng), 1.0f};
-    std::vector<QueryRecord> const qr = query_records(nq);
+    std::vector<QueryRecord> qr = query_records(nq);
+    float const odd[] = {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(),
+                         std::numeric_limits<float>::infinity(), 1e30f};
+    for (uint32_t i = 0; i < std::size(odd); ++i)
+        qr[i].r = odd[i];
+    qr[std::size(odd)].x.x = std::numeric_limits<float>::quiet_NaN();
     DeviceArray<QueryRecord> const dq(qr);
     DeviceArray<Vec3f> const dx(positions(qr));
     struct Case {
@@ -1930,13 +1935,17 @@ TEST(GpuPairs, AreTheCpuGathersVisits) {
     };
     for (Case const& c : {Case{csk::Radius::deposited(), false, false},
                           Case{csk::Radius::global(0.05f, 0.5f, 0), true, false},
-                          Case{csk::Radius::knn(8, 0.1f), true, true}}) {
+                          Case{csk::Radius::knn(8, 0.1f), true, true},
+                          Case{csk::Radius::per_query(), true, false}}) {
         csk::PhotonMap const m = cpu_map(dev, w, c.r, c.timed);
         std::vector<Query> qs(nq);
         for (uint32_t i = 0; i < nq; ++i)
             qs[i] = {qr[i].x, 0.0f, c.clipped ? qr[i].r : 0.0f, c.timed ? qr[i].time : -1.0f};
         PairList const want = gathered_pairs(m, qs);
-        EXPECT_GT(want.size(), nq / 2);
+        ASSERT_GT(want.size(), nq / 2);
+        if (c.r.desc.policy == CSK_RADIUS_PER_QUERY) {
+            EXPECT_GT(want.front().first, std::size(odd)) << "the odd queries find nothing";
+        }
         csk::GpuQueries q;
         if (c.clipped) {
             q = strided(dq.get(), nq, c.timed);
@@ -2076,6 +2085,53 @@ TEST(GpuPairs, HalveTheBatchForARefusedBuffer) {
                       },
                       [&] { EXPECT_EQ(held.view().count, 0u); }),
                   optix_map ? 4 : 2); // the count, the buffer, the pipeline's records and params
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// A PerQuery map's find under an accel builds one uncompacted GAS of a batch's query balls: a
+// refused allocation of its boxes, its build or, after it, the pairs' buffer halves the batch.
+TEST(GpuPairs, PerQueryHalvesTheBatchForARefusedBuild) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    Hook h;
+    csk::Device const gd = gpu_device(optix.context, &h);
+    uint32_t const nq = 400;
+    csk::PhotonMap const m = cpu_map(dev, deposits(2000), csk::Radius::per_query());
+    std::vector<QueryRecord> const qr = query_records(nq);
+    std::vector<Query> qs(nq);
+    for (uint32_t i = 0; i < nq; ++i)
+        qs[i] = {qr[i].x, 0.0f, qr[i].r};
+    PairList const want = gathered_pairs(m, qs);
+    ASSERT_FALSE(want.empty());
+    DeviceArray<QueryRecord> const dq(qr);
+    csk::GpuQueries const q = strided(dq.get(), nq, false);
+    csk::GpuQueries none = q;
+    none.count = 0;
+    for (CSKGpuAccel accel : {CSK_GPU_ACCEL_IAS, CSK_GPU_ACCEL_GAS}) {
+        csk::PhotonMap g(gd, with(accel));
+        ASSERT_TRUE(g.upload(m));
+        for (int k = 1; k <= 4; ++k) { // the boxes, the build's temp, its output, the buffer
+            SCOPED_TRACE(testing::Message() << "accel " << accel << " allocation " << k);
+            csk::GpuPairs p(gd, 1);
+            ASSERT_TRUE(find(g, none, p).ok); // its pipeline
+            int const warnings = h.warnings;
+            h.refuse = k;
+            Found const f = find(g, q, p);
+            EXPECT_EQ(h.refuse, 0);
+            ASSERT_TRUE(f.ok);
+            EXPECT_EQ(h.warnings, warnings + 1);
+            EXPECT_EQ(h.warned, CSK_ERROR_OUT_OF_MEMORY);
+            EXPECT_EQ(f.batches, (Batches{{0, nq / 2}, {nq / 2, nq}}));
+            EXPECT_EQ(f.pairs, want);
+        }
+        csk::GpuPairs big(gd, static_cast<uint32_t>(want.size()));
+        ASSERT_TRUE(find(g, none, big).ok);
+        int const allocs = h.allocs;
+        ASSERT_TRUE(find(g, q, big).ok);
+        EXPECT_EQ(h.allocs - allocs, 3); // the boxes, the build's temp and its output
     }
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
@@ -3188,9 +3244,9 @@ TEST(GpuPicks, AreTheCpuPicks) {
 
 // Refused, changing nothing: null queries or desc; a guide of another device; a short desc, an
 // unknown kernel, energy channels not 1 to 4, null or misaligned arrays; energy or a credited
-// guide cell beyond the record or between its floats; and an OptiX map whose geometry flags skip
-// its any-hit or may call it twice. An empty map picks none, under every accel; no queries,
-// nothing.
+// guide cell beyond the record or between its floats; an OptiX map whose geometry flags skip
+// its any-hit or may call it twice, and a PerQuery one, which has no structure. An empty map picks
+// none, under every accel; no queries, nothing.
 TEST(GpuPicks, RefuseWhatTheyCannotPick) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -3264,6 +3320,9 @@ TEST(GpuPicks, RefuseWhatTheyCannotPick) {
         ASSERT_TRUE(f.upload(m));
         refused(f, &q, &d, gg.get(), CSK_ERROR_UNSUPPORTED);
     }
+    csk::PhotonMap per_query(gd, with(CSK_GPU_ACCEL_GAS));
+    ASSERT_TRUE(per_query.upload(cpu_map(dev, deposits(500), csk::Radius::per_query())));
+    refused(per_query, &q, &d, gg.get(), CSK_ERROR_UNSUPPORTED);
 
     csk::GpuQueries none = q;
     none.count = 0;

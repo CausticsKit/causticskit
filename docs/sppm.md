@@ -85,6 +85,12 @@ gather)` with a GPU `csk::PhotonDeposits`; `trace` launches the range's waves in
 slots and compacts each. A store that outgrows its capacity is retried as a build out of room
 is; while it may be, `compact(count)` returns false without an error, and `trace` may stop.
 
+On the RT cores (an IAS or GAS map) the visible points find their photons with
+`gmap.find_pairs(points, pairs, credit)`, as in the classic style below. A `PerQuery` map
+holds no structure there: the find boxes each batch's visible points at their own radii and
+traces the photons. Boxing the photons would take the largest radius of all [Kern23 §3.2], so
+each point would test every photon within that radius.
+
 ## Classic
 
 Per iteration, the visible points are the map:

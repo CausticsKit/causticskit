@@ -165,22 +165,56 @@ void CSKGpuPairsImpl::batches(char const* what, uint64_t count, uint32_t items,
 
 void CSKGpuPairsImpl::find(csk::detail::GpuPhotonMap const& map, CSKGpuQueries const& q,
                            CSKRangeFunction use, void* user) {
-    check_any_hit(map.desc(), "cskPhotonMapFindPairs");
+    char const* const what = "cskPhotonMapFindPairs";
+    check_any_hit(map.desc(), what);
     bool const walk = map.desc().accel == CSK_GPU_ACCEL_NONE;
+    // The queries own the radius: their balls are boxed, a batch's at a time, and the deposits
+    // traced.
+    bool const by_deposit = !walk && map.policy() == CSK_RADIUS_PER_QUERY;
     CSKPhotonMapData const m = map.data();
     csk::detail::QueryArrays const queries = query_arrays(q);
-    batches("cskPhotonMapFindPairs", q.count, m.count, walk ? nullptr : &photons_,
-            csk::detail::Module::kPairs, use, user,
-            [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
-                auto const s = stream(*device->gpu);
-                if (walk) {
-                    check_cuda(csk::detail::find_pairs_kd(kd_view(m), queries, first, n, sink, s),
-                               "cskPhotonMapFindPairs: the kd walk");
-                    return;
-                }
+    csk::detail::BoxAccel balls;
+    uint32_t balls_first = 0, balls_n = 0;
+    if (by_deposit)
+        run_ = (std::min)(run_, uint64_t{device->gpu->max_primitives_per_gas});
+    batches(
+        what, q.count, m.count,
+        walk         ? nullptr
+        : by_deposit ? &by_deposit_
+                     : &photons_,
+        by_deposit ? csk::detail::Module::kPairsByDeposit : csk::detail::Module::kPairs, use, user,
+        [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
+            auto const s = stream(*device->gpu);
+            if (walk) {
+                check_cuda(csk::detail::find_pairs_kd(kd_view(m), queries, first, n, sink, s),
+                           "cskPhotonMapFindPairs: the kd walk");
+                return;
+            }
+            if (!by_deposit) {
                 photons_->launch(
-                    csk::detail::PairParams{node_map(map, m), queries, {}, sink, first}, n);
-            });
+                    csk::detail::PairParams{node_map(map, m), queries, {}, sink, first, 0}, n);
+                return;
+            }
+            if (balls_first != first || balls_n != n) { // not a grown buffer's search again
+                balls_n = 0;
+                DeviceMemory boxes;
+                boxes.allocate(device, n * sizeof(OptixAabb), OPTIX_AABB_BUFFER_BYTE_ALIGNMENT,
+                               "cskPhotonMapFindPairs: the queries' boxes");
+                check_cuda(csk::detail::query_boxes(queries, first, n,
+                                                    static_cast<csk::detail::Box*>(boxes.get()), s),
+                           "cskPhotonMapFindPairs: the queries' boxes");
+                csk::detail::MapDesc d = map.desc();
+                d.accel = CSK_GPU_ACCEL_GAS;
+                d.compact = false; // a batch's
+                balls.build(device, std::move(boxes), n, d);
+                balls_first = first;
+                balls_n = n;
+            }
+            // check_capacity keeps m.count within a GAS, under OptiX's 2^30 launch size
+            by_deposit_->launch(
+                csk::detail::PairParams{node_map(map, m), queries, {}, sink, first, balls.gas()},
+                m.count);
+        });
 }
 
 void CSKGpuPairsImpl::find(csk::detail::GpuBeamMap const& map, CSKGpuBeamQueries const& q,
@@ -206,7 +240,7 @@ void CSKGpuPairsImpl::find(csk::detail::GpuBeamMap const& map, CSKGpuBeamQueries
                                "cskBeamMapFindPairs: the kd walk");
                     return;
                 }
-                beams_->launch(csk::detail::PairParams{{}, {}, beams, sink, first}, n);
+                beams_->launch(csk::detail::PairParams{{}, {}, beams, sink, first, 0}, n);
             });
 }
 
@@ -222,6 +256,9 @@ void GpuPhotonMap::pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d,
     CSKPhotonMapData const m = data_;
     // An empty map's picks, none, need no pipeline.
     bool const walk = desc_.accel == CSK_GPU_ACCEL_NONE || !m.count;
+    if (!walk && policy_ == CSK_RADIUS_PER_QUERY) // no structure: its finds box the queries
+        throw Failure(CSK_ERROR_UNSUPPORTED,
+                      "cskPhotonMapPick: a PerQuery map picks under CSK_GPU_ACCEL_NONE");
     CSKGuideData const g = guide ? guide->data() : CSKGuideData{};
     auto const bytes = [](void const* p) { return static_cast<unsigned char const*>(p); };
     csk::detail::PickArrays const a{bytes(d.u),

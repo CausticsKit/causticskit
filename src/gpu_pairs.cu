@@ -1,6 +1,6 @@
 // cskPhotonMapFindPairs, cskBeamMapFindPairs and cskPhotonMapPick under NONE, each
-// query's csk::gather, walk of the pieces' tree or csk::pick in a plain kernel; and the store of
-// the library's OptiX launch params.
+// query's csk::gather, walk of the pieces' tree or csk::pick in a plain kernel; a PerQuery find's
+// query boxes; and the store of the library's OptiX launch params.
 #include <cfloat>
 #include <cuda_runtime_api.h>
 
@@ -18,6 +18,23 @@ __global__ void pairs_kernel(PhotonMapView<unsigned char> m, QueryArrays q, uint
         return;
     uint32_t const i = first + j;
     gather(m, q[i], Kernel::Uniform, [&](uint32_t d, float) { sink.add(i, d); });
+}
+
+__global__ void query_boxes_kernel(QueryArrays q, uint32_t first, uint32_t n, Box* boxes) {
+    uint32_t const j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= n)
+        return;
+    Query const query = q[first + j];
+    bool const ok = query.r > 0.0f && is_finite(query.r) && is_finite(query.x.x) &&
+                    is_finite(query.x.y) && is_finite(query.x.z);
+    float const r = ok ? query.r : 0.0f;
+    Box b;
+    for (int a = 0; a < 3; ++a) {
+        float const x = ok ? query.x[a] : 0.0f;
+        b.lo[a] = fmaxf(x - r, -FLT_MAX);
+        b.hi[a] = fminf(x + r, FLT_MAX);
+    }
+    boxes[j] = b;
 }
 
 // Query i's pairs: every piece whose box its window enters, tested as the OptiX module's
@@ -74,6 +91,13 @@ template <class P> __global__ void store_kernel(P* to, P p) {
 int find_pairs_kd(PhotonMapView<unsigned char> const& m, QueryArrays const& q, uint32_t first,
                   uint32_t n, PairSink const& sink, void* stream) noexcept {
     pairs_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(m, q, first, n, sink);
+    return cudaPeekAtLastError();
+}
+
+int query_boxes(QueryArrays const& q, uint32_t first, uint32_t n, Box* boxes,
+                void* stream) noexcept {
+    query_boxes_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(q, first, n,
+                                                                                    boxes);
     return cudaPeekAtLastError();
 }
 
