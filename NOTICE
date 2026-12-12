@@ -23,7 +23,7 @@ Its common/simd/arm/sse2neon.h (github.com/DLTcollab/sse2neon), used on Arm,
 is under the MIT license (the terms of LICENSE-MIT). It carries no copyright
 line: its contributors are named in the file and at that repository.
 
-cuBQL (github.com/NVIDIA/cuBQL at 6bd4a51): range_walk in src/beam_widths.h
+cuBQL (github.com/NVIDIA/cuBQL at 6bd4a51): range_walk in src/range_walk.h
 follows cuBQL/traversal/shrinkingRadiusQuery.h's binary-BVH forEachLeaf,
 changed to walk the library's kd ranges, under the Apache License, Version 2.0
 (LICENSE-APACHE):

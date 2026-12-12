@@ -48,7 +48,7 @@ void make_current(CUcontext c) {
         ASSERT_EQ(cuCtxPopCurrent(&t), CUDA_SUCCESS);
 }
 
-// g's AUTO budget, which call() sets, is CUDA device `device`'s free memory less 256 MiB, plus
+// g's AUTO budget, which call() sets, is CUDA device `device`'s free memory less 225 MiB, plus
 // what g holds. Other processes may take or free memory meanwhile, so free is read before and
 // after, each time with the device current and the caller's context restored for call().
 template <class F> void expect_auto_budget(csk::Device const& g, int device, F const& call) {
@@ -63,7 +63,7 @@ template <class F> void expect_auto_budget(csk::Device const& g, int device, F c
     double const before = free_bytes();
     call();
     double const after = free_bytes();
-    double const reserve = 256.0 * (1 << 20), slack = 64.0 * (1 << 20);
+    double const reserve = 225.0 * (1 << 20), slack = 16.0 * (1 << 20);
     double const budget = g.stat("memory.budget") - g.stat("memory.bytes");
     EXPECT_GE(budget, std::min(before, after) - reserve - slack);
     EXPECT_LE(budget, std::max(before, after) - reserve + slack);
@@ -268,9 +268,9 @@ TEST(GpuDevice, LeavesAnErrorNotItsOwn) {
     EXPECT_TRUE(csk::Device(gd));
 }
 
-// AUTO is cudaMemGetInfo's free bytes less 256 MiB, plus what the device holds, read at creation
+// AUTO is cudaMemGetInfo's free bytes less 225 MiB, plus what the device holds, read at creation
 // and when set.
-TEST(GpuDevice, AutoBudgetLeaves256MiB) {
+TEST(GpuDevice, AutoBudgetLeaves225MiB) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
@@ -289,11 +289,11 @@ TEST(GpuDevice, AutoBudgetLeaves256MiB) {
     EXPECT_EQ(csk::Device(gd).stat("memory.budget"), 0.0);
 }
 
-// Where no more than 256 MiB is free, AUTO refuses with CSK_ERROR_OUT_OF_MEMORY and leaves no CUDA
+// Where no more than 225 MiB is free, AUTO refuses with CSK_ERROR_OUT_OF_MEMORY and leaves no CUDA
 // error pending (CSK_MEMORY_BUDGET_AUTO): set, the budget is left as it was; at creation, no
 // device. It takes the GPU's free memory, so it runs only where CSK_TEST_MEMORY_HOG is set, alone
 // on its GPU.
-TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
+TEST(GpuDevice, AutoRefusesWhereNoMoreThan225MiBIsFree) {
     if (!std::getenv("CSK_TEST_MEMORY_HOG"))
         GTEST_SKIP() << "takes the GPU's free memory: set CSK_TEST_MEMORY_HOG";
     if (cuda_devices() == 0)
@@ -325,7 +325,7 @@ TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
         }
     };
     std::size_t f = take();
-    if (f > 256 * MiB && (f = take()) > 256 * MiB)
+    if (f > 225 * MiB && (f = take()) > 225 * MiB)
         GTEST_SKIP() << f / MiB << " MiB free after the hog";
     std::string m;
     EXPECT_FALSE(g.set_memory_budget(CSK_MEMORY_BUDGET_AUTO));
@@ -341,7 +341,7 @@ TEST(GpuDevice, AutoRefusesWhereNoMoreThan256MiBIsFree) {
 
 // GPU devices on two CUDA devices, each called with its own context current, the other's, or none:
 // every call, creation and release included, leaves the caller's context current (none: and CUDA's
-// device 0), and each device's AUTO budget is its own GPU's free memory less 256 MiB.
+// device 0), and each device's AUTO budget is its own GPU's free memory less 225 MiB.
 TEST(GpuDevice, TwoGpusKeepTheirOwn) {
     if (!two_gpus())
         GTEST_SKIP() << "fewer than two CUDA devices";

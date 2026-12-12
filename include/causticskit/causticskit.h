@@ -69,8 +69,12 @@ typedef void (*CSKRangeFunction)(void* user, uint64_t first, uint64_t last);
 typedef struct CSKDeviceImpl* CSKDevice;
 
 /* OIDN's maxMemoryMB -1: the library picks the budget. CPU: the physical RAM, or 1 GiB where it
-   cannot be read. GPU: the CUDA device's free memory less 256 MiB (unsourced), plus what the
-   device holds; refused where no more is free. */
+   cannot be read. GPU: the CUDA device's free memory less 225 MiB, plus what the device holds;
+   refused where no more is free. 225 MiB is TensorFlow's MinSystemMemory below 2 GiB free
+   (core/common_runtime/gpu/gpu_device.cc), here at any size: the driver, runtime and OptiX took
+   at most 36 MiB after the budget was read, on an RTX 4070 Laptop, where TensorFlow's tier
+   for compute capability 8 (1536 MiB) would leave 1.3 GiB more unused. A host with large device
+   allocations of its own makes them resident before it makes the device. */
 #define CSK_MEMORY_BUDGET_AUTO INT64_C(-1)
 
 typedef struct CSKDeviceDesc {
@@ -191,8 +195,10 @@ typedef struct CSKPixelFootprint {
 } CSKPixelFootprint;
 
 /* A timed deposit's path time and kernel half width, fractions of the shutter
-   (csk::PhotonTime). The host leaves h below 1 where the path met something that moves, and
-   the build sets it; h = 1 is the whole shutter. */
+   (csk::PhotonTime); h = 1 is the whole shutter. A photon's: the host leaves h below 1 where
+   the path met something that moves, and the build sets it. A beam's h is the host's, kept as
+   given (outside (0, 1): the whole shutter); e.g. csk::radius::global(h0, alpha, pass, 2), with
+   its radius global(r0, alpha, pass, 2) [Mar19 eq. 18, sec. 5: beta_R = beta_T = 1/2]. */
 typedef struct CSKPhotonTime {
     float t;
     float h;
@@ -324,10 +330,13 @@ CSK_API bool cskBeamDepositsDownload(CSKBeamDeposits deposits, CSKBeamDeposits i
 
 /* ------------------------------------------------------------- photon maps */
 
-/* Knn: a deposit with fewer than knn others within max_radius gets max_radius (infinite by
-   default: pass one, e.g. the scene's radius [Jen01c 2.3.4]). Deposited: a radius of 0 is never
-   found; NaN or negative fails the build. An infinite radius is found by every query with
-   r > 0. */
+/* Knn: a deposit with fewer than knn others within max_radius gets max_radius: infinite by
+   default, no source: on S0's caustic at 2^12-2^18 photons, its efficiency 1 / (MSE x pass
+   time) was 5.6, 2.0, 0.90 and 1.04x that under Mitsuba 0.6's cap (photonmapper.cpp
+   causticLookupRadius), and 0.80-1.15x that under Jen01c 5.2.3's, which needs display units. A
+   cap prunes the search [Jen01c 2.3.4] and maintains the quality in dim regions [CJ02 7.1].
+   Deposited: a radius of 0 is never found; NaN or negative fails the build. An infinite radius
+   is found by every query with r > 0. */
 typedef enum CSKRadiusPolicy {
     CSK_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
     CSK_RADIUS_GLOBAL,    /* csk::radius::global(r0, alpha, pass, dims) for every deposit */
@@ -338,7 +347,7 @@ typedef enum CSKRadiusPolicy {
 typedef struct CSKRadiusDesc {
     uint32_t size;
     CSKRadiusPolicy policy;
-    uint32_t knn;     /* Knn: Np (16) */
+    uint32_t knn;     /* Knn: Np (16, CK20 7.1's photons merged a lookup) */
     float max_radius; /* Knn: the cap; also the time search's */
     float r0;         /* Global */
     float alpha;      /* Global (2/3) */
@@ -476,21 +485,17 @@ typedef enum CSKKernel { CSK_KERNEL_CONE = 0, CSK_KERNEL_UNIFORM } CSKKernel;
 /* A field its device does not use is ignored. */
 typedef struct CSKBeamMapDesc {
     uint32_t size;
-    uint32_t np; /* the time kernel's neighbours, 1 to (INT_MAX - 3) / 6 (16) */
-    /* the BVH's and a timed build's scene's (HIGH); on a GPU, OptiX's preference */
-    CSKBuildQuality build_quality;
+    CSKBuildQuality build_quality;     /* the BVH's (HIGH); on a GPU, OptiX's preference */
     CSKPixelFootprint pixel_footprint; /* the beams' (csk::beam::width); none */
     /* CPU: an RTCDevice whose memory monitor accounts for ours, or NULL for the library's own.
        Ours asks Embree for all threads: a host that caps them with "threads=N" passes its own. */
     void* rtc_device;
-    uint32_t rtc_scene_flags; /* CPU: a timed build's scene's RTCSceneFlags */
     CSKGpuAccelDesc gpu;
 } CSKBeamMapDesc;
 
 static inline void cskBeamMapDescInit(CSKBeamMapDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
-    d->np = 16;
     d->build_quality = CSK_BUILD_QUALITY_HIGH;
     d->gpu.accel = CSK_GPU_ACCEL_IAS;
     d->gpu.visibility_mask = 0xFF;
@@ -545,19 +550,16 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice device, const CSKBeamMapDesc* desc) C
 CSK_API void cskRetainBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 CSK_API void cskReleaseBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 /* Builds over a store of the map's device, taking its beams, as cskPhotonMapBuild; a timed
-   store's widths come from other photons' beams within max_radius (> 0). The beams are cut
-   under the pixel footprint into pieces (CPU: 16 widths long; GPU: 8), so the structure grows
-   with their lengths over their widths. */
-CSK_API bool cskBeamMapBuild(CSKBeamMap map, CSKBeamDeposits deposits,
-                             float max_radius) CSK_NOEXCEPT;
+   store's times as they are. The beams are cut under the pixel footprint into pieces (CPU: 16
+   widths long; GPU: 8), so the structure grows with their lengths over their widths. */
+CSK_API bool cskBeamMapBuild(CSKBeamMap map, CSKBeamDeposits deposits) CSK_NOEXCEPT;
 CSK_API void cskBeamMapClear(CSKBeamMap map) CSK_NOEXCEPT;
 CSK_API bool cskBeamMapGetData(CSKBeamMap map, CSKBeamMapData* data) CSK_NOEXCEPT;
 /* CPU, any thread. */
 CSK_API bool cskBeamMapGather(CSKBeamMap map, const CSKBeamQuery* query, CSKBeamVisitFunction visit,
                               void* user) CSK_NOEXCEPT;
 /* GPU. As Build, over the host's own arrays in the map's device's memory. */
-CSK_API bool cskBeamMapBuildArrays(CSKBeamMap map, const CSKGpuBeamArrays* arrays,
-                                   float max_radius) CSK_NOEXCEPT;
+CSK_API bool cskBeamMapBuildArrays(CSKBeamMap map, const CSKGpuBeamArrays* arrays) CSK_NOEXCEPT;
 /* GPU. Copies a CPU beam map and builds its pieces and structure; at its generation, no CUDA
    call. */
 CSK_API bool cskBeamMapUpload(CSKBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
@@ -640,7 +642,8 @@ typedef struct CSKRecordEnergy {
 typedef struct CSKGpuPickDesc {
     uint32_t size;
     /* UNIFORM (the default): CK20 6.1's CDF and credits under a box kernel. CONE picks in
-       proportion to the cone's estimate, with lower variance where deposits are alike. */
+       proportion to the cone's estimate: less efficient than UNIFORM in two hosts (0.92x over
+       six scenes, 0.95x over nine). */
     CSKKernel kernel;
     CSKRecordEnergy energy;
     const float* u; /* each query's uniform in [0, 1) */

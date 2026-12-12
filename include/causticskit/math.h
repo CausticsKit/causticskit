@@ -304,6 +304,17 @@ struct StreamPick {
     }
 };
 
+// x in [0, 2^64) rounded to the nearest integer, ties to even, as AMBER's SPFP rounds forces into
+// fixed point (pmemd.cuda's fast_llrintf), so small terms sum without bias. The split into integer
+// and fraction is exact, so the bits are the same on a device and on a host in any rounding mode.
+// Another form of it, and one of FixedSum's add, gave wrong sums from OptiX 9.1
+// (docs/conventions.md, Bits).
+CSK_HD inline uint64_t round_fixed(float x) {
+    uint64_t const i = static_cast<uint64_t>(x);
+    float const f = x - static_cast<float>(i);
+    return i + uint64_t{f > 0.5f || (f == 0.5f && (i & 1u))};
+}
+
 } // namespace detail
 
 CSK_NAMESPACE_END

@@ -23,7 +23,7 @@ build-bench/bin/csk_bench --benchmark_filter='^lookup/pick/' --benchmark_min_tim
 | `sppm/<dump>/<point/deposited\|ball/per_query\|build/...>` | the same lookups and builds on an iteration pbrt-v4 dumped, with `CSK_BENCH_SPPM_DIR` |
 | `guide/<build\|update\|sample>/lights:<L>/casters:<C>` | a Pairs guide with 256 cells a pair |
 | `guide/credit/<lib\|cas>/lights:16/casters:256/real_time/threads:<CPUs>` | one credit, from every CPU at once, into that guide's 2^20 cells, drawn as `guide/update`'s: the library's add (`lib`), or a compare-and-swap loop (`cas`), each stopping at UINT64_MAX and checked first |
-| `beams/<build\|build_timed\|build_low>/n:<N>/threads:<1\|all>`, `beams/gather/n:<N>` | a beam pass's build (its BVH; a timed pass's widths in time too; the BVH at Embree's `LOW`), and one camera ray's gather through `csk::HgMedium` |
+| `beams/<build\|build_timed\|build_low>/n:<N>/threads:<1\|all>`, `beams/gather/n:<N>` | a beam pass's build (its BVH; a timed pass's, which keeps its times; the BVH at Embree's `LOW`), and one camera ray's gather through `csk::HgMedium` |
 | `gather_ray/<lib\|boxes>/<fog\|shaft>/<straight\|cone\|unclipped>` | a camera's rays' `gather_ray`s, through `csk::HgMedium`'s volume functor (`ray`: the time a ray): the library's (`lib`, arm A), or over Jar08's per-node boxes (`boxes`, arm B) |
 | `gather_ray/build/boxes/<fog\|shaft>` | arm B's boxes, built on one thread (`bytes`: 24 B a range) |
 

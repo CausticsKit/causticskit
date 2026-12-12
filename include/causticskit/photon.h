@@ -73,9 +73,9 @@ CSK_HD inline float kernel_radius(float own, float r) {
     return r > 0.0f ? (detail::min)(own, r) : own;
 }
 
-// Jen01c 2.3.1's disc search has no sourced thickness, so a lookup is a sphere; a host
-// rejects photons across corners and thin walls in its candidate test instead, e.g. by
-// face normal (Kern et al. 2023 sec. 3.6).
+// A lookup is a sphere [Jen01c 2.3.1], as in pbrt-v4's SPPM (cpu/integrators.cpp:3136 at 20e41fd)
+// and Mitsuba 0.6's photon map (photonmap.cpp:89-90); a host rejects photons across corners and
+// thin walls in its candidate test, e.g. by face normal (Kern et al. 2023 sec. 3.6).
 struct Query {
     Vec3f x;
     float u = 0.0f;     // pick's uniform
@@ -120,8 +120,9 @@ struct SeeNone {
 namespace detail {
 
 // Nodes in implicit kd order [Jen01c 2.2]: [lo, hi)'s node is its middle, and ranges of
-// kLeaf or fewer are leaves (8: unsourced).
-inline constexpr uint32_t kLeaf = 8;
+// kLeaf or fewer are leaves: nanoflann 1.4.2's default leaf_max_size (8 tied it on S0's passes,
+// CPU and GPU).
+inline constexpr uint32_t kLeaf = 10;
 
 // [lo, hi), the range numbered `code` at `depth` of that tree over n nodes, its first split in
 // the code's top bit; false where a leaf ends the path sooner.
@@ -140,9 +141,9 @@ CSK_HD inline bool level_range(uint32_t n, uint32_t depth, uint32_t code, uint32
     }
     return true;
 }
-// gather's Scan (walk; 16: unsourced). Against kLeaf's, pbrt-v4's SPPM renders took 0.988-1.004
-// of the time in twelve configurations from 128^2 to 512^2, none measurably more (0.988-1.000
-// at 512^2), and the kd walk's queries on an RTX 3090 took 0.83-0.84.
+// gather's Scan (walk; 16, no source). Against a scan of 8, pbrt-v4's SPPM renders took
+// 0.988-1.004 of the time in twelve configurations from 128^2 to 512^2, none measurably more
+// (0.988-1.000 at 512^2), and the kd walk's queries on an RTX 3090 took 0.83-0.84.
 inline constexpr uint32_t kGatherScan = 16;
 
 // x's per-axis distance to the box [lo, hi], 0 inside it (ANN 1.1.2 kd_search.cpp
@@ -199,14 +200,17 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
 
 } // namespace detail
 
-// One photon chosen in proportion to kernel x weight(i) x time kernel, among those gather would
-// visit, the product finite, and the scale that turns its flux into the gather's estimate: flux *
-// scale (Conty & Kulla 2020 sec. 6.1's energy / r^2 for the uniform kernel; kernel x weight in
-// general, derived; weight e.g. the luminance a camera path sees); no photon where the scale would
-// not be finite. With `seen`, the walk also reaches each photon's own radius, unclipped, and calls
-// seen(i, kernel x weight x time kernel there) for each photon within it that accept takes, for the
-// visibility a guide learns from (CK20 6.1: "we only use the large radius for accumulating the
-// visibility signal and clip the rendering radius to the pixel footprint").
+// One photon i chosen with pmf p_i in proportion to kernel x weight(i) x time kernel, among those
+// gather would visit, the product finite, and scale = S / weight(i), S the products' sum: flux_i
+// x scale = flux_i x kernel x time kernel / p_i is an unbiased one-sample estimate of the
+// gather's sum for any weight > 0 where flux is (derived), of which CK20 6.1's energy / r^2 is the
+// uniform kernel's case. weight e.g. the luminance a camera path sees. No photon where the scale
+// would not be finite. Kernel::Cone's pick was less efficient than Uniform's in two hosts (0.92x
+// over six scenes, 0.95x over nine).
+// With `seen`, the walk also reaches each photon's own radius, unclipped, and calls seen(i, kernel
+// x weight x time kernel there) for each photon within it that accept takes, for the visibility
+// a guide learns from (CK20 6.1: "we only use the large radius for accumulating the visibility
+// signal and clip the rendering radius to the pixel footprint").
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;

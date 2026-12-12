@@ -139,7 +139,7 @@ int main(void) {
     beams = cskNewBeamMap(d, &beam_desc);
     beam_store = cskNewBeamDeposits(d, &cpu_desc);
     if (!gbeams != !cskDeviceSupports(d, "beams") ||
-        (gbeams && (!cskBeamMapBuild(beams, beam_store, 1.0f) || cskBeamMapUpload(gbeams, NULL) ||
+        (gbeams && (!cskBeamMapBuild(beams, beam_store) || cskBeamMapUpload(gbeams, NULL) ||
                     cskBeamMapUpload(gbeams, beams) != !!g ||
                     (g && (!cskBeamMapGetData(gbeams, &gbdata) || gbdata.count != 0 ||
                            gbdata.generation == 0)))))
@@ -149,8 +149,8 @@ int main(void) {
     gbeam_store_desc.slots = 1;
     gbeam_store = cskNewBeamDeposits(g ? g : d, &gbeam_store_desc);
     if (!gbeam_store || cskBeamDepositsCompact(gbeam_store) != !!g ||
-        (gbeams && (!cskBeamMapBuild(gbeams, gbeam_store, 1.0f) ||
-                    !cskBeamMapGetData(gbeams, &gbdata) || gbdata.count != 0)))
+        (gbeams && (!cskBeamMapBuild(gbeams, gbeam_store) || !cskBeamMapGetData(gbeams, &gbdata) ||
+                    gbdata.count != 0)))
         return 1;
     cskReleaseBeamDeposits(gbeam_store);
     cskRetainBeamMap(gbeams);

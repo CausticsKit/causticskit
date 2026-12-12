@@ -30,7 +30,7 @@ Two tests skip unless a variable is set, and each needs its GPU to itself:
 
 - `CSK_TEST_STICKY_FAULT=1 ctest --test-dir build -R GpuFault` faults the GPU on purpose
   (Xid 31 in the kernel log), then checks that later calls fail and every object releases.
-- `CSK_TEST_MEMORY_HOG=1 ctest --test-dir build -R GpuDevice.AutoRefusesWhereNoMoreThan256MiBIsFree`
+- `CSK_TEST_MEMORY_HOG=1 ctest --test-dir build -R GpuDevice.AutoRefusesWhereNoMoreThan225MiBIsFree`
   takes the GPU's free memory, then checks that `CSK_MEMORY_BUDGET_AUTO` refuses.
 
 compute-sanitizer runs memcheck with its leak check, then initcheck, leaving out the tests

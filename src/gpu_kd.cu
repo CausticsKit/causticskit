@@ -178,9 +178,9 @@ __global__ void reach_kernel(PhotonNode* nodes, uint32_t n, uint32_t depth) {
     nodes[mid].csk_reach = r;
 }
 
-// The boxes of `depth`'s ranges in a tree of beams or pieces (beam_widths.h range_walk), those
-// below it done, each at its range's middle as reach_kernel keeps reach: a leaf's its items'
-// boxes, a split range's its median's and its two sides'. box(i) is kd position i's.
+// The boxes of `depth`'s ranges in a tree of pieces (range_walk.h), those below it done, each at
+// its range's middle as reach_kernel keeps reach: a leaf's its items' boxes, a split range's its
+// median's and its two sides'. box(i) is kd position i's.
 template <class BoxAt>
 __global__ void range_box_kernel(BoxAt box, uint32_t n, uint32_t depth, Bounds3f* boxes) {
     uint32_t const code = blockIdx.x * blockDim.x + threadIdx.x;
@@ -201,12 +201,6 @@ __global__ void range_box_kernel(BoxAt box, uint32_t n, uint32_t depth, Bounds3f
     }
     boxes[mid] = b;
 }
-
-struct BeamBoxAt {
-    beam::Header const* beams;
-    uint32_t const* index;
-    __device__ Bounds3f operator()(uint32_t i) const { return beam::bounds(beams[index[i]]); }
-};
 
 struct PieceBoxAt {
     Box const* boxes;
@@ -338,12 +332,6 @@ int kd_reach(void* nodes, uint32_t n, void* stream) noexcept {
                        static_cast<cudaStream_t>(stream)>>>(static_cast<PhotonNode*>(nodes), n,
                                                             depth);
     return cudaPeekAtLastError();
-}
-
-int kd_beam_boxes(void const* beams, KdOrder const& order, uint32_t n, Bounds3f* boxes,
-                  void* stream) noexcept {
-    return range_boxes(BeamBoxAt{static_cast<beam::Header const*>(beams), order.index}, n, boxes,
-                       stream);
 }
 
 int kd_piece_boxes(Box const* pieces, KdOrder const& order, uint32_t n, Bounds3f* boxes,

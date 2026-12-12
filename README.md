@@ -56,11 +56,11 @@ csk::gather(view, csk::Query{x}, csk::Kernel::Cone, [&](uint32_t i, float w) {
 - `fog.cpp`: a volume caustic (tier 5), volume points in fog under the mirror;
 - `gpu.cu`: tier 1 on the GPU, with no photon on the host.
 
-The pages cover the rest: [caustics in a path tracer](docs/path-tracer.md); [tier 3, guided
-emission](docs/tier3-guided.md); [tier 4, the hybrid with path
-tracing](docs/tier4-hybrid.md); [SPPM](docs/sppm.md); [tier 5, volumes, motion blur and the
-GPU](docs/tier5-extras.md). [Conventions](docs/conventions.md) says what the numbers mean
-and what a host owes; [references](docs/references.md) lists the cited sources.
+The pages cover the rest: [caustics in a path tracer](docs/path-tracer.md) and [in
+media](docs/beams.md); [tier 3, guided emission](docs/tier3-guided.md); [tier 4, the hybrid
+with path tracing](docs/tier4-hybrid.md); [SPPM](docs/sppm.md); [tier 5, volumes, motion
+blur and the GPU](docs/tier5-extras.md). [Conventions](docs/conventions.md) says what the
+numbers mean and what a host owes; [references](docs/references.md) lists the cited sources.
 `tests/cskref` gates each tier statistically against exact caustics or path tracing (`ctest
 -L consistency`).
 

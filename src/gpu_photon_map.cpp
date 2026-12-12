@@ -305,7 +305,7 @@ void GpuPhotonMap::make(CSKGpuPhotonArrays const& a, CSKRadiusDesc const& radius
                 scratch.reset();
                 // The time widths' memory, now that no work is queued, or the times as they are.
                 uint32_t const kept = radius.knn + 1,
-                               N = static_cast<uint32_t>(time_neighbours(radius.knn, seen[1]));
+                               N = static_cast<uint32_t>(time_neighbours(radius.knn));
                 uint32_t threads = 0;
                 if (seen[1]) {
                     std::size_t bytes = 0;

@@ -18,7 +18,8 @@ namespace detail {
 CSK_HD inline void atomic_add(uint64_t* p, uint64_t v) {
 #if defined(__CUDA_ARCH__)
     auto* const q = reinterpret_cast<unsigned long long*>(p);
-    if (atomicAdd(q, static_cast<unsigned long long>(v)) > ~0ull - v)
+    unsigned long long const old = atomicAdd(q, static_cast<unsigned long long>(v));
+    if (old + v < old) // as FixedSum's add tests it
         atomicExch(q, ~0ull);
 #elif defined(_MSC_VER)
     auto* const q = reinterpret_cast<long long volatile*>(p);
@@ -178,7 +179,8 @@ CSK_HD inline float sphere_solid_angle(Vec3f eye, Vec3f center, float radius) {
 }
 
 // A pair's prior [CK20 eqs. 1-2]: the caster's solid angle omega, S(p) = 1 / (1 + 1/p^2)
-// from the light's NEE pdf p at the caster, and the pair's weight w.
+// from p, the mean solid-angle pdf of the light's samples from the caster's centre, and w,
+// their mean radiance / pdf [CK20 4.2].
 CSK_HD inline float ck20_prior(float omega, float p, float w) {
     float const S = 1.0f / (1.0f + 1.0f / (p * p));
     return omega * S * w;
@@ -193,13 +195,18 @@ struct FeedbackView {
     uint32_t n = 0;
 };
 
-// A credit in 2^24 fixed point, so sums do not depend on their order [CK20 5]. A NaN or
-// non-positive credit adds nothing and one above 1e6, +Inf too, adds 1e6 (2^24, 1e6: unsourced).
+// A credit in fixed point at 2^32, FixedSum's (OpenMM's) scale, so sums do not depend on their
+// order [CK20 5], rounded to the nearest 2^-32 (detail::round_fixed): one of at most 2^-33 is lost.
+// One of 2^32 or more, +Inf too, is clamped below it, where the cast is defined; a NaN or
+// non-positive credit adds nothing. A cell's sum over a pass saturates at 2^64 - 1, 2^32 in host
+// units. A host scales its credits into range (the fold's normalisation cancels any scale
+// [CK20 5]). On S0, the tables stayed within L1 1e-3 of exact sums' for credits scaled by 1e-3 to
+// 1e9 at 2^32, and by 1 to 1e12 at 2^24: as wide a window, 8 binades higher.
 CSK_HD inline uint64_t quantize(float w) {
-    constexpr float kFix = 16777216.0f;
+    constexpr float kFix = 4294967296.0f;
     if (!(w > 0.0f))
         return 0;
-    return static_cast<uint64_t>((detail::min)(w, 1e6f) * kFix);
+    return detail::round_fixed((detail::min)(w, 0x1.fffffep31f) * kFix);
 }
 
 // Any thread, during rendering.

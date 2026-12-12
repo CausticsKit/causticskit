@@ -1,6 +1,5 @@
 // Photon beams [Jar11 7.3, CK20 6.2] on the CPU: a BVH over the segments by Embree
-// 4's builder (beam_bvh.h), a timed pass's widths by point queries on an Embree scene, and a
-// gather that hands every beam a window meets to the host.
+// 4's builder (beam_bvh.h), and a gather that hands every beam a window meets to the host.
 #include "beam_map.h"
 
 #include <causticskit/beam.h>
@@ -10,7 +9,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <embree4/rtcore.h>
 #include <limits>
 #include <mutex>
@@ -19,7 +17,6 @@
 
 #include "beam_bvh.h"
 #include "beam_cut.h"
-#include "beam_widths.h"
 #include "fp_env.h"
 #if CSK_TASKING_TBB || CSK_EMBREE_TBB
 #include <tbb/parallel_for.h>
@@ -46,7 +43,7 @@ using csk::detail::Failure;
 using csk::detail::kBeamDepth;
 using csk::detail::kBeamWide;
 
-constexpr uint32_t kBlock = 1024; // beams a time-width or cut task takes; scheduling only
+constexpr uint32_t kBlock = 1024; // beams a cut task takes; scheduling only
 
 Header const* beams_at(void const* p) {
     return static_cast<Header const*>(p);
@@ -64,59 +61,6 @@ CSKError code_of(RTCError e) {
     default:
         return CSK_ERROR_UNKNOWN;
     }
-}
-
-// The time widths' boxes: beam::bounds, cone included: more than the segment distance
-// needs, which is safe.
-void beam_bounds_cb(RTCBoundsFunctionArguments const* args) {
-    auto const b = csk::beam::bounds(beams_at(args->geometryUserPtr)[args->primID]);
-    args->bounds_o->lower_x = b.lo.x;
-    args->bounds_o->lower_y = b.lo.y;
-    args->bounds_o->lower_z = b.lo.z;
-    args->bounds_o->upper_x = b.hi.x;
-    args->bounds_o->upper_y = b.hi.y;
-    args->bounds_o->upper_z = b.hi.z;
-}
-
-struct ReleaseScene {
-    void operator()(RTCScene s) const { rtcReleaseScene(s); }
-};
-using Scene = std::unique_ptr<RTCSceneTy, ReleaseScene>;
-
-// The M timed beams of other photons nearest a point, by their distance from it.
-struct BeamNeighbours {
-    struct Near {
-        float d2, t;
-    };
-    Header const* beams;
-    csk::PhotonTime const* times;
-    uint8_t const* timed;
-    Vec3f at;
-    float time; // the asking beam's photon's, which its other beams share
-    Near* near; // M of them
-    int M;
-    int k = 0;
-};
-
-// rtcPointQuery's callback: a max-heap of the M nearest [Jen01c 2.3.4], the radius the M-th's.
-bool beam_neighbour_cb(RTCPointQueryFunctionArguments* args) {
-    auto& n = *static_cast<BeamNeighbours*>(args->userPtr);
-    Header const& b = n.beams[args->primID];
-    float const t = n.times[args->primID].t;
-    if (t == n.time || !n.timed[args->primID])
-        return false;
-    float const d2 = csk::detail::segment_distance2(b, n.at);
-    if (!(d2 < args->query->radius * args->query->radius))
-        return false;
-    auto const farther = [](BeamNeighbours::Near a, BeamNeighbours::Near c) { return a.d2 < c.d2; };
-    if (n.k == n.M)
-        std::pop_heap(n.near, n.near + n.k--, farther);
-    n.near[n.k++] = {d2, t};
-    std::push_heap(n.near, n.near + n.k, farther);
-    if (n.k < n.M)
-        return false;
-    args->query->radius = std::sqrt(n.near[0].d2);
-    return true;
 }
 
 } // namespace
@@ -352,79 +296,6 @@ struct CpuBeamMap::State {
         prims.reset();
     }
 
-    // A timed pass's scene for set_time_radii's point queries (rtcPointQuery), with the desc's
-    // flags and quality, on a library task.
-    Scene build_scene() {
-        begin();
-        Scene scene(rtcNewScene(rtc));
-        rtcSetSceneFlags(scene.get(), static_cast<RTCSceneFlags>(desc.rtc_scene_flags));
-        rtcSetSceneBuildQuality(scene.get(), static_cast<RTCBuildQuality>(desc.build_quality));
-        RTCGeometry geom = rtcNewGeometry(rtc, RTC_GEOMETRY_TYPE_USER);
-        rtcSetGeometryUserPrimitiveCount(geom, n);
-        rtcSetGeometryUserData(geom, headers.data());
-        rtcSetGeometryBoundsFunction(geom, beam_bounds_cb, nullptr);
-        rtcCommitGeometry(geom);
-        rtcAttachGeometry(scene.get(), geom);
-        rtcReleaseGeometry(geom);
-        rtcCommitScene(scene.get());
-        end();
-        return scene;
-    }
-
-    // A timed beam's time kernel as a surface photon's (knn.h time_width; on beams unsourced):
-    // the Np nearest in time, its own photon's included, of its photon and the M timed beams
-    // of other photons nearest its middle, each with its mirror images.
-    void set_time_radii(RTCScene scene, float max_radius) {
-        Header const* const beams = beams_at(headers.data());
-        csk::detail::Buffer<uint8_t> timed(device);
-        timed.resize(n, "beam time flags");
-        uint32_t n_timed = 0;
-        for (uint32_t i = 0; i < n; ++i)
-            n_timed += timed[i] = times[i].h < 1.0f;
-        int const np = static_cast<int>(desc.np);
-        int const M = std::max(2 * np, static_cast<int>(std::cbrt(double(n_timed))));
-        int const kept = np + 1;
-        device->parallel_for(n / kBlock + (n % kBlock != 0), [&](uint32_t block) {
-            csk::detail::Buffer<BeamNeighbours::Near> near(device);
-            csk::detail::Buffer<float> dt(device);
-            near.resize(static_cast<size_t>(M), "beam time widths");
-            dt.resize(3 * static_cast<size_t>(M) + 3, "beam time widths");
-            uint32_t const i0 = block * kBlock, i1 = i0 + std::min(kBlock, n - i0);
-            for (uint32_t i = i0; i != i1; ++i) {
-                if (!timed[i])
-                    continue;
-                Header const& b = beams[i];
-                csk::PhotonTime& t = times[i];
-                BeamNeighbours nb{
-                    beams, times.data(), timed.data(), 0.5f * (b.p0 + b.p1), t.t, near.data(), M};
-                RTCPointQuery q;
-                q.x = nb.at.x;
-                q.y = nb.at.y;
-                q.z = nb.at.z;
-                q.radius = max_radius;
-                q.time = 0.0f;
-                RTCPointQueryContext ctx;
-                rtcInitPointQueryContext(&ctx);
-                rtcPointQuery(scene, &q, &ctx, beam_neighbour_cb, &nb);
-                // Too few to see a time: the whole shutter.
-                t.h = 1.0f;
-                if (nb.k + 1 < kept)
-                    continue;
-                dt[0] = 0.0f;
-                dt[1] = 2.0f * t.t;
-                dt[2] = 2.0f - 2.0f * t.t;
-                for (int j = 0; j < nb.k; ++j) {
-                    float const tj = near[size_t(j)].t;
-                    dt[size_t(3 * j + 3)] = std::abs(tj - t.t);
-                    dt[size_t(3 * j + 4)] = tj + t.t;
-                    dt[size_t(3 * j + 5)] = 2.0f - tj - t.t;
-                }
-                std::nth_element(dt.begin(), dt.begin() + kept - 1, dt.begin() + 3 * nb.k + 3);
-                t.h = std::min(*std::max_element(dt.begin(), dt.begin() + kept), 1.0f);
-            }
-        });
-    }
-
     CSKDeviceImpl* const device;
     CSKBeamMapDesc const desc;
     csk::beam::PixelFootprint const footprint = csk::detail::footprint(desc.pixel_footprint);
@@ -449,12 +320,6 @@ struct CpuBeamMap::State {
     std::mutex mutex;
     std::string why;
 };
-
-void check_beam_build(Object const& map, Store const* store, float max_radius, char const* what) {
-    check_store(map, store, what);
-    if (!(max_radius > 0.0f))
-        throw Failure(CSK_ERROR_INVALID_ARGUMENT, std::string(what) + ": max_radius <= 0");
-}
 
 CpuBeamMap::CpuBeamMap(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
     : CSKBeamMapImpl(d), s_(std::make_unique<State>(d, desc)) {
@@ -481,9 +346,9 @@ void CpuBeamMap::clear() noexcept {
     s_->clear();
 }
 
-void CpuBeamMap::build(CSKBeamDepositsImpl* store, float max_radius) {
+void CpuBeamMap::build(CSKBeamDepositsImpl* store) {
     clear();
-    check_beam_build(*this, store, max_radius, "cskBeamMapBuild");
+    check_store(*this, store, "cskBeamMapBuild");
     Pass& pass = static_cast<CpuStore<CSKBeamDepositsImpl>&>(*store).p;
     State& s = *s_;
     auto const start = std::chrono::steady_clock::now();
@@ -496,9 +361,8 @@ void CpuBeamMap::build(CSKBeamDepositsImpl* store, float max_radius) {
         s.n = j.n;
         if (s.n == 0)
             return;
-        // Embree's scene drops a box with a NaN, an Inf or a value past 1.844e18 [Emb
-        // rtcCommitScene], or an empty one (a negative radius), which no time width would
-        // then see, and its builder takes the boxes as they are.
+        // Embree's builder takes the boxes as they are, which its scene would drop with a NaN,
+        // an Inf or a value past 1.844e18 [Emb rtcCommitScene], or empty (a negative radius).
         // csk_reserved is the build's, as a photon node's reserved fields are, so a C host's
         // unset one never reaches the map.
         auto* const beams = static_cast<Header*>(static_cast<void*>(s.headers.data()));
@@ -508,11 +372,6 @@ void CpuBeamMap::build(CSKBeamDepositsImpl* store, float max_radius) {
                 throw Failure(CSK_ERROR_INVALID_ARGUMENT,
                               "cskBeamMapBuild: beam " + std::to_string(i) +
                                   ": radius or cone_slope < 0 or NaN, or its box past 1.844e18");
-        }
-        if (pass.desc.timed) {
-            Scene scene;
-            device->parallel_for(1, [&](uint32_t) { scene = s.build_scene(); });
-            s.set_time_radii(scene.get(), max_radius);
         }
         uint32_t const pieces = s.cut_pieces();
         device->parallel_for(1, [&](uint32_t) { s.build_bvh(); });

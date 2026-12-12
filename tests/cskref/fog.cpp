@@ -112,7 +112,7 @@ bool beams_on(csk::BeamMap const& map, csk::BeamMapView<csk::RgbBeam> const& vie
 Image beams(csk::Device const& dev, S1 const& s, uint32_t n, uint32_t seed) {
     Beams const pass(dev);
     csk::BeamMap map(dev);
-    if (!trace(dev, s, n, seed, &pass) || !map.build(pass, s.beam_radius))
+    if (!trace(dev, s, n, seed, &pass) || !map.build(pass))
         return {};
     csk::BeamMapView<csk::RgbBeam> const view = map.view<csk::RgbBeam>();
     Image img(2 * kPixels);
@@ -256,7 +256,7 @@ int progressive(S1 s, Args args) {
                 Pass const photons = trace(dev, s, n, seed, &pass, k * n);
                 return photons &&
                        points.build(photons, csk::Radius::global(r0, alpha, k)) && // [PPB11 4]
-                       beams.build(pass, s.beam_radius);
+                       beams.build(pass);
             }();
             if (!built && !not_counted(dev))
                 return 1;

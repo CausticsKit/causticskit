@@ -4,8 +4,8 @@
 #include <cfloat>
 #include <cuda_runtime_api.h>
 
-#include "beam_widths.h"
 #include "gpu_pairs_module.h"
+#include "range_walk.h"
 
 CSK_NAMESPACE_BEGIN
 namespace detail {

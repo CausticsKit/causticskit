@@ -59,17 +59,6 @@ __global__ void beam_check_kernel(beam::Header* beams, uint32_t n, beam::PixelFo
     PhotonTime const t = times[i];
     if (!is_finite(t.t) || !is_finite(t.h))
         found[0] = 1;
-    if (t.h < 1.0f)
-        atomicAdd(&found[1], 1u);
-}
-
-__global__ void beam_nodes_kernel(beam::Header const* beams, uint32_t n, PhotonNode* nodes) {
-    uint32_t const i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n)
-        return;
-    PhotonNode p{};
-    p.pos = 0.5f * (beams[i].p0 + beams[i].p1);
-    nodes[i] = p;
 }
 
 __global__ void box_nodes_kernel(Box const* boxes, uint32_t n, PhotonNode* nodes) {
@@ -139,12 +128,6 @@ int beam_check(void* beams, uint32_t n, beam::PixelFootprint f, void const* time
                void* stream) noexcept {
     beam_check_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
         static_cast<beam::Header*>(beams), n, f, static_cast<PhotonTime const*>(times), found);
-    return cudaPeekAtLastError();
-}
-
-int beam_nodes(void const* beams, uint32_t n, void* nodes, void* stream) noexcept {
-    beam_nodes_kernel<<<blocks(n), kBlock, 0, static_cast<cudaStream_t>(stream)>>>(
-        static_cast<beam::Header const*>(beams), n, static_cast<PhotonNode*>(nodes));
     return cudaPeekAtLastError();
 }
 
