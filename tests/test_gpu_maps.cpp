@@ -1381,8 +1381,9 @@ std::vector<unsigned char> widths(std::vector<Stored> const& w, PhotonNode const
 
 // Knn's time widths on the device, under each accel and over a store: each deposit's radius
 // and time are the CPU build's bit for bit (no tie among its neighbours changes them), from 1
-// to 200,001 deposits, most timed, too few for a width, or none; the times are the map's own,
-// beside its nodes. Under NONE the device holds no more than causticskit.h says meanwhile.
+// to 200,000 deposits, as many timed as cube roots take M past 2 Np, too few for a width, or
+// none; the times are the map's own, beside its nodes. Under NONE the device holds no more
+// than causticskit.h says meanwhile.
 TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -1392,7 +1393,7 @@ TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
     {
         csk::Device const gd = gpu_device(optix.context, &h);
         ASSERT_TRUE(gd);
-        for (uint32_t const n : {1u, 17u, 3000u, 200001u}) // 200,000: a tie at knn 8's 17th
+        for (uint32_t const n : {1u, 17u, 3000u, 200000u})
             for (Timed const timed : {Timed::Most, Timed::Few, Timed::None})
                 for (csk::Radius const& r : {csk::Radius::knn(8), csk::Radius::knn(16, 0.05f)})
                     for (CSKGpuAccel const accel : kAccels) {
@@ -1438,7 +1439,10 @@ TEST(GpuPhotonMap, BuildsTimeWidthsOnTheDevice) {
                             // the map; then the copies and scratch of the order or the widths
                             int64_t const map = n * (sizeof(PhotonNode) + sizeof(RgbPhoton) +
                                                      sizeof(PhotonTime)),
-                                          N = 2 * int64_t{r.desc.knn} + 1,
+                                          N = std::max<int64_t>(2 * r.desc.knn,
+                                                                static_cast<int64_t>(
+                                                                    std::cbrt(double(n_timed)))) +
+                                              1,
                                           heaps = (n + 255) / 256 * 256 * (N + r.desc.knn + 1) * 8;
                             EXPECT_EQ(h.held - before, map);
                             EXPECT_LE(h.peak - before,

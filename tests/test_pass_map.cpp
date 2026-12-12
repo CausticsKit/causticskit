@@ -508,10 +508,10 @@ TEST(PhotonMap, KnnRadiusIsTheKnnthNeighbour) {
 }
 
 // Each deposit's radius and h against brute force of knn.h's rule [CJ02 7.1; Sil86 2.10]: of a
-// timed one's N = 2 Np + 1 nearest timed deposits within max_radius, itself included, the Np + 1
-// nearest in time (then in distance) among their images about its time; r reaches the farthest
-// of those, and h is the last's time difference, at most 1. Any other, or one finding fewer than
-// Np + 1: Knn's radius over all deposits, and h = 1.
+// timed one's N = max(2 Np, cube root of the timed count) + 1 nearest timed deposits within
+// max_radius, itself included, the Np + 1 nearest in time (then in distance) among their images
+// about its time; r reaches the farthest of those, and h is the last's time difference, at most
+// 1. Any other, or one finding fewer than Np + 1: Knn's radius over all deposits, and h = 1.
 // Positions are untied, so the walk's order does not matter; half the times step by 1/8.
 TEST(PhotonMap, TimeWidthsAreBruteForce) {
     Device d = new_device();
@@ -532,7 +532,13 @@ TEST(PhotonMap, TimeWidthsAreBruteForce) {
             ASSERT_TRUE(cskPhotonMapBuild(map.get(), p.get(), &r));
             Built const b(map.get());
             auto const timed = [&](uint32_t j) { return in.times[b.records[j].index].h < 1.0f; };
-            std::size_t const N = 2 * np + 1;
+            uint32_t n_timed = 0;
+            for (uint32_t j = 0; j < b.nodes.size(); ++j)
+                n_timed += timed(j);
+            std::size_t const N =
+                std::max<std::size_t>(2 * np,
+                                      static_cast<std::size_t>(std::cbrt(double(n_timed)))) +
+                1;
             for (uint32_t i = 0; i < b.nodes.size(); i += 7) {
                 std::vector<std::pair<float, float>> nb; // d2, t
                 for (uint32_t j = 0; j < b.nodes.size(); ++j) {

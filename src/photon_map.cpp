@@ -318,7 +318,7 @@ void radii(CSKDeviceImpl* d, PhotonNode* p, PhotonTime* times, uint32_t n, uint3
             knn_radii(d, p, n, knn, cap2);
         return;
     }
-    uint64_t const N = time_neighbours(knn), kept = uint64_t{knn} + 1;
+    uint64_t const N = time_neighbours(knn, n_timed), kept = uint64_t{knn} + 1;
     uint64_t const room = std::min<uint64_t>(N, n_timed); // n_timed at most found
     for_chunks(d, n, kChunk, [&](uint32_t lo, uint32_t hi) {
         Buffer<float> heap(d);
