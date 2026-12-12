@@ -127,9 +127,9 @@ csk::PhotonMap map(cpu_dev, md);
 map.build(pass, csk::Radius::knn(16, scene_radius));
 gmap.upload(map);
 params.photons = gmap.photons<csk::RgbPhoton>();      // in the launch params
-// xpu: after gmap.build(deposits, ...) on one GPU, its map copied to the others and the CPU
-other_gmap.copy_from(gmap);                           // another GPU device's map
-gmap.download(map);                                   // as a CPU build of it
+// xpu: after gmap.build(deposits, ...) or gbeams.build(beams) on one GPU, copied to the others and the CPU
+other_gmap.copy_from(gmap); other_gbeams.copy_from(gbeams); // another GPU device's maps
+gmap.download(map); gbeams.download(beam_map);        // as a CPU build of each
 ```
 
 **Device side** (`tests/optix_link_raygen.cu`, `optix_link_hit.cu`, `optix_klist.cu`, whose

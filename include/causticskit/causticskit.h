@@ -563,6 +563,13 @@ CSK_API bool cskBeamMapBuildArrays(CSKBeamMap map, const CSKGpuBeamArrays* array
 /* GPU. Copies a CPU beam map and builds its pieces and structure; at its generation, no CUDA
    call. */
 CSK_API bool cskBeamMapUpload(CSKBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
+/* GPU. Copies the map's beams into a CPU map, which cuts and builds them as a CPU build would,
+   under the map's pixel footprint and at its generation. */
+CSK_API bool cskBeamMapDownload(CSKBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
+/* GPU. As Upload, from another GPU map of any GPU device, by unified addressing; xpu builds on one
+   GPU and copies to the others. No work runs on `from`'s device, and a failure leaves `from` as
+   it was. */
+CSK_API bool cskBeamMapCopyFrom(CSKBeamMap map, CSKBeamMap from) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------ pairs, picks */
 

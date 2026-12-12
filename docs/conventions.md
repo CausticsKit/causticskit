@@ -210,7 +210,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
   return: `cskNewPhotonDeposits`, `cskNewBeamDeposits`, `cskNewCullMask`, the uploads, the
   builds, a CPU `Knn` build's `knn_device`, `cskGuideCollect`, `cskGuideUpdate` and `Reset` (for
-  the table's integral), `cskPhotonMapDownload` and `CopyFrom`, both stores' Compact and
+  the table's integral), both maps' Download and CopyFrom, both stores' Compact and
   Download, and each search of `cskPhotonMapFindPairs` and `cskBeamMapFindPairs`, for its
   pairs' count. `cskGuideDiscard`, both stores' Clear, `cskCullMaskClear` and
   `cskPhotonMapPick` queue their work and return, but for a map's first OptiX pick,

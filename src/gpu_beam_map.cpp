@@ -21,12 +21,11 @@ GpuBeamMap::GpuBeamMap(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
         desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;
 }
 
-void GpuBeamMap::upload(CSKBeamMapData const& m) {
+void GpuBeamMap::take(CSKBeamMapData const& m, char const* what) {
     if (m.generation == data_.generation)
         return; // no CUDA call
     csk::detail::Scope const scope(*device->gpu);
     clear(); // a failure leaves no generation, so the next upload copies
-    char const* const what = "cskBeamMapUpload";
     csk::detail::GpuMap::check_capacity(*device->gpu, desc_, what, "beams",
                                         m.count); // pieces >= beams
     MapDesc copy = desc_;
@@ -49,6 +48,33 @@ void GpuBeamMap::upload(CSKBeamMapData const& m) {
              map_.accel.handle(),
              desc_.accel == CSK_GPU_ACCEL_NONE ? nullptr : pieces_.get(),
              m.pixel_footprint};
+}
+
+// The beams, records and times read back; the CPU's pieces and BVH are not the GPU's (beam_cut.h's
+// widths, Embree's nodes), so the CPU map makes its own.
+void GpuBeamMap::download(CpuBeamMap& cpu) const {
+#if CSK_ENABLE_BEAMS
+    if (cpu.data().generation == data_.generation)
+        return; // as an upload: no CUDA call
+    Scope const scope(*device->gpu);
+    try {
+        uint32_t const n = data_.count, rb = data_.record_bytes;
+        CpuBeamMap::Arrays const a = cpu.receive(n, rb, data_.times != nullptr);
+        if (n) {
+            read_back(device, a.headers, data_.headers, n * sizeof(csk::beam::Header));
+            if (rb)
+                read_back(device, a.records, data_.records, std::size_t{n} * rb);
+            if (data_.times)
+                read_back(device, a.times, data_.times, n * sizeof(PhotonTime));
+        }
+        cpu.take(data_.pixel_footprint, data_.generation);
+    } catch (...) {
+        cpu.clear();
+        throw;
+    }
+#else
+    (void)cpu; // no map exists
+#endif
 }
 
 // The structure over the n beams' pieces, cut on the device (beam_cut.h) 8 widths long: the

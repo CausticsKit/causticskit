@@ -116,6 +116,13 @@ TEST(Device, GpuNeedsTheGpuRuntime) {
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
     EXPECT_FALSE(cskPhotonMapFindPairs(map.get(), nullptr, nullptr, nullptr, nullptr));
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    if (d.supports("beams")) {
+        csk::BeamMap const beams_map(d);
+        EXPECT_FALSE(cskBeamMapDownload(beams_map.get(), nullptr));
+        EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+        EXPECT_FALSE(cskBeamMapCopyFrom(beams_map.get(), beams_map.get()));
+        EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
+    }
     EXPECT_EQ(cskNewGpuPairs(d.get(), 1), nullptr);
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_OPERATION);
 }
