@@ -57,9 +57,12 @@ csk::gather(view, csk::Query{x}, csk::Kernel::Cone, [&](uint32_t i, float w) {
 - `gpu.cu`: tier 1 on the GPU, with no photon on the host.
 
 The pages cover the rest: [caustics in a path tracer](docs/path-tracer.md) and [in
-media](docs/beams.md); [tier 3, guided emission](docs/tier3-guided.md); [tier 4, the hybrid
-with path tracing](docs/tier4-hybrid.md); [SPPM](docs/sppm.md); [tier 5, volumes, motion
-blur and the GPU](docs/tier5-extras.md). [Conventions](docs/conventions.md) says what the
+media](docs/beams.md); [VCM](docs/vcm.md), [UPBP](docs/upbp.md) and [Metropolis photon
+tracing](docs/metropolis.md) hosts; [maps across devices](docs/xpu.md), [per-query
+radii](docs/radii.md), [spectral photons](docs/spectral.md) and [interactive
+rendering](docs/interactive.md); [tier 3, guided emission](docs/tier3-guided.md); [tier 4,
+the hybrid with path tracing](docs/tier4-hybrid.md); [SPPM](docs/sppm.md); [tier 5, volumes,
+motion blur and the GPU](docs/tier5-extras.md). [Conventions](docs/conventions.md) says what the
 numbers mean and what a host owes; [references](docs/references.md) lists the cited sources.
 `tests/cskref` gates each tier statistically against exact caustics or path tracing (`ctest
 -L consistency`).
