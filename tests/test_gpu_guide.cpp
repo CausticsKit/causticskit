@@ -724,6 +724,31 @@ TEST(GpuGuide, BuildsAsTheCpuDoes) {
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
+// GuideDesc::caster_free builds on a GPU the guide of the desc a host writes by hand: both copies
+// are the CPU guide's, bit for bit (Guide.CasterFreeIsTheHandBuiltDesc).
+TEST(GpuGuide, CasterFreeIsTheHandBuiltDesc) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    csk::Device cpu(csk::DeviceDesc::defaults());
+    Stream s;
+    csk::Device const gdev = on(s);
+    std::vector<float> const w{1.0f, 0.0f, 2.5f, 5.0f};
+    std::vector<CSKEmitter> const em{{0, 0}, {1, 0}, {2, 0}, {3, 0}};
+    CSKCaster const sphere{csk::kNone, {0.0f, 0.0f, 0.0f}, std::numeric_limits<float>::infinity()};
+    csk::GuideDesc const by_hand = csk::GuideDesc::pairs(em.data(), 4, &sphere, 1, w.data(), 8);
+    csk::Guide want(cpu);
+    ASSERT_TRUE(want.build(by_hand));
+    for (bool named : {true, false}) {
+        SCOPED_TRACE(testing::Message() << "named " << named);
+        csk::Guide gg(gdev);
+        ASSERT_TRUE(gg.build(named ? csk::GuideDesc::caster_free(w.data(), 4, 8) : by_hand));
+        CSKGuideData const d = data(gg), h = data(want);
+        EXPECT_EQ(d.n_feedback, h.n_feedback);
+        same_emission(d, h);
+    }
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
 // With a CUDA error of the host's pending (causticskit.h's head), a collect with tables and
 // channels does nothing and fails with CSK_ERROR_DEVICE, leaving it pending, so the credits stay
 // for the next; with no channels it makes no CUDA call (cskGuideCollect; no tables:

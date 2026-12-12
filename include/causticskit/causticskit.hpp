@@ -545,6 +545,17 @@ struct GuideDesc : CSKGuideDesc {
         g.tile_res = tile_res;
         return g;
     }
+    // Pairs without casters (CSKCaster), lights 0 to n_lights - 1 weighed by light_weights, e.g.
+    // their powers. The desc points at the weights alone.
+    static GuideDesc caster_free(float const* light_weights, uint32_t n_lights,
+                                 uint32_t tile_res = 16) {
+        GuideDesc g;
+        g.kind = CSK_GUIDE_PAIRS;
+        g.n_emitters = n_lights;
+        g.weights = light_weights;
+        g.tile_res = tile_res;
+        return g;
+    }
     // Lights in proportion to their powers [Jen96].
     static GuideDesc power(CSKEmitter const* emitters, uint32_t n_emitters, float const* powers) {
         GuideDesc g;

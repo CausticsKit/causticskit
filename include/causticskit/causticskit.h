@@ -729,7 +729,7 @@ typedef struct CSKEmitter {
    [CK20 eq. 5] is 1 / sqrt(pi x density x the host's pdf), per solid angle a cone_spread, per
    area (an infinite light's point) a cone_radius. With id 0xFFFFFFFF (csk::kNone) as the only
    caster and each light's power as its weight, the guide needs no casters and its first pass
-   is Power's. */
+   is Power's: a Pairs desc with no casters (csk::GuideDesc::caster_free). */
 typedef struct CSKCaster {
     uint32_t id; /* the host's id, which a Pairs photon's first hit must be; 0xFFFFFFFF: any, for
                     the only caster, as an infinite radius is */
@@ -740,9 +740,11 @@ typedef struct CSKCaster {
 typedef struct CSKGuideDesc {
     uint32_t size;
     CSKGuideKind kind;
-    const CSKEmitter* emitters;
+    const CSKEmitter* emitters; /* NULL: emitter e is light e, not infinite */
     uint32_t n_emitters;
     const CSKCaster* casters; /* Pairs */
+    /* Pairs; 0, with casters NULL: one caster of id 0xFFFFFFFF and infinite radius, the guide
+       without casters */
     uint32_t n_casters;
     /* Pairs: a prior weight per (emitter, caster), emitter-major, e.g. from
        csk::guide::ck20_prior; a pair whose share is 0 in float is left out of
