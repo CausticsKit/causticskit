@@ -19,6 +19,7 @@ GpuBeamMap::GpuBeamMap(CSKDeviceImpl* d, CSKBeamMapDesc const& desc)
     // cskBeamMapFindPairs' any-hit (optix_pairs.cu)
     if (desc_.geometry_flags == CSK_GPU_GEOMETRY_FLAGS_DEFAULT)
         desc_.geometry_flags = OPTIX_GEOMETRY_FLAG_REQUIRE_SINGLE_ANYHIT_CALL;
+    data_.pixel_footprint = footprint_;
 }
 
 void GpuBeamMap::take(CSKBeamMapData const& m, char const* what) {
@@ -238,6 +239,7 @@ void GpuBeamMap::clear() noexcept {
     tree_.reset();
     n_pieces_ = 0;
     data_ = {};
+    data_.pixel_footprint = footprint_;
 }
 
 } // namespace detail

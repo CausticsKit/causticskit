@@ -2742,11 +2742,11 @@ TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
     csk::BeamMap const cpu(dev);
     for (CSKBeamMap other : {static_cast<CSKBeamMap>(nullptr), g.get(), cpu.get()}) {
         EXPECT_EQ(cskBeamMapDownload(g.get(), other), other == cpu.get());
-        EXPECT_EQ(with_optix.error(), other == cpu.get() ? CSK_ERROR_NONE
-                                                         : CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(with_optix.error(),
+                  other == cpu.get() ? CSK_ERROR_NONE : CSK_ERROR_INVALID_ARGUMENT);
         EXPECT_EQ(cskBeamMapCopyFrom(g.get(), other), other == g.get());
-        EXPECT_EQ(with_optix.error(), other == g.get() ? CSK_ERROR_NONE
-                                                       : CSK_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(with_optix.error(),
+                  other == g.get() ? CSK_ERROR_NONE : CSK_ERROR_INVALID_ARGUMENT);
     }
     EXPECT_FALSE(cskBeamMapDownload(cpu.get(), nullptr));
     EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_OPERATION);
@@ -3055,7 +3055,7 @@ std::array<float, 4> footprint_of(csk::BeamMap const& m) {
 
 constexpr CSKPixelFootprint kFootprint{{0.5f, 0.5f, -2.0f}, 0.01f};
 
-template <class T> std::vector<T> field(std::vector<Appended> const& w, T Appended::*f) {
+template <class T> std::vector<T> field(std::vector<Appended> const& w, T Appended::* f) {
     std::vector<T> v;
     for (Appended const& a : w)
         v.push_back(a.*f);
@@ -3103,9 +3103,9 @@ csk::BeamMap cpu_beams(csk::Device const& d, std::vector<Appended> const& w, boo
 // for byte and the CPU's own pieces and BVH, so its gathers visit what the CPU build's do, bit for
 // bit, at the GPU map's generation and pixel footprint, which a CPU map of another keeps until its
 // next build; for maps uploaded, built over arrays or over a store, timed or not, under every
-// accel, without the GPU device's memory. An upload of it back and a second download make no CUDA
-// call. A failure (the CPU device's budget) leaves the CPU map empty, its bytes returned; an empty
-// GPU map downloads as one.
+// accel, without the GPU device's memory, each adding its beams to the CPU device's stats. An
+// upload of it back and a second download make no CUDA call. A failure (the CPU device's budget)
+// leaves the CPU map empty, its bytes returned; an empty GPU map downloads as one.
 TEST(GpuBeamMap, DownloadsAsTheCpuBuildsIt) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -3118,9 +3118,10 @@ TEST(GpuBeamMap, DownloadsAsTheCpuBuildsIt) {
     std::vector<BeamQueryRecord> const qs = beam_query_records(400);
     auto const check = [&](csk::BeamMap& g, csk::BeamMap const& want) {
         csk::BeamMap c(dev); // of no footprint
-        double const held = gd.stat("memory.bytes");
+        double const held = gd.stat("memory.bytes"), beams = dev.stat("beam_map.beams");
         ASSERT_TRUE(g.download(c));
         EXPECT_EQ(gd.stat("memory.bytes"), held);
+        EXPECT_EQ(dev.stat("beam_map.beams") - beams, double(want.size()));
         EXPECT_EQ(c.generation(), g.generation());
         EXPECT_EQ(c.size(), want.size());
         EXPECT_EQ(beam_bytes(c), beam_bytes(want));
@@ -3132,6 +3133,7 @@ TEST(GpuBeamMap, DownloadsAsTheCpuBuildsIt) {
         EXPECT_TRUE(g.upload(c));
         EXPECT_TRUE(g.download(c));
         EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+        EXPECT_EQ(dev.stat("beam_map.beams") - beams, double(want.size()));
     };
     for (int k = 0; k < 3; ++k) {
         csk::BeamMap const m = cpu_beams(dev, n, k == 1, k == 2 ? kFootprint : CSKPixelFootprint{});
@@ -3163,6 +3165,8 @@ TEST(GpuBeamMap, DownloadsAsTheCpuBuildsIt) {
                 ASSERT_TRUE(over_store ? g.build(store) : g.build(a.arrays()));
                 check(g, want);
             }
+            g.clear(); // back to the desc's footprint
+            EXPECT_EQ(footprint_of(g), footprint_of(want));
         }
     }
 
@@ -3231,8 +3235,8 @@ TEST(GpuBeamMap, EachDownloadRefusalLeavesItEmpty) {
             },
             gd.get());
         EXPECT_GT(sites, 5);
-        for (char const* site : {"beam map: beams", "beam map: records", "beam map: times",
-                                 "beam pieces", "beam BVH"})
+        for (char const* site :
+             {"beam map: beams", "beam map: records", "beam map: times", "beam pieces", "beam BVH"})
             EXPECT_TRUE(res.reached(site)) << site;
         EXPECT_EQ(c.size(), n);
         EXPECT_EQ(d.stat("memory.bytes"), static_cast<double>(res.net.load()));
@@ -3247,7 +3251,7 @@ TEST(GpuBeamMap, EachDownloadRefusalLeavesItEmpty) {
 // the device (timed, under a footprint) or uploaded; its finds are the other's and it downloads as
 // the other does. A second copy makes no CUDA call. Its memory is its own device's: the copy asks
 // the other's for none, so it succeeds at the other's budget, while its own budget's refusal leaves
-// it empty and the other as it was.
+// it empty and the other as it was. A copy of an empty map empties it, at generation 0.
 TEST(GpuBeamMap, CopiesAnotherGpusMap) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
@@ -3276,8 +3280,8 @@ TEST(GpuBeamMap, CopiesAnotherGpusMap) {
             ASSERT_TRUE(wf.ok);
             EXPECT_GT(wf.pairs.size(), nq);
             for (CSKGpuAccel accel : kAccels) {
-                SCOPED_TRACE(testing::Message() << "built " << built << ", from " << from_accel
-                                                << " to " << accel);
+                SCOPED_TRACE(testing::Message()
+                             << "built " << built << ", from " << from_accel << " to " << accel);
                 csk::BeamMap g(here, with<csk::BeamMapDesc>(accel));
                 double const held = there.stat("memory.bytes");
                 ASSERT_TRUE(g.copy_from(from));
@@ -3321,6 +3325,12 @@ TEST(GpuBeamMap, CopiesAnotherGpusMap) {
     ASSERT_TRUE(here.set_memory_budget(0));
     ASSERT_TRUE(g.copy_from(from));
     EXPECT_EQ(beam_bytes(g, true), bytes);
+    csk::BeamMap const empty(there);
+    ASSERT_TRUE(g.copy_from(empty));
+    EXPECT_EQ(g.size(), 0u);
+    EXPECT_EQ(g.generation(), 0u);
+    EXPECT_EQ(g.handle(), 0u);
+    EXPECT_EQ(here.stat("memory.bytes"), 0.0);
     EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
@@ -3351,16 +3361,17 @@ TEST(GpuBeamMap, EachCopyRefusalLeavesItEmpty) {
         // the headers, records and times; the cut's counts, offsets and scratch, the pieces and
         // their boxes; then NONE's centres, kd order, tree and pieces, or each structure's temp
         // and output and an IAS's instance
-        EXPECT_EQ(each_refusal(h, here, [&] { return g.copy_from(from); },
-                               [&] {
-                                   EXPECT_EQ(g.size(), 0u);
-                                   EXPECT_EQ(g.generation(), 0u);
-                                   EXPECT_EQ(g.handle(), 0u);
-                                   EXPECT_EQ(h.held, 0);
-                                   EXPECT_EQ(here.stat("memory.bytes"), 0.0);
-                                   EXPECT_EQ(from.size(), n);
-                                   EXPECT_EQ(beam_bytes(from, true), bytes);
-                               }),
+        EXPECT_EQ(each_refusal(
+                      h, here, [&] { return g.copy_from(from); },
+                      [&] {
+                          EXPECT_EQ(g.size(), 0u);
+                          EXPECT_EQ(g.generation(), 0u);
+                          EXPECT_EQ(g.handle(), 0u);
+                          EXPECT_EQ(h.held, 0);
+                          EXPECT_EQ(here.stat("memory.bytes"), 0.0);
+                          EXPECT_EQ(from.size(), n);
+                          EXPECT_EQ(beam_bytes(from, true), bytes);
+                      }),
                   accel == CSK_GPU_ACCEL_NONE  ? 12
                   : accel == CSK_GPU_ACCEL_GAS ? 10
                                                : 13);
@@ -3391,10 +3402,10 @@ TEST(GpuBeamMap, TwoGpusCopyEachOthersMap) {
     for (int i = 0; i < 2; ++i) {
         ASSERT_EQ(cudaSetDevice(i), cudaSuccess);
         g[i] = gpu_device(optix[i].context, nullptr, i);
-        built[i] = csk::BeamMap(g[i], with<csk::BeamMapDesc>(i ? CSK_GPU_ACCEL_NONE
-                                                                : CSK_GPU_ACCEL_GAS));
-        copied[i] = csk::BeamMap(g[i], with<csk::BeamMapDesc>(i ? CSK_GPU_ACCEL_GAS
-                                                                 : CSK_GPU_ACCEL_NONE));
+        built[i] =
+            csk::BeamMap(g[i], with<csk::BeamMapDesc>(i ? CSK_GPU_ACCEL_NONE : CSK_GPU_ACCEL_GAS));
+        copied[i] =
+            csk::BeamMap(g[i], with<csk::BeamMapDesc>(i ? CSK_GPU_ACCEL_GAS : CSK_GPU_ACCEL_NONE));
         ASSERT_TRUE(built[i].upload(m));
     }
     for (int i = 0; i < 2; ++i) {
@@ -3406,8 +3417,7 @@ TEST(GpuBeamMap, TwoGpusCopyEachOthersMap) {
         ASSERT_EQ(cudaSetDevice(i), cudaSuccess); // the queries' and the found pairs' device
         DeviceArray<BeamQueryRecord> const dq(qr);
         csk::GpuPairs p(g[i]);
-        Found const f =
-            find(copied[i], beam_queries(&dq.get()->q, sizeof(BeamQueryRecord), nq), p);
+        Found const f = find(copied[i], beam_queries(&dq.get()->q, sizeof(BeamQueryRecord), nq), p);
         ASSERT_TRUE(f.ok);
         EXPECT_EQ(f.pairs, want);
         csk::BeamMap c(dev);

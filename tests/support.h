@@ -213,6 +213,9 @@ int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused
         r.refuse = 0;
         char const* m = nullptr;
         CSKError const e = cskDeviceGetError(errors, &m);
+        if (errors != d) { // none on the wrong device
+            EXPECT_EQ(cskDeviceGetError(d, nullptr), CSK_ERROR_NONE);
+        }
         if (r.calls < k) {
             EXPECT_TRUE(ok) << "with no reservation refused";
             EXPECT_EQ(e, CSK_ERROR_NONE) << m;
