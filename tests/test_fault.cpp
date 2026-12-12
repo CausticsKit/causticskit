@@ -263,10 +263,21 @@ TEST(Deposits, RefusedRunTableReturnsItsBytes) {
 // ------------------------------------------------- each allocation of a call, in turn
 // Each bound counts the library's own allocations, which happen under every STL; a comment
 // names those an STL may add.
+class EveryNew : public testing::Test {
+  protected:
+    void SetUp() override {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+        // MSVC's checked iterators, a Debug build's default, allocate a proxy even in container
+        // constructors the STL declares noexcept (an empty or moved-into vector, an unordered_map's
+        // buckets), so a failed new there calls std::terminate.
+        GTEST_SKIP() << "MSVC's checked iterators";
+#endif
+    }
+};
 
 // cskNewDevice: null, its error kept for cskDeviceGetError(NULL) (causticskit.h), the
 // default backend's arena included.
-TEST(EveryNew, NewDevice) {
+TEST_F(EveryNew, NewDevice) {
     CSKDeviceDesc desc;
     cskDeviceDescInit(&desc);
     long const sites = each_new([&](long k, bool persistent) {
@@ -287,7 +298,7 @@ TEST(EveryNew, NewDevice) {
 }
 
 // Each object's creation: null with the error set. MSVC's map adds a pass's sentinel.
-TEST(EveryNew, NewObjects) {
+TEST_F(EveryNew, NewObjects) {
     auto const created = [](auto make, auto release, bool ours = true) {
         struct O {
             CSKDevice d;
@@ -329,7 +340,7 @@ TEST(EveryNew, NewObjects) {
 // append returns false and every later one too, holding only what it held (causticskit.h)
 // until take() throws. The append's block 0 sorts before the held deposits' block 1, so take()
 // chains past the block a failure left empty.
-TEST(EveryNew, DepositsAppend) {
+TEST_F(EveryNew, DepositsAppend) {
     std::vector<CSKPhotonHeader> const h(3000);
     // Lifted, or the bytes of both appends: a 16-byte segment header each, 24 bytes a deposit.
     for (int64_t const budget : {0, 2 * 16 + 3100 * 24}) {
@@ -365,7 +376,7 @@ TEST(EveryNew, DepositsAppend) {
 
 // A failed build: false, the map empty and the pass's deposits taken (cskPhotonMapBuild).
 // Knn over timed deposits with records, and Global over enough for the wide splits.
-TEST(EveryNew, PhotonMapBuild) {
+TEST_F(EveryNew, PhotonMapBuild) {
     for (uint32_t const n : {5000u, (1u << 17) + 1}) {
         bool const timed = n == 5000;
         csktest::Rng rng{n};
@@ -414,7 +425,7 @@ TEST(EveryNew, PhotonMapBuild) {
 }
 
 // A failed build: false and the guide empty (cskGuideBuild). Power, and Pairs.
-TEST(EveryNew, GuideBuild) {
+TEST_F(EveryNew, GuideBuild) {
     CSKEmitter const emitters[2] = {{0, 0}, {1, 1}};
     CSKCaster const casters[2] = {{7, {0.0f, 0.0f, 0.0f}, 1.0f}, {8, {2.0f, 0.0f, 0.0f}, 0.5f}};
     float const weights[4] = {1.0f, 2.0f, 3.0f, 4.0f};
@@ -443,7 +454,7 @@ TEST(EveryNew, GuideBuild) {
 
 #if CSK_ENABLE_BEAMS
 // A failed build: false, the map empty and the pass's deposits taken (cskBeamMapBuild), timed
-// so its widths are swept too. The BVH builds on Embree's tasking, so the map takes a host
+// so the join's times are swept too. The BVH builds on Embree's tasking, so the map takes a host
 // device of one thread (CSKBeamMapDesc.rtc_device; Embree rtcNewDevice "threads=1"), whose
 // allocations the countdown sees only if they all come from the calling thread. Embree
 // reports its own failures to the device's error function [Emb rtcSetDeviceErrorFunction];
@@ -451,7 +462,7 @@ TEST(EveryNew, GuideBuild) {
 // after them, and after one (kernels/common/alloc.h ThreadLocal2::bind, whose join() fails
 // once it has bound) leaves the thread's allocator cache on the freed scene, which a later
 // build on that thread reads. So each trial runs on a thread of its own.
-TEST(EveryNew, BeamMapBuild) {
+TEST_F(EveryNew, BeamMapBuild) {
     uint32_t const n = 2000;
     csktest::Rng rng{n};
     std::vector<CSKBeamHeader> h(n);
@@ -520,7 +531,10 @@ TEST(EveryNew, BeamMapBuild) {
         }).join();
         return hit;
     });
-    EXPECT_GE(sites, 7); // the library's: Embree's own may come from another runtime's new
+    // The library's: the join's headers and times, the pieces' offsets and the pieces; not the
+    // primitives, 32-byte aligned, whose aligned new this file doesn't replace. Embree's count
+    // too where they reach this file's new, as a Linux shared object's do and a DLL's don't.
+    EXPECT_GE(sites, 4);
     rtcReleaseDevice(rtc);
 }
 #endif
