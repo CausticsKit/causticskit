@@ -30,9 +30,12 @@ its own path's wavelengths.
    the estimate's normalisation for the window is the host's (unsourced).
 5. **RGB at deposit.** An RGB record (`csk::RgbPhoton`) serves every lookup [Wil14 §4.2], but
    multiplies the receiver's f and the path's throughput in RGB, exact only where they are
-   constant within each channel. At a path's first dispersive surface Cycles samples λ, making
-   the path monochromatic, and multiplies its RGB throughput by rgb(λ) / p(λ), once
-   (`update_path_throughput_for_dispersion`, `intern/cycles/kernel/integrator/path_state.h` at
-   blender/blender 19b49268): its photon stays an `RgbPhoton`.
+   constant within each channel. Cycles samples one λ at a path's first dispersive surface and
+   multiplies its throughput by rgb(λ) / p(λ), once (`update_path_throughput_for_dispersion`,
+   `intern/cycles/kernel/integrator/path_state.h` at blender/blender 19b49268): its photon stays
+   an `RgbPhoton`. Sampling an RGB channel c there instead keeps only channel c of the
+   throughput, over p(c); a camera path that did sees only channel c of each photon, as a lookup
+   keeps only photons near the path's wavelength [Šik25 §2.4]: its pick weighs c's flux, c as
+   `csk::optix::pick`'s host word.
 
 The check: [path-tracer.md](path-tracer.md)'s, per channel, with a dispersive caster.

@@ -54,8 +54,9 @@ template <std::size_t N> struct SpectralBeam {
 // colour space's for RGB, its own for a pass's wavelengths. Where photons have their own
 // wavelengths, fixed weights (the mean, say) still pick without bias; a luminance at each
 // photon's is the host's own pick weight, a callable of its record. A GPU pick's CSKRecordEnergy
-// holds 4 weights; past 4 samples, csk::pick or csk::optix::pick with RecordLuminance weighs every
-// one, as a pick's weight must be > 0 wherever flux is: 4 of 8 bias it.
+// holds 4 weights; past 4 samples, csk::pick with FluxLuminance or csk::optix::pick with
+// RecordLuminance weighs every one, as a pick's weight must be > 0 wherever flux is: 4 of 8 can
+// bias it.
 template <class S> struct BasicLuminance {
     S w;
     CSK_HD float operator()(S const& c) const { return dot(w, c); }
