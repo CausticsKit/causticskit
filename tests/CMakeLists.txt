@@ -107,6 +107,11 @@ if(CAUSTICSKIT_ENABLE_GPU)
         # would skip.
         set(_csk_env ENVIRONMENT_MODIFICATION "ASAN_OPTIONS=string_append::protect_shadow_gap=0")
     endif()
+    # optix_stubs.h includes <windows.h>, whose min and max are macros; the CRT deprecates getenv.
+    set(_csk_win_defs)
+    if(WIN32)
+        set(_csk_win_defs NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    endif()
     set(_csk_tests csk_gpu_tests csk_gpu_fault_tests)
     add_executable(csk_gpu_tests test_gpu_beams.cpp test_gpu_cull.cpp test_gpu_device.cpp
                                  test_gpu_deposits.cpp test_gpu_guide.cpp test_gpu_maps.cpp
@@ -130,6 +135,7 @@ if(CAUSTICSKIT_ENABLE_GPU)
     foreach(t IN LISTS _csk_tests)
         target_link_libraries(${t} PRIVATE CausticsKit::gpu CUDA::cuda_driver ${CMAKE_DL_LIBS}
                                            GTest::gtest_main csk_options)
+        target_compile_definitions(${t} PRIVATE ${_csk_win_defs})
         gtest_discover_tests(${t} DISCOVERY_MODE PRE_TEST PROPERTIES LABELS gpu ${_csk_env})
     endforeach()
 
@@ -146,6 +152,7 @@ if(CAUSTICSKIT_ENABLE_GPU)
         set_target_properties(csk_optix_tests PROPERTIES
             CUDA_ARCHITECTURES "${CAUSTICSKIT_CUDA_ARCHITECTURES}")
         target_compile_features(csk_optix_tests PRIVATE cxx_std_20)
+        target_compile_definitions(csk_optix_tests PRIVATE ${_csk_win_defs})
         # The kd walk's plain kernel, under the CPU's arithmetic.
         set_source_files_properties(kd_walk_kernel.cu PROPERTIES COMPILE_OPTIONS -fmad=false)
         foreach(ir link_raygen_fast link_hit_fast link_raygen_ieee link_hit_ieee beam_ieee
