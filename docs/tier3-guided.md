@@ -50,7 +50,10 @@ cone. This page covers them.
    - **No casters.** With one caster of infinite radius, skip `aim` and `aim_infinite`: emit
      as Power does, your own `SampleLe` taking `l.u_point` and `l.u_dir`, and divide by
      `l.density` in place of Power's pmf. Each tile is then a histogram over the light's own
-     sampling [FG+ 4.1].
+     sampling [FG+ 4.1]. `sample` warps `u_dir` alone, so pass `l.u_dir` to the input that sets
+     the light's direction, which can differ by light type (pbrt-v4's `SampleLe`, lights.cpp,
+     takes it from `u2` for an area light and from `u1` for a point or spot light); else the
+     guide steers the wrong input.
    - **Aim's cone.** From outside the caster's sphere, `aim` maps the cell's sample into
      the cone the sphere subtends, preserving solid angle; from inside the sphere, into
      the whole sphere of directions (S0's case). `power_scale` is that solid angle over the
@@ -87,7 +90,8 @@ cone. This page covers them.
    `csk::optix::photon_intersection_seen` and `photon_anyhit(seen)`, whose `seen` takes
    (i, w, host). On nine scenes, the picked photon's credit alone tested better on the image
    (1.037x the GPU efficiency) and tied on the caustic (1.011x [0.997, 1.024]), and `seen`
-   adds 10-23% CPU time.
+   adds 10-23% CPU time. A gather's visitor or a kernel over a find's pairs credits each pair,
+   an atomic add each; the picked photon's credit alone takes one a query.
 
    ```cpp
    csk::Picked const k = csk::pick(view, q, kernel, weight, csk::AcceptAll{},

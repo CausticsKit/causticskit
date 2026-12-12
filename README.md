@@ -100,6 +100,13 @@ cmake --install build --prefix <dir>
 | `CAUSTICSKIT_BUILD_BENCHMARKS` | `OFF` | `csk_bench` (`bench/README.md`) |
 | `CAUSTICSKIT_ENABLE_SANITIZERS`, `_ENABLE_TSAN`, `_WARNINGS_AS_ERRORS` | `OFF` | ASan and UBSan, TSan, warnings as errors |
 
+On Linux, a build without CMake compiles against `<dir>/include` as C++17 (C99 for
+`causticskit.h` alone) and links the static runtime with the C++ compiler, as
+`CausticsKitTargets.cmake` exports it: `-L<dir>/lib -lcausticskit -ltbb -lembree4` (`lib64`
+where GNUInstallDirs picks it; `-ltbb` with TBB tasking or a TBB-built Embree, `-lembree4` with
+beams, the name as `CAUSTICSKIT_LIBRARY_NAME`), and in a GPU build
+`-lcudart -ldl -lrt -lpthread`, from the CUDA major it was built with.
+
 ## License
 
 Apache-2.0 OR MIT, at your option (`LICENSE-APACHE`, `LICENSE-MIT`).

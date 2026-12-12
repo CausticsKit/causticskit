@@ -336,11 +336,12 @@ CSK_API bool cskBeamDepositsDownload(CSKBeamDeposits deposits, CSKBeamDeposits i
    causticLookupRadius), and 0.80-1.15x that under Jen01c 5.2.3's, which needs display units. A
    cap prunes the search [Jen01c 2.3.4] and maintains the quality in dim regions [CJ02 7.1].
    Deposited: a radius of 0 is never found; NaN or negative fails the build. An infinite radius
-   is found by every query with r > 0. */
+   is found by every query with a finite r > 0. */
 typedef enum CSKRadiusPolicy {
     CSK_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
     CSK_RADIUS_GLOBAL,    /* csk::radius::global(r0, alpha, pass, dims) for every deposit */
-    CSK_RADIUS_PER_QUERY, /* none: each query's radius, which must be > 0 */
+    CSK_RADIUS_PER_QUERY, /* +inf: each query's radius, finite and > 0; otherwise a kd walk
+                             tests every deposit and finds none */
     CSK_RADIUS_DEPOSITED  /* the radius the host wrote at the deposit */
 } CSKRadiusPolicy;
 
