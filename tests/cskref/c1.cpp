@@ -12,7 +12,7 @@ namespace cskref {
 // C1 on tier 2, at alpha 2/3 and 1.
 int c1(Args args, char const* name, csk::Guide (*guide)(csk::Device const&, Scene const&)) {
     uint32_t const seeds = args.count(0, 16);
-    Scene const s;
+    Scene const s{};
     C1 const c(s);
     double mse[2][9] = {}; // after 1, 2, 4, ..., 256 passes
     csk::Device const dev = new_device();
