@@ -8,8 +8,10 @@ These are the places an integration goes wrong without a crash. Bracketed keys a
 
 The runtime keeps records as bytes and never reads them, and in the core only
 `csk::RecordLuminance` and `csk::FluxLuminance` (pick weights) and `csk::HgMedium` (a beam
-functor) read a flux. For the estimates below to give radiance, a deposit's flux is its
-photon's power when it lands:
+functor) read a flux. These and the records take RGB as a `Vec3f` or N spectral samples as a
+`csk::Spectrum<N>`: `csk::SpectralPassPhoton<N>` holds a flux at its pass's wavelengths,
+`csk::SpectralPhoton<N>` its own wavelengths too ([spectral.md](spectral.md)). For the
+estimates below to give radiance, a deposit's flux is its photon's power when it lands:
 
 - a light of power P emitting n photons gives each P / n [Jen01c eq. 2.1], n counting
   every photon the pass emitted, stored or not;
@@ -375,7 +377,7 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
     `((sigma_s * flux) * Tr) * c`, 1-3 ulps off on 24159-24277 of 52411 hits per
     channel. Across a branch's merge the order held, so a host that needs another
     implementation's bits can keep the flux multiply after the hit's branch;
-    `csk::HgMedium` multiplies within its block (`records.h`:83);
+    `csk::HgMedium` multiplies within its block (`records.h`:103);
   - given nvcc's PTX rather than OptiX-IR, OptiX compiled `div.approx(x, sqrt.approx(y))`
     differently with the sqrt in another block (16604 of 52411 hits differ). Give OptiX
     OptiX-IR.
