@@ -118,7 +118,7 @@ int sppm(Args args) {
     char const* const path = args.at(0, "sppm.pfm");
     uint32_t const seeds = args.count(1, 16);
     csk::Device const dev = new_device();
-    Scene const s;
+    Scene const s{};
     float const r0 = 0.15f;
     double worst = 0.0; // the styles' largest relative difference
     // Photon storing's radiance after n passes, empty if a build failed.

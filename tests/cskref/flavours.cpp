@@ -16,7 +16,7 @@ namespace cskref {
 int tier1_knn(Args args) {
     char const* const path = args.at(0, "tier1_knn.pfm");
     csk::Device const dev = new_device();
-    Scene const s;
+    Scene const s{};
     csk::Guide const guide = power_guide(dev, s.power());
     csk::PhotonMap map(dev);
     if (!guide || !map.build(trace(dev, guide.view(), s, 1u << 18, 1, 0), csk::Radius::per_query()))
@@ -55,7 +55,7 @@ int tier1_knn(Args args) {
 // the excess falls as 1/N (our derivation).
 int c1_klist(Args args) {
     uint32_t const seeds = args.count(0, 16);
-    Scene const s;
+    Scene const s{};
     C1 const c(s);
     auto const points = static_cast<uint32_t>(c.xs.size());
     float const f = s.albedo / csk::pi<float>;
