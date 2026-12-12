@@ -29,10 +29,12 @@ homogeneous media, with tier 4's MIS, on the GPU, and gates it against `volpath`
    `csk::beam::cull_distance(σ_cull, u)`, which divides T_c by the cull's survival
    e^(−σ_cull d_cam) [CK20 §6.2.2]. `u_width` draws one width between the pixel's
    (`w_pixel` or the map's `pixel_footprint`) and each beam's [CK20 §6.2.1].
-4. **What the path tracer keeps** (unsourced: CK20 is silent on beams' MIS). Without MIS, a
-   camera path that scattered in the medium drops the light it reaches through casters alone
-   (M S+ L), as path-tracer.md's D vertex does. With tier 4, a camera scatter starts its
-   chain, `csk::mis::scatter(phase_pdf)`, and each beam weighs W_p =
+4. **What the path tracer keeps** (CK20 is silent on beams' MIS; UPBP's weights [KGH14]
+   weigh beams against paths from each subpath's pdfs, GPUUPBP [MJ23]
+   kernel/pde/functs_bb1d.cuh:215-246; not compared here). Without MIS, a camera path that
+   scattered in the medium drops the light it reaches through casters alone (M S+ L), as
+   path-tracer.md's D vertex does. With tier 4, a camera scatter starts its chain,
+   `csk::mis::scatter(phase_pdf)`, and each beam weighs W_p =
    `csk::mis::photon_weight(pdf, light_pdf)`: pdf is f_p's of −h.dir, toward the beam's start,
    and `light_pdf` the photon's pl (`RgbBeam::light_pdf`, tier 4's step 1). The light the path
    reaches weighs W_l, as on surfaces.

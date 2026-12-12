@@ -195,16 +195,18 @@ struct FeedbackView {
     uint32_t n = 0;
 };
 
-// A credit in fixed point at 2^24, so sums do not depend on their order [CK20 5], rounded to the
-// nearest 2^-24 (detail::round_fixed): one of at most 2^-25 is lost, so a host scales its credits
-// up where they are that small (the fold's normalisation cancels any scale [CK20 5]). One of 2^40
-// or more, +Inf too, is clamped below it, where the cast is defined; a NaN or non-positive credit
-// adds nothing. 2^24: no source; a credit of 1/2 or more converts exactly.
+// A credit in fixed point at 2^32, FixedSum's (OpenMM's) scale, so sums do not depend on their
+// order [CK20 5], rounded to the nearest 2^-32 (detail::round_fixed): one of at most 2^-33 is lost.
+// One of 2^32 or more, +Inf too, is clamped below it, where the cast is defined; a NaN or
+// non-positive credit adds nothing. A cell's sum over a pass saturates at 2^64 - 1, 2^32 in host
+// units. A host scales its credits into range (the fold's normalisation cancels any scale
+// [CK20 5]). On S0, the tables stayed within L1 1e-3 of exact sums' for credits scaled by 1e-3 to
+// 1e9 at 2^32, and by 1 to 1e12 at 2^24: as wide a window, 8 binades higher.
 CSK_HD inline uint64_t quantize(float w) {
-    constexpr float kFix = 16777216.0f;
+    constexpr float kFix = 4294967296.0f;
     if (!(w > 0.0f))
         return 0;
-    return detail::round_fixed((detail::min)(w, 0x1.fffffep39f) * kFix);
+    return detail::round_fixed((detail::min)(w, 0x1.fffffep31f) * kFix);
 }
 
 // Any thread, during rendering.

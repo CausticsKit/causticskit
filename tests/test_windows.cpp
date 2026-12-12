@@ -30,5 +30,5 @@
 
 TEST(Headers, CompileAfterWindowsMacros) {
     EXPECT_EQ(csk::kernel_radius(2.0f, 1.0f), 1.0f);
-    EXPECT_EQ(csk::guide::quantize(0x1p41f), csk::guide::quantize(0x1p40f));
+    EXPECT_EQ(csk::guide::quantize(0x1p33f), csk::guide::quantize(0x1p32f));
 }

@@ -21,8 +21,10 @@ author and year name their work in place.
 | JO20 | Jarzynski, Olano. *Hash Functions for GPU Rendering*. JCGT 9(3), 2020 |
 | KD13 | Kaplanyan, Dachsbacher. *Adaptive Progressive Photon Mapping*. TOG 32(2), 2013 |
 | Kern23 | Kern, Brüll, Grosch. *Accelerating Photon Mapping for Hardware-Based Ray Tracing*. JCGT 12(1), 2023 |
+| KGH14 | Křivánek, Georgiev, Hachisuka, Vévoda, Šik, Nowrouzezahrai, Jarosz. *Unifying Points, Beams, and Paths in Volumetric Light Transport Simulation*. TOG 33(4), 2014 |
 | KZ11 | Knaus, Zwicker. *Progressive Photon Mapping: A Probabilistic Approach*. TOG 30(3), 2011 |
 | Mar19 | Marco, Guillén, Jarosz, Gutierrez, Jarabo. *Progressive Transient Photon Beams*. CGF 38(6), 2019; read as arXiv:1805.09562v1 |
+| MJ23 | Moonen, Jalba. *Efficient Hardware Acceleration of Robust Volumetric Light Transport Simulation*. CGF 42(6), 2023; its code, GPUUPBP: github.com/nolmoonen/gpuupbp at a2aa599 |
 | Nov18 | Novák, Georgiev, Hanika, Jarosz. *Monte Carlo Methods for Volumetric Light Transport Simulation*. CGF 37(2), 2018 |
 | PPB11 | Jarosz, Nowrouzezahrai, Thomas, Sloan, Zwicker. *Progressive Photon Beams*. TOG 30(6), 2011 |
 | Sik19 | Šik, Křivánek. *Implementing One-Click Caustics in Corona Renderer*. EGSR 2019, Industry Track |

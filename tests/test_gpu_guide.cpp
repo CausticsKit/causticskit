@@ -81,7 +81,7 @@ void same_emission(CSKGuideData const& d, CSKGuideData const& h) {
 }
 
 // n credits on both channels over the cells and past them, with what quantize takes apart:
-// nothing, negative, NaN, past 2^40, +inf.
+// nothing, negative, NaN, past 2^32, +inf.
 std::vector<Credit> credits(uint32_t cells, uint32_t n, uint32_t seed) {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(0.0f, 10.0f);
@@ -818,7 +818,7 @@ TEST(GpuGuide, CreditsAndCollectsSaturate) {
     if (cuda_devices() == 0)
         GTEST_SKIP() << "no CUDA device";
     uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
-    uint64_t const q = csk::guide::quantize(1e6f);
+    uint64_t const q = csk::guide::quantize(1e4f);
     auto const add = [&](uint64_t a, uint64_t b) { return a > top - b ? top : a + b; };
     csk::Device cpu(csk::DeviceDesc::defaults());
     csk::Guide const g = built(cpu);
@@ -827,11 +827,11 @@ TEST(GpuGuide, CreditsAndCollectsSaturate) {
     csk::Device const gdev = on(s);
     csk::Guide gg(gdev);
     ASSERT_TRUE(gg.upload(g));
-    // 8192 credits of 1e6 to each of cells 0-7; on the device, cells 0-3 start 1000 to 4000
+    // 8192 credits of 1e4 to each of cells 0-7; on the device, cells 0-3 start 1000 to 4000
     // credits below 2^64 - 1; on the host, the odd cells 0-15 one credit below it.
     std::vector<Credit> c(1u << 16);
     for (uint32_t k = 0; k < c.size(); ++k)
-        c[k] = {csk::guide::Channel::Surface, k % 8, 1e6f};
+        c[k] = {csk::guide::Channel::Surface, k % 8, 1e4f};
     std::vector<uint64_t> dev(n), host(n), want(n);
     for (uint32_t i = 0; i < 16; ++i) {
         dev[i] = i < 4 ? top - (i + 1) * 1000 * q : 0;

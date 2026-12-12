@@ -61,8 +61,9 @@ Phong) caster above a diffuse floor (`s1.h`).
    never path traced [Jen01c §2.4.3].
 
 With Pairs emission (tier 3), the pick's contribution also credits `ph.guide`. In a medium,
-a scatter's chain is `csk::mis::scatter(phase_pdf)`, against beams only: no source weighs
-volume points.
+a scatter's chain is `csk::mis::scatter(phase_pdf)`, against beams only. UPBP's weights
+[KGH14] also weigh volume points against paths and beams, from each subpath's pdfs (GPUUPBP
+[MJ23], kernel/pde/functs_pp.cuh:84-135); not compared here.
 
 ## Checks every new host runs first
 

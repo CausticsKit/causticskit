@@ -72,7 +72,8 @@ typedef struct CSKDeviceImpl* CSKDevice;
    cannot be read. GPU: the CUDA device's free memory less 225 MiB, plus what the device holds;
    refused where no more is free. 225 MiB is TensorFlow's MinSystemMemory below 2 GiB free
    (core/common_runtime/gpu/gpu_device.cc), here at any size: the driver, runtime and OptiX took
-   at most 36 MiB after the budget was read, on an RTX 4070 Laptop. A host with large device
+   at most 36 MiB after the budget was read, on an RTX 4070 Laptop, where TensorFlow's tier
+   for compute capability 8 (1536 MiB) would leave 1.3 GiB more unused. A host with large device
    allocations of its own makes them resident before it makes the device. */
 #define CSK_MEMORY_BUDGET_AUTO INT64_C(-1)
 
@@ -330,11 +331,12 @@ CSK_API bool cskBeamDepositsDownload(CSKBeamDeposits deposits, CSKBeamDeposits i
 /* ------------------------------------------------------------- photon maps */
 
 /* Knn: a deposit with fewer than knn others within max_radius gets max_radius: infinite by
-   default, our tested heuristic (on a caustic, a lower image RMSE than Jen01c 5.2.3's cap and
-   Mitsuba 0.6's, photonmapper.cpp causticLookupRadius, which were lower only in the dim region
-   round it, Jensen's 10% faster). A cap prunes the search [Jen01c 2.3.4] and maintains the
-   quality in dim regions [CJ02 7.1]. Deposited: a radius of 0 is never found; NaN or negative
-   fails the build. An infinite radius is found by every query with r > 0. */
+   default, no source: on S0's caustic at 2^12-2^18 photons, its efficiency 1 / (MSE x pass
+   time) was 5.6, 2.0, 0.90 and 1.04x that under Mitsuba 0.6's cap (photonmapper.cpp
+   causticLookupRadius), and 0.80-1.15x that under Jen01c 5.2.3's, which needs display units. A
+   cap prunes the search [Jen01c 2.3.4] and maintains the quality in dim regions [CJ02 7.1].
+   Deposited: a radius of 0 is never found; NaN or negative fails the build. An infinite radius
+   is found by every query with r > 0. */
 typedef enum CSKRadiusPolicy {
     CSK_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
     CSK_RADIUS_GLOBAL,    /* csk::radius::global(r0, alpha, pass, dims) for every deposit */
@@ -639,7 +641,8 @@ typedef struct CSKRecordEnergy {
 typedef struct CSKGpuPickDesc {
     uint32_t size;
     /* UNIFORM (the default): CK20 6.1's CDF and credits under a box kernel. CONE picks in
-       proportion to the cone's estimate, with lower variance where deposits are alike. */
+       proportion to the cone's estimate: less efficient than UNIFORM in two hosts (0.92x over
+       six scenes, 0.95x over nine). */
     CSKKernel kernel;
     CSKRecordEnergy energy;
     const float* u; /* each query's uniform in [0, 1) */

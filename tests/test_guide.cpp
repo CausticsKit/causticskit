@@ -347,16 +347,16 @@ TEST(Guide, CreditOrderDoesNotMatter) {
     expect_same_state(get(a), get(b));
 }
 
-// One credit is clamped below 2^40 in 2^24 fixed point. A cell's sum stops at 2^64 - 1 and
+// One credit is clamped below 2^32 in 2^32 fixed point. A cell's sum stops at 2^64 - 1 and
 // stays its pair's brightest through an update.
 TEST(Guide, CreditsAndSumsSaturate) {
     uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
-    uint64_t constexpr one = 16777216, max_credit = 0xffffff0000000000ull, mega = 1000000 * one;
+    uint64_t constexpr one = 4294967296, max_credit = 0xffffff0000000000ull, mega = 1000000 * one;
     float constexpr inf = std::numeric_limits<float>::infinity();
     EXPECT_EQ(csk::guide::quantize(1.0f), one);
     EXPECT_EQ(csk::guide::quantize(1e6f), mega);
-    EXPECT_EQ(csk::guide::quantize(0x1.fffffep39f), max_credit);
-    EXPECT_EQ(csk::guide::quantize(0x1p40f), max_credit);
+    EXPECT_EQ(csk::guide::quantize(0x1.fffffep31f), max_credit);
+    EXPECT_EQ(csk::guide::quantize(0x1p32f), max_credit);
     EXPECT_EQ(csk::guide::quantize(3e38f), max_credit);
     EXPECT_EQ(csk::guide::quantize(inf), max_credit);
     EXPECT_EQ(csk::guide::quantize(std::numeric_limits<float>::quiet_NaN()), 0u);

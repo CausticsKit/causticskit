@@ -85,7 +85,9 @@ cone. This page covers them.
    (`weight` = `FluxLuminance`: eq. 6's credit); on the GPU, `GpuPickDesc::credit` at 1 a
    query, `energy` the weight (`map.pick(queries, desc, &guide)`), or
    `csk::optix::photon_intersection_seen` and `photon_anyhit(seen)`, whose `seen` takes
-   (i, w, host).
+   (i, w, host). On nine scenes, the picked photon's credit alone tested better on the image
+   (1.037x the GPU efficiency) and tied on the caustic (1.011x [0.997, 1.024]), and `seen`
+   adds 10-23% CPU time.
 
    ```cpp
    csk::Picked const k = csk::pick(view, q, kernel, weight, csk::AcceptAll{},
@@ -95,9 +97,9 @@ cone. This page covers them.
    ```
 
    Beams credit `Channel::Beam`; volume points credit `Channel::Surface`. Credits are summed
-   in fixed point, rounded to the nearest 2⁻²⁴ and clamped below 2⁴⁰, so one of at most 2⁻²⁵
-   is lost: where they are that small, scale them all up by one constant, which the fold's
-   normalisation cancels [CK20 §5].
+   in fixed point, rounded to the nearest 2⁻³² and clamped below 2³², so one of at most 2⁻³³
+   is lost, and a cell's sum over a pass saturates at 2³²: where they are that small or that
+   large, scale them all by one constant, which the fold's normalisation cancels [CK20 §5].
 
 4. **Learning**, between passes: `guide.update(k)` before photon pass k ≥ 1 folds the
    credits in [CK20 eq. 7]. `guide.view()` and `guide.feedback()` are then valid until the

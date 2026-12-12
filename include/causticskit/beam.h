@@ -98,8 +98,8 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h, PixelFootprint c
 
     float const uv = dot(u, v);
     float const denom = 1.0f - uv * uv; // sin^2 between the lines
-    // A parallel pair has no closest approach; sin^2 < 1e-5: unsourced (SmallUPBP's test),
-    // and Jar11 7.3.1 finds 1/sin causes no numerical trouble.
+    // A parallel pair has no closest approach: GPUUPBP's test [MJ23], |cos^2 - 1| < 1e-5
+    // (kernel/intersection.cuh:153); Jar11 7.3.1 finds 1/sin causes no numerical trouble.
     if (denom < 1e-5f)
         return false;
 
@@ -176,6 +176,7 @@ template <class R> struct BeamMapView {
 // (detail::round_fixed), so one of at most 2^-33 adds nothing; one of 2^32 or more, +Inf too, is
 // clamped below it, where the cast is defined; NaN and non-positive terms add nothing. A sum
 // saturates at 2^64 - 1 (2^32), as detail::atomic_add's does. A host scales its terms into range.
+// On the CPU, cskref fog's beam gather took 1.37x as long as with float sums.
 template <std::size_t N> struct FixedSum {
     static constexpr float kFix = 4294967296.0f; // 2^32, so the products are exact in float
     uint64_t fx[N] = {};

@@ -320,19 +320,19 @@ TEST(FixedSum, SmallTermsSumWithoutBias) {
 
 TEST(Credit, QuantizeIsFixedPointAndSaturates) {
     Rng rng{7};
-    float const special[] = {0.0f, -0.0f, -1.0f, 1e6f, 1e7f, kInf, -kInf, kNaN, 1e-8f};
+    float const special[] = {0.0f, -0.0f, -1.0f, 1e6f, 1e10f, kInf, -kInf, kNaN, 1e-11f};
     for (int i = 0; i < 100000; ++i) {
-        float const w = i % 8 ? rng.log_in(-30.0f, 25.0f) : special[rng.next() % 9];
+        float const w = i % 8 ? rng.log_in(-38.0f, 34.0f) : special[rng.next() % 9];
         uint64_t const q = guide::quantize(w);
         uint64_t const expect = w > 0.0f ? static_cast<uint64_t>(std::nearbyint(
-                                               std::ldexp(std::min(ld(w), ld(0x1.fffffep39f)), 24)))
+                                               std::ldexp(std::min(ld(w), ld(0x1.fffffep31f)), 32)))
                                          : 0;
         ASSERT_EQ(q, expect) << w;
     }
-    // Rounded to the nearest 2^-24, ties to even; clamped below 2^40, +Inf too.
-    EXPECT_EQ(guide::quantize(0x1p-25f), 0u);
-    EXPECT_EQ(guide::quantize(0x1.8p-24f), 2u);
-    EXPECT_EQ(guide::quantize(0x1.4p-23f), 2u);
+    // Rounded to the nearest 2^-32, ties to even; clamped below 2^32, +Inf too.
+    EXPECT_EQ(guide::quantize(0x1p-33f), 0u);
+    EXPECT_EQ(guide::quantize(0x1.8p-32f), 2u);
+    EXPECT_EQ(guide::quantize(0x1.4p-31f), 2u);
     EXPECT_EQ(guide::quantize(kInf), 0xffffff0000000000ull);
 }
 

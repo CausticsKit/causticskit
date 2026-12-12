@@ -223,22 +223,22 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpu) {
     EXPECT_LE(trig, 1.0f);
 }
 
-// Credits of 256 or more reach 2^32 in fixed point, where FixedSum's sums came out wrong from
+// Credits of 1 or more reach 2^32 in fixed point, where FixedSum's sums came out wrong from
 // OptiX 9.1 in other forms of its add (docs/conventions.md, Bits); the largest are clamped and
-// saturate their cells. Each cell's credits are of one tier: x 2^40 (and +Inf), x 2^16, x 1, or the
-// edge cases.
+// saturate their cells. Each cell's credits are of one tier: x 2^32 (and +Inf), x 2^8, x 2^-8, or
+// the edge cases.
 TEST_F(OptixTest, GuideCreditsAreTheCpus) {
     uint32_t const cells = 64, n = 64 * cells;
     std::mt19937 rng(5);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
-    float const odd[] = {std::nanf(""), -1.0f,      0.0f,   0x1p-25f,
-                         0x1.8p-24f,    0x1.4p-23f, 256.0f, 0x1.000002p8f};
+    float const odd[] = {std::nanf(""), -1.0f,      0.0f, 0x1p-33f,
+                         0x1.8p-32f,    0x1.4p-31f, 1.0f, 0x1.000002p0f};
     std::vector<float> w(n);
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t const tier = i % cells % 4;
-        w[i] = tier == 0 ? (rng() % 8 ? u01(rng) * 0x1p40f : std::numeric_limits<float>::infinity())
-               : tier == 1 ? u01(rng) * 0x1p16f
-               : tier == 2 ? u01(rng)
+        w[i] = tier == 0 ? (rng() % 8 ? u01(rng) * 0x1p32f : std::numeric_limits<float>::infinity())
+               : tier == 1 ? u01(rng) * 0x1p8f
+               : tier == 2 ? u01(rng) * 0x1p-8f
                            : odd[rng() % 8];
     }
     auto const channel = [&](uint32_t i) {

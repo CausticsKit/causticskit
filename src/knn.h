@@ -9,12 +9,13 @@
 CSK_NAMESPACE_BEGIN
 namespace detail {
 
-// knn_radius2's and time_width's Scan (walk; 32: unsourced). With replace_top, the radius stage
-// took 0.74-0.82 of its time at kLeaf's scan with a pop and a push, on four scenes, one of them
-// also rendered on the GPU; a timed build, 0.91-0.96 of its time at kLeaf's on the CPU and
+// knn_radius2's and time_width's Scan (walk; 32, no source). With replace_top, the radius stage
+// took 0.74-0.82 of its time at a scan of 8 with a pop and a push, on four scenes, one of them
+// also rendered on the GPU; a timed build, 0.91-0.96 of its time at a scan of 8 on the CPU and
 // 0.82-0.87 on an RTX 3090.
 inline constexpr uint32_t kKnnScan = 32;
-// gpu_knn.cu's heap: a deposit and its neighbours (64: unsourced; the default Np is 16).
+// gpu_knn.cu's heap: a deposit and its neighbours (64, no source: heaps of 17 and 129 found Np 16's
+// radii as fast).
 inline constexpr uint32_t kKnnHeap = 65;
 
 // A max-heap's top replaced by a smaller x in one sift down, where a pop and a push sift
@@ -144,15 +145,12 @@ CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, Photo
     return true;
 }
 
-// time_width's N = M + 1 neighbours for Np = knn: M = max(2 Np [CJ02 7.1], cube root of the timed
-// count n), our tested heuristic (on surfaces). A fixed M keeps h ~ Np / M from shrinking, which
-// CJ02 7.1 needs for consistency. With r^2 ~ M / n the bias c r^2 + c' h^2 is least at
-// M ~ Np^(2/3) n^(1/3) times a scene's factor (derived; Np^(3/4) n^(1/4) at points in volumes).
-// With Np^(2/3) the RMSE was lower still, but the build 5x slower at 2^22 deposits.
-inline uint64_t time_neighbours(uint32_t knn, uint32_t n_timed) {
-    return (max)(2 * uint64_t{knn},
-                 static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed)))) +
-           1;
+// time_width's N = M + 1 neighbours for Np = knn: M = 2 Np [CJ02 7.1]. h then does not shrink as n
+// grows, so the time bias stays (CJ02 7.1's consistency needs h -> 0). No rule that shrinks it won:
+// at equal time on examples/motion.cpp, max(2 Np, cbrt n) had the lower RMSE at 12 of 20 budgets
+// and up to 1.124x the higher at the other 8, and Np^(2/3) cbrt n lost.
+inline uint64_t time_neighbours(uint32_t knn) {
+    return 2 * uint64_t{knn} + 1;
 }
 
 } // namespace detail
