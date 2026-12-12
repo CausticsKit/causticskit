@@ -1,6 +1,7 @@
-// Records and functors over Spectrum<N> (records.h): three samples give a Vec3f's bits with the
-// same numbers, and four give them in their first three where the fourth weighs nothing; and a
-// SpectralPhoton's own wavelengths pick by the host's weight.
+// Records and functors over Spectrum<N> (records.h): four samples act alone; three give a Vec3f's
+// bits with the same numbers, and four give them in their first three where the fourth weighs
+// nothing; a beam map keeps SpectralBeam's wavelengths, and SpectralPhoton's pick by the host's
+// weight.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
@@ -27,6 +28,26 @@ template <class R> SpectralOutputs lookups(SpectralInputs const& in) {
 }
 
 } // namespace
+
+// Each operator acts on each of four samples alone, and a luminance weighs all four.
+TEST(Spectral, FourSamplesAreElementWise) {
+    Spectrum<4> const a{1.5f, -2.0f, 0.25f, 3.0f}, b{0.5f, 4.0f, -8.0f, 0.75f};
+    float const s = 1.25f;
+    Spectrum<4> const add = a + b, sub = a - b, mul = a * b, left = s * a, right = a * s,
+                      div = a / s, neg = -a, fill(s);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(add[i], a[i] + b[i]) << i;
+        EXPECT_EQ(sub[i], a[i] - b[i]) << i;
+        EXPECT_EQ(mul[i], a[i] * b[i]) << i;
+        EXPECT_EQ(left[i], s * a[i]) << i;
+        EXPECT_EQ(right[i], a[i] * s) << i;
+        EXPECT_EQ(div[i], a[i] / s) << i;
+        EXPECT_EQ(neg[i], -a[i]) << i;
+        EXPECT_EQ(fill[i], s) << i;
+    }
+    BasicLuminance<Spectrum<4>> const lum{{0.1f, 0.2f, 0.3f, 0.4f}};
+    EXPECT_EQ(lum(b), 0.1f * b[0] + 0.2f * b[1] + 0.3f * b[2] + 0.4f * b[3]);
+}
 
 // A gather's sum of flux x weight, a pick under FluxLuminance and the guide credits it sees, one
 // under RecordLuminance, and gather_ray's sum through HgMedium.
@@ -101,6 +122,43 @@ TEST(Spectral, BeamsGiveRgbsBits) {
     EXPECT_GT(rgb.size(), 4u * 400);
     EXPECT_EQ(terms(SpectralPassBeam<3>{}), rgb);
     EXPECT_EQ(terms(SpectralPassBeam<4>{}), rgb);
+}
+#endif
+
+#if CSK_ENABLE_BEAMS
+// A beam map of SpectralBeam<4> records, its own wavelengths among them, holds each as pushed.
+TEST(Spectral, OwnWavelengthBeamsAreKept) {
+    csktest::Rng rng{5};
+    Device const d{DeviceDesc()};
+    std::vector<SpectralBeam<4>> in(200);
+    BeamDeposits<SpectralBeam<4>> pass(d);
+    {
+        auto b = pass.block(0);
+        for (uint32_t i = 0; i < in.size(); ++i) {
+            for (int c = 0; c < 4; ++c) {
+                in[i].flux[c] = rng.u();
+                in[i].sigma_t[c] = rng.u();
+                in[i].lambda[c] = rng.in(380.0f, 780.0f);
+            }
+            in[i].guide = i;
+            beam::Header h;
+            beam::Query q;
+            csktest::beam_case(rng, true, h, q);
+            b.push(h, in[i]);
+        }
+    }
+    BeamMap m(d);
+    ASSERT_TRUE(m.build(pass));
+    BeamMapView<SpectralBeam<4>> const v = m.view<SpectralBeam<4>>();
+    ASSERT_EQ(v.n, in.size());
+    std::vector<bool> seen(in.size());
+    for (uint32_t j = 0; j < v.n; ++j) {
+        uint32_t const i = v[j].guide;
+        ASSERT_TRUE(i < in.size() && !seen[i]) << j;
+        seen[i] = true;
+        EXPECT_EQ(std::memcmp(&v[j], &in[i], sizeof(SpectralBeam<4>)), 0) << j;
+    }
+    EXPECT_EQ(m.view<RgbBeam>().n, 0u); // another record
 }
 #endif
 

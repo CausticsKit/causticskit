@@ -53,10 +53,12 @@ template <std::size_t N> struct SpectralBeam {
 // The host's weights from its channels to luminance, the library assuming no colour space: its
 // colour space's for RGB, its own for a pass's wavelengths. Where photons have their own
 // wavelengths, fixed weights (the mean, say) still pick without bias; a luminance at each
-// photon's is the host's own pick weight, a callable of its record.
+// photon's is the host's own pick weight, a callable of its record. A GPU pick's CSKRecordEnergy
+// holds 4 weights; past 4 samples, csk::pick or csk::optix::pick with RecordLuminance weighs every
+// one, as a pick's weight must be > 0 wherever flux is: 4 of 8 bias it.
 template <class S> struct BasicLuminance {
     S w;
-    CSK_HD float operator()(S const& c) const { return sum(w * c); }
+    CSK_HD float operator()(S const& c) const { return dot(w, c); }
 };
 using Luminance = BasicLuminance<Vec3f>;
 
@@ -98,7 +100,9 @@ template <class S> struct BasicHgMedium {
 
     CSK_HD S operator()(BasicBeam<S> const& b, beam::Hit const& h, beam::Query const& q) const {
         float const p = hg_phase(g, -h.dir, -q.dir);
-        S const Tr = exp(-b.sigma_t * h.s - (sigma_t - S(sigma_cull)) * h.d_cam);
+        S const Tr = detail::each(b.sigma_t, sigma_t, [&](float sb, float sq) {
+            return std::exp(-sb * h.s - (sq - sigma_cull) * h.d_cam);
+        });
         // flux x (the rest): another association changes the bits.
         return b.flux * (sigma_s * Tr * (p * h.k / h.sin_theta));
     }
@@ -108,7 +112,9 @@ template <class S> struct BasicHgMedium {
     // transmittance from q.t0 and the phase from its arrival to the camera. Nothing culls a
     // RayQuery, so sigma_cull is the beams' alone.
     CSK_HD S operator()(BasicPhoton<S> const& p, float t, RayQuery const& q) const {
-        S const Tr = exp(-sigma_t * (t - q.t0));
+        float const s = t - q.t0;
+        S const Tr =
+            detail::each(sigma_t, sigma_t, [&](float st, float) { return std::exp(-st * s); });
         return p.flux * (sigma_s * Tr * hg_phase(g, p.dir, -q.d));
     }
 };

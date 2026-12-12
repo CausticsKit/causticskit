@@ -1,7 +1,7 @@
 # Photons in a spectral renderer
 
-The library ships a record for each of the forms 1 and 4. What the record holds decides which
-camera paths may use a photon: its flux is known only at its own path's wavelengths.
+What the record holds decides which camera paths may use a photon: its flux is known only at
+its own path's wavelengths.
 
 1. **One wavelength set a pass.** pbrt-v4's SPPM samples one set of four wavelengths an
    iteration, carried by every camera path and photon of the iteration
@@ -32,10 +32,7 @@ camera paths may use a photon: its flux is known only at its own path's waveleng
    multiplies the receiver's f and the path's throughput in RGB, exact only where they are
    constant within each channel. At a path's first dispersive surface Cycles samples λ, making
    the path monochromatic, and multiplies its RGB throughput by rgb(λ) / p(λ), once
-   (`PATH_RAY_SPECTRAL`; `update_path_throughput_for_dispersion`,
-   `dispersion_throughput_weight`, `intern/cycles/kernel/integrator/path_state.h` at
-   blender/blender 19b49268): its photon stays an `RgbPhoton`. A camera path that disperses
-   too sees only its own channel: a host picking one masks each photon's flux to it in its
-   visitor and pick weight, passing the channel as the pick's host word.
+   (`update_path_throughput_for_dispersion`, `intern/cycles/kernel/integrator/path_state.h` at
+   blender/blender 19b49268): its photon stays an `RgbPhoton`.
 
 The check: [path-tracer.md](path-tracer.md)'s, per channel, with a dispersive caster.
