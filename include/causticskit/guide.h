@@ -179,7 +179,8 @@ CSK_HD inline float sphere_solid_angle(Vec3f eye, Vec3f center, float radius) {
 }
 
 // A pair's prior [CK20 eqs. 1-2]: the caster's solid angle omega, S(p) = 1 / (1 + 1/p^2)
-// from the light's NEE pdf p at the caster, and the pair's weight w.
+// from p, the mean solid-angle pdf of the light's samples from the caster's centre, and w,
+// their mean radiance / pdf [CK20 4.2].
 CSK_HD inline float ck20_prior(float omega, float p, float w) {
     float const S = 1.0f / (1.0f + 1.0f / (p * p));
     return omega * S * w;

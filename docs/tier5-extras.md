@@ -87,7 +87,7 @@ desc.timed = true;
 csk::PhotonDeposits<csk::RgbPhoton> pass(dev, desc);
 block.push({x}, rec, csk::PhotonTime{u_path, met_motion ? 0.0f : 1.0f});
 map.build(pass, csk::Radius::knn());                                 // timed: Knn only
-csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Cone, weight);
+csk::pick(view, {x, u_pick, footprint, u_camera}, csk::Kernel::Uniform, weight);
 ```
 
 - h = 1 means the path met nothing that moves: its deposit counts at every time. Below 1,
@@ -132,7 +132,8 @@ other_gmap.copy_from(gmap);                           // another GPU device's ma
 gmap.download(map);                                   // as a CPU build of it
 ```
 
-**Device side** (`tests/optix_link_raygen.cu`, `optix_link_hit.cu`, `optix_klist.cu`):
+**Device side** (`tests/optix_link_raygen.cu`, `optix_link_hit.cu`, `optix_klist.cu`, whose
+pick is the cone's, to test its weights):
 
 ```cpp
 extern "C" __constant__ Params params;
@@ -143,7 +144,7 @@ extern "C" __global__ void __raygen__render() {
     csk::optix::gather(params.photons, q, visit, {1, 1, 0, 0xFF});
 }
 extern "C" __global__ void __intersection__pick() {
-    csk::optix::photon_intersection(params.photons, csk::Kernel::Cone, params.weight);
+    csk::optix::photon_intersection(params.photons, csk::Kernel::Uniform, params.weight);
 }
 extern "C" __global__ void __anyhit__pick() { csk::optix::photon_anyhit(); }
 extern "C" __global__ void __intersection__gather() {

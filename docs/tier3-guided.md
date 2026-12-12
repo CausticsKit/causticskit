@@ -78,6 +78,22 @@ cone. This page covers them.
    csk::guide::credit(fb, csk::guide::Channel::Surface, rec.guide, lum(contribution));
    ```
 
+   CK20 credits every photon whose own radius holds the lookup, the pick keeping the clipped
+   radius (§4.3; §6.1: "we only use the large radius for accumulating the visibility signal
+   and clip the rendering radius to the pixel footprint"). `csk::pick`'s `seen` does so in
+   place of the credit above, with kernel × weight × time kernel at each photon's own radius
+   (`weight` = `FluxLuminance`: eq. 6's credit); on the GPU, `GpuPickDesc::credit` at 1 a
+   query, `energy` the weight (`map.pick(queries, desc, &guide)`), or
+   `csk::optix::photon_intersection_seen` and `photon_anyhit(seen)`, whose `seen` takes
+   (i, w, host).
+
+   ```cpp
+   csk::Picked const k = csk::pick(view, q, kernel, weight, csk::AcceptAll{},
+                                   [&](uint32_t i, float w) {
+       csk::guide::credit(fb, csk::guide::Channel::Surface, view[i].guide, w);
+   });
+   ```
+
    Beams credit `Channel::Beam`; volume points credit `Channel::Surface`. Credits are summed
    in fixed point, rounded to the nearest 2⁻²⁴ and clamped below 2⁴⁰, so one of at most 2⁻²⁵
    is lost: where they are that small, scale them all up by one constant, which the fold's

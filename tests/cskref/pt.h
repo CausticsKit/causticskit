@@ -90,8 +90,9 @@ inline Vec3f trace_path(S1 const& s, Vec3f x, float u, Component c, Strategy st,
     Vec3f const up{0.0f, 0.0f, 1.0f};
     if (photons) { // the floor's f over the photon's flux density [Jen01c eq. 2.8]
         MapView const& m = photons->view;
-        if (csk::Picked const k = csk::pick(m, {x, rng.uniform(), photons->r, u}, csk::Kernel::Cone,
-                                            csk::FluxLuminance<csk::RgbPhoton>{m, kRec709})) {
+        if (csk::Picked const k =
+                csk::pick(m, {x, rng.uniform(), photons->r, u}, csk::Kernel::Uniform,
+                          csk::FluxLuminance<csk::RgbPhoton>{m, kRec709})) {
             csk::RgbPhoton const& ph = m[k.index];
             float const w = csk::mis::photon_weight(s.floor.pdf(up, ph.dir, up), ph.light_pdf);
             Vec3f const lp = ph.flux * (k.scale * s.floor.f(up, ph.dir, up) * w);

@@ -28,7 +28,7 @@ Phong) caster above a diffuse floor (`s1.h`).
 2. **The pick at a receiver** (a non-delta surface), weighted W_p:
 
    ```cpp
-   csk::Picked const k = csk::pick(view, {x, u, footprint, time}, csk::Kernel::Cone,
+   csk::Picked const k = csk::pick(view, {x, u, footprint, time}, csk::Kernel::Uniform,
                                    csk::FluxLuminance<csk::RgbPhoton>{view, lum});
    if (k) {
        csk::RgbPhoton const& ph = view[k.index];
@@ -37,8 +37,9 @@ Phong) caster above a diffuse floor (`s1.h`).
    }
    ```
 
-   `footprint` is the pixel's footprint at x [CK20 §6.1]: it clips each photon's `Knn`
-   radius. `u` is a uniform number for the pick, `time` the camera's (or −1).
+   `Kernel::Uniform` is CK20 §6.1's pick, energy / r². `footprint` is the pixel's footprint
+   at x [CK20 §6.1]: it clips each photon's `Knn` radius. `u` is a uniform number for the
+   pick, `time` the camera's (or −1).
 
 3. **The chain in the path tracer** (`pt.h` `trace_path`):
 
