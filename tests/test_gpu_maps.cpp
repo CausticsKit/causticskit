@@ -2478,10 +2478,10 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
     { // and by the map's pixel footprint alone
         csk::BeamMapDesc md;
         md.pixel_footprint = {{0.0f, 0.0f, 0.0f}, 1e30f};
-        csk::BeamMap far(gd, md);
-        EXPECT_FALSE(far.build(a));
+        csk::BeamMap wide(gd, md);
+        EXPECT_FALSE(wide.build(a));
         EXPECT_EQ(gd.error(), CSK_ERROR_INVALID_ARGUMENT);
-        EXPECT_EQ(far.size(), 0u);
+        EXPECT_EQ(wide.size(), 0u);
     }
     ASSERT_TRUE(g.build(a));
     uint32_t const built = g.generation();

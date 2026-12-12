@@ -8,6 +8,10 @@ set(CAUSTICSKIT_API_NAMESPACE "@CAUSTICSKIT_API_NAMESPACE@")
 # A static runtime's private dependencies are linked by the host. A shared runtime's are
 # looked for too, so the host's link can find them (-rpath-link), but are not required.
 include(CMakeFindDependencyMacro)
+set(_csk_hosts_tbb OFF)
+if(TARGET TBB::tbb)
+    set(_csk_hosts_tbb ON)
+endif()
 if(CAUSTICSKIT_TASKING STREQUAL "TBB" OR @CSK_EMBREE_TBB@)
     if(NOT @BUILD_SHARED_LIBS_VALUE@)
         find_dependency(TBB COMPONENTS tbb)
@@ -22,6 +26,12 @@ if(CAUSTICSKIT_ENABLE_BEAMS)
         find_package(embree 4 QUIET CONFIG)
     endif()
 endif()
+# Only a static runtime's host links TBB
+if(NOT @BUILD_SHARED_LIBS_VALUE@ AND NOT _csk_hosts_tbb)
+    include("${CMAKE_CURRENT_LIST_DIR}/CausticsKitTbbLikeEmbree.cmake")
+    csk_tbb_like_embree()
+endif()
+unset(_csk_hosts_tbb)
 
 # The runtime and CausticsKit::gpu link CUDA::cudart, the shared CUDA runtime, so the host and
 # the library share one. EXACT: a version alone is a minimum, and another major's runtime is

@@ -109,6 +109,73 @@ function(csk_check_cudart file)
     endif()
 endfunction()
 
+# The same on Windows, by dumpbin: the file imports its cuda* calls from cudart64_<major>.dll
+# alone, delay-loaded or not, exports none, and names neither the driver nor OptiX.
+function(csk_check_cudart_dll file)
+    get_filename_component(bin "${CSK_CXX_COMPILER}" DIRECTORY)
+    find_program(dumpbin dumpbin HINTS "${bin}" REQUIRED)
+    foreach(what IN ITEMS imports exports)
+        execute_process(COMMAND "${dumpbin}" /nologo /${what} "${file}" RESULT_VARIABLE r
+                        OUTPUT_VARIABLE ${what})
+        if(NOT r EQUAL 0)
+            message(FATAL_ERROR "dumpbin /${what} ${file} failed (${r}):\n${${what}}")
+        endif()
+    endforeach()
+    set(cudart "cudart64_${CSK_CUDA_MAJOR}.dll")
+    set(dll "")
+    set(calls 0)
+    string(REGEX REPLACE "[][;]" "" lines "${imports}") # nothing that splits or nests a list
+    string(REGEX REPLACE "\r?\n" ";" lines "${lines}")
+    foreach(line IN LISTS lines)
+        if(line MATCHES "^    ([^ ]+\\.[Dd][Ll][Ll])$") # a DLL's imports follow
+            string(TOLOWER "${CMAKE_MATCH_1}" dll)
+        elseif(line MATCHES "^[ 0-9A-F]+ (_*(cu[A-Z]|optix|g_optixFunctionTable)[A-Za-z0-9_]*)$")
+            message(FATAL_ERROR "${file} names the CUDA driver or OptiX: ${CMAKE_MATCH_1} (${dll})")
+        elseif(line MATCHES "^[ 0-9A-F]+ (_*cuda[A-Za-z0-9_]*)$")
+            if(NOT dll STREQUAL cudart)
+                message(FATAL_ERROR "${file}: ${CMAKE_MATCH_1} from ${dll}, not ${cudart}")
+            endif()
+            math(EXPR calls "${calls} + 1")
+        endif()
+    endforeach()
+    if(calls EQUAL 0)
+        message(FATAL_ERROR "${file} calls no ${cudart}:\n${imports}")
+    endif()
+    set(name "_*(cu[A-Z]|cuda|optix|g_optixFunctionTable)[A-Za-z0-9_]*")
+    if(exports MATCHES "\n[ 0-9A-F]+ (${name})")
+        message(FATAL_ERROR "${file} exports ${CMAKE_MATCH_1}")
+    endif()
+endfunction()
+
+# On Windows a file that links TBB links the one Embree's DLL does, so its host loads one TBB
+# runtime in any configuration (cmake/CausticsKitTbbLikeEmbree.cmake).
+function(csk_check_tbb_like_embree file)
+    get_filename_component(bin "${CSK_CXX_COMPILER}" DIRECTORY)
+    find_program(dumpbin dumpbin HINTS "${bin}" REQUIRED)
+    find_file(embree_dll embree4.dll PATHS ${dll_dirs} NO_DEFAULT_PATH)
+    if(NOT embree_dll)
+        return()   # a static Embree
+    endif()
+    set(tbb "")
+    foreach(f IN ITEMS "${embree_dll}" "${file}")
+        execute_process(COMMAND "${dumpbin}" /nologo /dependents "${f}" RESULT_VARIABLE r
+                        OUTPUT_VARIABLE out)
+        if(NOT r EQUAL 0)
+            message(FATAL_ERROR "dumpbin /dependents ${f} failed (${r}):\n${out}")
+        endif()
+        string(TOLOWER "${out}" out)
+        if(NOT out MATCHES "\n +(tbb[0-9]*(_debug)?\\.dll)")
+            return()   # Embree on its own tasking, or a file that links no TBB
+        endif()
+        list(APPEND tbb "${CMAKE_MATCH_1}")
+    endforeach()
+    list(GET tbb 0 embree)
+    list(GET tbb 1 got)
+    if(NOT got STREQUAL embree)
+        message(FATAL_ERROR "${file} links ${got} and Embree ${embree}: two TBB runtimes")
+    endif()
+endfunction()
+
 csk_install(static -DBUILD_SHARED_LIBS=OFF)
 csk_host(app static DEFS "-DCausticsKit_DIR=${CSK_WORK}/prefix-static/lib/cmake/CausticsKit"
          RUN consumer consumer_c)
@@ -116,9 +183,20 @@ csk_host(app static DEFS "-DCausticsKit_DIR=${CSK_WORK}/prefix-static/lib/cmake/
 csk_install(shared -DBUILD_SHARED_LIBS=ON)
 csk_host(app shared DEFS "-DCausticsKit_DIR=${CSK_WORK}/prefix-shared/lib/cmake/CausticsKit"
          RUN consumer consumer_c PATHS "${CSK_WORK}/prefix-shared/bin")
-if(CSK_GPU)
+if(CSK_GPU AND WIN32)
+    csk_check_cudart_dll("${CSK_WORK}/prefix-shared/bin/causticskit.dll")
+    file(GLOB host "${CSK_WORK}/host-static/${CSK_CONFIG}/consumer.exe"
+         "${CSK_WORK}/host-static/consumer.exe")
+    csk_check_cudart_dll("${host}")
+elseif(CSK_GPU)
     csk_check_cudart("${CSK_WORK}/prefix-shared/lib/libcausticskit.so")
     csk_check_cudart("${CSK_WORK}/host-static/consumer")
+endif()
+if(WIN32 AND CSK_BEAMS)
+    csk_check_tbb_like_embree("${CSK_WORK}/prefix-shared/bin/causticskit.dll")
+    file(GLOB host "${CSK_WORK}/host-static/${CSK_CONFIG}/consumer.exe"
+         "${CSK_WORK}/host-static/consumer.exe")
+    csk_check_tbb_like_embree("${host}")
 endif()
 
 # Library names default to causticskit_<namespace>, so the two SONAMEs differ.

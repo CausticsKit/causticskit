@@ -53,10 +53,15 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(GNUInstallDirs)
 include(CausticsKitOptions)
 include(CausticsKitIsa)
+include(CausticsKitTbbLikeEmbree)
 
 # ---- dependencies: an embedding host's own targets where it has defined them by now
 # (a static Embree at instance level 4, say, not the system's), their versions unchecked; one
 # defined later is shadowed by this lookup's imported target
+set(_csk_hosts_tbb OFF)
+if(TARGET TBB::tbb)
+    set(_csk_hosts_tbb ON)
+endif()
 if(CAUSTICSKIT_TASKING STREQUAL "TBB" AND NOT TARGET TBB::tbb)
     find_package(TBB REQUIRED COMPONENTS tbb)
 endif()
@@ -79,6 +84,9 @@ if(CAUSTICSKIT_TASKING STREQUAL "HOST" AND CAUSTICSKIT_ENABLE_BEAMS)
     endif()
     message(STATUS "CausticsKit: EMBREE_TASKING_SYSTEM \"${EMBREE_TASKING_SYSTEM}\", "
                    "oneTBB for its BVH builder's FP mode: ${CSK_EMBREE_TBB}")
+endif()
+if(NOT _csk_hosts_tbb)   # a host's own TBB::tbb is the host's choice
+    csk_tbb_like_embree()
 endif()
 set(CSK_OPTIX_INCLUDE "${CAUSTICSKIT_OPTIX_INCLUDE}")
 if(CAUSTICSKIT_ENABLE_GPU)
@@ -187,6 +195,7 @@ if(CAUSTICSKIT_INSTALL)
         COMPATIBILITY SameMinorVersion)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/CausticsKitConfig.cmake"
                   "${CMAKE_CURRENT_BINARY_DIR}/CausticsKitConfigVersion.cmake"
+                  cmake/CausticsKitTbbLikeEmbree.cmake
             DESTINATION "${CSK_CMAKE_DIR}")
     install(FILES LICENSE-APACHE LICENSE-MIT NOTICE DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/causticskit")
 endif()

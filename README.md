@@ -70,7 +70,11 @@ Requirements: CMake 3.25, a C++20 compiler (GCC 11, Clang 14, MSVC 2022), oneTBB
 (or `-DCAUSTICSKIT_TASKING=HOST`), and Embree 4 for photon beams
 (`-DCAUSTICSKIT_ENABLE_BEAMS=OFF` to build without). Embedded with `add_subdirectory` or
 `FetchContent`, the runtime links the host's `TBB::tbb` and `embree` targets if they are
-defined before it, and otherwise the system's packages.
+defined before it, and otherwise the system's packages. When Embree has only a release
+library, as in its packages, a TBB this lookup finds links its release library in Debug,
+RelWithDebInfo and MinSizeRel too, so a process loads one TBB
+(`cmake/CausticsKitTbbLikeEmbree.cmake`). On Windows, TBB's and Embree's DLL folders go on
+`PATH` to run the tests.
 
 ```sh
 cmake -S . -B build -G Ninja

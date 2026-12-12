@@ -17,4 +17,7 @@ if(CAUSTICSKIT_ENABLE_BEAMS)
     target_sources(csk_bench PRIVATE beams.cpp)
 endif()
 target_compile_features(csk_bench PRIVATE cxx_std_20)
+if(WIN32)   # the CRT deprecates getenv
+    target_compile_definitions(csk_bench PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 target_link_libraries(csk_bench PRIVATE CausticsKit::runtime benchmark::benchmark_main csk_options)

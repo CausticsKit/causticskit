@@ -21,6 +21,9 @@ target_compile_options(csk_options INTERFACE
     # C4324 says that alignas padded a struct, which is what it is for (src/beam_bvh.h).
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/W4 /wd4324 /permissive- /fp:precise /utf-8>
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>,$<BOOL:${CAUSTICSKIT_WARNINGS_AS_ERRORS}>>:/WX>
+    # Visual Studio's CUDA integration gives a .cu's host compile the C++ files' /W4, under which
+    # CUB's padded temporary storage warns too.
+    $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>,$<CXX_COMPILER_ID:MSVC>>:-Xcompiler=/wd4324>
     # nvcc's own warnings include a host function called from host-device code.
     $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>,$<BOOL:${CAUSTICSKIT_WARNINGS_AS_ERRORS}>>:-Werror=all-warnings>)
 
