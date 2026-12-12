@@ -20,7 +20,7 @@ schedules nothing across devices.
 4. **The CPU.** `gmap.download(cpu_map)` gives the map a CPU build of the same deposits would
    hold; `cpu_map.view<R>()` then serves `csk::gather` on any thread. Beam maps do the same:
    `other_beams.copy_from(gbeams)` and `gbeams.download(cpu_beams)` each cut their own pieces
-   and build their own structure.
+   and build their own structure, and a beam copy runs nothing on `gbeams`' GPU.
 5. **The reverse.** A CPU map whose `PhotonMapDesc::knn_device` is a GPU finds its `Knn`
    radii there (64 neighbours at most); each GPU then takes the map with `gmap.upload(map)`.
    The map keeps that device alive, so its CUDA objects must outlive the map.
