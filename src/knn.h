@@ -145,12 +145,15 @@ CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, Photo
     return true;
 }
 
-// time_width's N = M + 1 neighbours for Np = knn: M = 2 Np [CJ02 7.1]. h then does not shrink as n
-// grows, so the time bias stays (CJ02 7.1's consistency needs h -> 0). No rule that shrinks it won:
-// at equal time on examples/motion.cpp, max(2 Np, cbrt n) had the lower RMSE at 12 of 20 budgets
-// and up to 1.124x the higher at the other 8, and Np^(2/3) cbrt n lost.
-inline uint64_t time_neighbours(uint32_t knn) {
-    return 2 * uint64_t{knn} + 1;
+// time_width's N = M + 1 neighbours for Np = knn: M = max(2 Np [CJ02 7.1], cbrt n), n the timed
+// count. With r^2 ~ M / n and h ~ Np / M, c r^2 + c' h^2 is least at M ~ Np^(2/3) n^(1/3)
+// (derived, on surfaces; n^(1/4) at points in volumes); its Np^(2/3) lost at equal time. Unlike
+// 2 Np alone, cbrt n lets h -> 0, as CJ02 7.1's consistency needs; it tied with 2 Np at equal
+// time on examples/motion.cpp (RMSE geomean 1.001 over 20 budgets).
+inline uint64_t time_neighbours(uint32_t knn, uint32_t n_timed) {
+    return (max)(2 * uint64_t{knn},
+                 static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed)))) +
+           1;
 }
 
 } // namespace detail
