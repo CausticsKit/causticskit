@@ -284,14 +284,12 @@ TEST(PhotonMap, DroppedDeposits) {
 // CSKDispatchFunction), build the same map.
 TEST(PhotonMap, SameMapWhateverTheThreads) {
     // 12000 splits in tasks (kTreeTask 2^10) and copies serially (kSerialRange 2^14);
-    // 300000 splits its root and level 1 by all threads (kWide 2^17), but for Knn.
+    // 300000 splits its root and level 1 by all threads (kWide 2^17).
     CSKDispatchFunction const dispatch[] = {nullptr, nullptr, csktest::pool_dispatch,
                                             csktest::reverse_dispatch, csktest::shuffle_dispatch};
     for (uint32_t n : {12000u, 40000u, 300000u})
         for (CSKRadiusDesc const& r : {knn(), policy(CSK_RADIUS_DEPOSITED),
                                        policy(CSK_RADIUS_GLOBAL), policy(CSK_RADIUS_PER_QUERY)}) {
-            if (n > 40000 && r.policy == CSK_RADIUS_KNN)
-                continue;
             Input input = random_input(n, 3, r.policy == CSK_RADIUS_KNN);
             std::vector<Built> maps;
             for (int v = 0; v < 5; ++v) {
@@ -351,7 +349,7 @@ TEST(PhotonMap, WideSplitsAreMedians) {
 // A pass's deposits, read in place (pass.h Taken::index), build the map that one append of
 // them builds: appends of up to 300 deposits from 8 threads into blocks of 4096, which
 // span 32 MiB chunks, one append in a chunk of its own (32 MiB or more), the wide splits'
-// scratch in the appends' headers (non-Knn, kWide 2^17 deposits or more), and runs of one
+// scratch in the appends' headers (kWide 2^17 deposits or more), and runs of one
 // deposit; one-deposit appends of 24 and 33 B deposits are copied into one run first.
 TEST(PhotonMap, InPlaceIsTheJoinedMap) {
     struct Case {
@@ -1134,8 +1132,8 @@ TEST(PhotonMapFailure, RefusalAnywhereLeavesTheMapEmpty) {
     }
 }
 
-// At 2^17 + 1 deposits the policies whose radii the stored set does not set split the top
-// levels with every thread (photon_map.cpp kWide), through the reservations Knn never makes.
+// At 2^17 + 1 deposits every policy splits the top levels with every thread (photon_map.cpp
+// kWide), through the wide split's reservations; Global and Deposited stand for them.
 TEST(PhotonMapFailure, RefusalAnywhereInAWideBuild) {
     Input const in = random_input((1u << 17) + 1, 14, false);
     for (CSKRadiusPolicy const rp : {CSK_RADIUS_GLOBAL, CSK_RADIUS_DEPOSITED})

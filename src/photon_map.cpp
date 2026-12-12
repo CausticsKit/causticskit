@@ -446,12 +446,11 @@ void CpuPhotonMap::build(Pass& pass, CSKRadiusDesc const& radius) {
         uint32_t levels = 0;
         while (n >> levels >= kTreeTask)
             ++levels;
-        // Knn takes split alone, keeping its maps as at 0.5.0: split_wide orders the leaves
-        // otherwise, and so timed radii at ties. The pass's headers, copied, are the scratch.
         bool const knn = policy == CSK_RADIUS_KNN;
+        // The pass's headers, copied, are split_wide's scratch.
         for (uint32_t l = 0; l < levels; ++l) {
             Bounds3f const* const b = l ? nullptr : &box;
-            if (!knn && l < kWideLevels && n >> l >= kWide)
+            if (l < kWideLevels && n >> l >= kWide)
                 for (uint32_t r = 0; r < 1u << l; ++r) {
                     uint32_t lo, hi;
                     level_range(n, l, r, lo, hi);
