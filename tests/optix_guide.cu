@@ -1,5 +1,5 @@
-// test_optix_guide.cpp's raygen: a photon's guided emission by the library (guide::sample, then
-// aim or aim_infinite) over one uploaded guide.
+// test_optix_guide.cpp's raygens: a photon's guided emission by the library (guide::sample, then
+// aim or aim_infinite) over one uploaded guide, and a credit to its feedback.
 #include <optix.h>
 
 #include "optix_params.h"
@@ -18,4 +18,12 @@ extern "C" __global__ void __raygen__guide() {
                   : csk::guide::aim(g, o.s, in.light_point);
     }
     params.out[i] = o;
+}
+
+// Credit i to cell i % n, on the surface channel in even rounds of n and the beam's in odd ones.
+extern "C" __global__ void __raygen__credit() {
+    uint32_t const i = optixGetLaunchIndex().x;
+    csk::guide::FeedbackView const& f = params.feedback;
+    csk::guide::credit(f, i / f.n % 2 ? csk::guide::Channel::Beam : csk::guide::Channel::Surface,
+                       i % f.n, params.credit[i]);
 }

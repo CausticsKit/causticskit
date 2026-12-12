@@ -199,14 +199,16 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
 
 } // namespace detail
 
-// One photon chosen in proportion to kernel x weight(i) x time kernel, among those gather would
-// visit, the product finite, and the scale that turns its flux into the gather's estimate: flux *
-// scale (Conty & Kulla 2020 sec. 6.1's energy / r^2 for the uniform kernel; kernel x weight in
-// general, derived; weight e.g. the luminance a camera path sees); no photon where the scale would
-// not be finite. With `seen`, the walk also reaches each photon's own radius, unclipped, and calls
-// seen(i, kernel x weight x time kernel there) for each photon within it that accept takes, for the
-// visibility a guide learns from (CK20 6.1: "we only use the large radius for accumulating the
-// visibility signal and clip the rendering radius to the pixel footprint").
+// One photon i chosen with pmf p_i in proportion to kernel x weight(i) x time kernel, among those
+// gather would visit, the product finite, and scale = S / weight(i), S the products' sum: flux_i
+// x scale = flux_i x kernel x time kernel / p_i is an unbiased one-sample estimate of the
+// gather's sum for any weight > 0 where flux is (derived), of which CK20 6.1's energy / r^2 is the
+// uniform kernel's case. weight e.g. the luminance a camera path sees. No photon where the scale
+// would not be finite.
+// With `seen`, the walk also reaches each photon's own radius, unclipped, and calls seen(i, kernel
+// x weight x time kernel there) for each photon within it that accept takes, for the visibility
+// a guide learns from (CK20 6.1: "we only use the large radius for accumulating the visibility
+// signal and clip the rendering radius to the pixel footprint").
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;

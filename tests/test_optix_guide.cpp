@@ -1,12 +1,14 @@
 // csk::Guide's emission in an OptiX raygen (optix_guide.cu): guide::sample and aim without fast
 // math as the CPU's, and with and without fast math at OptiX's level 0 as at its default
-// (Distribution2DView's binary searches, data-dependent loops the levels compile differently).
+// (Distribution2DView's binary searches, data-dependent loops the levels compile differently);
+// and guide::credit as the CPU's.
 #include <causticskit/causticskit.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -219,4 +221,55 @@ TEST_F(OptixTest, GuideEmissionMatchesTheCpu) {
     EXPECT_EQ(levels_differ, 0);
     EXPECT_EQ(not_cpu, 0);
     EXPECT_LE(trig, 1.0f);
+}
+
+// Credits of 256 or more reach 2^32 in fixed point, where FixedSum's sums came out wrong from
+// OptiX 9.1 in other forms of its add (docs/conventions.md, Bits); the largest are clamped and
+// saturate their cells. Each cell's credits are of one tier: x 2^40 (and +Inf), x 2^16, x 1, or the
+// edge cases.
+TEST_F(OptixTest, GuideCreditsAreTheCpus) {
+    uint32_t const cells = 64, n = 64 * cells;
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    float const odd[] = {std::nanf(""), -1.0f,      0.0f,   0x1p-25f,
+                         0x1.8p-24f,    0x1.4p-23f, 256.0f, 0x1.000002p8f};
+    std::vector<float> w(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t const tier = i % cells % 4;
+        w[i] = tier == 0 ? (rng() % 8 ? u01(rng) * 0x1p40f : std::numeric_limits<float>::infinity())
+               : tier == 1 ? u01(rng) * 0x1p16f
+               : tier == 2 ? u01(rng)
+                           : odd[rng() % 8];
+    }
+    auto const channel = [&](uint32_t i) {
+        return i / cells % 2 ? csk::guide::Channel::Beam : csk::guide::Channel::Surface;
+    };
+    std::vector<uint64_t> surface(cells), beam(cells);
+    csk::guide::FeedbackView const cpu{surface.data(), beam.data(), cells};
+    for (uint32_t i = 0; i < n; ++i)
+        csk::guide::credit(cpu, channel(i), i % cells, w[i]);
+    int past = 0, full = 0;
+    for (uint32_t c = 0; c < cells; ++c)
+        for (uint64_t const s : {surface[c], beam[c]}) {
+            past += s > 0xffffffffull && s != ~0ull;
+            full += s == ~0ull;
+        }
+    EXPECT_GE(past, 32);
+    EXPECT_GE(full, 32);
+
+    DeviceArray<float> const credits(w);
+    for (char const* const m : {CSK_IR_guide_ieee, CSK_IR_guide_fast}) {
+        csktest::Programs p;
+        p.modules = {m};
+        p.raygen = {0, "__raygen__credit"};
+        csktest::Pipeline const pipe(context, p);
+        ASSERT_TRUE(pipe);
+        DeviceArray<uint64_t> const s(cells), b(cells);
+        GuideParams gp{};
+        gp.feedback = {s.get(), b.get(), cells};
+        gp.credit = credits.get();
+        pipe.launch(gp, n);
+        EXPECT_EQ(s.download(), surface) << m;
+        EXPECT_EQ(b.download(), beam) << m;
+    }
 }

@@ -144,8 +144,11 @@ CSK_HD inline bool time_width(PhotonNode const* p, uint32_t n, uint32_t i, Photo
     return true;
 }
 
-// time_width's N = M + 1 neighbours, M = max(2 Np, cube root of the timed count) for Np = knn
-// (the cube root unsourced).
+// time_width's N = M + 1 neighbours for Np = knn: M = max(2 Np [CJ02 7.1], cube root of the timed
+// count n), our tested heuristic (on surfaces). A fixed M keeps h ~ Np / M from shrinking, which
+// CJ02 7.1 needs for consistency. With r^2 ~ M / n the bias c r^2 + c' h^2 is least at
+// M ~ Np^(2/3) n^(1/3) times a scene's factor (derived; Np^(3/4) n^(1/4) at points in volumes).
+// With Np^(2/3) the RMSE was lower still, but the build 5x slower at 2^22 deposits.
 inline uint64_t time_neighbours(uint32_t knn, uint32_t n_timed) {
     return (max)(2 * uint64_t{knn},
                  static_cast<uint64_t>(std::cbrt(static_cast<double>(n_timed)))) +

@@ -69,8 +69,11 @@ typedef void (*CSKRangeFunction)(void* user, uint64_t first, uint64_t last);
 typedef struct CSKDeviceImpl* CSKDevice;
 
 /* OIDN's maxMemoryMB -1: the library picks the budget. CPU: the physical RAM, or 1 GiB where it
-   cannot be read. GPU: the CUDA device's free memory less 256 MiB (unsourced), plus what the
-   device holds; refused where no more is free. */
+   cannot be read. GPU: the CUDA device's free memory less 225 MiB, plus what the device holds;
+   refused where no more is free. 225 MiB is TensorFlow's MinSystemMemory below 2 GiB free
+   (core/common_runtime/gpu/gpu_device.cc), here at any size: the driver, runtime and OptiX took
+   at most 36 MiB after the budget was read, on an RTX 4070 Laptop. A host with large device
+   allocations of its own makes them resident before it makes the device. */
 #define CSK_MEMORY_BUDGET_AUTO INT64_C(-1)
 
 typedef struct CSKDeviceDesc {
@@ -324,10 +327,12 @@ CSK_API bool cskBeamDepositsDownload(CSKBeamDeposits deposits, CSKBeamDeposits i
 
 /* ------------------------------------------------------------- photon maps */
 
-/* Knn: a deposit with fewer than knn others within max_radius gets max_radius (infinite by
-   default: pass one, e.g. the scene's radius [Jen01c 2.3.4]). Deposited: a radius of 0 is never
-   found; NaN or negative fails the build. An infinite radius is found by every query with
-   r > 0. */
+/* Knn: a deposit with fewer than knn others within max_radius gets max_radius: infinite by
+   default, our tested heuristic (on a caustic, a lower image RMSE than Jen01c 5.2.3's cap and
+   Mitsuba 0.6's, photonmapper.cpp causticLookupRadius, which were lower only in the dim region
+   round it, Jensen's 10% faster). A cap prunes the search [Jen01c 2.3.4] and maintains the
+   quality in dim regions [CJ02 7.1]. Deposited: a radius of 0 is never found; NaN or negative
+   fails the build. An infinite radius is found by every query with r > 0. */
 typedef enum CSKRadiusPolicy {
     CSK_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
     CSK_RADIUS_GLOBAL,    /* csk::radius::global(r0, alpha, pass, dims) for every deposit */
@@ -338,7 +343,7 @@ typedef enum CSKRadiusPolicy {
 typedef struct CSKRadiusDesc {
     uint32_t size;
     CSKRadiusPolicy policy;
-    uint32_t knn;     /* Knn: Np (16) */
+    uint32_t knn;     /* Knn: Np (16, CK20 7.1's photons merged a lookup) */
     float max_radius; /* Knn: the cap; also the time search's */
     float r0;         /* Global */
     float alpha;      /* Global (2/3) */

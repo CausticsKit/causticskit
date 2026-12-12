@@ -62,11 +62,13 @@ map.gather(q, [&](uint32_t i, csk::beam::Hit const& h, float kt) {
   and never narrower than the pixel's footprint where the camera sees it [CK20 §6.2.1]. The
   map cuts it into pieces for its structure; a hit counts in one of them.
 - `u_width` is one uniform number for every beam of the query [CK20 §6.2.1]; 1 keeps each
-  beam's own width.
+  beam's own width, unrandomised as Jar11 §8.1's, as does any `u_width` where neither
+  `pixel_width` nor the footprint gives a pixel width.
 - A beam's progressive radius is the host's: `csk::radius::global(r0, alpha, pass, 1)`
   [PPB11 eqs. 16-17].
 - `FixedSum` rounds each term to the nearest 2⁻³², ties to even, so small terms sum without
-  bias; a term of at most 2⁻³³ adds nothing.
+  bias; a term of at most 2⁻³³ adds nothing, and a sum saturates at 2³²: scale the terms into
+  that range.
 
 ## Motion blur
 

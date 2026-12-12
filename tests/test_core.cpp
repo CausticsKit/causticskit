@@ -267,7 +267,7 @@ TEST(FixedSum, ExactWhateverTheOrder) {
     for (float const t : terms) {
         a.add(1, t);
         if (t > 0.0f)
-            expect += static_cast<uint64_t>(std::nearbyint(std::ldexp(std::min(ld(t), 1e6L), 32)));
+            expect += static_cast<uint64_t>(std::nearbyint(std::ldexp(ld(t), 32)));
     }
     EXPECT_EQ(a.fx[0], 0u);
     EXPECT_EQ(a.fx[1], expect);
@@ -283,10 +283,11 @@ TEST(FixedSum, ExactWhateverTheOrder) {
     }
 }
 
-TEST(FixedSum, ClampsATermAtAMillion) {
+TEST(FixedSum, ClampsATermBelowTwoToThe32AndSaturates) {
     // +Inf saturates, though non-finite values elsewhere become 0.
-    uint64_t const max = 1000000ull << 32;
-    for (float const v : {1e6f, 1e7f, std::numeric_limits<float>::max(), kInf}) {
+    uint64_t const max = 0xffffff0000000000ull; // the largest float below 2^32, in 2^-32 units
+    EXPECT_EQ(std::ldexp(ld(0x1.fffffep31f), 32), ld(max));
+    for (float const v : {0x1.fffffep31f, 0x1p32f, std::numeric_limits<float>::max(), kInf}) {
         FixedSum<1> s;
         s.add(0, v);
         EXPECT_EQ(s.fx[0], max) << v;
@@ -296,13 +297,15 @@ TEST(FixedSum, ClampsATermAtAMillion) {
         s.add(0, v);
         EXPECT_EQ(s.fx[0], 0u) << v;
     }
-    // 4294 clamped terms still fit 64 bits: a sum wraps only past that many fireflies.
-    EXPECT_EQ(std::numeric_limits<uint64_t>::max() / max, 4294u);
-    FixedSum<1> s;
-    for (int i = 0; i < 4294; ++i)
-        s.add(0, kInf);
-    EXPECT_EQ(s.fx[0], 4294 * max);
-    EXPECT_EQ(s.value(0), 4294e6f);
+    // A sum stops at 2^64 - 1 units, in any order.
+    FixedSum<1> a, b;
+    a.add(0, 1e7f);
+    for (float const v : {kInf, 1.0f, kInf})
+        a.add(0, v), b.add(0, v);
+    b.add(0, 1e7f);
+    EXPECT_EQ(a.fx[0], std::numeric_limits<uint64_t>::max());
+    EXPECT_EQ(b.fx[0], a.fx[0]);
+    EXPECT_EQ(a.value(0), 0x1p32f);
 }
 
 // Terms k / 2^34, k = 1..2^16, sum to exactly 2^13 (2^16 + 1) units of 2^-32: their roundings
@@ -321,15 +324,16 @@ TEST(Credit, QuantizeIsFixedPointAndSaturates) {
     for (int i = 0; i < 100000; ++i) {
         float const w = i % 8 ? rng.log_in(-30.0f, 25.0f) : special[rng.next() % 9];
         uint64_t const q = guide::quantize(w);
-        uint64_t const expect =
-            w > 0.0f ? static_cast<uint64_t>(std::ldexp(std::min(ld(w), 1e6L), 24)) : 0;
+        uint64_t const expect = w > 0.0f ? static_cast<uint64_t>(std::nearbyint(
+                                               std::ldexp(std::min(ld(w), ld(0x1.fffffep39f)), 24)))
+                                         : 0;
         ASSERT_EQ(q, expect) << w;
     }
-    // A credit saturates at 1e6, +Inf too, so a cell stops at 2^64 - 1 only after about 10^6
-    // such credits in one pass.
-    uint64_t const max = guide::quantize(kInf);
-    EXPECT_EQ(max, 1000000ull << 24);
-    EXPECT_EQ(std::numeric_limits<uint64_t>::max() / max, 1099511u);
+    // Rounded to the nearest 2^-24, ties to even; clamped below 2^40, +Inf too.
+    EXPECT_EQ(guide::quantize(0x1p-25f), 0u);
+    EXPECT_EQ(guide::quantize(0x1.8p-24f), 2u);
+    EXPECT_EQ(guide::quantize(0x1.4p-23f), 2u);
+    EXPECT_EQ(guide::quantize(kInf), 0xffffff0000000000ull);
 }
 
 TEST(Credit, SumsDoNotDependOnOrderOrThreads) {
@@ -594,9 +598,9 @@ TEST(Beam, HitMatchesTheClosestApproach) {
         beam_case(rng, i % 2, b, q);
         Approach const a = closest(b, q);
         long double const blen = std::sqrt(ld(length_squared(b.p1 - b.p0)));
-        // The randomised width [CK20 6.2.1, App. A]; 0.05 w for an unknown pixel's.
+        // The randomised width [CK20 6.2.1, App. A]; w for an unknown pixel's.
         long double const w = ld(b.radius);
-        long double const wp = std::min(q.w_pixel > 0.0f ? ld(q.w_pixel) : 0.05L * w, w);
+        long double const wp = std::min(q.w_pixel > 0.0f ? ld(q.w_pixel) : w, w);
         long double const wr = wp + (w - wp) * std::sqrt(ld(q.u_width));
         // Skip the ties float rounding may decide either way.
         long double const sin2 = a.sin_theta * a.sin_theta, eps = 1e-5L / sin2;

@@ -18,7 +18,8 @@ namespace detail {
 CSK_HD inline void atomic_add(uint64_t* p, uint64_t v) {
 #if defined(__CUDA_ARCH__)
     auto* const q = reinterpret_cast<unsigned long long*>(p);
-    if (atomicAdd(q, static_cast<unsigned long long>(v)) > ~0ull - v)
+    unsigned long long const old = atomicAdd(q, static_cast<unsigned long long>(v));
+    if (old + v < old) // as FixedSum's add tests it
         atomicExch(q, ~0ull);
 #elif defined(_MSC_VER)
     auto* const q = reinterpret_cast<long long volatile*>(p);
@@ -193,13 +194,16 @@ struct FeedbackView {
     uint32_t n = 0;
 };
 
-// A credit in 2^24 fixed point, so sums do not depend on their order [CK20 5]. A NaN or
-// non-positive credit adds nothing and one above 1e6, +Inf too, adds 1e6 (2^24, 1e6: unsourced).
+// A credit in fixed point at 2^24, so sums do not depend on their order [CK20 5], rounded to the
+// nearest 2^-24 (detail::round_fixed): one of at most 2^-25 is lost, so a host scales its credits
+// up where they are that small (the fold's normalisation cancels any scale [CK20 5]). One of 2^40
+// or more, +Inf too, is clamped below it, where the cast is defined; a NaN or non-positive credit
+// adds nothing. 2^24: no source; a credit of 1/2 or more converts exactly.
 CSK_HD inline uint64_t quantize(float w) {
     constexpr float kFix = 16777216.0f;
     if (!(w > 0.0f))
         return 0;
-    return static_cast<uint64_t>((detail::min)(w, 1e6f) * kFix);
+    return detail::round_fixed((detail::min)(w, 0x1.fffffep39f) * kFix);
 }
 
 // Any thread, during rendering.

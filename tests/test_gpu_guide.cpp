@@ -81,17 +81,19 @@ void same_emission(CSKGuideData const& d, CSKGuideData const& h) {
 }
 
 // n credits on both channels over the cells and past them, with what quantize takes apart:
-// nothing, negative, NaN, past 1e6, +inf.
+// nothing, negative, NaN, past 2^40, +inf.
 std::vector<Credit> credits(uint32_t cells, uint32_t n, uint32_t seed) {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(0.0f, 10.0f);
-    float const odd[] = {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(), 3e6f,
+    float const odd[] = {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(), 3e12f,
                          std::numeric_limits<float>::infinity()};
     std::vector<Credit> c(n);
     for (Credit& k : c) {
         k.channel = rng() % 2 ? csk::guide::Channel::Beam : csk::guide::Channel::Surface;
         k.id = static_cast<uint32_t>(rng() % (cells + 16));
-        k.w = rng() % 16 ? u(rng) : odd[rng() % 5];
+        float const o = odd[rng() % 5];
+        // the clamped ones rarely, as two fill a cell
+        k.w = rng() % 16 ? u(rng) : o > 1e12f && rng() % 64 ? -1.0f : o;
     }
     return c;
 }

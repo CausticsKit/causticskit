@@ -3110,7 +3110,8 @@ TEST(GpuPicks, AreTheCpuPicks) {
     std::vector<float> u(nq), credit(nq);
     for (uint32_t i = 0; i < nq; ++i) {
         u[i] = u01(rng);
-        credit[i] = u01(rng);
+        // past 2^32 in fixed point, and clamped, to saturate cells (round_fixed)
+        credit[i] = u01(rng) * (i % 4 == 0 ? 0x1p40f : i % 4 == 1 ? 0x1p16f : 1.0f);
     }
     DeviceArray<QueryRecord> const dq(qr);
     DeviceArray<float> const du(u), dc(credit);
@@ -3129,6 +3130,13 @@ TEST(GpuPicks, AreTheCpuPicks) {
         for (uint32_t i = 0; i < nq; ++i)
             qs[i] = {qr[i].x, u[i], qr[i].r, timed ? qr[i].time : -1.0f};
         CpuPicks const want = cpu_picks(m, qs, credit, live, k, cells);
+        std::size_t big = 0, full = 0; // cells past 2^32, and saturated ones
+        for (uint64_t const c : want.credits) {
+            big += c > 0xffffffffu && c < ~uint64_t{0};
+            full += c == ~uint64_t{0};
+        }
+        EXPECT_GT(big, 10u);
+        EXPECT_GT(full, 0u);
         std::size_t picked = 0;
         for (Picked const& p : want.picks)
             picked += bool(p);

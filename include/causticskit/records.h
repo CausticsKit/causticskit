@@ -54,8 +54,10 @@ template <class R> struct FluxLuminance {
     CSK_HD float operator()(uint32_t i) const { return RecordLuminance<R>{lum}(m[i]); }
 };
 
-// Henyey-Greenstein's phase (pbrt-v4 HenyeyGreenstein, g clamped as Cycles'), its denominator
-// summing non-negative terms, never cancelling (unsourced); wi and wo point away from the scatter.
+// Henyey-Greenstein's phase (pbrt-v4 HenyeyGreenstein, g clamped as Cycles'); wi and wo point
+// away from the scatter. Its denominator 1 + g^2 + 2 g cos is (1 - |g|)^2 + |g| |wi + sign(g) wo|^2
+// exactly, non-negative terms that do not cancel near the peak, as pbrt-v4's AngleBetween takes
+// |v1 +- v2| for its dot (util/vecmath.h).
 CSK_HD inline float hg_phase(float g, Vec3f wi, Vec3f wo) {
     g = std::abs(g) < 1e-3f ? 0.f : std::copysign((detail::min)(std::abs(g), 1.f - 1e-3f), g);
     float const a = std::abs(g);

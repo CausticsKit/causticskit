@@ -32,7 +32,7 @@ struct Gpu {
 CSKDeviceImpl* new_gpu_device(CSKDeviceImpl* parent, CSKGpuDeviceDesc const& gd, CSKDeviceDesc d);
 
 // A device's AUTO budget while it holds nothing: the free memory cudaMemGetInfo reports, less
-// 256 MiB; cskDeviceSetMemoryBudget adds what it holds. An entry point's work (Scope).
+// 225 MiB; cskDeviceSetMemoryBudget adds what it holds. An entry point's work (Scope).
 int64_t automatic_gpu_budget(Gpu const& g);
 
 // The device's context current while it lives, the caller's restored after, switched only when

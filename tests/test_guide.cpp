@@ -347,22 +347,22 @@ TEST(Guide, CreditOrderDoesNotMatter) {
     expect_same_state(get(a), get(b));
 }
 
-// One credit saturates at 1e6 in 2^24 fixed point. A cell's sum stops at 2^64 - 1, about
-// 1.1e6 maximal credits, and stays its pair's brightest through an update.
+// One credit is clamped below 2^40 in 2^24 fixed point. A cell's sum stops at 2^64 - 1 and
+// stays its pair's brightest through an update.
 TEST(Guide, CreditsAndSumsSaturate) {
     uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
-    uint64_t constexpr one = 16777216, max_credit = 1000000 * one;
+    uint64_t constexpr one = 16777216, max_credit = 0xffffff0000000000ull, mega = 1000000 * one;
     float constexpr inf = std::numeric_limits<float>::infinity();
     EXPECT_EQ(csk::guide::quantize(1.0f), one);
-    EXPECT_EQ(csk::guide::quantize(1e6f), max_credit);
-    EXPECT_EQ(csk::guide::quantize(std::nextafter(1e6f, inf)), max_credit);
+    EXPECT_EQ(csk::guide::quantize(1e6f), mega);
+    EXPECT_EQ(csk::guide::quantize(0x1.fffffep39f), max_credit);
+    EXPECT_EQ(csk::guide::quantize(0x1p40f), max_credit);
     EXPECT_EQ(csk::guide::quantize(3e38f), max_credit);
     EXPECT_EQ(csk::guide::quantize(inf), max_credit);
     EXPECT_EQ(csk::guide::quantize(std::numeric_limits<float>::quiet_NaN()), 0u);
     EXPECT_EQ(csk::guide::quantize(-1.0f), 0u);
     EXPECT_EQ(csk::guide::quantize(0.0f), 0u);
     EXPECT_EQ(csk::guide::quantize(std::numeric_limits<float>::denorm_min()), 0u);
-    EXPECT_EQ(top / max_credit, 1099511u);
 
     std::vector<CSKEmitter> const em{{1, 0}, {2, 1}};
     std::vector<CSKCaster> const ca{{3, {0.0f, 0.0f, 0.0f}, 1.0f}};
@@ -390,7 +390,7 @@ TEST(Guide, CreditsAndSumsSaturate) {
     }
     for (uint64_t const* fb : {f.surface, f.beam}) {
         EXPECT_EQ(fb[0], top);
-        EXPECT_EQ(fb[1], (uint64_t{1} << 40) + max_credit);
+        EXPECT_EQ(fb[1], (uint64_t{1} << 40) + mega);
         EXPECT_EQ(fb[300], top);
         EXPECT_EQ(fb[7], 3 * one);
     }

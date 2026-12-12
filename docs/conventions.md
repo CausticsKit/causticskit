@@ -204,8 +204,8 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   desc gives none, and its budget accounts for the host copies GPU objects keep
   (`cskGuideCollect`'s, `cskPhotonDepositsDownload`'s, `cskBeamDepositsDownload`'s). The GPU
   device's own budget counts device memory; `CSK_MEMORY_BUDGET_AUTO` is the free memory
-  less 256 MiB, plus what the device holds, so that its room is the free memory less
-  256 MiB. A call its object's device cannot do fails with `CSK_ERROR_INVALID_OPERATION`;
+  less 225 MiB, plus what the device holds, so that its room is the free memory less
+  225 MiB. A call its object's device cannot do fails with `CSK_ERROR_INVALID_OPERATION`;
   a CPU map's `knn_device` finds its `Knn` radii on a GPU device. CPU maps, guides and
   stores of any CPU device go to and from its objects.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
@@ -383,3 +383,9 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
     OptiX-IR.
 
   Fast math permits each of these.
+- At OptiX 9.1's default level (driver 615.78.08), `FixedSum`'s sums from OptiX-IR came out
+  with the low word 0xffffffff in two other forms of its add: tested before the add, and with
+  `detail::round_fixed` returning the conversion alone past 2^24 (`OptixLink.*`,
+  `OptixTest.Beams*`; level 0 was right). The form in
+  `beam.h` and `math.h` passes. `guide::credit` gives the CPU's sums from OptiX-IR in each form
+  (`OptixTest.GuideCreditsAreTheCpus`).
