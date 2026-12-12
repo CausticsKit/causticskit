@@ -14,7 +14,7 @@ scene ray. This is Open PGL's division of labour, for photons.
 - **GPU** (`CausticsKit::gpu`, optional): the runtime's stores, maps and guide on a CUDA
   device, with OptiX acceleration structures where a host wants RT cores.
 
-Status: pre-release (0.x), tested on Linux. macOS has not been tested in this release.
+Status: pre-release (0.x), tested on Linux and Windows. macOS has not been tested in this release.
 
 ## Quickstart
 
