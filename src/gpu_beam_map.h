@@ -19,8 +19,8 @@ struct GpuBeamMap final : CSKBeamMapImpl {
 
     // A failure leaves the map empty.
     void upload(CSKBeamMapData const& cpu);
-    void build(CSKBeamDepositsImpl* store, float max_radius) override;
-    void build_arrays(CSKGpuBeamArrays const* a, float max_radius);
+    void build(CSKBeamDepositsImpl* store) override;
+    void build_arrays(CSKGpuBeamArrays const* a);
     void find_pairs(CSKGpuBeamQueries const& q, CSKGpuPairsImpl& p, CSKRangeFunction use,
                     void* user) const;
     void clear() noexcept override;
@@ -38,14 +38,11 @@ struct GpuBeamMap final : CSKBeamMapImpl {
 
   private:
     // Over a's beams on the emptied map; a failure leaves it empty.
-    void make(CSKGpuBeamArrays const& a, float max_radius, char const* what);
-    void widths(CSKPhotonTime const* in, uint32_t n, uint32_t n_timed, float max_radius,
-                std::string const& w);
+    void make(CSKGpuBeamArrays const& a, char const* what);
     void build_pieces(uint32_t n, csk::beam::PixelFootprint const& f, char const* what);
     void piece_tree(Box const* boxes, uint32_t n, std::string const& at);
 
     MapDesc desc_;
-    uint32_t np_;
     CSKPixelFootprint footprint_;
     GpuMap map_;
     DeviceMemory pieces_, tree_;

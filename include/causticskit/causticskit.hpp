@@ -626,15 +626,15 @@ class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
         : Handle(cskNewBeamMap(d.get(), &desc)) {}
 
     // As PhotonMap::build.
-    template <class R> bool build(BeamDeposits<R> const& s, float max_radius) {
-        return cskBeamMapBuild(get(), s.get(), max_radius);
+    template <class R> bool build(BeamDeposits<R> const& s) {
+        return cskBeamMapBuild(get(), s.get());
     }
     // GPU: over the host's own arrays, which it copies.
-    template <class R> bool build(BeamArrays<R> const& a, float max_radius) {
+    template <class R> bool build(BeamArrays<R> const& a) {
         CSKGpuBeamArrays const c{sizeof(c), reinterpret_cast<CSKBeamHeader const*>(a.headers),
                                  a.records, reinterpret_cast<CSKPhotonTime const*>(a.times),
                                  a.count,   sizeof(R)};
-        return cskBeamMapBuildArrays(get(), &c, max_radius);
+        return cskBeamMapBuildArrays(get(), &c);
     }
     void clear() { cskBeamMapClear(get()); }
     // GPU: a CPU map's copy; at its generation, no CUDA call.

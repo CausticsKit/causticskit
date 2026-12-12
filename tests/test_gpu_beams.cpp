@@ -145,10 +145,10 @@ class OnDevice {
     Appended* p_ = nullptr;
 };
 
-// A CPU beam map's arrays, built from a pass (any width the build sets is in its times).
+// A CPU beam map's arrays, built from a pass.
 std::vector<unsigned char> built(csk::Device const& cpu, csk::BeamDeposits<RgbBeam> const& pass) {
     csk::BeamMap m(cpu);
-    EXPECT_TRUE(m.build(pass, 0.5f));
+    EXPECT_TRUE(m.build(pass));
     csk::BeamMapView<RgbBeam> const v = m.view<RgbBeam>();
     std::vector<unsigned char> b;
     auto const add = [&](void const* p, std::size_t bytes) {

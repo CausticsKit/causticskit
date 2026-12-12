@@ -62,8 +62,7 @@ void fill(csk::BeamDeposits<RgbBeam> const& pass, std::vector<Header> const& hs,
     }
 }
 
-// A build alone, its beams already pushed by the host's tasks: a timed pass's finds every
-// beam's width in time too.
+// A build alone, its beams already pushed by the host's tasks; a timed pass's keeps its times.
 void build(benchmark::State& state, uint32_t n, uint32_t threads, bool timed,
            CSKBuildQuality quality) {
     std::vector<Header> const hs = beams(n);
@@ -77,7 +76,7 @@ void build(benchmark::State& state, uint32_t n, uint32_t threads, bool timed,
     for (auto _ : state) {
         fill(pass, hs, timed);
         auto const t0 = Clock::now();
-        bool const ok = map.build(pass, 1.0f);
+        bool const ok = map.build(pass);
         state.SetIterationTime(std::chrono::duration<double>(Clock::now() - t0).count());
         if (!ok) {
             state.SkipWithError("the build failed");
@@ -99,7 +98,7 @@ struct Scene {
     explicit Scene(uint32_t n) : q(kQueries) {
         csk::BeamDeposits<RgbBeam> const pass(dev, {.capacity = n});
         fill(pass, beams(n));
-        ok = map.build(pass, 1.0f);
+        ok = map.build(pass);
         view = map.view<RgbBeam>();
         std::mt19937 rng(2);
         std::uniform_real_distribution<float> u(0.f, 1.f);

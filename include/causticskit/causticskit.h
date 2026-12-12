@@ -194,8 +194,10 @@ typedef struct CSKPixelFootprint {
 } CSKPixelFootprint;
 
 /* A timed deposit's path time and kernel half width, fractions of the shutter
-   (csk::PhotonTime). The host leaves h below 1 where the path met something that moves, and
-   the build sets it; h = 1 is the whole shutter. */
+   (csk::PhotonTime); h = 1 is the whole shutter. A photon's: the host leaves h below 1 where
+   the path met something that moves, and the build sets it. A beam's h is the host's, kept as
+   given (outside (0, 1): the whole shutter); e.g. csk::radius::global(h0, alpha, pass, 2), with
+   its radius global(r0, alpha, pass, 2) [Mar19 eq. 18, sec. 5: beta_R = beta_T = 1/2]. */
 typedef struct CSKPhotonTime {
     float t;
     float h;
@@ -481,21 +483,17 @@ typedef enum CSKKernel { CSK_KERNEL_CONE = 0, CSK_KERNEL_UNIFORM } CSKKernel;
 /* A field its device does not use is ignored. */
 typedef struct CSKBeamMapDesc {
     uint32_t size;
-    uint32_t np; /* the time kernel's neighbours, 1 to (INT_MAX - 3) / 6 (16) */
-    /* the BVH's and a timed build's scene's (HIGH); on a GPU, OptiX's preference */
-    CSKBuildQuality build_quality;
+    CSKBuildQuality build_quality;     /* the BVH's (HIGH); on a GPU, OptiX's preference */
     CSKPixelFootprint pixel_footprint; /* the beams' (csk::beam::width); none */
     /* CPU: an RTCDevice whose memory monitor accounts for ours, or NULL for the library's own.
        Ours asks Embree for all threads: a host that caps them with "threads=N" passes its own. */
     void* rtc_device;
-    uint32_t rtc_scene_flags; /* CPU: a timed build's scene's RTCSceneFlags */
     CSKGpuAccelDesc gpu;
 } CSKBeamMapDesc;
 
 static inline void cskBeamMapDescInit(CSKBeamMapDesc* d) {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
-    d->np = 16;
     d->build_quality = CSK_BUILD_QUALITY_HIGH;
     d->gpu.accel = CSK_GPU_ACCEL_IAS;
     d->gpu.visibility_mask = 0xFF;
@@ -550,19 +548,16 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice device, const CSKBeamMapDesc* desc) C
 CSK_API void cskRetainBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 CSK_API void cskReleaseBeamMap(CSKBeamMap map) CSK_NOEXCEPT;
 /* Builds over a store of the map's device, taking its beams, as cskPhotonMapBuild; a timed
-   store's widths come from other photons' beams within max_radius (> 0). The beams are cut
-   under the pixel footprint into pieces (CPU: 16 widths long; GPU: 8), so the structure grows
-   with their lengths over their widths. */
-CSK_API bool cskBeamMapBuild(CSKBeamMap map, CSKBeamDeposits deposits,
-                             float max_radius) CSK_NOEXCEPT;
+   store's times as they are. The beams are cut under the pixel footprint into pieces (CPU: 16
+   widths long; GPU: 8), so the structure grows with their lengths over their widths. */
+CSK_API bool cskBeamMapBuild(CSKBeamMap map, CSKBeamDeposits deposits) CSK_NOEXCEPT;
 CSK_API void cskBeamMapClear(CSKBeamMap map) CSK_NOEXCEPT;
 CSK_API bool cskBeamMapGetData(CSKBeamMap map, CSKBeamMapData* data) CSK_NOEXCEPT;
 /* CPU, any thread. */
 CSK_API bool cskBeamMapGather(CSKBeamMap map, const CSKBeamQuery* query, CSKBeamVisitFunction visit,
                               void* user) CSK_NOEXCEPT;
 /* GPU. As Build, over the host's own arrays in the map's device's memory. */
-CSK_API bool cskBeamMapBuildArrays(CSKBeamMap map, const CSKGpuBeamArrays* arrays,
-                                   float max_radius) CSK_NOEXCEPT;
+CSK_API bool cskBeamMapBuildArrays(CSKBeamMap map, const CSKGpuBeamArrays* arrays) CSK_NOEXCEPT;
 /* GPU. Copies a CPU beam map and builds its pieces and structure; at its generation, no CUDA
    call. */
 CSK_API bool cskBeamMapUpload(CSKBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;

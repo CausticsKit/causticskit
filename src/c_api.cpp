@@ -808,9 +808,6 @@ CSK_API CSKBeamMap cskNewBeamMap(CSKDevice d, CSKBeamMapDesc const* desc) CSK_NO
             check_desc(desc, "CSKBeamMapDesc: not initialized by cskBeamMapDescInit");
             md = *desc;
         }
-        // The time widths' arithmetic is in int (set_time_radii).
-        check(md.np >= 1 && md.np <= (INT_MAX - 3) / 6,
-              "CSKBeamMapDesc: np < 1 or > (INT_MAX - 3) / 6");
         check_quality(md.build_quality, "CSKBeamMapDesc");
         check_footprint(md.pixel_footprint, "CSKBeamMapDesc");
 #if CSK_ENABLE_GPU
@@ -835,11 +832,11 @@ CSK_API void cskReleaseBeamMap(CSKBeamMap m) CSK_NOEXCEPT {
     csk::detail::release_object(m);
 }
 
-CSK_API bool cskBeamMapBuild(CSKBeamMap m, CSKBeamDeposits s, float max_radius) CSK_NOEXCEPT {
+CSK_API bool cskBeamMapBuild(CSKBeamMap m, CSKBeamDeposits s) CSK_NOEXCEPT {
     if (!m)
         return false;
     return guarded(m->device, false, [&] {
-        m->build(s, max_radius);
+        m->build(s);
         return true;
     });
 }
@@ -872,10 +869,9 @@ CSK_API bool cskBeamMapGather(CSKBeamMap m, CSKBeamQuery const* q, CSKBeamVisitF
     });
 }
 
-CSK_API bool cskBeamMapBuildArrays(CSKBeamMap m, CSKGpuBeamArrays const* a,
-                                   float max_radius) CSK_NOEXCEPT {
+CSK_API bool cskBeamMapBuildArrays(CSKBeamMap m, CSKGpuBeamArrays const* a) CSK_NOEXCEPT {
     return on_gpu(m, "cskBeamMapBuildArrays", [&](auto& gm) {
-        gm.build_arrays(a, max_radius);
+        gm.build_arrays(a);
         return true;
     });
 }

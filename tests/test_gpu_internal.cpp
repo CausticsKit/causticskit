@@ -504,7 +504,7 @@ TEST(GpuPhotonMap, RefusesMoreDepositsThanAGasHolds) {
                     }
                 }
                 csk::BeamMap m(dev);
-                EXPECT_TRUE(m.build(pass, 0.1f));
+                EXPECT_TRUE(m.build(pass));
                 return m;
             };
             csk::BeamMap const three_beams = beams(3), four_beams = beams(4);

@@ -477,7 +477,7 @@ TEST(EveryNew, BeamMapBuild) {
         embree_failed = false;
         return std::pair{p, cskNewBeamMap(d, &bd)};
     };
-    auto const build = [](auto& o) { return cskBeamMapBuild(o.second, o.first, 0.2f); };
+    auto const build = [](auto& o) { return cskBeamMapBuild(o.second, o.first); };
     auto const release = [](auto& o) {
         cskReleaseBeamMap(o.second);
         cskReleaseBeamDeposits(o.first);
