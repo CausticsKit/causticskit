@@ -85,11 +85,12 @@ gather)` with a GPU `csk::PhotonDeposits`; `trace` launches the range's waves in
 slots and compacts each. A store that outgrows its capacity is retried as a build out of room
 is; while it may be, `compact(count)` returns false without an error, and `trace` may stop.
 
-On the RT cores (an IAS or GAS map) the visible points find their photons with
-`gmap.find_pairs(points, pairs, credit)`, as in the classic style below. A `PerQuery` map
-holds no structure there: the find boxes each batch's visible points at their own radii and
-traces the photons. Boxing the photons would take the largest radius of all [Kern23 §3.2], so
-each point would test every photon within that radius.
+On a GPU the visible points find their photons with `gmap.find_pairs(points, pairs, credit)`,
+by the kd walk or on the RT cores, and a kernel credits the pairs as in the classic style below,
+keeping the BSDF out of the walk ([tier5-extras.md](tier5-extras.md), The GPU). Under an IAS or
+GAS a `PerQuery` map holds no structure: the find boxes each batch's visible points at their own
+radii and traces the photons. Boxing the photons would take the largest radius of all [Kern23
+§3.2], so each point would test every photon within that radius.
 
 ## Classic
 
@@ -132,8 +133,10 @@ The photons are stored at radius 0 (`{x, 0, bits}`), so each is a point query.
 
 The pairs are the visits `csk::gather` makes, so the credit is the walk's visit, moved into a
 kernel of its own. With pbrt-v4's BSDFs on an RTX 3090, finding the pairs on the RT cores and
-crediting them took 0.48 to 0.78 of the kd walk's time in five of six measured cases, and the
-same time in the sixth.
+crediting them in that kernel took 0.48 to 0.78 of the time of the kd walk crediting in its
+visitor, in five of six measured cases, and the same time in the sixth. Both the find and the
+credit's place changed there; the kd walk's own `find_pairs` (under NONE) feeds the same kernel,
+and which find is faster varies with the scene, so time both.
 
 ## Checks
 

@@ -165,3 +165,9 @@ extern "C" __global__ void __anyhit__gather() { csk::optix::gather_anyhit<Sum>()
   `MapDesc::accel = CSK_GPU_ACCEL_NONE` gives a `PhotonMapView` over device memory through
   `view<R>()`, and `csk::pick` and `csk::gather` run in a plain CUDA kernel
   (`tests/kd_walk_kernel.cu`).
+- A gather's visitor, in a kernel's walk or in `gather_anyhit`, runs inside the walk, at the
+  step where its lane finds a photon, so keep it light: count, append an index, update a small
+  reservoir (`csk::KList`). For heavy work a pair (a BSDF, many record reads), find the pairs
+  (`find_pairs`, under any accel) and credit them in a flat kernel, a pair a thread, as
+  [sppm.md](sppm.md)'s classic style does on a GPU. Pairs carry no weight: that kernel applies
+  `csk::kernel` and a timed map's `csk::time_kernel` itself.

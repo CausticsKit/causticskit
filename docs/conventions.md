@@ -36,8 +36,8 @@ SPPM multiplies a photon's flux by `bsdf->f(wo, wi)` alone, the same way.
 In `csk::pick` and `csk::gather`, a photon at distance d from the query point counts when
 d² < r², strictly, r being its kernel radius: its own radius, clipped to `Query::r` when
 that is > 0 (`csk::kernel_radius`). So a photon exactly r away is out, and a radius of 0
-is never found. An infinite radius (`Knn`'s cap at its default, or a deposited +inf) is
-found by every query with r > 0, at radius r, and gets weight 0 from a query without one.
+is never found. An infinite radius (`Knn`'s cap at its default, or a deposited +inf) is found
+by every query with a finite r > 0, at radius r, and gets weight 0 from a query without one.
 
 - `csk::kernel(k, w, d², r)` is w times a kernel that integrates to 1 over the disc of
   radius r, so it includes the estimate's 1 / area: `Cone` is 3 w (1 − d/r) / (π r²),
@@ -207,6 +207,14 @@ params, and its OptiX programs call `csk::optix`'s bodies (`optix_programs.h`).
   225 MiB. A call its object's device cannot do fails with `CSK_ERROR_INVALID_OPERATION`;
   a CPU map's `knn_device` finds its `Knn` radii on a GPU device. CPU maps, guides and
   stores of any CPU device go to and from its objects.
+- A host with its own device allocator (a pool, whose cached blocks AUTO sees as used) passes
+  it as `CSKGpuDeviceDesc::alloc` and `free`, called on the desc's `stream` for every device
+  buffer, with `memory_budget` 0: the device only counts bytes (`memory.bytes`), and a NULL
+  fails the call with `CSK_ERROR_OUT_OF_MEMORY`, but a find, or a `run_passes` build under any
+  radius but `Knn`, retries half its batch and keeps that size for later calls. Between calls a
+  map keeps its buffers until its clear or release (its pick pipeline until release); a store,
+  guide, cull mask or `GpuPairs` keeps its own until release, the pairs' buffer grown by finds
+  (doubling where the allocator allows, else to the exact need) and never shrunk.
 - When they queue work, these wait for the stream (`cudaStreamSynchronize`) before they
   return: `cskNewPhotonDeposits`, `cskNewBeamDeposits`, `cskNewCullMask`, the uploads, the
   builds, a CPU `Knn` build's `knn_device`, `cskGuideCollect`, `cskGuideUpdate` and `Reset` (for
