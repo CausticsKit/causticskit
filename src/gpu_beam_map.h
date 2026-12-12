@@ -17,8 +17,13 @@ namespace detail {
 struct GpuBeamMap final : CSKBeamMapImpl {
     GpuBeamMap(CSKDeviceImpl* d, CSKBeamMapDesc const& desc);
 
-    // A failure leaves the map empty.
-    void upload(CSKBeamMapData const& cpu);
+    // After the C entry's argument checks: the other map's beams, records and times copied, at
+    // its generation (held already: no CUDA call) and pixel footprint, and the receiver's own
+    // pieces and structure made. A failure leaves the receiver empty; none runs on `from`'s
+    // device.
+    void upload(CSKBeamMapData const& cpu) { take(cpu, "cskBeamMapUpload"); }
+    void download(CpuBeamMap& cpu) const;
+    void copy_from(GpuBeamMap const& from) { take(from.data_, "cskBeamMapCopyFrom"); }
     void build(CSKBeamDepositsImpl* store) override;
     void build_arrays(CSKGpuBeamArrays const* a);
     void find_pairs(CSKGpuBeamQueries const& q, CSKGpuPairsImpl& p, CSKRangeFunction use,
@@ -37,6 +42,8 @@ struct GpuBeamMap final : CSKBeamMapImpl {
     uint32_t n_pieces() const { return n_pieces_; }
 
   private:
+    // Copies m's arrays, in host or any device's memory (unified addressing), and builds.
+    void take(CSKBeamMapData const& m, char const* what);
     // Over a's beams on the emptied map; a failure leaves it empty.
     void make(CSKGpuBeamArrays const& a, char const* what);
     void build_pieces(uint32_t n, csk::beam::PixelFootprint const& f, char const* what);

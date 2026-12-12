@@ -198,9 +198,13 @@ struct Reservations {
 // it makes fewer than k, when it must succeed (SQLite testing.html 3.1). After each refusal the
 // device's error is CSK_ERROR_OUT_OF_MEMORY once if op failed and none if it recovered; refused(ok)
 // checks what op left and releases it; then the device and the callback hold no bytes (Embree
-// verify.cpp:5403-5432). The reservations refused.
+// verify.cpp:5403-5432). The reservations refused. The error is on `errors` if given: the device
+// of the object op calls, when not d.
 template <class Op, class Refused>
-int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused const& refused) {
+int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused const& refused,
+                             CSKDevice errors = nullptr) {
+    if (!errors)
+        errors = d;
     r.why.clear();
     for (int k = 1;; ++k) {
         r.calls = 0;
@@ -208,7 +212,10 @@ int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused
         bool const ok = op();
         r.refuse = 0;
         char const* m = nullptr;
-        CSKError const e = cskDeviceGetError(d, &m);
+        CSKError const e = cskDeviceGetError(errors, &m);
+        if (errors != d) { // none on the wrong device
+            EXPECT_EQ(cskDeviceGetError(d, nullptr), CSK_ERROR_NONE);
+        }
         if (r.calls < k) {
             EXPECT_TRUE(ok) << "with no reservation refused";
             EXPECT_EQ(e, CSK_ERROR_NONE) << m;
@@ -219,7 +226,7 @@ int each_reservation_refusal(CSKDevice d, Reservations& r, Op const& op, Refused
         EXPECT_EQ(e, ok ? CSK_ERROR_NONE : CSK_ERROR_OUT_OF_MEMORY) << m;
         if (!ok)
             r.why.emplace_back(m);
-        EXPECT_EQ(cskDeviceGetError(d, nullptr), CSK_ERROR_NONE);
+        EXPECT_EQ(cskDeviceGetError(errors, nullptr), CSK_ERROR_NONE);
         refused(ok);
         double bytes = -1.0;
         EXPECT_TRUE(cskDeviceGetStat(d, "memory.bytes", &bytes));

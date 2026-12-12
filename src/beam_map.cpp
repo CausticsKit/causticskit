@@ -85,6 +85,8 @@ struct CpuBeamMap::State {
         records.reset();
         times.reset();
         n = record_bytes = 0;
+        pixel_footprint = desc.pixel_footprint;
+        footprint = csk::detail::footprint(pixel_footprint);
     }
 
     // Embree's memory monitor [Emb]: bytes > 0 for an allocation, before it or (post) after
@@ -296,9 +298,21 @@ struct CpuBeamMap::State {
         prims.reset();
     }
 
+    // The pieces and BVH over the n > 0 beams held, and the build's stats since start.
+    void index(std::chrono::steady_clock::time_point start) {
+        uint32_t const cut = cut_pieces();
+        device->parallel_for(1, [&](uint32_t) { build_bvh(); });
+        std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
+        device->add_stat("beam_map.build_seconds", seconds.count());
+        device->add_stat("beam_map.beams", n);
+        device->add_stat("beam_map.pieces", cut);
+    }
+
     CSKDeviceImpl* const device;
     CSKBeamMapDesc const desc;
-    csk::beam::PixelFootprint const footprint = csk::detail::footprint(desc.pixel_footprint);
+    // The desc's, but a download's while it holds one
+    CSKPixelFootprint pixel_footprint = desc.pixel_footprint;
+    csk::beam::PixelFootprint footprint = csk::detail::footprint(pixel_footprint);
     RTCDevice rtc = nullptr;
     RTCBVH bvh = nullptr;
     uintptr_t root = 0; // bvh's: a BeamNode or BeamLeaf (beam_bvh.h)
@@ -373,16 +387,31 @@ void CpuBeamMap::build(CSKBeamDepositsImpl* store) {
                               "cskBeamMapBuild: beam " + std::to_string(i) +
                                   ": radius or cone_slope < 0 or NaN, or its box past 1.844e18");
         }
-        uint32_t const pieces = s.cut_pieces();
-        device->parallel_for(1, [&](uint32_t) { s.build_bvh(); });
-        std::chrono::duration<double> const seconds = std::chrono::steady_clock::now() - start;
-        device->add_stat("beam_map.build_seconds", seconds.count());
-        device->add_stat("beam_map.beams", s.n);
-        device->add_stat("beam_map.pieces", pieces);
+        s.index(start);
     } catch (...) {
         s.clear();
         throw;
     }
+}
+
+CpuBeamMap::Arrays CpuBeamMap::receive(uint32_t n, uint32_t record_bytes, bool timed) {
+    clear();
+    State& s = *s_;
+    s.headers.resize(std::size_t{n} * sizeof(Header), "beam map: beams");
+    s.records.resize(std::size_t{n} * record_bytes, "beam map: records");
+    s.times.resize(timed ? n : 0, "beam map: times");
+    s.n = n;
+    s.record_bytes = record_bytes;
+    return {s.headers.data(), s.records.data(), timed ? s.times.data() : nullptr};
+}
+
+void CpuBeamMap::take(CSKPixelFootprint const& f, uint32_t generation) {
+    State& s = *s_;
+    s.pixel_footprint = f;
+    s.footprint = csk::detail::footprint(f);
+    if (s.n)
+        s.index(std::chrono::steady_clock::now());
+    s.generation = generation;
 }
 
 CSKBeamMapData CpuBeamMap::data() const {
@@ -397,7 +426,7 @@ CSKBeamMapData CpuBeamMap::data() const {
             s.generation,
             0,
             nullptr,
-            s.desc.pixel_footprint};
+            s.pixel_footprint};
 }
 
 // One ray over the window.

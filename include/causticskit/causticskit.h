@@ -417,7 +417,8 @@ static inline void cskPhotonMapDescInit(CSKPhotonMapDesc* d) {
 typedef struct CSKPhotonMapImpl* CSKPhotonMap;
 
 /* What the core's PhotonMapView (nodes, records) and csk::optix's programs (photons, handle)
-   read, in the map's device's memory, valid until the next build, upload, copy or clear. */
+   read, in the map's device's memory, valid until the next build, upload, copy, download into
+   it, or clear. */
 typedef struct CSKPhotonMapData {
     const CSKPhotonHeader* nodes; /* kd order; NULL under an IAS or GAS */
     const void* records;          /* the host's, in the same order */
@@ -427,8 +428,8 @@ typedef struct CSKPhotonMapData {
     const CSKPhotonTime* times; /* timed, else NULL */
     uint32_t count;
     uint32_t record_bytes;
-    /* 0 at first. A CPU build or clear takes one no other map or guide has had; a GPU map takes
-       the copied map's, a device build its own, and a clear 0. */
+    /* 0 at first. A CPU build or clear takes one no other map or guide has had, a download the
+       GPU map's; a GPU map takes the copied map's, a device build its own, and a clear 0. */
     uint32_t generation;
     uint64_t handle; /* the OptixTraversableHandle; 0 with NONE or PerQuery, on the CPU or empty */
     float lo[3], hi[3]; /* the deposits' box; lo > hi when empty or unknown */
@@ -505,7 +506,8 @@ static inline void cskBeamMapDescInit(CSKBeamMapDesc* d) {
 
 typedef struct CSKBeamMapImpl* CSKBeamMap;
 
-/* In the map's device's memory, valid until the next build, upload or clear. */
+/* In the map's device's memory, valid until the next build, upload, copy, download into it, or
+   clear. */
 typedef struct CSKBeamMapData {
     const CSKBeamHeader* headers;
     const void* records;
@@ -517,6 +519,7 @@ typedef struct CSKBeamMapData {
     /* GPU IAS or GAS: the structure's primitives, a csk::beam::GpuPiece each (BeamMapView::hit);
        else NULL */
     const void* pieces;
+    /* the desc's, or a copied map's until the next build or clear */
     CSKPixelFootprint pixel_footprint;
 } CSKBeamMapData;
 
@@ -563,6 +566,13 @@ CSK_API bool cskBeamMapBuildArrays(CSKBeamMap map, const CSKGpuBeamArrays* array
 /* GPU. Copies a CPU beam map and builds its pieces and structure; at its generation, no CUDA
    call. */
 CSK_API bool cskBeamMapUpload(CSKBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
+/* GPU. Copies the map's beams into a CPU map, which cuts and builds them as a CPU build would,
+   under the map's pixel footprint and at its generation. */
+CSK_API bool cskBeamMapDownload(CSKBeamMap map, CSKBeamMap cpu) CSK_NOEXCEPT;
+/* GPU. As Upload, from another GPU map of any GPU device, by unified addressing; xpu builds on one
+   GPU and copies to the others. No work runs on `from`'s device, and a failure leaves the map
+   empty. */
+CSK_API bool cskBeamMapCopyFrom(CSKBeamMap map, CSKBeamMap from) CSK_NOEXCEPT;
 
 /* ------------------------------------------------------------ pairs, picks */
 

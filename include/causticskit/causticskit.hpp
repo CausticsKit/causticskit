@@ -638,8 +638,10 @@ class BeamMap : public Handle<CSKBeamMap, cskRetainBeamMap, cskReleaseBeamMap> {
         return cskBeamMapBuildArrays(get(), &c);
     }
     void clear() { cskBeamMapClear(get()); }
-    // GPU: a CPU map's copy; at its generation, no CUDA call.
+    // As PhotonMap's.
     bool upload(BeamMap const& cpu) { return cskBeamMapUpload(get(), cpu.get()); }
+    bool download(BeamMap& cpu) const { return cskBeamMapDownload(get(), cpu.get()); }
+    bool copy_from(BeamMap const& from) { return cskBeamMapCopyFrom(get(), from.get()); }
     // GPU: every (query, beam) pair gather would visit, in batches as PhotonMap::find_pairs'.
     template <class U> bool find_pairs(GpuBeamQueries const& q, GpuPairs& p, U&& use) const {
         using F = std::remove_reference_t<U>;

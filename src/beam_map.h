@@ -37,6 +37,17 @@ struct CpuBeamMap final : CSKBeamMapImpl {
     CSKBeamMapData data() const override;
     void gather(CSKBeamQuery const& q, CSKBeamVisitFunction visit, void* user) const;
 
+    // A GPU map's download: the cleared map's arrays for n beams, checked already, with their
+    // records and, if timed, times, for the caller to fill; then take() cuts them and builds the
+    // BVH as build() does, under footprint f, at the generation given. Each throws a Failure; the
+    // caller clears the map on any failure.
+    struct Arrays {
+        uint8_t *headers, *records;
+        PhotonTime* times;
+    };
+    Arrays receive(uint32_t n, uint32_t record_bytes, bool timed);
+    void take(CSKPixelFootprint const& f, uint32_t generation);
+
   private:
     struct State;
     std::unique_ptr<State> s_; // Embree's types stay out of this header

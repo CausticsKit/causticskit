@@ -884,6 +884,22 @@ CSK_API bool cskBeamMapUpload(CSKBeamMap m, CSKBeamMap cpu) CSK_NOEXCEPT {
     });
 }
 
+CSK_API bool cskBeamMapDownload(CSKBeamMap m, CSKBeamMap cpu) CSK_NOEXCEPT {
+    return on_gpu(m, "cskBeamMapDownload", [&](auto& gm) {
+        check(cpu && !cpu->device->gpu, "cskBeamMapDownload: not a CPU map");
+        gm.download(static_cast<csk::detail::CpuBeamMap&>(*cpu));
+        return true;
+    });
+}
+
+CSK_API bool cskBeamMapCopyFrom(CSKBeamMap m, CSKBeamMap from) CSK_NOEXCEPT {
+    return on_gpu(m, "cskBeamMapCopyFrom", [&](auto& gm) {
+        check(from && from->device->gpu, "cskBeamMapCopyFrom: not a GPU map");
+        gm.copy_from(static_cast<decltype(gm)>(*from));
+        return true;
+    });
+}
+
 CSK_API bool cskBeamMapFindPairs(CSKBeamMap m, CSKGpuBeamQueries const* q, CSKGpuPairs p,
                                  CSKRangeFunction use, void* user) CSK_NOEXCEPT {
     return on_gpu(m, "cskBeamMapFindPairs", [&](auto& gm) {
