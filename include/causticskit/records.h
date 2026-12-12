@@ -1,4 +1,5 @@
-// Ready-made records and functors, so a simple host needs no types of its own.
+// Ready-made records and functors, so a simple host needs no types of its own. Each takes its
+// channels as S: a Vec3f's RGB, or a Spectrum<N>'s samples (math.h).
 #pragma once
 
 #include <causticskit/beam.h>
@@ -8,40 +9,64 @@ CSK_NAMESPACE_BEGIN
 
 // A photon's payload: the direction it arrived from, its flux, its guide cell
 // (guide::Sample::id) and the light's pdf for MIS (mis.h).
-struct RgbPhoton {
+template <class S> struct BasicPhoton {
     Vec3f dir;
-    Vec3f flux;
+    S flux;
     uint32_t guide = kNone;
     float light_pdf = 0.0f;
 };
+using RgbPhoton = BasicPhoton<Vec3f>;
 
-// N spectral samples and their wavelengths.
+// A photon's flux at the N wavelengths of its pass, one set that every photon and camera path of
+// the pass carries and the host keeps, as pbrt-v4's SPPM samples one an iteration
+// (cpu/integrators.cpp, SPPMIntegrator::Render).
+template <std::size_t N> using SpectralPassPhoton = BasicPhoton<Spectrum<N>>;
+
+// A photon's own N wavelengths and its flux at each, where photons and camera paths sample
+// wavelengths apart.
 template <std::size_t N> struct SpectralPhoton {
     Vec3f dir;
-    float flux[N] = {};
+    Spectrum<N> flux;
     float lambda[N] = {};
     uint32_t guide = kNone;
     float light_pdf = 0.0f;
 };
 
 // A beam's payload: the flux entering it and the medium's extinction along it.
-struct RgbBeam {
-    Vec3f flux;
-    Vec3f sigma_t;
+template <class S> struct BasicBeam {
+    S flux;
+    S sigma_t;
+    uint32_t guide = kNone;
+    float light_pdf = 0.0f;
+};
+using RgbBeam = BasicBeam<Vec3f>;
+// SpectralPassPhoton's and SpectralPhoton's beams.
+template <std::size_t N> using SpectralPassBeam = BasicBeam<Spectrum<N>>;
+template <std::size_t N> struct SpectralBeam {
+    Spectrum<N> flux;
+    Spectrum<N> sigma_t;
+    float lambda[N] = {};
     uint32_t guide = kNone;
     float light_pdf = 0.0f;
 };
 
-// The host's RGB-to-luminance weights: the library assumes no colour space.
-struct Luminance {
-    Vec3f w;
-    CSK_HD float operator()(Vec3f c) const { return w.x * c.x + w.y * c.y + w.z * c.z; }
+// The host's weights from its channels to luminance, the library assuming no colour space: its
+// colour space's for RGB, its own for a pass's wavelengths. Where photons have their own
+// wavelengths, fixed weights (the mean, say) still pick without bias; a luminance at each
+// photon's is the host's own pick weight, a callable of its record. A GPU pick's CSKRecordEnergy
+// holds 4 weights; past 4 samples, csk::pick with FluxLuminance or csk::optix::pick with
+// RecordLuminance weighs every one, as a pick's weight must be > 0 wherever flux is: 4 of 8 can
+// bias it.
+template <class S> struct BasicLuminance {
+    S w;
+    CSK_HD float operator()(S const& c) const { return dot(w, c); }
 };
+using Luminance = BasicLuminance<Vec3f>;
 
 // A pick weight on a record: the luminance of its flux, whatever host data a GPU pick
 // carries (optix_programs.h).
 template <class R> struct RecordLuminance {
-    Luminance lum;
+    BasicLuminance<decltype(R::flux)> lum;
     template <class... H> CSK_HD float operator()(R const& r, H const&...) const {
         return lum(r.flux);
     }
@@ -50,7 +75,7 @@ template <class R> struct RecordLuminance {
 // A pick weight: the luminance of each photon's flux.
 template <class R> struct FluxLuminance {
     PhotonMapView<R> m;
-    Luminance lum;
+    BasicLuminance<decltype(R::flux)> lum;
     CSK_HD float operator()(uint32_t i) const { return RecordLuminance<R>{lum}(m[i]); }
 };
 
@@ -66,21 +91,19 @@ CSK_HD inline float hg_phase(float g, Vec3f wi, Vec3f wo) {
     return (1.f - a) * (1.f + a) / (4.0f * pi<float> * den * std::sqrt(den));
 }
 
-// The functor for a homogeneous medium with a constant HG phase: what one RgbBeam adds to
-// a window of the camera ray, the transmittance along both legs divided by the cull's
-// survival exp(-sigma_cull d_cam) [CK20 6.2.2], or one volume point to a RayQuery.
-struct HgMedium {
-    Vec3f sigma_s, sigma_t;
+// The functor for a homogeneous medium with a constant HG phase: what one beam adds to a window
+// of the camera ray, the transmittance along both legs divided by the cull's survival
+// exp(-sigma_cull d_cam) [CK20 6.2.2], or one volume point to a RayQuery.
+template <class S> struct BasicHgMedium {
+    S sigma_s, sigma_t;
     float g = 0.0f;
     float sigma_cull = 0.0f;
 
-    CSK_HD Vec3f operator()(RgbBeam const& b, beam::Hit const& h, beam::Query const& q) const {
+    CSK_HD S operator()(BasicBeam<S> const& b, beam::Hit const& h, beam::Query const& q) const {
         float const p = hg_phase(g, -h.dir, -q.dir);
-        auto const leg = [&](float sb, float sq) {
+        S const Tr = detail::each(b.sigma_t, sigma_t, [&](float sb, float sq) {
             return std::exp(-sb * h.s - (sq - sigma_cull) * h.d_cam);
-        };
-        Vec3f const Tr{leg(b.sigma_t.x, sigma_t.x), leg(b.sigma_t.y, sigma_t.y),
-                       leg(b.sigma_t.z, sigma_t.z)};
+        });
         // flux x (the rest): another association changes the bits.
         return b.flux * (sigma_s * Tr * (p * h.k / h.sin_theta));
     }
@@ -89,12 +112,13 @@ struct HgMedium {
     // flux, Phi / c (conventions.md, Volume points), times sigma_s, the camera leg's
     // transmittance from q.t0 and the phase from its arrival to the camera. Nothing culls a
     // RayQuery, so sigma_cull is the beams' alone.
-    CSK_HD Vec3f operator()(RgbPhoton const& p, float t, RayQuery const& q) const {
+    CSK_HD S operator()(BasicPhoton<S> const& p, float t, RayQuery const& q) const {
         float const s = t - q.t0;
-        Vec3f const Tr{std::exp(-sigma_t.x * s), std::exp(-sigma_t.y * s),
-                       std::exp(-sigma_t.z * s)};
+        S const Tr =
+            detail::each(sigma_t, sigma_t, [&](float st, float) { return std::exp(-st * s); });
         return p.flux * (sigma_s * Tr * hg_phase(g, p.dir, -q.d));
     }
 };
+using HgMedium = BasicHgMedium<Vec3f>;
 
 CSK_NAMESPACE_END

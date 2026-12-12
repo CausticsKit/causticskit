@@ -28,6 +28,7 @@
 #include "gpu_deposit.h"
 #include "gpu_devices.h"
 #include "optix_harness.h"
+#include "spectral.h"
 #include "support.h"
 
 CSK_NAMESPACE_USE
@@ -3730,6 +3731,150 @@ TEST(GpuPicks, OverlapInOneMap) {
     run(nq);
     a.join();
     EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+}
+
+// SpectralLookups (spectral.h) in a plain CUDA kernel over a NONE map, the kd walk's gathers, picks
+// and credits and gather_ray's: Spectrum<3> records give Vec3f's bits, and Spectrum<4> ones in
+// their first three samples where the fourth weighs nothing. All but gather_ray's sums are the
+// CPU's bitwise (gpu_spectral.cu compiles without fused multiply-adds); those, through HgMedium's
+// expf, which on the device is not the host's, to 1e-5.
+TEST(GpuSpectral, LookupsInAKernelGiveRgbsBits) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::Device const gd = gpu_device(optix.context);
+    SpectralInputs const in(2000, 1000);
+    uint32_t const nq = static_cast<uint32_t>(in.queries.size()),
+                   n = static_cast<uint32_t>(in.deposits.size());
+    DeviceArray<Query> const dq(in.queries);
+    DeviceArray<RayQuery> const dr(in.rays);
+    // The CPU's outputs and the kernel's over records R.
+    auto const run = [&](auto record) {
+        using R = decltype(record);
+        using S = decltype(R::flux);
+        csk::PhotonMap const m = spectral_map<R>(dev, in);
+        csk::PhotonMap g(gd, with(CSK_GPU_ACCEL_NONE));
+        EXPECT_TRUE(g.upload(m));
+        DeviceArray<S> const gathered(nq), along(nq);
+        DeviceArray<Picked> const picked(2 * nq);
+        DeviceArray<uint64_t> const credits(n);
+        queue_lookups(SpectralLookups<R>{g.view<R>(),
+                                         spectral_luminance<S>(),
+                                         spectral_medium<S>(),
+                                         {credits.get(), nullptr, n},
+                                         dq.get(),
+                                         dr.get(),
+                                         gathered.get(),
+                                         picked.get(),
+                                         along.get()},
+                      nq, nullptr);
+        EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+        return std::pair{host_lookups(m.view<R>(), in),
+                         SpectralOutputs(gathered.download(), picked.download(), along.download(),
+                                         credits.download())};
+    };
+    auto const [cpu, rgb] = run(RgbPhoton{});
+    EXPECT_EQ(rgb.gathered, cpu.gathered);
+    EXPECT_EQ(rgb.picked, cpu.picked);
+    EXPECT_EQ(rgb.credits, cpu.credits);
+    ASSERT_EQ(rgb.along.size(), cpu.along.size());
+    for (std::size_t i = 0; i < rgb.along.size(); ++i) {
+        float a, b;
+        std::memcpy(&a, &rgb.along[i], sizeof a);
+        std::memcpy(&b, &cpu.along[i], sizeof b);
+        EXPECT_NEAR(a, b, 1e-5f * b) << i;
+    }
+    for (auto const& [c, g] : {run(SpectralPassPhoton<3>{}), run(SpectralPassPhoton<4>{})}) {
+        EXPECT_TRUE(c == cpu);
+        EXPECT_TRUE(g == rgb);
+    }
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
+// cskPhotonMapPick's energy (CSKRecordEnergy) reads a Spectrum's samples as a Vec3f's channels:
+// over SpectralPassPhoton<3> records, and <4> with the fourth weighing nothing, the kd walk gives
+// RgbPhoton's picks bitwise and every accel its credits; OptiX's any-hit order is its own, so its
+// picks agree in scale x energy, to 1e-5. Over SpectralPhoton<4>, its four samples weighed alike,
+// the kd walk picks as the CPU does under FluxLuminance's.
+TEST(GpuSpectral, PicksTakeSpectralRecords) {
+    if (cuda_devices() == 0)
+        GTEST_SKIP() << "no CUDA device";
+    Optix const optix;
+    csk::Device const dev(csk::DeviceDesc::defaults());
+    csk::Device const gd = gpu_device(optix.context);
+    SpectralInputs const in(1000, 500);
+    uint32_t const nq = static_cast<uint32_t>(in.queries.size());
+    std::vector<QueryRecord> qr;
+    std::vector<float> u, credit;
+    for (Query const& q : in.queries) {
+        qr.push_back({q.x, q.r, q.time, 0});
+        u.push_back(q.u);
+        credit.push_back(0.5f + q.u);
+    }
+    DeviceArray<QueryRecord> const dq(qr);
+    DeviceArray<float> const du(u), dc(credit);
+    csk::Guide gg(gd);
+    ASSERT_TRUE(gg.upload(pairs_guide(dev), CSK_GPU_GUIDE_FEEDBACK));
+    uint32_t const cells = gg.feedback().n;
+    ASSERT_GE(cells, in.deposits.size());
+    // Records R's picks and credits, the first `channels` floats of their flux weighed by w.
+    auto const picks = [&](auto record, CSKGpuAccel accel, uint32_t channels, float const(&w)[4]) {
+        using R = decltype(record);
+        csk::PhotonMap g(gd, with(accel));
+        EXPECT_TRUE(g.upload(spectral_map<R>(dev, in)));
+        DeviceArray<PickOut> const out(nq);
+        csk::GpuPickDesc d;
+        d.energy = {offsetof(R, flux), channels, {w[0], w[1], w[2], w[3]}};
+        d.u = du.get();
+        d.index = &out.get()->index;
+        d.scale = &out.get()->scale;
+        d.index_stride = d.scale_stride = sizeof(PickOut);
+        d.credit = dc.get();
+        d.guide_offset = offsetof(R, guide);
+        EXPECT_TRUE(g.pick(strided(dq.get(), nq, true), d, &gg));
+        std::vector<uint64_t> const credits = download(gg.feedback().surface, cells);
+        EXPECT_TRUE(gg.discard());
+        return std::pair{out.download(), credits};
+    };
+    float const rec709[4] = {0.2126f, 0.7152f, 0.0722f, 0.0f};
+    csk::PhotonMap const m = spectral_map<RgbPhoton>(dev, in);
+    PhotonMapView<RgbPhoton> const v = m.view<RgbPhoton>();
+    Luminance const lum{{rec709[0], rec709[1], rec709[2]}};
+    for (CSKGpuAccel accel : kAccels) {
+        SCOPED_TRACE(testing::Message() << "accel " << accel);
+        auto const [rgb, rgb_credits] = picks(RgbPhoton{}, accel, 3, rec709);
+        EXPECT_GT(std::count_if(rgb.begin(), rgb.end(),
+                                [](PickOut const& p) { return p.index != kNone; }),
+                  100);
+        for (auto const& [got, credits] : {picks(SpectralPassPhoton<3>{}, accel, 3, rec709),
+                                           picks(SpectralPassPhoton<4>{}, accel, 4, rec709)}) {
+            EXPECT_EQ(credits, rgb_credits);
+            if (accel == CSK_GPU_ACCEL_NONE) {
+                EXPECT_EQ(got, rgb);
+                continue;
+            }
+            for (uint32_t i = 0; i < nq; ++i) {
+                ASSERT_EQ(got[i].index == kNone, rgb[i].index == kNone) << i;
+                if (rgb[i].index == kNone)
+                    continue;
+                float const sum = rgb[i].scale * lum(v[rgb[i].index].flux);
+                EXPECT_NEAR(got[i].scale * lum(v[got[i].index].flux), sum, 1e-5f * sum) << i;
+            }
+        }
+    }
+    csk::PhotonMap const own = spectral_map<SpectralPhoton<4>>(dev, in);
+    PhotonMapView<SpectralPhoton<4>> const ov = own.view<SpectralPhoton<4>>();
+    FluxLuminance<SpectralPhoton<4>> const mean{ov, {Spectrum<4>(0.25f)}};
+    std::vector<PickOut> const got =
+        picks(SpectralPhoton<4>{}, CSK_GPU_ACCEL_NONE, 4, {0.25f, 0.25f, 0.25f, 0.25f}).first;
+    for (uint32_t i = 0; i < nq; ++i) {
+        Picked const p = pick(ov, in.queries[i], Kernel::Uniform, mean);
+        EXPECT_EQ(got[i], (PickOut{p.index, p.scale})) << i;
+    }
+    EXPECT_EQ(gd.error(), CSK_ERROR_NONE);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 namespace {

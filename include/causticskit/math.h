@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
 CSK_NAMESPACE_BEGIN
 
@@ -124,6 +125,74 @@ template <typename T> CSK_HD constexpr Vec3<T>(max)(Vec3<T> a, Vec3<T> b) {
 }
 template <typename T> CSK_HD constexpr T max_component(Vec3<T> a) {
     return (detail::max)((detail::max)(a.x, a.y), a.z);
+}
+
+namespace detail {
+// f(a[i], b[i]) for each channel: records.h's functors write a channel's arithmetic once, in one
+// expression, so that a Vec3f contracts as a Spectrum<3> does and as their scalar forms did.
+template <typename T, class F> CSK_HD constexpr Vec3<T> each(Vec3<T> a, Vec3<T> b, F f) {
+    return {f(a.x, b.x), f(a.y, b.y), f(a.z, b.z)};
+}
+} // namespace detail
+
+// N samples of a spectrum, a spectral host's channels where an RGB host's are a Vec3f
+// (records.h): pbrt-v4's SampledSpectrum (util/spectrum.h), element-wise. Through detail::each and
+// dot, records.h's functors give a Spectrum<3> a Vec3f's bits, fused or not.
+template <std::size_t N> struct Spectrum {
+    float v[N] = {};
+
+    constexpr Spectrum() = default;
+    CSK_HD constexpr explicit Spectrum(float s) {
+        for (float& x : v)
+            x = s;
+    }
+    template <class... T, class = std::enable_if_t<sizeof...(T) == N && (N > 1)>>
+    CSK_HD constexpr Spectrum(T... x) : v{static_cast<float>(x)...} {}
+
+    CSK_HD constexpr float operator[](int i) const { return v[i]; }
+    CSK_HD constexpr float& operator[](int i) { return v[i]; }
+};
+
+namespace detail {
+template <std::size_t N, class F>
+CSK_HD constexpr Spectrum<N> each(Spectrum<N> a, Spectrum<N> const& b, F f) {
+    for (std::size_t i = 0; i < N; ++i)
+        a.v[i] = f(a.v[i], b.v[i]);
+    return a;
+}
+} // namespace detail
+
+template <std::size_t N> CSK_HD constexpr Spectrum<N> operator+(Spectrum<N> a, Spectrum<N> b) {
+    return detail::each(a, b, [](float x, float y) { return x + y; });
+}
+template <std::size_t N> CSK_HD constexpr Spectrum<N> operator-(Spectrum<N> a, Spectrum<N> b) {
+    return detail::each(a, b, [](float x, float y) { return x - y; });
+}
+template <std::size_t N> CSK_HD constexpr Spectrum<N> operator*(Spectrum<N> a, Spectrum<N> b) {
+    return detail::each(a, b, [](float x, float y) { return x * y; });
+}
+template <std::size_t N> CSK_HD constexpr Spectrum<N> operator*(Spectrum<N> a, float s) {
+    return a * Spectrum<N>(s);
+}
+template <std::size_t N> CSK_HD constexpr Spectrum<N> operator*(float s, Spectrum<N> a) {
+    return Spectrum<N>(s) * a;
+}
+template <std::size_t N> CSK_HD constexpr Spectrum<N> operator/(Spectrum<N> a, float s) {
+    return detail::each(a, a, [s](float x, float) { return x / s; });
+}
+template <std::size_t N> CSK_HD constexpr Spectrum<N> operator-(Spectrum<N> a) {
+    return detail::each(a, a, [](float x, float) { return -x; });
+}
+// As Vec3's dot for N = 3, whatever the contraction.
+template <std::size_t N> CSK_HD constexpr float dot(Spectrum<N> const& a, Spectrum<N> const& b) {
+    if constexpr (N == 1) {
+        return a.v[0] * b.v[0];
+    } else {
+        float s = a.v[0] * b.v[0] + a.v[1] * b.v[1];
+        for (std::size_t i = 2; i < N; ++i)
+            s += a.v[i] * b.v[i];
+        return s;
+    }
 }
 
 // Orthonormal basis about a unit normal (Duff et al., JCGT 2017).

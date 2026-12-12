@@ -15,6 +15,7 @@ add_executable(csk_tests
     test_guide.cpp
     test_pass.cpp
     test_pass_map.cpp
+    test_spectral.cpp
     test_windows.cpp)
 if(CAUSTICSKIT_ENABLE_BEAMS)
     target_sources(csk_tests PRIVATE test_beams.cpp)
@@ -115,7 +116,10 @@ if(CAUSTICSKIT_ENABLE_GPU)
     set(_csk_tests csk_gpu_tests csk_gpu_fault_tests)
     add_executable(csk_gpu_tests test_gpu_beams.cpp test_gpu_cull.cpp test_gpu_device.cpp
                                  test_gpu_deposits.cpp test_gpu_guide.cpp test_gpu_maps.cpp
-                                 gpu_credit.cu gpu_cull.cu gpu_deposit.cu)
+                                 gpu_credit.cu gpu_cull.cu gpu_deposit.cu gpu_spectral.cu)
+    # The spectral lookups' plain kernel, under the CPU's arithmetic.
+    set_source_files_properties(gpu_spectral.cu PROPERTIES COMPILE_OPTIONS
+        "$<IF:$<CUDA_COMPILER_ID:NVIDIA>,-fmad=false,-ffp-contract=off>")
     # A sticky fault ends CUDA in its process (test_gpu_fault.cpp).
     add_executable(csk_gpu_fault_tests test_gpu_fault.cpp gpu_fault.cu)
     # C++ at the public headers' standard, whatever the compiler's default.
