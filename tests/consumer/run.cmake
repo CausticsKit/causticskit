@@ -147,6 +147,35 @@ function(csk_check_cudart_dll file)
     endif()
 endfunction()
 
+# On Windows a file that links TBB links the one Embree's DLL does, so its host loads one TBB
+# runtime in any configuration (cmake/CausticsKitTbbLikeEmbree.cmake).
+function(csk_check_tbb_like_embree file)
+    get_filename_component(bin "${CSK_CXX_COMPILER}" DIRECTORY)
+    find_program(dumpbin dumpbin HINTS "${bin}" REQUIRED)
+    find_file(embree_dll embree4.dll PATHS ${dll_dirs} NO_DEFAULT_PATH)
+    if(NOT embree_dll)
+        return()   # a static Embree
+    endif()
+    set(tbb "")
+    foreach(f IN ITEMS "${embree_dll}" "${file}")
+        execute_process(COMMAND "${dumpbin}" /nologo /dependents "${f}" RESULT_VARIABLE r
+                        OUTPUT_VARIABLE out)
+        if(NOT r EQUAL 0)
+            message(FATAL_ERROR "dumpbin /dependents ${f} failed (${r}):\n${out}")
+        endif()
+        string(TOLOWER "${out}" out)
+        if(NOT out MATCHES "\n +(tbb[0-9]*(_debug)?\\.dll)")
+            return()   # Embree on its own tasking, or a file that links no TBB
+        endif()
+        list(APPEND tbb "${CMAKE_MATCH_1}")
+    endforeach()
+    list(GET tbb 0 embree)
+    list(GET tbb 1 got)
+    if(NOT got STREQUAL embree)
+        message(FATAL_ERROR "${file} links ${got} and Embree ${embree}: two TBB runtimes")
+    endif()
+endfunction()
+
 csk_install(static -DBUILD_SHARED_LIBS=OFF)
 csk_host(app static DEFS "-DCausticsKit_DIR=${CSK_WORK}/prefix-static/lib/cmake/CausticsKit"
          RUN consumer consumer_c)
@@ -162,6 +191,12 @@ if(CSK_GPU AND WIN32)
 elseif(CSK_GPU)
     csk_check_cudart("${CSK_WORK}/prefix-shared/lib/libcausticskit.so")
     csk_check_cudart("${CSK_WORK}/host-static/consumer")
+endif()
+if(WIN32 AND CSK_BEAMS)
+    csk_check_tbb_like_embree("${CSK_WORK}/prefix-shared/bin/causticskit.dll")
+    file(GLOB host "${CSK_WORK}/host-static/${CSK_CONFIG}/consumer.exe"
+         "${CSK_WORK}/host-static/consumer.exe")
+    csk_check_tbb_like_embree("${host}")
 endif()
 
 # Library names default to causticskit_<namespace>, so the two SONAMEs differ.
