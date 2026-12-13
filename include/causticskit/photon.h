@@ -170,12 +170,21 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
         uint32_t lo, hi;
         Vec3f off;
     };
-    Range todo[2 * 32 + 2];
+    // Not Ranges, whose Vec3f members default to 0: a walk would zero all 66.
+    struct Slot {
+        uint32_t lo, hi;
+        float off[3];
+    };
+    Slot todo[2 * 32 + 2];
     int top = 0;
+    auto const push = [&](uint32_t lo, uint32_t hi, Vec3f o) {
+        todo[top++] = {lo, hi, {o.x, o.y, o.z}};
+    };
     if (n)
-        todo[top++] = {0u, n, off0};
+        push(0u, n, off0);
     while (top > 0) {
-        for (Range r = todo[--top];;) {
+        Slot const& s = todo[--top];
+        for (Range r{s.lo, s.hi, {s.off[0], s.off[1], s.off[2]}};;) {
             uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
             auto const reach = reach2(mid);
             if (!(length_squared(r.off) < reach))
@@ -190,8 +199,11 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
             plane[p.csk_axis] = x[p.csk_axis] - p.pos[p.csk_axis];
             bool const below = plane[p.csk_axis] < 0.0f;
             if (length_squared(plane) < reach) {
-                todo[top++] = below ? Range{mid + 1, r.hi, plane} : Range{r.lo, mid, plane};
-                todo[top++] = {mid, mid + 1, plane};
+                if (below)
+                    push(mid + 1, r.hi, plane);
+                else
+                    push(r.lo, mid, plane);
+                push(mid, mid + 1, plane);
             }
             r = below ? Range{r.lo, mid, r.off} : Range{mid + 1, r.hi, r.off};
         }
