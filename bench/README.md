@@ -73,7 +73,7 @@ builds new ones every iteration.
 native-endian float32 (x, y, z, r); the `.ph` file holds that iteration's deposits as
 (x, y, z). A visible point whose r is not finite and > 0 is dropped.
 
-The pbrt-v4 fork's profiling build writes them (`SPPM_DUMP`, `csk/prof/regions.patch`).
+The pbrt-v4 fork's profiling build (`PBRT_CSK_PROFILE`) writes them, with `SPPM_DUMP`.
 `<film>-it<k>.ph` holds every photon hit past the first bounce: the classic style's
 queries, so its `point/deposited` and `build/deposited` cases model `visiblepoints`. Its
 `ball/per_query` and `build/per_query` cases model `photons` without the cull
