@@ -2,11 +2,10 @@
 
 A query's `Query::r` > 0 clips each photon's kernel radius (`csk::kernel_radius`). Against a
 `Radius::per_query()` map, whose photons' radii are +inf, r is the kernel's radius and must be
-finite and > 0 ([conventions.md](conventions.md), Kernel weights): at any other r the kernel
-radius stays +inf, so a lookup finds nothing, and the kd walk (`csk::gather`, `csk::pick`, a GPU
-find or pick under NONE) tests every photon first. A photon counts where d² < r², strictly
-(pbrt tests d² ≤ r²; a photon exactly at r has probability 0). The library takes r as a number:
-it traces no differentials or cones and knows no camera.
+finite and > 0 ([conventions.md](conventions.md), Kernel weights): a gather, pick or find at
+any other r returns at once with nothing found, calling no `accept` or `weight`. A photon counts
+where d² < r², strictly (pbrt tests d² ≤ r²; a photon exactly at r has probability 0). The
+library takes r as a number: it traces no differentials or cones and knows no camera.
 
 1. **SPPM's per-point radius.** Each pixel's radius shrinks after every pass by its photon
    counts [HJ09 §3.2]. The host keeps it, in `csk::radius::PixelState` or its own fields,

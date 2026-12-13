@@ -99,12 +99,24 @@ template <class R> struct PhotonMapView {
     // this default, which rejects nothing (0.1's walk) but makes gather_ray along an
     // unbounded segment prune far less (conventions.md, Volume points).
     Vec3f lo{-detail::kInfinity}, hi{detail::kInfinity};
+    // A PerQuery map's (CSKPhotonMapData::policy): its photons have no radius of their own, so a
+    // gather or pick whose Query::r is not finite and > 0 returns at once with nothing found. A
+    // view filled by hand takes it from CSKPhotonMapData, or such a lookup tests every photon
+    // first.
+    bool per_query = false;
 
     CSK_HD R const& operator[](uint32_t i) const { return records[i]; }
     // The bits the host gave deposit i (Deposit::host_bits); the node's other fields are
     // the library's.
     CSK_HD uint16_t host_bits(uint32_t i) const { return nodes[i].host_bits; }
 };
+
+namespace detail {
+// Whether a lookup of m at clip radius r finds nothing (PhotonMapView::per_query): once a query.
+template <class R> CSK_HD inline bool finds_nothing(PhotonMapView<R> const& m, float r) {
+    return m.per_query && !(r > 0.0f && r < kInfinity);
+}
+} // namespace detail
 
 // The host's candidate test, run before a photon enters any estimate. A GPU
 // pick's also gets the host data its lookup carries (optix_programs.h).
@@ -170,12 +182,21 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
         uint32_t lo, hi;
         Vec3f off;
     };
-    Range todo[2 * 32 + 2];
+    // Not Ranges, whose Vec3f members default to 0: a walk would zero all 66.
+    struct Slot {
+        uint32_t lo, hi;
+        float off[3];
+    };
+    Slot todo[2 * 32 + 2];
     int top = 0;
+    auto const push = [&](uint32_t lo, uint32_t hi, Vec3f o) {
+        todo[top++] = {lo, hi, {o.x, o.y, o.z}};
+    };
     if (n)
-        todo[top++] = {0u, n, off0};
+        push(0u, n, off0);
     while (top > 0) {
-        for (Range r = todo[--top];;) {
+        Slot const& s = todo[--top];
+        for (Range r{s.lo, s.hi, {s.off[0], s.off[1], s.off[2]}};;) {
             uint32_t const mid = r.lo + (r.hi - r.lo) / 2;
             auto const reach = reach2(mid);
             if (!(length_squared(r.off) < reach))
@@ -190,8 +211,11 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
             plane[p.csk_axis] = x[p.csk_axis] - p.pos[p.csk_axis];
             bool const below = plane[p.csk_axis] < 0.0f;
             if (length_squared(plane) < reach) {
-                todo[top++] = below ? Range{mid + 1, r.hi, plane} : Range{r.lo, mid, plane};
-                todo[top++] = {mid, mid + 1, plane};
+                if (below)
+                    push(mid + 1, r.hi, plane);
+                else
+                    push(r.lo, mid, plane);
+                push(mid, mid + 1, plane);
             }
             r = below ? Range{r.lo, mid, r.off} : Range{mid + 1, r.hi, r.off};
         }
@@ -210,7 +234,8 @@ CSK_HD inline void walk(PhotonNode const* nodes, uint32_t n, Vec3f x, Reach2&& r
 // With `seen`, the walk also reaches each photon's own radius, unclipped, and calls seen(i, kernel
 // x weight x time kernel there) for each photon within it that accept takes, for the visibility
 // a guide learns from (CK20 6.1: "we only use the large radius for accumulating the visibility
-// signal and clip the rendering radius to the pixel footprint").
+// signal and clip the rendering radius to the pixel footprint"). A per-query map's photons have
+// no radius of their own, so there seen is never called.
 struct Picked {
     uint32_t index = kNone;
     float scale = 0.0f;
@@ -220,7 +245,9 @@ struct Picked {
 template <class R, class W, class A = AcceptAll, class S = SeeNone>
 CSK_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W&& weight,
                           A&& accept = {}, S&& seen = {}) {
-    constexpr bool sees = !std::is_same_v<std::decay_t<S>, SeeNone>;
+    if (detail::finds_nothing(m, q.r))
+        return {};
+    bool const sees = !std::is_same_v<std::decay_t<S>, SeeNone> && !m.per_query;
     detail::StreamPick sp{0.0f, q.u};
     uint32_t chosen = kNone;
     float chosen_w = 0.0f;
@@ -237,7 +264,7 @@ CSK_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W
                 return;
             float const hw = weight(i);
             float const t = time_kernel(m.times ? m.times + i : nullptr, q.time);
-            if constexpr (sees)
+            if (sees)
                 seen(i, kernel(k, hw, d2, own) * t);
             if (!in)
                 return;
@@ -266,6 +293,8 @@ CSK_HD inline Picked pick(PhotonMapView<R> const& m, Query const& q, Kernel k, W
 template <class R, class V, class A = AcceptAll>
 CSK_HD inline void gather(PhotonMapView<R> const& m, Query const& q, Kernel k, V&& visit,
                           A&& accept = {}) {
+    if (detail::finds_nothing(m, q.r))
+        return;
     detail::walk<detail::kGatherScan>(
         m.nodes, m.n, q.x,
         [&](uint32_t i) {

@@ -258,6 +258,45 @@ TEST(Guide, AnInfiniteCasterSamplesAsPower) {
         EXPECT_TRUE(chi2_test(quads[l], std::vector<double>(16, lights[l] / 16.0))) << l;
 }
 
+// GuideDesc::caster_free, which points at the weights alone, builds the guide of the desc a host
+// writes by hand (lights 0 to n - 1, not infinite, and one caster of infinite radius and id kNone),
+// bit for bit, at the default tile and another, as built and after the same credits and update.
+// Power's desc without emitters takes light e at e alike.
+TEST(Guide, CasterFreeIsTheHandBuiltDesc) {
+    std::vector<float> const w{1.0f, 0.0f, 2.5f, 5.0f};
+    std::vector<CSKEmitter> const em{{0, 0}, {1, 0}, {2, 0}, {3, 0}};
+    CSKCaster const sphere{csk::kNone, {0.0f, 0.0f, 0.0f}, std::numeric_limits<float>::infinity()};
+    csk::Device dev(csk::DeviceDesc::defaults());
+    csk::Guide named(dev), by_hand(dev);
+    for (uint32_t res : {16u, 8u}) {
+        SCOPED_TRACE(testing::Message() << "tile " << res);
+        csk::GuideDesc const d = res == 16 ? csk::GuideDesc::caster_free(w.data(), 4)
+                                           : csk::GuideDesc::caster_free(w.data(), 4, res);
+        EXPECT_EQ(d.emitters, nullptr);
+        EXPECT_EQ(d.casters, nullptr);
+        ASSERT_TRUE(named.build(d));
+        ASSERT_TRUE(by_hand.build(csk::GuideDesc::pairs(em.data(), 4, &sphere, 1, w.data(), res)));
+        EXPECT_EQ(get(named).n_pairs, 3u);
+        expect_same_state(get(named), get(by_hand));
+        Rng a(res), b(res);
+        credit_some(a, named.feedback());
+        credit_some(b, by_hand.feedback());
+        ASSERT_TRUE(named.update(1));
+        ASSERT_TRUE(by_hand.update(1));
+        expect_same_state(get(named), get(by_hand));
+    }
+    ASSERT_TRUE(named.build(csk::GuideDesc::power(nullptr, 4, w.data())));
+    ASSERT_TRUE(by_hand.build(csk::GuideDesc::power(em.data(), 4, w.data())));
+    CSKGuideData const p = get(named), q = get(by_hand);
+    ASSERT_EQ(p.n_lights, 4u);
+    ASSERT_EQ(q.n_lights, 4u);
+    EXPECT_TRUE(same(p.lights, q.lights, 4));
+    EXPECT_TRUE(same(p.infinite, q.infinite, 4));
+    EXPECT_TRUE(same(p.power, q.power, 4));
+    EXPECT_TRUE(same(p.power_cdf, q.power_cdf, 5));
+    EXPECT_TRUE(same(&p.power_int, &q.power_int, 1));
+}
+
 // Power [Jen96]: lights in proportion to their powers, u_point.x remapped within the
 // chosen light.
 TEST(Guide, PowerPicksLightsByPower) {
@@ -510,9 +549,8 @@ TEST(Guide, RefusesInvalidDescs) {
     EXPECT_EQ(dev.error(), CSK_ERROR_INVALID_ARGUMENT);
     expect_empty(g);
     refused([](Scene&, D& d) { d.n_emitters = 0; });
-    refused([](Scene&, D& d) { d.emitters = nullptr; });
-    refused([](Scene&, D& d) { d.n_casters = 0; });
     refused([](Scene&, D& d) { d.casters = nullptr; });
+    refused([](Scene&, D& d) { d.n_casters = 0; });
     refused([](Scene&, D& d) { d.weights = nullptr; });
     refused([](Scene& s, D&) { s.weights[3] = -1.0f; });
     refused([nan](Scene& s, D&) { s.weights[1] = nan; });

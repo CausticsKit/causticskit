@@ -40,6 +40,8 @@ d² < r², strictly, r being its kernel radius: its own radius, clipped to `Quer
 that is > 0 (`csk::kernel_radius`). So a photon exactly r away is out, and a radius of 0
 is never found. An infinite radius (`Knn`'s cap at its default, or a deposited +inf) is found
 by every query with a finite r > 0, at radius r, and gets weight 0 from a query without one.
+A `Radius::per_query()` map's radii are all +inf, so there a query without one returns at once
+with nothing found (`PhotonMapView::per_query`), and `pick` never calls `seen`.
 
 - `csk::kernel(k, w, d², r)` is w times a kernel that integrates to 1 over the disc of
   radius r, so it includes the estimate's 1 / area: `Cone` is 3 w (1 − d/r) / (π r²),
@@ -76,7 +78,8 @@ gathers the volume photons of a second `PhotonMap`, deposited at medium scatter 
   tile a ray count each photon once. (`beam::Query`'s window is closed.)
 - Its kernel radius is its own, clipped as `Query::r` clips, by r(tᵢ) = r0 + dr tᵢ with
   dr ≥ 0: a cone from a ray differential when dr > 0 [Šik25 §4.1], which then needs r0 > 0.
-  r0 = dr = 0, or r0 = +inf, leaves the photons' radii (`Knn`'s are Jar08 §4's).
+  r0 = dr = 0, or r0 = +inf, leaves the photons' radii (`Knn`'s are Jar08 §4's); a per-query
+  map's r0 must be finite and > 0, as its `Query::r`.
 - `visit(i, tᵢ, w)`: w is a 2D kernel at the photon's distance to the ray (Jar08 §3.4:
   the estimate already integrates along the ray), times the time kernel. A progressive
   radius is therefore `Radius::global(r0, alpha, pass, 2)` [PPB11 §4]; a beam's, whose

@@ -94,27 +94,36 @@ void GuideLists::build(CSKGuideDesc const& desc) {
     FtzScope const ftz;
     bool const is_pairs = desc.kind == CSK_GUIDE_PAIRS;
     check(is_pairs || desc.kind == CSK_GUIDE_POWER, "CSKGuideDesc: unknown kind");
-    check(desc.n_emitters && desc.emitters, "CSKGuideDesc: no emitters");
-    check(!is_pairs || (desc.n_casters && desc.casters), "CSKGuideDesc: no casters");
+    check(desc.n_emitters, "CSKGuideDesc: no emitters");
+    // No casters is both NULL and 0: one without the other is a slip, not the caster-free guide.
+    check(!is_pairs || !desc.n_casters == !desc.casters,
+          "CSKGuideDesc: casters without n_casters, or n_casters without casters");
     check(desc.weights, "CSKGuideDesc: no weights");
+    // No emitters: light e at e; no casters: the one of infinite radius (CSKGuideDesc).
+    auto const light = [&](uint32_t e) { return desc.emitters ? desc.emitters[e].light : e; };
+    auto const is_infinite = [&](uint32_t e) {
+        return desc.emitters && desc.emitters[e].infinite != 0;
+    };
+    CSKCaster const everywhere{csk::kNone, {0.0f, 0.0f, 0.0f}, kInfinity};
+    CSKCaster const* const casters = desc.n_casters ? desc.casters : &everywhere;
     // Cells are int in the table and its samples.
     uint32_t const tile = desc.tile_res ? desc.tile_res : 16;
-    uint64_t const n_casters = is_pairs ? desc.n_casters : 1;
+    uint64_t const n_casters = is_pairs && desc.n_casters ? desc.n_casters : 1;
     uint64_t const n = desc.n_emitters * n_casters;
     uint64_t const n_cells = is_pairs ? uint64_t{tile} * tile : 1;
     uint64_t constexpr limit = std::numeric_limits<int32_t>::max() - 1;
     if (n_cells > limit || n > limit / n_cells)
         throw Failure(CSK_ERROR_OUT_OF_MEMORY, "CSKGuideDesc: more than 2^31 - 2 cells");
     for (uint32_t e = 0; e < desc.n_emitters; ++e)
-        check(desc.emitters[e].light != csk::kNone, "CSKGuideDesc: an emitter's id is kNone");
-    for (uint32_t c = 0; is_pairs && c < desc.n_casters; ++c) {
-        CSKCaster const& k = desc.casters[c];
+        check(light(e) != csk::kNone, "CSKGuideDesc: an emitter's id is kNone");
+    for (uint32_t c = 0; is_pairs && c < n_casters; ++c) {
+        CSKCaster const& k = casters[c];
         check(is_finite(k.center[0]) && is_finite(k.center[1]) && is_finite(k.center[2]) &&
                   k.radius >= 0.0f,
               "CSKGuideDesc: a caster's center is not finite, or its radius not >= 0");
         // Else a light's pairs overlap with no first hit to keep a photon to one [CK20 4.1],
         // or a host tells an infinite one's samples from the others'.
-        check((k.id != csk::kNone && is_finite(k.radius)) || desc.n_casters == 1,
+        check((k.id != csk::kNone && is_finite(k.radius)) || n_casters == 1,
               "CSKGuideDesc: a caster with id kNone or an infinite radius is not the only one");
     }
     for (uint64_t i = 0; i < n; ++i)
@@ -130,8 +139,8 @@ void GuideLists::build(CSKGuideDesc const& desc) {
         infinite.resize(n, "guide powers");
         for (uint32_t e = 0; e < n; ++e) {
             power[e] = desc.weights[e];
-            lights[e] = desc.emitters[e].light;
-            infinite[e] = desc.emitters[e].infinite != 0;
+            lights[e] = light(e);
+            infinite[e] = is_infinite(e);
         }
         build_cdf_1d(power.data(), static_cast<int>(n), power_cdf.data(), power_int);
         // sample()'s density divides by n * power_int.
@@ -157,16 +166,16 @@ void GuideLists::build(CSKGuideDesc const& desc) {
     pairs.resize(n_kept, "guide pairs");
     CSKGuidePair* p = pairs.data();
     for (uint32_t e = 0; e < desc.n_emitters; ++e)
-        for (uint32_t c = 0; c < desc.n_casters; ++c) {
+        for (uint32_t c = 0; c < n_casters; ++c) {
             if (!kept(e * n_casters + c))
                 continue;
-            CSKCaster const& k = desc.casters[c];
-            p->light = desc.emitters[e].light;
+            CSKCaster const& k = casters[c];
+            p->light = light(e);
             p->target = k.id;
             std::memcpy(p->center, k.center, sizeof p->center);
             p->radius = k.radius;
             p->prior = desc.weights[e * n_casters + c] / running;
-            p->infinite = desc.emitters[e].infinite != 0;
+            p->infinite = is_infinite(e);
             ++p;
         }
     res = tile;

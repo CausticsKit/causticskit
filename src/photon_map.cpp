@@ -551,6 +551,7 @@ CSKPhotonMapData CpuPhotonMap::data() const {
             static_cast<uint32_t>(nodes_.size()),
             record_bytes_,
             generation_,
+            policy_,
             0,
             {lo_.x, lo_.y, lo_.z},
             {hi_.x, hi_.y, hi_.z}};

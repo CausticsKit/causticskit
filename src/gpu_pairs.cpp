@@ -4,6 +4,8 @@
 // csk::pick [CK20 6.1], by either.
 #include "gpu_pairs.h"
 
+#include <causticskit/causticskit.hpp> // detail::view
+
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -40,15 +42,6 @@ csk::detail::QueryArrays query_arrays(CSKGpuQueries const& q) {
     a.r_stride = q.r_stride ? q.r_stride : uint32_t{sizeof(float)};
     a.time_stride = q.time_stride ? q.time_stride : uint32_t{sizeof(float)};
     return a;
-}
-
-csk::PhotonMapView<unsigned char> kd_view(CSKPhotonMapData const& m) {
-    return {reinterpret_cast<csk::PhotonNode const*>(m.nodes),
-            static_cast<unsigned char const*>(m.records),
-            reinterpret_cast<csk::PhotonTime const*>(m.times),
-            m.count,
-            {m.lo[0], m.lo[1], m.lo[2]},
-            {m.hi[0], m.hi[1], m.hi[2]}};
 }
 
 csk::detail::NodeMap node_map(csk::detail::GpuPhotonMap const& map, CSKPhotonMapData const& m) {
@@ -186,7 +179,8 @@ void CSKGpuPairsImpl::find(csk::detail::GpuPhotonMap const& map, CSKGpuQueries c
         [&](uint32_t first, uint32_t n, csk::detail::PairSink const& sink) {
             auto const s = stream(*device->gpu);
             if (walk) {
-                check_cuda(csk::detail::find_pairs_kd(kd_view(m), queries, first, n, sink, s),
+                check_cuda(csk::detail::find_pairs_kd(csk::detail::view<unsigned char>(m), queries,
+                                                      first, n, sink, s),
                            "cskPhotonMapFindPairs: the kd walk");
                 return;
             }
@@ -253,13 +247,16 @@ void GpuPhotonMap::pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d,
                         CSKGuideImpl const* guide) const {
     Scope const scope(*device->gpu);
     check_any_hit(desc_, "cskPhotonMapPick");
-    CSKPhotonMapData const m = data_;
+    CSKPhotonMapData const m = data();
     // An empty map's picks, none, need no pipeline.
     bool const walk = desc_.accel == CSK_GPU_ACCEL_NONE || !m.count;
     if (!walk && policy_ == CSK_RADIUS_PER_QUERY) // no structure: its finds box the queries
         throw Failure(CSK_ERROR_UNSUPPORTED,
                       "cskPhotonMapPick: a PerQuery map picks under CSK_GPU_ACCEL_NONE");
     CSKGuideData const g = guide ? guide->data() : CSKGuideData{};
+    // Credits are each deposit's at its own radius, which a PerQuery map's lack (csk::pick's seen).
+    if (policy_ == CSK_RADIUS_PER_QUERY && d.credit && g.feedback_surface)
+        throw Failure(CSK_ERROR_UNSUPPORTED, "cskPhotonMapPick: a PerQuery map takes no credits");
     auto const bytes = [](void const* p) { return static_cast<unsigned char const*>(p); };
     csk::detail::PickArrays const a{bytes(d.u),
                                     bytes(d.credit),
@@ -289,7 +286,8 @@ void GpuPhotonMap::pick(CSKGpuQueries const& q, CSKGpuPickDesc const& d,
         auto const n =
             static_cast<uint32_t>((std::min)(uint64_t{q.count} - first, uint64_t{1} << 30));
         if (walk)
-            check_cuda(csk::detail::pick_kd(kd_view(m), m.record_bytes, queries, a, e, k, f, n, s),
+            check_cuda(csk::detail::pick_kd(csk::detail::view<unsigned char>(m), m.record_bytes,
+                                            queries, a, e, k, f, n, s),
                        "cskPhotonMapPick: the kd walk");
         else
             pick_->launch(csk::detail::PickParams{node_map(*this, m), queries, a, e, k, f}, n);

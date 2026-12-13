@@ -340,8 +340,8 @@ CSK_API bool cskBeamDepositsDownload(CSKBeamDeposits deposits, CSKBeamDeposits i
 typedef enum CSKRadiusPolicy {
     CSK_RADIUS_KNN = 0,   /* distance to the knn-th nearest deposit, at most max_radius */
     CSK_RADIUS_GLOBAL,    /* csk::radius::global(r0, alpha, pass, dims) for every deposit */
-    CSK_RADIUS_PER_QUERY, /* +inf: each query's radius, finite and > 0; otherwise a kd walk
-                             tests every deposit and finds none */
+    CSK_RADIUS_PER_QUERY, /* +inf: each query's radius, finite and > 0; a gather, pick or find
+                             at any other returns at once with none */
     CSK_RADIUS_DEPOSITED  /* the radius the host wrote at the deposit */
 } CSKRadiusPolicy;
 
@@ -432,6 +432,7 @@ typedef struct CSKPhotonMapData {
     /* 0 at first. A CPU build or clear takes one no other map or guide has had, a download the
        GPU map's; a GPU map takes the copied map's, a device build its own, and a clear 0. */
     uint32_t generation;
+    CSKRadiusPolicy policy; /* the last build's, or the copied map's */
     uint64_t handle; /* the OptixTraversableHandle; 0 with NONE or PerQuery, on the CPU or empty */
     float lo[3], hi[3]; /* the deposits' box; lo > hi when empty or unknown */
 } CSKPhotonMapData;
@@ -685,8 +686,9 @@ typedef struct CSKGuideImpl* CSKGuide;
    radius times its energy and time kernel [CK20 6.1], with the scale that turns its flux into
    the estimate; with credits, the visibility of every deposit within its own radius. Queued
    without waiting, but a map's first OptiX pick makes its pipeline and waits. A non-empty
-   PerQuery map picks under NONE only. Any thread; picks in one map may overlap. The map, guide
-   and arrays must stay until the work is done. */
+   PerQuery map picks under NONE only, and any PerQuery map without credits: its deposits have no
+   radius of their own. Any thread; picks in one map may overlap. The map, guide and arrays must
+   stay until the work is done. */
 CSK_API bool cskPhotonMapPick(CSKPhotonMap map, const CSKGpuQueries* queries,
                               const CSKGpuPickDesc* desc, CSKGuide guide) CSK_NOEXCEPT;
 
@@ -729,7 +731,7 @@ typedef struct CSKEmitter {
    [CK20 eq. 5] is 1 / sqrt(pi x density x the host's pdf), per solid angle a cone_spread, per
    area (an infinite light's point) a cone_radius. With id 0xFFFFFFFF (csk::kNone) as the only
    caster and each light's power as its weight, the guide needs no casters and its first pass
-   is Power's. */
+   is Power's: a Pairs desc with no casters (csk::GuideDesc::caster_free). */
 typedef struct CSKCaster {
     uint32_t id; /* the host's id, which a Pairs photon's first hit must be; 0xFFFFFFFF: any, for
                     the only caster, as an infinite radius is */
@@ -740,9 +742,11 @@ typedef struct CSKCaster {
 typedef struct CSKGuideDesc {
     uint32_t size;
     CSKGuideKind kind;
-    const CSKEmitter* emitters;
+    const CSKEmitter* emitters; /* NULL: emitter e is light e, not infinite */
     uint32_t n_emitters;
     const CSKCaster* casters; /* Pairs */
+    /* Pairs; 0, with casters NULL: one caster of id 0xFFFFFFFF and infinite radius, the guide
+       without casters */
     uint32_t n_casters;
     /* Pairs: a prior weight per (emitter, caster), emitter-major, e.g. from
        csk::guide::ck20_prior; a pair whose share is 0 in float is left out of

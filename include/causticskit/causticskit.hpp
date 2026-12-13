@@ -401,6 +401,16 @@ namespace detail {
 template <class F> void range(void* u, uint64_t a, uint64_t b) {
     (*static_cast<F*>(u))(a, b);
 }
+// A map's kd walk from its data, R its record or bytes (PhotonMap::view, a GPU NONE map's).
+template <class R> PhotonMapView<R> view(CSKPhotonMapData const& d) {
+    return {reinterpret_cast<PhotonNode const*>(d.nodes),
+            static_cast<R const*>(d.records),
+            reinterpret_cast<PhotonTime const*>(d.times),
+            d.count,
+            {d.lo[0], d.lo[1], d.lo[2]},
+            {d.hi[0], d.hi[1], d.hi[2]},
+            d.policy == CSK_RADIUS_PER_QUERY};
+}
 } // namespace detail
 
 class Guide;
@@ -465,12 +475,7 @@ class PhotonMap : public Handle<CSKPhotonMap, cskRetainPhotonMap, cskReleasePhot
         CSKPhotonMapData const d = data();
         if (d.count && (!d.nodes || d.record_bytes != sizeof(R)))
             return {};
-        return {reinterpret_cast<PhotonNode const*>(d.nodes),
-                static_cast<R const*>(d.records),
-                reinterpret_cast<PhotonTime const*>(d.times),
-                d.count,
-                {d.lo[0], d.lo[1], d.lo[2]},
-                {d.hi[0], d.hi[1], d.hi[2]}};
+        return detail::view<R>(d);
     }
     // A pair's deposit, its record and host bits, under any accel; empty if R is not the map's
     // record.
@@ -542,6 +547,17 @@ struct GuideDesc : CSKGuideDesc {
         g.casters = casters;
         g.n_casters = n_casters;
         g.weights = priors;
+        g.tile_res = tile_res;
+        return g;
+    }
+    // Pairs without casters (CSKCaster), lights 0 to n_lights - 1 weighed by light_weights, e.g.
+    // their powers. The desc points at the weights alone.
+    static GuideDesc caster_free(float const* light_weights, uint32_t n_lights,
+                                 uint32_t tile_res = 16) {
+        GuideDesc g;
+        g.kind = CSK_GUIDE_PAIRS;
+        g.n_emitters = n_lights;
+        g.weights = light_weights;
         g.tile_res = tile_res;
         return g;
     }
