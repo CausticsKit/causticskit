@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 350" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13">
+  <title>Volume photons and photon beams</title>
+  <rect width="840" height="350" fill="#ffffff"/>
+  <defs>
+    <!-- The icon set shared with two-passes.svg and paths.svg: light, camera, glass, floor, arrows. -->
+    <radialGradient id="glow">
+      <stop offset="0.3" stop-color="#ffe066" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#ffe066" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glass" cx="0.35" cy="0.3" r="0.8">
+      <stop offset="0" stop-color="#f4faff"/>
+      <stop offset="1" stop-color="#b5d6f3"/>
+    </radialGradient>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ced4da"/>
+      <stop offset="1" stop-color="#ced4da" stop-opacity="0"/>
+    </linearGradient>
+    <marker id="a-photon" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,1.5 L10,5 L0,8.5 z" fill="#e8590c"/>
+    </marker>
+    <marker id="a-camera" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,1.5 L10,5 L0,8.5 z" fill="#1971c2"/>
+    </marker>
+    <!-- A hanging bulb. Its centre, where rays start, is the origin. -->
+    <g id="light">
+      <circle r="27" fill="url(#glow)"/>
+      <g stroke="#f59f00" stroke-width="1.6" stroke-linecap="round">
+        <line x1="14.5" x2="19.5" transform="rotate(-15)"/><line x1="14.5" x2="19.5" transform="rotate(15)"/>
+        <line x1="14.5" x2="19.5" transform="rotate(45)"/><line x1="14.5" x2="19.5" transform="rotate(75)"/>
+        <line x1="14.5" x2="19.5" transform="rotate(105)"/><line x1="14.5" x2="19.5" transform="rotate(135)"/>
+        <line x1="14.5" x2="19.5" transform="rotate(165)"/><line x1="14.5" x2="19.5" transform="rotate(195)"/>
+      </g>
+      <path d="M0,-28 V-18" stroke="#495057" stroke-width="1.5"/>
+      <rect x="-5" y="-19" width="10" height="10" rx="1.5" fill="#868e96"/>
+      <path d="M-5,-15.5 H5 M-5,-12.5 H5" stroke="#495057" stroke-width="0.8"/>
+      <circle r="10" fill="#ffd43b" stroke="#f08c00" stroke-width="1.5"/>
+      <path d="M-6,-2 A6.3,6.3 0 0 1 -1.5,-6.2" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round"/>
+    </g>
+    <!-- A camera that looks along +x. The front of its lens, where rays start, is the origin. -->
+    <g id="camera">
+      <rect x="-41" y="-11" width="27" height="22" rx="3" fill="#343a40"/>
+      <circle cx="-34.5" cy="16.5" r="6" fill="#343a40"/><circle cx="-21" cy="16.5" r="6" fill="#343a40"/>
+      <circle cx="-34.5" cy="16.5" r="1.8" fill="#adb5bd"/><circle cx="-21" cy="16.5" r="1.8" fill="#adb5bd"/>
+      <path d="M-14,-6 L0,-10 V10 L-14,6 z" fill="#5c636a"/>
+      <path d="M0,-10 V10" stroke="#74c0fc" stroke-width="2.2" stroke-linecap="round"/>
+    </g>
+    <g id="back">
+      <rect x="18" y="36" width="384" height="231" fill="#dee2e6" fill-opacity="0.45"/>
+      <rect x="18" y="267" width="384" height="10" fill="url(#ground)"/>
+      <line x1="18" y1="267" x2="402" y2="267" stroke="#343a40" stroke-width="2" stroke-linecap="round"/>
+      <text x="26" y="258" fill="#868e96" font-size="11">fog</text>
+      <text x="402" y="284" fill="#868e96" text-anchor="end" font-size="11">matte floor</text>
+    </g>
+    <g id="ball">
+      <circle cx="124" cy="126" r="28" fill="url(#glass)" stroke="#4c8fd0" stroke-width="1.5"/>
+      <ellipse cx="112.2" cy="112.9" rx="5.9" ry="3.1" transform="rotate(-38 112.2 112.9)" fill="#ffffff" opacity="0.9"/>
+      <text x="88" y="148" fill="#2b6cb0" text-anchor="end">glass</text>
+    </g>
+    <g id="front">
+      <use href="#light" transform="translate(54,69)"/>
+      <text x="84" y="50" fill="#343a40">light</text>
+      <use href="#camera" transform="translate(357,117) rotate(131)"/>
+      <text x="366" y="66" fill="#343a40" text-anchor="middle">camera</text>
+    </g>
+  </defs>
+
+  <text x="24" y="31" fill="#212529" font-size="15" font-weight="bold">Volume photons</text>
+  <g transform="translate(0,14)">
+    <use href="#back"/>
+    <polygon points="349.2,109.2 192.5,267.0 223.5,267.0 364.8,124.8" fill="#2f9e44" fill-opacity="0.18" stroke="#2f9e44" stroke-width="1.2"/>
+    <g fill="none" stroke="#e8590c" stroke-width="1.2" stroke-opacity="0.75">
+        <path d="M54.0,69.0 L114.1,99.8 L150.9,133.8 L178.9,179.1"/>
+        <path d="M54.0,69.0 L109.6,102.0 L149.9,136.5 L235.9,240.9"/>
+        <path d="M54.0,69.0 L106.2,104.4 L148.5,139.5 L211.8,203.3"/>
+        <path d="M54.0,69.0 L78.7,88.0" marker-end="url(#a-photon)"/><path d="M78.7,88.0 L103.4,107.1 L146.6,142.5 L204.2,192.3"/>
+        <path d="M54.0,69.0 L101.0,110.1 L144.4,145.2 L251.7,225.6"/>
+        <path d="M54.0,69.0 L99.0,113.4 L141.8,147.6 L186.9,176.2"/>
+        <path d="M54.0,69.0 L97.4,117.4 L139.2,149.5 L273.6,217.7"/>
+    </g>
+    <use href="#ball"/>
+    <g fill="none" stroke="#1971c2" stroke-width="1.6">
+        <path d="M357.0,117.0 L282.5,192.0" marker-end="url(#a-camera)"/><path d="M282.5,192.0 L208.0,267.0"/>
+      </g>
+    <g fill="#ffc9a8"><circle cx="178.9" cy="179.1" r="3.2"/><circle cx="211.8" cy="203.3" r="3.2"/><circle cx="204.2" cy="192.3" r="3.2"/><circle cx="186.9" cy="176.2" r="3.2"/><circle cx="273.6" cy="217.7" r="3.2"/><circle cx="203.8" cy="192.5" r="3.2"/><circle cx="194.1" cy="202.8" r="3.2"/><circle cx="171.1" cy="166.2" r="3.2"/><circle cx="238.2" cy="219.6" r="3.2"/><circle cx="187.4" cy="188.7" r="3.2"/><circle cx="223.0" cy="203.1" r="3.2"/><circle cx="180.4" cy="172.3" r="3.2"/><circle cx="169.9" cy="160.6" r="3.2"/><circle cx="274.2" cy="252.5" r="3.2"/><circle cx="261.2" cy="236.7" r="3.2"/><circle cx="183.3" cy="179.3" r="3.2"/><circle cx="260.6" cy="231.9" r="3.2"/><circle cx="168.8" cy="160.8" r="3.2"/><circle cx="180.5" cy="172.1" r="3.2"/><circle cx="244.6" cy="247.7" r="3.2"/><circle cx="166.3" cy="163.3" r="3.2"/><circle cx="214.7" cy="204.7" r="3.2"/><circle cx="189.7" cy="193.9" r="3.2"/><circle cx="176.8" cy="169.5" r="3.2"/></g>
+    <g fill="#e8590c" stroke="#ffffff" stroke-width="1"><circle cx="235.9" cy="240.9" r="3.4"/><circle cx="251.7" cy="225.6" r="3.4"/><circle cx="236.7" cy="245.2" r="3.4"/><circle cx="244.1" cy="232.7" r="3.4"/><circle cx="243.9" cy="239.3" r="3.4"/></g>
+    <use href="#front"/>
+    <text x="210" y="304" fill="#d9480f" text-anchor="middle">A volume photon is the point where a photon collides with</text>
+    <text x="210" y="321" fill="#d9480f" text-anchor="middle">the fog. One lookup gathers those near the whole camera ray.</text>
+  </g>
+
+  <line x1="420" y1="20" x2="420" y2="330" stroke="#e9ecef" stroke-width="1.5"/>
+
+  <g transform="translate(420,0)">
+    <text x="24" y="31" fill="#212529" font-size="15" font-weight="bold">Photon beams</text>
+    <g transform="translate(0,14)">
+      <use href="#back"/>
+      <path d="M150.9,133.8 L233.3,267.0 M149.9,136.5 L257.4,267.0 M148.5,139.5 L275.1,267.0 M146.6,142.5 L290.5,267.0 M144.4,145.2 L307.0,267.0 M141.8,147.6 L329.8,267.0 M139.2,149.5 L371.0,267.0" fill="none" stroke="#e8590c" stroke-opacity="0.28" stroke-width="8" stroke-linecap="round"/>
+      <g fill="none" stroke="#e8590c" stroke-width="1.2">
+        <path d="M54.0,69.0 L114.1,99.8 L150.9,133.8"/>
+        <path d="M54.0,69.0 L109.6,102.0 L149.9,136.5"/>
+        <path d="M54.0,69.0 L106.2,104.4 L148.5,139.5"/>
+        <path d="M54.0,69.0 L78.7,88.0" marker-end="url(#a-photon)"/><path d="M78.7,88.0 L103.4,107.1 L146.6,142.5"/>
+        <path d="M54.0,69.0 L101.0,110.1 L144.4,145.2"/>
+        <path d="M54.0,69.0 L99.0,113.4 L141.8,147.6"/>
+        <path d="M54.0,69.0 L97.4,117.4 L139.2,149.5"/>
+        <path d="M150.9,133.8 L233.3,267.0 M149.9,136.5 L257.4,267.0 M148.5,139.5 L275.1,267.0 M146.6,142.5 L290.5,267.0 M144.4,145.2 L307.0,267.0 M141.8,147.6 L329.8,267.0 M139.2,149.5 L371.0,267.0"/>
+      </g>
+      <use href="#ball"/>
+      <g fill="none" stroke="#1971c2" stroke-width="1.6">
+        <path d="M357.0,117.0 L282.5,192.0" marker-end="url(#a-camera)"/><path d="M282.5,192.0 L208.0,267.0"/>
+      </g>
+      <g fill="#ffffff" stroke="#2f9e44" stroke-width="1.8"><circle cx="223.6" cy="251.3" r="4.2"/><circle cx="235.0" cy="239.8" r="4.2"/><circle cx="241.6" cy="233.2" r="4.2"/><circle cx="246.1" cy="228.6" r="4.2"/><circle cx="250.2" cy="224.5" r="4.2"/><circle cx="255.1" cy="219.6" r="4.2"/><circle cx="262.6" cy="212.1" r="4.2"/></g>
+      <use href="#front"/>
+      <text x="210" y="304" fill="#d9480f" text-anchor="middle">A photon beam is the whole segment that a photon flies through</text>
+      <text x="210" y="321" fill="#d9480f" text-anchor="middle">the fog. The camera ray gathers the beams that pass close to it.</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 298" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13">
+  <title>Which part of the renderer draws which light path</title>
+  <rect width="840" height="298" fill="#ffffff"/>
+  <defs>
+    <!-- The icon set shared with two-passes.svg: light, camera, glass, floor, arrows. -->
+    <radialGradient id="glow">
+      <stop offset="0.3" stop-color="#ffe066" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#ffe066" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glass" cx="0.35" cy="0.3" r="0.8">
+      <stop offset="0" stop-color="#f4faff"/>
+      <stop offset="1" stop-color="#b5d6f3"/>
+    </radialGradient>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ced4da"/>
+      <stop offset="1" stop-color="#ced4da" stop-opacity="0"/>
+    </linearGradient>
+    <marker id="a-photon" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,1.5 L10,5 L0,8.5 z" fill="#e8590c"/>
+    </marker>
+    <marker id="a-camera" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,1.5 L10,5 L0,8.5 z" fill="#1971c2"/>
+    </marker>
+    <!-- A hanging bulb. Its centre, where rays start, is the origin. -->
+    <g id="light">
+      <circle r="27" fill="url(#glow)"/>
+      <g stroke="#f59f00" stroke-width="1.6" stroke-linecap="round">
+        <line x1="14.5" x2="19.5" transform="rotate(-15)"/><line x1="14.5" x2="19.5" transform="rotate(15)"/>
+        <line x1="14.5" x2="19.5" transform="rotate(45)"/><line x1="14.5" x2="19.5" transform="rotate(75)"/>
+        <line x1="14.5" x2="19.5" transform="rotate(105)"/><line x1="14.5" x2="19.5" transform="rotate(135)"/>
+        <line x1="14.5" x2="19.5" transform="rotate(165)"/><line x1="14.5" x2="19.5" transform="rotate(195)"/>
+      </g>
+      <path d="M0,-28 V-18" stroke="#495057" stroke-width="1.5"/>
+      <rect x="-5" y="-19" width="10" height="10" rx="1.5" fill="#868e96"/>
+      <path d="M-5,-15.5 H5 M-5,-12.5 H5" stroke="#495057" stroke-width="0.8"/>
+      <circle r="10" fill="#ffd43b" stroke="#f08c00" stroke-width="1.5"/>
+      <path d="M-6,-2 A6.3,6.3 0 0 1 -1.5,-6.2" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round"/>
+    </g>
+    <!-- A camera that looks along +x. The front of its lens, where rays start, is the origin. -->
+    <g id="camera">
+      <rect x="-41" y="-11" width="27" height="22" rx="3" fill="#343a40"/>
+      <circle cx="-34.5" cy="16.5" r="6" fill="#343a40"/><circle cx="-21" cy="16.5" r="6" fill="#343a40"/>
+      <circle cx="-34.5" cy="16.5" r="1.8" fill="#adb5bd"/><circle cx="-21" cy="16.5" r="1.8" fill="#adb5bd"/>
+      <path d="M-14,-6 L0,-10 V10 L-14,6 z" fill="#5c636a"/>
+      <path d="M0,-10 V10" stroke="#74c0fc" stroke-width="2.2" stroke-linecap="round"/>
+    </g>
+    <g id="back">
+      <rect x="12" y="178" width="256" height="10" fill="url(#ground)"/>
+      <line x1="12" y1="178" x2="268" y2="178" stroke="#343a40" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="116" cy="148" r="30" fill="url(#glass)" stroke="#4c8fd0" stroke-width="1.5"/>
+      <ellipse cx="103.4" cy="134" rx="6.3" ry="3.3" transform="rotate(-38 103.4 134)" fill="#ffffff" opacity="0.9"/>
+      <text x="80" y="164" fill="#2b6cb0" text-anchor="end">glass</text>
+      <text x="268" y="195" fill="#868e96" text-anchor="end" font-size="11">matte floor</text>
+    </g>
+    <g id="front">
+      <use href="#light" transform="translate(36,46)"/>
+      <text x="64" y="30" fill="#343a40">light</text>
+      <use href="#camera" transform="translate(238,78) rotate(131)"/>
+      <text x="244" y="28" fill="#343a40" text-anchor="middle">camera</text>
+    </g>
+  </defs>
+
+  <g transform="translate(0,8)">
+    <use href="#back"/>
+    <g fill="none" stroke="#1971c2" stroke-width="1.6">
+      <path d="M238,78 L227,128" marker-end="url(#a-camera)"/><path d="M227,128 L216,178"/>
+      <g stroke-dasharray="5 4">
+        <path d="M216,178 L126,112" marker-end="url(#a-camera)"/><path d="M126,112 L36,46"/>
+      </g>
+    </g>
+    <circle cx="216" cy="178" r="3.4" fill="#1971c2" stroke="#ffffff" stroke-width="1"/>
+    <use href="#front"/>
+    <text x="140" y="220" fill="#1864ab" font-size="14" font-weight="bold" text-anchor="middle">Path tracer</text>
+    <text x="140" y="239" fill="#495057" text-anchor="middle">light that reaches a matte surface</text>
+    <text x="140" y="256" fill="#495057" text-anchor="middle">directly, found by a shadow ray</text>
+  </g>
+
+  <line x1="280" y1="16" x2="280" y2="268" stroke="#e9ecef" stroke-width="1.5"/>
+
+  <g transform="translate(280,8)">
+    <use href="#back"/>
+    <g fill="none" stroke="#1971c2" stroke-width="1.6">
+      <path d="M238,78 L179.7,98.3" marker-end="url(#a-camera)"/>
+      <path d="M179.7,98.3 L121.5,118.5 L78.7,82.3" marker-end="url(#a-camera)"/><path d="M78.7,82.3 L36,46"/>
+    </g>
+    <circle cx="121.5" cy="118.5" r="3.4" fill="#1971c2" stroke="#ffffff" stroke-width="1"/>
+    <use href="#front"/>
+    <text x="140" y="220" fill="#1864ab" font-size="14" font-weight="bold" text-anchor="middle">Path tracer</text>
+    <text x="140" y="239" fill="#495057" text-anchor="middle">the light seen directly, in a</text>
+    <text x="140" y="256" fill="#495057" text-anchor="middle">reflection or through glass</text>
+  </g>
+
+  <line x1="560" y1="16" x2="560" y2="268" stroke="#e9ecef" stroke-width="1.5"/>
+
+  <g transform="translate(560,8)">
+    <use href="#back"/>
+    <g fill="none" stroke="#e8590c" stroke-width="1.4">
+      <path d="M36,46 L77.4,85.8" marker-end="url(#a-photon)"/><path d="M77.4,85.8 L111.3,118.4 L141,164.6 L145.7,178"/>
+      <path d="M36,46 L69.8,89.1" marker-end="url(#a-photon)"/><path d="M69.8,89.1 L97.5,124.4 L134.5,171.6 L139.5,178"/>
+      <path d="M36,46 L64.8,95.7" marker-end="url(#a-photon)"/><path d="M64.8,95.7 L88.3,136.4 L126.1,176.2 L128.8,178"/>
+    </g>
+    <ellipse cx="141" cy="178" rx="9.5" ry="4.2" fill="#2f9e44" fill-opacity="0.22" stroke="#2f9e44" stroke-width="1.5"/>
+    <g fill="none" stroke="#1971c2" stroke-width="1.6">
+      <path d="M238,78 L189.5,128" marker-end="url(#a-camera)"/><path d="M189.5,128 L141,178"/>
+    </g>
+    <g fill="#e8590c" stroke="#ffffff" stroke-width="1">
+      <circle cx="145.7" cy="178" r="3.4"/><circle cx="139.5" cy="178" r="3.4"/><circle cx="128.8" cy="178" r="3.4"/>
+    </g>
+    <use href="#front"/>
+    <text x="140" y="220" fill="#d9480f" font-size="14" font-weight="bold" text-anchor="middle">Photon map</text>
+    <text x="140" y="239" fill="#495057" text-anchor="middle">light that glass or a mirror focuses</text>
+    <text x="140" y="256" fill="#495057" text-anchor="middle">onto a matte surface, the caustic</text>
+  </g>
+
+  <text x="420" y="287" fill="#868e96" font-size="12" text-anchor="middle">Every path belongs to exactly one column, so no light is counted twice and none is lost.</text>
+</svg>

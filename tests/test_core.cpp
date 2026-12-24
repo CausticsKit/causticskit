@@ -1,0 +1,954 @@
+// Tests of the header-only core against pbrt and the formulas of the papers.
+#include <causticskit/core.h>
+
+#include <algorithm>
+#include <array>
+#include <cfenv>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <thread>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "support.h"
+
+CSK_NAMESPACE_USE
+using namespace csk;
+
+// ---- pbrt-v3 (github.com/mmp/pbrt-v3 at 13d871f): the per-pixel update of integrators/sppm.cpp
+// (lines 422-438) and CorrectShadingNormal of integrators/bdpt.cpp (lines 54-67), with the parts
+// of core/spectrum.h and core/geometry.h they use. Casts are written out for -Wconversion.
+//
+// pbrt source code is Copyright(c) 1998-2016 Matt Pharr, Greg Humphreys, and Wenzel Jakob.
+// Redistribution and use in source and binary forms, with or without modification, are
+// permitted provided that the following conditions are met:
+// - Redistributions of source code must retain the above copyright notice, this list of
+//   conditions and the following disclaimer.
+// - Redistributions in binary form must reproduce the above copyright notice, this list of
+//   conditions and the following disclaimer in the documentation and/or other materials
+//   provided with the distribution.
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS
+// OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+// COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+// HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+// TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+namespace pbrt3 {
+using Float = float;
+
+struct Spectrum { // CoefficientSpectrum<3>
+    static const int nSamples = 3;
+    Float c[nSamples] = {};
+
+    Spectrum operator+(const Spectrum& s2) const {
+        Spectrum ret = *this;
+        for (int i = 0; i < nSamples; ++i)
+            ret.c[i] += s2.c[i];
+        return ret;
+    }
+    Spectrum operator*(const Spectrum& sp) const {
+        Spectrum ret = *this;
+        for (int i = 0; i < nSamples; ++i)
+            ret.c[i] *= sp.c[i];
+        return ret;
+    }
+    Spectrum operator*(Float a) const {
+        Spectrum ret = *this;
+        for (int i = 0; i < nSamples; ++i)
+            ret.c[i] *= a;
+        return ret;
+    }
+    Spectrum operator/(Float a) const {
+        Spectrum ret = *this;
+        for (int i = 0; i < nSamples; ++i)
+            ret.c[i] /= a;
+        return ret;
+    }
+};
+
+struct SPPMPixel {
+    Float radius = 0;
+    struct {
+        Spectrum beta;
+    } vp;
+    Float Phi[Spectrum::nSamples] = {};
+    int M = 0;
+    Float N = 0;
+    Spectrum tau;
+};
+
+inline void update(SPPMPixel& p) {
+    if (p.M > 0) {
+        Float gamma = Float(2) / Float(3);
+        Float Nnew = p.N + gamma * static_cast<Float>(p.M);
+        Float Rnew = p.radius * std::sqrt(Nnew / (p.N + static_cast<Float>(p.M)));
+        Spectrum Phi;
+        for (int j = 0; j < Spectrum::nSamples; ++j)
+            Phi.c[j] = p.Phi[j];
+        p.tau = (p.tau + p.vp.beta * Phi) * (Rnew * Rnew) / (p.radius * p.radius);
+        p.N = Nnew;
+        p.radius = Rnew;
+        p.M = 0;
+        for (int j = 0; j < Spectrum::nSamples; ++j)
+            p.Phi[j] = Float(0);
+    }
+}
+
+struct Vector3f {
+    Float x, y, z;
+};
+using Normal3f = Vector3f;
+inline Float AbsDot(const Vector3f& v1, const Normal3f& n2) {
+    return std::abs(v1.x * n2.x + v1.y * n2.y + v1.z * n2.z);
+}
+struct SurfaceInteraction {
+    Normal3f n;
+    struct {
+        Normal3f n;
+    } shading;
+};
+enum class TransportMode { Radiance, Importance };
+
+inline Float CorrectShadingNormal(const SurfaceInteraction& isect, const Vector3f& wo,
+                                  const Vector3f& wi, TransportMode mode) {
+    if (mode == TransportMode::Importance) {
+        Float num = AbsDot(wo, isect.shading.n) * AbsDot(wi, isect.n);
+        Float denom = AbsDot(wo, isect.n) * AbsDot(wi, isect.shading.n);
+        // wi is occasionally perpendicular to isect.shading.n; this is
+        // fine, but we don't want to return an infinite or NaN value in
+        // that case.
+        if (denom == 0)
+            return 0;
+        return num / denom;
+    } else
+        return 1;
+}
+} // namespace pbrt3
+
+// ---- pbrt-v4 (github.com/mmp/pbrt-v4 at 20e41fd): SampleDiscrete of util/sampling.h (lines
+// 79-111), with its span as a pointer and a count. NextFloatDown of util/float.h is
+// std::nextafter toward 0 for the positive finite floats it gets here.
+//
+// pbrt is Copyright(c) 1998-2020 Matt Pharr, Wenzel Jakob, and Greg Humphreys.
+// The pbrt source code is licensed under the Apache License, Version 2.0.
+// SPDX: Apache-2.0
+namespace pbrt4 {
+using Float = float;
+static constexpr float OneMinusEpsilon = 0x1.fffffep-1f;
+
+inline int SampleDiscrete(const Float* weights, int n, Float u, Float* pmf, Float* uRemapped) {
+    // Handle empty _weights_ for discrete sampling
+    if (n == 0) {
+        if (pmf)
+            *pmf = 0;
+        return -1;
+    }
+
+    // Compute sum of _weights_
+    Float sumWeights = 0;
+    for (int i = 0; i < n; ++i)
+        sumWeights += weights[i];
+
+    // Compute rescaled $u'$ sample
+    Float up = u * sumWeights;
+    if (up == sumWeights)
+        up = std::nextafter(up, Float(0));
+
+    // Find offset in _weights_ corresponding to $u'$
+    int offset = 0;
+    Float sum = 0;
+    while (sum + weights[offset] <= up) {
+        sum += weights[offset++];
+    }
+
+    // Compute PMF and remapped _u_ value, if necessary
+    if (pmf)
+        *pmf = weights[offset] / sumWeights;
+    if (uRemapped)
+        *uRemapped = std::min((up - sum) / weights[offset], OneMinusEpsilon);
+
+    return offset;
+}
+} // namespace pbrt4
+
+namespace {
+
+using csktest::beam_case;
+using csktest::kInf;
+using csktest::kNaN;
+using csktest::Rng;
+using csktest::same;
+
+long double ld(float f) {
+    return static_cast<long double>(f);
+}
+
+bool same(pbrt3::Spectrum const& a, pbrt3::Spectrum const& b) {
+    return std::memcmp(a.c, b.c, sizeof a.c) == 0;
+}
+pbrt3::Vector3f P(Vec3f v) {
+    return {v.x, v.y, v.z};
+}
+
+} // namespace
+
+// ---- kernels
+
+TEST(Kernel, IntegratesToOneOverTheDisc) {
+    // The photon kernels are 2D [Jen01c eq. 2.11 with k = 1; HJ09; Jar08 eq. 22]. Integrated by
+    // the midpoint rule over the distance s.
+    for (Kernel const k : {Kernel::Cone, Kernel::Uniform, Kernel::Biweight})
+        for (float const r : {1e-3f, 0.37f, 1.0f, 250.0f}) {
+            int const n = 1 << 16;
+            long double const h = ld(r) / n;
+            long double sum = 0;
+            for (int i = 0; i < n; ++i) {
+                long double const s = (i + 0.5L) * h;
+                float const w = kernel(k, 1.0f, static_cast<float>(s * s), r);
+                sum += ld(w) * 2 * pi<long double> * s * h;
+            }
+            EXPECT_NEAR(static_cast<double>(sum), 1.0, 1e-5) << static_cast<int>(k) << ' ' << r;
+        }
+}
+
+TEST(TimeKernel, IntegratesToOneOnTheShutter) {
+    // The box [CJ02 eq. 10] reflected at both ends [Sil86 2.10] is constant between these
+    // cuts, so the midpoint of each piece gives its integral.
+    for (float const t : {0.0f, 1e-3f, 0.05f, 0.3f, 0.5f, 0.77f, 0.95f, 0.999f, 1.0f})
+        for (float const h : {1e-3f, 0.01f, 0.2f, 0.5f, 0.7f, 0.999f}) {
+            PhotonTime const d{t, h};
+            long double const T = ld(t), H = ld(h);
+            std::array<long double, 6> cut{0.0L, 1.0L, T - H, T + H, H - T, 2.0L - T - H};
+            for (long double& c : cut)
+                c = std::clamp(c, 0.0L, 1.0L);
+            std::sort(cut.begin(), cut.end());
+            long double sum = 0;
+            for (size_t i = 0; i + 1 < cut.size(); ++i)
+                sum += (cut[i + 1] - cut[i]) *
+                       ld(time_kernel(&d, static_cast<float>((cut[i] + cut[i + 1]) / 2)));
+            EXPECT_NEAR(static_cast<double>(sum), 1.0, 1e-4) << t << ' ' << h;
+        }
+}
+
+// ---- MIS [CK20 eqs. 8-9]
+
+TEST(Mis, WeightsSumToOne) {
+    Rng rng{2};
+    for (int i = 0; i < 100000; ++i) {
+        float const pb = rng.log_in(-20.0f, 20.0f), pl = rng.log_in(-20.0f, 20.0f);
+        int const np = 1 << (i % 7);
+        float const sum = mis::light_weight(pb, pl, np) + mis::photon_weight(pb, pl, np);
+        ASSERT_NEAR(static_cast<double>(sum), 1.0, 1e-6) << pb << ' ' << pl << ' ' << np;
+    }
+    // A delta light, and a light that NEE never samples. volatile avoids a constant division by 0.
+    volatile float zero = 0.0f;
+    EXPECT_EQ(mis::light_weight(1.0f, kInf), 0.0f);
+    EXPECT_EQ(mis::photon_weight(1.0f, kInf), 1.0f);
+    EXPECT_EQ(mis::light_weight(1.0f, zero), 1.0f);
+    EXPECT_EQ(mis::photon_weight(1.0f, zero), 0.0f);
+    // Neither technique samples the path: no NaN.
+    EXPECT_EQ(mis::light_weight(zero, zero), 1.0f);
+    EXPECT_EQ(mis::photon_weight(zero, zero), 0.0f);
+}
+
+// Over evenly spaced uniforms, each item is kept with probability w / sum, and the uniform that
+// remains is evenly spread for each item.
+TEST(StreamPick, KeepsEachByItsWeightAndLeavesAUniform) {
+    constexpr int kUniforms = 1 << 20, kBins = 8;
+    float const weights[] = {1.0f, 0.0f, 3.0f, 0.5f, 7.5f, 4.0f};
+    double count[std::size(weights)][kBins] = {};
+    for (int j = 0; j < kUniforms; ++j) {
+        csk::detail::StreamPick s{0.0f, (static_cast<float>(j) + 0.5f) / kUniforms};
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < std::size(weights); ++i)
+            if (s.add(weights[i]))
+                kept = i;
+        ASSERT_EQ(s.sum, 16.0f);
+        ASSERT_GE(s.u, 0.0f);
+        ASSERT_LT(s.u, 1.0f);
+        ++count[kept][static_cast<int>(s.u * kBins)];
+    }
+    for (std::size_t i = 0; i < std::size(weights); ++i)
+        for (double const n : count[i])
+            EXPECT_NEAR(n / kUniforms, double{weights[i]} / 16.0 / kBins, 1e-5) << i;
+}
+
+// ---- fixed point
+
+TEST(FixedSum, ExactWhateverTheOrder) {
+    // Each term rounded to the nearest 2^-32, ties to even, and summed in integers.
+    Rng rng{5};
+    std::vector<float> terms(4000);
+    for (float& t : terms)
+        t = rng.next() % 16 ? rng.log_in(-40.0f, 21.0f) : -rng.u();
+    uint64_t expect = 0;
+    FixedSum<2> a;
+    for (float const t : terms) {
+        a.add(1, t);
+        if (t > 0.0f)
+            expect += static_cast<uint64_t>(std::nearbyint(std::ldexp(ld(t), 32)));
+    }
+    EXPECT_EQ(a.fx[0], 0u);
+    EXPECT_EQ(a.fx[1], expect);
+    std::reverse(terms.begin(), terms.end());
+    std::rotate(terms.begin(), terms.begin() + 1234, terms.end());
+    for (int const mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) { // any mode
+        FixedSum<2> b;
+        std::fesetround(mode);
+        for (float const t : terms)
+            b.add(1, t);
+        std::fesetround(FE_TONEAREST);
+        EXPECT_EQ(b.fx[1], expect) << mode;
+    }
+}
+
+TEST(FixedSum, ClampsATermBelowTwoToThe32AndSaturates) {
+    // A term of 2^32 or more, +Inf too, is clamped below 2^32. NaN and non-positive terms add 0.
+    uint64_t const max = 0xffffff0000000000ull; // the largest float below 2^32, in 2^-32 units
+    EXPECT_EQ(std::ldexp(ld(0x1.fffffep31f), 32), ld(max));
+    for (float const v : {0x1.fffffep31f, 0x1p32f, std::numeric_limits<float>::max(), kInf}) {
+        FixedSum<1> s;
+        s.add(0, v);
+        EXPECT_EQ(s.fx[0], max) << v;
+    }
+    for (float const v : {0.0f, -0.0f, -1.0f, -kInf, kNaN, 1e-10f}) {
+        FixedSum<1> s;
+        s.add(0, v);
+        EXPECT_EQ(s.fx[0], 0u) << v;
+    }
+    // A sum saturates at 2^64 - 1 units, in any order.
+    FixedSum<1> a, b;
+    a.add(0, 1e7f);
+    for (float const v : {kInf, 1.0f, kInf})
+        a.add(0, v), b.add(0, v);
+    b.add(0, 1e7f);
+    EXPECT_EQ(a.fx[0], std::numeric_limits<uint64_t>::max());
+    EXPECT_EQ(b.fx[0], a.fx[0]);
+    EXPECT_EQ(a.value(0), 0x1p32f);
+}
+
+// Terms k / 2^34 for k = 1..2^16 sum to exactly 2^13 (2^16 + 1) units of 2^-32: the roundings to
+// nearest cancel, where truncation would lose 3 * 2^13 units.
+TEST(FixedSum, SmallTermsSumWithoutBias) {
+    constexpr uint64_t n = 1u << 16;
+    FixedSum<1> s;
+    for (uint64_t k = 1; k <= n; ++k)
+        s.add(0, std::ldexp(static_cast<float>(k), -34));
+    EXPECT_EQ(s.fx[0], n * (n + 1) / 8);
+}
+
+TEST(Credit, QuantizeIsFixedPointAndSaturates) {
+    Rng rng{7};
+    float const special[] = {0.0f, -0.0f, -1.0f, 1e6f, 1e10f, kInf, -kInf, kNaN, 1e-11f};
+    for (int i = 0; i < 100000; ++i) {
+        float const w = i % 8 ? rng.log_in(-38.0f, 34.0f) : special[rng.next() % 9];
+        uint64_t const q = guide::quantize(w);
+        uint64_t const expect = w > 0.0f ? static_cast<uint64_t>(std::nearbyint(
+                                               std::ldexp(std::min(ld(w), ld(0x1.fffffep31f)), 32)))
+                                         : 0;
+        ASSERT_EQ(q, expect) << w;
+    }
+    // Rounded to the nearest 2^-32, ties to even; clamped below 2^32, +Inf too.
+    EXPECT_EQ(guide::quantize(0x1p-33f), 0u);
+    EXPECT_EQ(guide::quantize(0x1.8p-32f), 2u);
+    EXPECT_EQ(guide::quantize(0x1.4p-31f), 2u);
+    EXPECT_EQ(guide::quantize(kInf), 0xffffff0000000000ull);
+}
+
+TEST(Credit, SumsDoNotDependOnOrderOrThreads) {
+    constexpr uint32_t n = 64;
+    struct Credit {
+        guide::Channel c;
+        uint32_t id;
+        float w;
+    };
+    Rng rng{8};
+    std::vector<Credit> credits(20000);
+    for (Credit& c : credits)
+        c = {rng.next() & 1 ? guide::Channel::Beam : guide::Channel::Surface, rng.next() % (n + 8),
+             rng.next() % 8 ? rng.log_in(-30.0f, 25.0f) : -1.0f};
+    std::vector<uint64_t> s1(n), b1(n), s2(n), b2(n), s3(n), b3(n);
+    for (Credit const& c : credits) { // the expected sums
+        if (c.id < n)
+            (c.c == guide::Channel::Surface ? s1 : b1)[c.id] += guide::quantize(c.w);
+    }
+    guide::FeedbackView const f2{s2.data(), b2.data(), n}, f3{s3.data(), b3.data(), n};
+    for (auto it = credits.rbegin(); it != credits.rend(); ++it)
+        guide::credit(f2, it->c, it->id, it->w);
+    auto const on_4_threads = [&](guide::FeedbackView const& f) {
+        std::vector<std::thread> threads;
+        for (size_t t = 0; t < 4; ++t)
+            threads.emplace_back([&, t] {
+                for (size_t i = t; i < credits.size(); i += 4)
+                    guide::credit(f, credits[i].c, credits[i].id, credits[i].w);
+            });
+        for (std::thread& t : threads)
+            t.join();
+    };
+    on_4_threads(f3);
+    EXPECT_EQ(s1, s2);
+    EXPECT_EQ(b1, b2);
+    EXPECT_EQ(s1, s3);
+    EXPECT_EQ(b1, b3);
+
+    // A cell that starts near 2^64 - 1 ends at min(start + sum, 2^64 - 1) under concurrent adds.
+    // A third of the cells end below the maximum, a third at it, and a third would pass it.
+    uint64_t constexpr top = std::numeric_limits<uint64_t>::max();
+    std::vector<uint64_t> s4(n), b4(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        s4[i] = top - (i % 3 == 0 ? s1[i] + 1 : i % 3 == 1 ? s1[i] : s1[i] / 2);
+        b4[i] = top - (i % 3 == 0 ? b1[i] + 1 : i % 3 == 1 ? b1[i] : b1[i] / 2);
+    }
+    std::vector<uint64_t> const s0 = s4, b0 = b4;
+    on_4_threads({s4.data(), b4.data(), n});
+    for (uint32_t i = 0; i < n; ++i) {
+        EXPECT_EQ(s4[i], s0[i] > top - s1[i] ? top : s0[i] + s1[i]) << i;
+        EXPECT_EQ(b4[i], b0[i] > top - b1[i] ? top : b0[i] + b1[i]) << i;
+    }
+}
+
+// ---- radius
+
+TEST(Radius, GlobalMatchesKz11AndPpb11) {
+    // [KZ11 eq. 16]: r_i^2 = r_1^2 (prod_{k<i} (k + alpha) / k) / i for pass i - 1. The same
+    // product gives r_i^3 in a volume (eq. 20) and r_i for a beam [PPB11 eq. 17].
+    float const r1 = 0.37f;
+    for (float const alpha : {0.1f, 0.5f, 2.0f / 3.0f, 0.9f})
+        for (int const dims : {1, 2, 3}) {
+            long double prod = 1;
+            uint32_t k = 1;
+            for (uint32_t const pass : {0u, 1u, 2u, 3u, 10u, 100u, 1000u, 100000u}) {
+                for (; k <= pass; ++k)
+                    prod *= (k + ld(alpha)) / k;
+                long double const expect = ld(r1) * std::pow(prod / (pass + 1), 1.0L / dims);
+                float const r = radius::global(r1, alpha, pass, dims);
+                EXPECT_NEAR(static_cast<double>(ld(r) / expect), 1.0, 2.5e-7)
+                    << alpha << ' ' << dims << ' ' << pass;
+            }
+        }
+    for (uint32_t const pass : {0u, 1u, 7u, 1000u}) // alpha = 1: a fixed radius
+        EXPECT_EQ(radius::global(r1, 1.0f, pass), r1);
+}
+
+TEST(Radius, GlobalEndsAtTheLastPass) {
+    // At pass P = UINT32_MAX the product of KZ11, Gamma(P + 1 + alpha) / (Gamma(1 + alpha)
+    // Gamma(P + 2)), is (P + 1)^(alpha - 1) / Gamma(1 + alpha) to O(1/P) (DLMF 5.11.12).
+    float const alpha = 2.0f / 3.0f;
+    double const a = static_cast<double>(alpha);
+    double const expect = std::sqrt(std::pow(4294967296.0, a - 1.0) / std::tgamma(1.0 + a));
+    EXPECT_NEAR(static_cast<double>(radius::global(1.0f, alpha, UINT32_MAX)) / expect, 1.0, 2.5e-7);
+}
+
+TEST(Radius, SppmUpdateMatchesPbrtV3) {
+    Rng rng{9};
+    auto const spectrum = [&](float hi) {
+        return pbrt3::Spectrum{{rng.in(0.0f, hi), rng.in(0.0f, hi), rng.in(0.0f, hi)}};
+    };
+    for (int px = 0; px < 1000; ++px) {
+        pbrt3::SPPMPixel p;
+        p.radius = px % 2 ? 1.0f : rng.log_in(-10.0f, 4.0f); // pbrt-v3's default, or a scene's
+        radius::PixelState<pbrt3::Spectrum> s{p.radius, 0.0f, {}};
+        for (int it = 0; it < 64; ++it) {
+            p.vp.beta = spectrum(1.0f);
+            p.M = rng.next() % 4 ? static_cast<int>(rng.next() % 200) : 0;
+            pbrt3::Spectrum Phi = spectrum(10.0f); // the sum of f x flux
+            std::copy(Phi.c, Phi.c + 3, p.Phi);
+            radius::sppm_update(s, static_cast<uint32_t>(p.M), p.vp.beta * Phi, 2.0f / 3.0f);
+            pbrt3::update(p);
+            ASSERT_TRUE(same(s.r, p.radius) && same(s.n, p.N) && same(s.tau, p.tau))
+                << px << ' ' << it;
+        }
+    }
+}
+
+namespace {
+
+// The expressions of pbrt3::update with Float as a template parameter (PBRT_FLOAT_AS_DOUBLE), any
+// gamma, and a sum that already holds beta, as in pbrt-v4 (integrators.cpp 3197-3213 at 20e41fd).
+template <class Float, class Spectrum>
+void pbrt_update(Float& radius, Float& N, Spectrum& tau, int M, Spectrum const& Phi, Float gamma) {
+    if (M > 0) {
+        Float Nnew = N + gamma * static_cast<Float>(M);
+        Float Rnew = radius * std::sqrt(Nnew / (N + static_cast<Float>(M)));
+        tau = (tau + Phi) * (Rnew * Rnew) / (radius * radius);
+        N = Nnew;
+        radius = Rnew;
+    }
+}
+
+template <class T> bool same_bits(T const& a, T const& b) {
+    return std::memcmp(&a, &b, sizeof(T)) == 0;
+}
+
+template <class F> void expect_sppm_update_is_pbrts(uint64_t seed) {
+    Rng rng{seed};
+    using S = Vec3<F>;
+    auto const spectrum = [&](float hi) {
+        return S{F(rng.in(0.0f, hi)), F(rng.in(0.0f, hi)), F(rng.in(0.0f, hi))};
+    };
+    for (int px = 0; px < 1000; ++px) {
+        F const alpha = px % 3 ? F(rng.in(0.05f, 1.0f)) : F(2) / F(3);
+        F r = px % 2 ? F(1) : F(rng.log_in(-10.0f, 4.0f)), n = 0;
+        S tau{};
+        radius::PixelState<S, F> s{r, n, tau};
+        F fr = r, fn = n;
+        S ftau = tau;
+        for (int it = 0; it < 64; ++it) {
+            int const m = rng.next() % 4 ? static_cast<int>(rng.next() % 200) : 0;
+            S const phi = spectrum(10.0f);
+            radius::sppm_update(s, static_cast<uint32_t>(m), phi, alpha);
+            radius::sppm_update(fr, fn, ftau, static_cast<uint32_t>(m), phi, alpha);
+            pbrt_update(r, n, tau, m, phi, alpha);
+            ASSERT_TRUE(same_bits(s.r, r) && same_bits(s.n, n) && same_bits(s.tau, tau))
+                << px << ' ' << it;
+            ASSERT_TRUE(same_bits(fr, r) && same_bits(fn, n) && same_bits(ftau, tau))
+                << px << ' ' << it;
+        }
+    }
+}
+
+} // namespace
+
+// Both sppm_update overloads (host fields, PixelState) match pbrt bit for bit, in float and double.
+TEST(Radius, SppmUpdateIsPbrtsForFloatAndDouble) {
+    expect_sppm_update_is_pbrts<float>(11);
+    expect_sppm_update_is_pbrts<double>(12);
+}
+
+// store fills one slot: the header with its reserved fields zeroed, the record, and the time
+// (the whole shutter if none is given). No other slot is written.
+TEST(DepositSlots, StoreFillsOneSlot) {
+    PhotonHeader headers[2];
+    for (PhotonHeader& h : headers) { // as an earlier wave left them
+        h.csk_reserved[0] = 1;
+        h.csk_reserved[2] = 2;
+        h.host_bits = 3;
+    }
+    RgbPhoton records[2];
+    PhotonTime times[2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};
+    uint8_t stored[2] = {};
+    PhotonSlots<RgbPhoton> const slots{headers, records, times, stored, 2};
+    RgbPhoton const r{{0.0f, 0.0f, 1.0f}, {1.0f, 2.0f, 3.0f}, 7u, 0.5f};
+    PhotonTime const t{0.25f, 0.5f};
+    slots.store(1, {{1.0f, 2.0f, 3.0f}, 0.5f, 0xBEEF}, r, &t);
+    EXPECT_EQ(headers[1].pos, (Vec3f{1.0f, 2.0f, 3.0f}));
+    EXPECT_EQ(headers[1].radius, 0.5f);
+    EXPECT_EQ(headers[1].host_bits, 0xBEEF);
+    for (uint16_t const w : headers[1].csk_reserved)
+        EXPECT_EQ(w, 0);
+    EXPECT_EQ(std::memcmp(&records[1], &r, sizeof r), 0);
+    EXPECT_EQ(times[1].t, 0.25f);
+    EXPECT_EQ(times[1].h, 0.5f);
+    EXPECT_EQ(stored[1], 1);
+    EXPECT_EQ(stored[0], 0);
+    EXPECT_EQ(headers[0].host_bits, 3);
+
+    slots.store(0, {}, r);
+    EXPECT_EQ(times[0].t, 0.0f);
+    EXPECT_EQ(times[0].h, 1.0f);
+    EXPECT_EQ(stored[0], 1);
+}
+
+// ---- photon walk
+
+TEST(Walk, AdjointRefractionScaleIsEtaSquared) {
+    for (float const eta : {1.0f / 1.5f, 1.0f, 1.33f, 2.4f})
+        EXPECT_EQ(adjoint_refraction_scale(eta), eta * eta);
+}
+
+TEST(Walk, AdjointShadingFactorMatchesPbrtV3) {
+    Rng rng{10};
+    using pbrt3::TransportMode;
+    for (int i = 0; i < 100000; ++i) {
+        Vec3f const ng = rng.unit(), wo = rng.unit(), wi = rng.unit();
+        Vec3f const ns = i % 2 ? rng.unit() : ng + 0.3f * rng.unit();
+        pbrt3::SurfaceInteraction const isect{P(ng), {P(ns)}};
+        float const expect =
+            pbrt3::CorrectShadingNormal(isect, P(wo), P(wi), TransportMode::Importance);
+        ASSERT_TRUE(same(adjoint_shading_factor(wo, wi, ng, ns), expect));
+    }
+    // Where wi is perpendicular to the shading normal.
+    EXPECT_EQ(adjoint_shading_factor({0, 0, 1}, {1, 0, 0}, {0, 0.6f, 0.8f}, {0, 0, 1}), 0.0f);
+}
+
+// ---- beams
+
+namespace {
+// The closest approach of two lines by the cross product, a form independent of beam::hit.
+struct Approach {
+    long double s, tc, dist, sin_theta;
+};
+Approach closest(beam::Header const& seg, beam::Query const& q) {
+    using V = std::array<long double, 3>;
+    auto const v3 = [](Vec3f a) { return V{ld(a.x), ld(a.y), ld(a.z)}; };
+    auto const sub = [](V a, V b) { return V{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+    auto const dotl = [](V a, V b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    auto const crossl = [](V a, V b) {
+        return V{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    };
+    V const e = sub(v3(seg.p1), v3(seg.p0));
+    long double const len = std::sqrt(dotl(e, e));
+    V const v{e[0] / len, e[1] / len, e[2] / len}, u = v3(q.dir), w = sub(v3(seg.p0), v3(q.origin));
+    V const n = crossl(u, v);
+    long double const nn = dotl(n, n);
+    return {dotl(crossl(w, u), n) / nn, dotl(crossl(w, v), n) / nn,
+            std::abs(dotl(w, n)) / std::sqrt(nn), std::sqrt(nn)};
+}
+
+} // namespace
+
+TEST(Beam, HitMatchesTheClosestApproach) {
+    Rng rng{12};
+    int hits = 0;
+    for (int i = 0; i < 100000; ++i) {
+        beam::Header b;
+        beam::Query q;
+        beam_case(rng, i % 2, b, q);
+        Approach const a = closest(b, q);
+        long double const blen = std::sqrt(ld(length_squared(b.p1 - b.p0)));
+        // The randomised width [CK20 6.2.1]. An unknown pixel width is w.
+        long double const w = ld(b.radius);
+        long double const wp = std::min(q.w_pixel > 0.0f ? ld(q.w_pixel) : w, w);
+        long double const wr = wp + (w - wp) * std::sqrt(ld(q.u_width));
+        // Skip ties that float rounding may decide either way.
+        long double const sin2 = a.sin_theta * a.sin_theta, eps = 1e-5L / sin2;
+        long double const t0 = ld(q.t_near), t1 = ld(q.t_far);
+        if (std::abs(sin2 - 1e-5L) < 1e-6L || std::abs(a.s) < eps || std::abs(a.s - blen) < eps ||
+            std::abs(a.tc - t0) < eps || std::abs(a.tc - t1) < eps || std::abs(a.dist - wr) < eps)
+            continue;
+        bool const expect =
+            sin2 >= 1e-5L && a.s >= 0 && a.s <= blen && a.tc >= t0 && a.tc <= t1 && a.dist < wr;
+        beam::Hit h{};
+        ASSERT_EQ(beam::hit(b, q, h), expect) << i;
+        if (!expect)
+            continue;
+        ++hits;
+        EXPECT_NEAR(static_cast<double>(h.s), static_cast<double>(a.s), static_cast<double>(eps));
+        EXPECT_NEAR(static_cast<double>(h.tc), static_cast<double>(a.tc), static_cast<double>(eps));
+        EXPECT_NEAR(static_cast<double>(h.d_cam), static_cast<double>(a.tc - t0),
+                    static_cast<double>(eps));
+        // sin^2 = 1 - (u.v)^2 is accurate to a few float ulps of 1.
+        EXPECT_NEAR(static_cast<double>(ld(h.sin_theta) * ld(h.sin_theta)),
+                    static_cast<double>(sin2), 4e-7);
+        // The box kernel integrates to 1 across the width [-wr, wr].
+        EXPECT_NEAR(static_cast<double>(ld(h.k) * 2 * wr), 1.0, 1e-6);
+        Vec3f const d = h.dir * static_cast<float>(blen) - (b.p1 - b.p0);
+        EXPECT_LT(length(d), 1e-5f);
+    }
+    EXPECT_GT(hits, 5000);
+
+    // Perpendicular at distance 0.3: s = 1, tc = 5, and the beam's own width at u = 1.
+    beam::Header const b{{0, 0, 0}, {2, 0, 0}, 0.5f};
+    beam::Query q;
+    q.origin = {1, -5, 0.3f};
+    q.dir = {0, 1, 0};
+    q.t_near = 1;
+    q.t_far = 10;
+    q.u_width = 1;
+    q.w_pixel = 0.1f;
+    beam::Hit h;
+    ASSERT_TRUE(beam::hit(b, q, h));
+    EXPECT_EQ(h.s, 1.0f);
+    EXPECT_EQ(h.tc, 5.0f);
+    EXPECT_EQ(h.d_cam, 4.0f);
+    EXPECT_EQ(h.sin_theta, 1.0f);
+    EXPECT_EQ(h.k, 1.0f);
+    q.origin.z = 0.5f;
+    EXPECT_FALSE(beam::hit(b, q, h));
+    q.dir = {1, 0, 0}; // parallel
+    EXPECT_FALSE(beam::hit(b, q, h));
+}
+
+// A window is unbounded by default, and a sigma_cull that is not > 0 culls nothing.
+TEST(Beam, NoCullingIsAnUnboundedWindow) {
+    EXPECT_EQ(beam::Query{}.t_far, kInf);
+    for (float const sigma : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN()})
+        EXPECT_EQ(beam::cull_distance(sigma, 0.0f), kInf);
+    EXPECT_NEAR(beam::cull_distance(2.0f, 0.5f), 0.5f * std::log(2.0f), 1e-6f);
+}
+
+// ---- records and lookups
+
+// The term of a volume photon [Jar08 eq. 21]: flux x sigma_s x transmittance from q.t0 x HG,
+// here at the forward peak of HG, (1 + g) / (4 pi (1 - g)^2). sigma_cull applies to beams only.
+TEST(Records, HgMediumVolumePoint) {
+    HgMedium const med{{0.5f, 0.25f, 0.125f}, {1.0f, 2.0f, 4.0f}, 0.6f, 9.0f};
+    RayQuery q;
+    q.d = {0.0f, 0.6f, 0.8f};
+    q.t0 = 0.25f;
+    RgbPhoton p;
+    p.dir = q.d;
+    p.flux = {1.0f, 2.0f, 3.0f};
+    Vec3f const c = med(p, 1.25f, q);
+    double const peak = 1.6 / (4.0 * pi<double> * 0.4 * 0.4);
+    EXPECT_NEAR(static_cast<double>(c.x), 1.0 * 0.5 * std::exp(-1.0) * peak,
+                1e-6 * static_cast<double>(c.x));
+    EXPECT_NEAR(static_cast<double>(c.y), 2.0 * 0.25 * std::exp(-2.0) * peak,
+                1e-6 * static_cast<double>(c.y));
+    EXPECT_NEAR(static_cast<double>(c.z), 3.0 * 0.125 * std::exp(-4.0) * peak,
+                1e-6 * static_cast<double>(c.z));
+}
+
+// The slab test handles a direction of -0 [Williams et al. 2005], ignores the NaN of an origin
+// on a slab plane parallel to the ray [Ize13 Listing 1], and with its padding [Ize13 4.2] meets
+// rays that cross the box near an edge for a few ulps.
+TEST(Slab, ZerosNansAndGrazes) {
+    Vec3f const lo{0.0f, 0.0f, 0.0f}, hi{1.0f, 1.0f, 1.0f};
+    auto const meets = [&](Vec3f o, Vec3f d, float t1) {
+        return detail::slab(o, {1.0f / d.x, 1.0f / d.y, 1.0f / d.z}, lo, hi, 0.0f, t1);
+    };
+    for (float const z : {0.0f, -0.0f}) {
+        EXPECT_TRUE(meets({0.5f, -1.0f, 0.5f}, {z, 1.0f, z}, kInf)) << z;
+        EXPECT_TRUE(meets({0.0f, -1.0f, 1.0f}, {z, 1.0f, z}, kInf)) << z;
+        EXPECT_FALSE(meets({0.5f, -1.0f, 1.5f}, {z, 1.0f, z}, kInf)) << z;
+        EXPECT_FALSE(meets({0.5f, -1.0f, 0.5f}, {z, 1.0f, z}, 0.5f)) << z;
+        EXPECT_TRUE(meets({1.0f, 0.5f, 0.5f}, {1.0f, z, z}, kInf)) << z; // t0 = t1 = 0: Ize's <=
+    }
+    // Rays through a point within 2^-22 of the edge x = 1, y = 0 enter through y = 0 and leave
+    // through x = 1 at once.
+    Rng rng{29};
+    for (int i = 0; i < 20000; ++i) {
+        Vec3f const p{1.0f - 0x1p-22f * rng.u(), 0x1p-22f * rng.u(), 0.5f};
+        Vec3f const v{1.0f, rng.in(0.2f, 1.2f), rng.in(-0.5f, 0.5f)};
+        Vec3f const d = v / length(v);
+        Vec3f const o = p - d * rng.in(1.0f, 2.0f);
+        double t0 = 0.0, t1 = std::numeric_limits<double>::infinity();
+        auto const clip = [&](float oa, float da) {
+            double const ta = -static_cast<double>(oa) / static_cast<double>(da),
+                         tb = (1.0 - static_cast<double>(oa)) / static_cast<double>(da);
+            t0 = std::max(t0, std::min(ta, tb));
+            t1 = std::min(t1, std::max(ta, tb));
+        };
+        clip(o.x, d.x);
+        clip(o.y, d.y);
+        clip(o.z, d.z);
+        if (t1 - t0 > 1e-12) {
+            ASSERT_TRUE(meets(o, d, kInf)) << i;
+        }
+    }
+}
+
+namespace {
+
+// The number of gather_ray hits on a map of one photon.
+int hits_on(Vec3f pos, float radius, RayQuery const& q) {
+    PhotonBall const p{pos, radius};
+    PhotonMapView<int> v;
+    v.balls = &p;
+    v.n = 1;
+    v.root = {pos, radius, pos, 1}; // a leaf of photon 0
+    int hits = 0;
+    gather_ray(v, q, Kernel::Uniform, [&](uint32_t, float, float) { ++hits; });
+    return hits;
+}
+
+} // namespace
+
+// A photon at 8192, where floats are 2^-10 apart, with a radius of 4.45 spacings: its box grown
+// by the radius rounds to 4 spacings. A ray passes the photon at 4.3 spacings, outside the
+// rounded box, so walk_ray must step the box outward.
+TEST(RayGather, KeepsWhatTheGrownBoxRoundsOff) {
+    float const ulp = 0x1p-10f;
+    Vec3f const x{8192.5f, 8192.25f, 8192.75f};
+    RayQuery q;
+    float const dx = 0.3f * ulp;
+    q.d = {dx, std::sqrt(1.0f - dx * dx), 0.0f};
+    q.o = {x.x + 4.0f * ulp, x.y - 1.0f, x.z};
+    EXPECT_EQ(hits_on(x, 4.45f * ulp, q), 1);
+}
+
+// A photon at t = 1 belongs to [1, 2), not [0, 1), so segments that tile a ray count it once
+// [Jar08 eq. 18].
+TEST(RayGather, TilingSegmentsCountAPhotonOnce) {
+    Vec3f const x{0.5f, 0.5f, 1.0f};
+    RayQuery q;
+    q.o = {0.5f, 0.5f, 0.0f};
+    q.d = {0.0f, 0.0f, 1.0f};
+    q.t1 = 1.0f;
+    EXPECT_EQ(hits_on(x, 0.1f, q), 0);
+    q.t0 = 1.0f;
+    q.t1 = 2.0f;
+    EXPECT_EQ(hits_on(x, 0.1f, q), 1);
+}
+
+// A pinhole cone has radius 0 at its apex, so a photon there is not found, whatever its radius.
+TEST(RayGather, APinholeConeFindsNothingAtItsApex) {
+    RayQuery q;
+    q.d = {1.0f, 0.0f, 0.0f};
+    q.dr = 0.01f;
+    EXPECT_EQ(hits_on({0.0f, 0.1f, 0.0f}, 0.5f, q), 0);
+    EXPECT_EQ(hits_on({20.0f, 0.1f, 0.0f}, 0.5f, q), 1); // the cone's radius is 0.2 there
+}
+
+// ---- guide
+
+TEST(Guide, PowerMatchesPbrtV4SampleDiscrete) {
+    Rng rng{16};
+    EXPECT_FALSE(guide::sample(guide::GuideView{}, {0.5f, 0.5f}, {0.5f, 0.5f}));
+    for (uint32_t set = 0; set < 200; ++set) {
+        uint32_t const n = 1 + set % 9;
+        std::vector<float> power(n), cdf(n + 1);
+        std::vector<uint32_t> ids(n);
+        std::vector<uint8_t> infinite(n);
+        for (uint32_t j = 0; j < n; ++j) {
+            power[j] = rng.next() % 4 ? rng.in(0.1f, 10.0f) : 0.0f;
+            ids[j] = 100 + j;
+            infinite[j] = static_cast<uint8_t>(j & 1);
+        }
+        if (std::all_of(power.begin(), power.end(), [](float p) { return p == 0.0f; }))
+            power[n - 1] = 1.0f;
+        guide::GuideView g;
+        g.kind = guide::Kind::Power;
+        detail::build_cdf_1d(power.data(), static_cast<int>(n), cdf.data(), g.power_int);
+        g.power = power.data();
+        g.power_cdf = cdf.data();
+        g.lights = ids.data();
+        g.infinite = infinite.data();
+        g.n_lights = n;
+        for (int k = 0; k < 1000; ++k) {
+            float const u = k == 0   ? 0.0f
+                            : k == 1 ? detail::one_minus_epsilon
+                            : k == 2 ? 1.0f
+                                     : rng.u();
+            guide::Sample const s = guide::sample(g, {u, 0.25f}, {0.5f, 0.75f});
+            ASSERT_TRUE(s);
+            uint32_t const j = s.light - 100;
+            ASSERT_LT(j, n);
+            ASSERT_GT(power[j], 0.0f); // never a light with no power
+            EXPECT_EQ(s.infinite, infinite[j] != 0);
+            EXPECT_EQ(s.id, kNone);
+            EXPECT_EQ(s.u_point.y, 0.25f);
+            EXPECT_TRUE(same(s.u_dir.x, 0.5f) && same(s.u_dir.y, 0.75f));
+            // The same light, pmf and remapped u as pbrt, up to rounding: the core normalises
+            // its cdf, pbrt does not.
+            float pmf, remapped;
+            int const off =
+                pbrt4::SampleDiscrete(power.data(), static_cast<int>(n), u, &pmf, &remapped);
+            if (std::any_of(cdf.begin(), cdf.end(),
+                            [&](float c) { return std::abs(c - u) < 1e-5f; }))
+                continue;
+            ASSERT_EQ(static_cast<int>(j), off) << u;
+            EXPECT_NEAR(static_cast<double>(s.density / pmf), 1.0, 1e-5);
+            EXPECT_NEAR(static_cast<double>(s.u_point.x), static_cast<double>(remapped), 1e-3);
+            EXPECT_LT(s.u_point.x, 1.0f);
+        }
+    }
+}
+
+// A table sample may round up to 1 in a heavy last cell. The u_dir of the guide stays below 1.
+TEST(Guide, UDirStaysBelowOne) {
+    int const res = 16;
+    std::vector<float> func(res * res, 0.0f), cdf(res * (res + 1)), row_int(res), marg(res + 1);
+    func.back() = 1.0f;
+    for (size_t v = 0; v < res; ++v)
+        detail::build_cdf_1d(&func[v * res], res, &cdf[v * (res + 1)], row_int[v]);
+    float marg_int;
+    detail::build_cdf_1d(row_int.data(), res, marg.data(), marg_int);
+    guide::Pair p{};
+    p.light = 1;
+    p.target = kNone;
+    p.radius = 1.0f;
+    guide::GuideView g;
+    g.kind = guide::Kind::Pairs;
+    g.pairs = &p;
+    g.n_pairs = 1;
+    g.cells = res * res;
+    g.table = {func.data(), cdf.data(), row_int.data(), marg.data(), marg_int, res, res};
+    Vec2f const top{detail::one_minus_epsilon, detail::one_minus_epsilon};
+    float pdf;
+    int cell;
+    Vec2f const raw = g.table.sample(top, pdf, cell);
+    ASSERT_EQ(raw.x, 1.0f); // rounded up
+    ASSERT_EQ(raw.y, 1.0f);
+    guide::Sample const s = guide::sample(g, {0.5f, 0.5f}, top);
+    EXPECT_EQ(s.u_dir.x, detail::one_minus_epsilon);
+    EXPECT_EQ(s.u_dir.y, detail::one_minus_epsilon);
+}
+
+// From inside the sphere or on it, the solid angle is a hemisphere [CK20 4.2].
+TEST(Guide, SphereSolidAngleFromInsideIsAHemisphere) {
+    for (float const z : {0.0f, 0.5f, 1.0f})
+        EXPECT_EQ(guide::sphere_solid_angle({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, z}, 1.0f),
+                  two_pi<float>);
+}
+
+// Far from the sphere, the solid angle matches the exact 2 pi sin^2 / (1 + cos) in double to
+// 2e-4 (the error of the small-angle series), where 1 - cos in float would lose all precision.
+TEST(Guide, AFarSpheresSolidAngleKeepsItsPrecision) {
+    for (float const d : {40.0f, 1000.0f, 4000.0f, 1e4f, 1e6f}) {
+        double const sin2 = 1.0 / (static_cast<double>(d) * static_cast<double>(d));
+        double const exact = 2.0 * 3.141592653589793 * sin2 / (1.0 + std::sqrt(1.0 - sin2));
+        EXPECT_NEAR(guide::sphere_solid_angle({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, d}, 1.0f), exact,
+                    2e-4 * exact)
+            << d;
+    }
+}
+
+// ---- math substrate
+
+// The pcg listing of [JO20] (supplement p. 49), evaluated outside the library.
+TEST(KList, PcgIsJarzynskiAndOlanos) {
+    EXPECT_EQ(detail::pcg(0u), 129708002u);
+    EXPECT_EQ(detail::pcg(1u), 2831084092u);
+}
+
+// operator[] past x is a constant expression, which (&x)[i] is not.
+constexpr Vec3f kXyz{1.0f, 2.0f, 3.0f};
+static_assert(kXyz[2] == 3.0f && Vec3f{1.0f, 2.0f, 3.0f}[2] == 3.0f &&
+              Vec2f{1.0f, 2.0f}[1] == 2.0f);
+
+// Past kCdfBlock values the cdf sums in blocks (FABsum, Blanchard, Higham and Mary 2020): the
+// integral is within (kCdfBlock + 1) u of the exact sum and each value within about twice that,
+// where the error of a serial float sum grows with n.
+TEST(Math, Cdf1dSumsInBlocks) {
+    Rng rng{21};
+    int const n = 1 << 18;
+    auto const size = static_cast<size_t>(n);
+    double const u = std::ldexp(1.0, -24), bound = (detail::kCdfBlock + 1) * u;
+    // Equal values give a serial float sum its largest error.
+    for (bool const equal : {false, true}) {
+        std::vector<float> f(size), cdf(size + 1);
+        for (float& x : f)
+            x = equal ? 0.1f : rng.log_in(-3.0f, 3.0f);
+        float integral;
+        detail::build_cdf_1d(f.data(), n, cdf.data(), integral);
+        std::vector<double> exact(size + 1, 0.0);
+        for (size_t i = 0; i < size; ++i)
+            exact[i + 1] = exact[i] + static_cast<double>(f[i] / static_cast<float>(n));
+        EXPECT_LE(std::abs(static_cast<double>(integral) - exact[size]) / exact[size], bound);
+        for (size_t i = 0; i <= size; ++i)
+            ASSERT_LE(std::abs(static_cast<double>(cdf[i]) - exact[i] / exact[size]),
+                      2.0 * bound + 2.0 * u)
+                << i << " equal " << equal;
+    }
+}
+
+TEST(Math, ScalarsMatchStd) {
+    float const values[] = {0.0f,
+                            -0.0f,
+                            1.0f,
+                            -2.5f,
+                            1e-40f,
+                            std::numeric_limits<float>::max(),
+                            -std::numeric_limits<float>::max(),
+                            kInf,
+                            -kInf,
+                            kNaN};
+    EXPECT_EQ(detail::one_minus_epsilon, std::nextafter(1.0f, 0.0f));
+    for (float const x : values) {
+        EXPECT_EQ(detail::is_finite(x), std::isfinite(x)) << x;
+        for (float const y : values) {
+            EXPECT_TRUE(same(detail::min(x, y), std::min(x, y)));
+            EXPECT_TRUE(same(detail::max(x, y), std::max(x, y)));
+            if (y >= -1.0f) { // std::clamp's precondition
+                EXPECT_TRUE(same(detail::clamp(x, -1.0f, y), std::clamp(x, -1.0f, y)));
+            }
+        }
+    }
+}

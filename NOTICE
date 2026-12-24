@@ -1,0 +1,70 @@
+CausticsKit
+Copyright 2026 The CausticsKit Authors
+
+Licensed under the Apache License, Version 2.0 (LICENSE-APACHE) or the MIT
+license (LICENSE-MIT), at your option.
+
+Third-party code
+----------------
+tests/test_core.cpp, tests/cskref/ and examples/ carry some, and none is
+installed.
+third-party/embree/ is compiled into the runtime's beam gather, and SmallUPBP's
+beam box into its beam builds.
+
+Embree (github.com/RenderKit/embree at f590db8, v4.4.1): the headers of
+common/simd and those of common/math and common/sys they include, unmodified
+in third-party/embree/, under the Apache License, Version 2.0 (LICENSE-APACHE):
+
+  Copyright 2009-2021 Intel Corporation
+
+Its common/simd/arm/sse2neon.h (github.com/DLTcollab/sse2neon), used on Arm,
+is under the MIT license (the terms of LICENSE-MIT). It carries no copyright
+line: its contributors are named in the file and at that repository.
+
+pbrt-v3 (github.com/mmp/pbrt-v3 at 13d871f): parts of integrators/sppm.cpp,
+integrators/bdpt.cpp, core/spectrum.h and core/geometry.h, under the
+BSD-2-Clause license:
+
+  pbrt source code is Copyright(c) 1998-2016 Matt Pharr, Greg Humphreys, and
+  Wenzel Jakob.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+
+  - Redistributions of source code must retain the above copyright notice, this
+    list of conditions and the following disclaimer.
+
+  - Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+  WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+  DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+  (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+  LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+  ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+pbrt-v4 (github.com/mmp/pbrt-v4 at 20e41fd): from util/sampling.h,
+SampleDiscrete in tests/test_core.cpp and SampleUniformSphere,
+SampleUniformDiskConcentric, SampleCosineHemisphere, PowerHeuristic,
+SampleExponential and SampleUniformCone in tests/cskref/ and examples/, with
+util/scattering.h's FrDielectric in examples/path_tracer.cpp and
+util/vecmath.h's Bounds3::IntersectP in tests/cskref/, whose pt.h and fog.cpp
+follow cpu/integrators.cpp's PathIntegrator::Li, SampleLd and
+VolPathIntegrator, under the Apache License, Version 2.0 (LICENSE-APACHE):
+
+  pbrt is Copyright(c) 1998-2020 Matt Pharr, Wenzel Jakob, and Greg Humphreys.
+
+SmallUPBP (github.com/PetrVevoda/smallupbp at cb655e8): the piece box in
+src/beam_cut.h follows SmallUPBP/src/Beams/PhotonBeam.hxx's getAABB and
+getSegmentAABB, under the MIT license (the terms of LICENSE-MIT):
+
+  Copyright (C) 2014, Petr Vevoda, Martin Sik, Tomas Davidovic, Iliyan
+  Georgiev, Jaroslav Krivanek
+
+Code ported into this repository later keeps its notice here.

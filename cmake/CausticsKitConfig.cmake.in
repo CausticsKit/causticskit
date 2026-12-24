@@ -1,0 +1,52 @@
+@PACKAGE_INIT@
+
+set(CAUSTICSKIT_TASKING "@CAUSTICSKIT_TASKING@")
+set(CAUSTICSKIT_ENABLE_BEAMS @CAUSTICSKIT_ENABLE_BEAMS@)
+set(CAUSTICSKIT_ENABLE_GPU @CAUSTICSKIT_ENABLE_GPU@)
+set(CAUSTICSKIT_API_NAMESPACE "@CAUSTICSKIT_API_NAMESPACE@")
+
+# The host links a static runtime's private dependencies. Those of a shared runtime are looked
+# for too, so that the host's link can find them (-rpath-link), but are not required.
+include(CMakeFindDependencyMacro)
+set(_csk_hosts_tbb OFF)
+if(TARGET TBB::tbb)
+    set(_csk_hosts_tbb ON)
+endif()
+if(CAUSTICSKIT_TASKING STREQUAL "TBB" OR @CSK_EMBREE_TBB@)
+    if(NOT @BUILD_SHARED_LIBS_VALUE@)
+        find_dependency(TBB COMPONENTS tbb)
+    else()
+        find_package(TBB QUIET CONFIG COMPONENTS tbb)
+    endif()
+endif()
+if(CAUSTICSKIT_ENABLE_BEAMS)
+    if(NOT @BUILD_SHARED_LIBS_VALUE@)
+        find_dependency(embree 4)
+    else()
+        find_package(embree 4 QUIET CONFIG)
+    endif()
+endif()
+# Only a static runtime's host links TBB
+if(NOT @BUILD_SHARED_LIBS_VALUE@ AND NOT _csk_hosts_tbb)
+    include("${CMAKE_CURRENT_LIST_DIR}/CausticsKitTbbLikeEmbree.cmake")
+    csk_tbb_like_embree()
+endif()
+unset(_csk_hosts_tbb)
+
+# The runtime and CausticsKit::gpu link CUDA::cudart, so the host and the library share one CUDA
+# runtime. EXACT: a version alone is a minimum, and the runtime of another major version is
+# another libcudart.so.<major>, which a shared runtime would load beside its own.
+if(CAUSTICSKIT_ENABLE_GPU)
+    find_dependency(CUDAToolkit @CUDAToolkit_VERSION_MAJOR@ EXACT)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/CausticsKitTargets.cmake")
+# COMPONENTS gpu and beams ask for a build with them.
+set(CausticsKit_gpu_FOUND ${CAUSTICSKIT_ENABLE_GPU})
+set(CausticsKit_beams_FOUND ${CAUSTICSKIT_ENABLE_BEAMS})
+foreach(_csk_c IN LISTS CausticsKit_FIND_COMPONENTS)
+    if(CausticsKit_FIND_REQUIRED_${_csk_c} AND NOT CausticsKit_${_csk_c}_FOUND)
+        set(CausticsKit_NOT_FOUND_MESSAGE "this CausticsKit has no component ${_csk_c}")
+    endif()
+endforeach()
+check_required_components(CausticsKit)
