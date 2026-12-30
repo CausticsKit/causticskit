@@ -3,7 +3,6 @@
 // computes what the scalar beam::hit computes, so results do not depend on the instruction set.
 #include <cmath>
 #include <common/simd/simd.h>
-#include <limits>
 
 #include "beam_bvh.h"
 #include "isa.h"
@@ -21,10 +20,6 @@ constexpr int kLanes = 4;
 #endif
 static_assert(kBeamWide % kLanes == 0);
 using F = embree::vfloat<kLanes>;
-
-// Widens a slab's far side for rounding: 1 + 2 gamma(3) (pbrt-v4 Bounds3::IntersectP).
-constexpr float kUlp = 0.5f * std::numeric_limits<float>::epsilon();
-constexpr float kFar = 1.0f + 2.0f * (3.0f * kUlp / (1.0f - 3.0f * kUlp));
 
 // The same sum in the same order as csk::dot.
 inline F dot3(F const* a, F const* b) {
@@ -69,7 +64,7 @@ void gather_beams(uintptr_t root, beam::PixelFootprint const& f, beam::Query con
                     t0 = embree::max((front - o[a]) * rd[a], t0);
                     t1 = embree::min((back - o[a]) * rd[a], t1);
                 }
-                for (size_t m = embree::movemask(t0 <= t1 * kFar); m; m &= m - 1)
+                for (size_t m = embree::movemask(t0 <= t1 * kSlabFar); m; m &= m - 1)
                     todo[top++] = n.child[size_t(h) + embree::bsf(m)];
             }
             continue;
@@ -85,7 +80,7 @@ void gather_beams(uintptr_t root, beam::PixelFootprint const& f, beam::Query con
             F const denom = 1.0f - uv * uv;
             F const w0[3] = {o[0] - p0[0], o[1] - p0[1], o[2] - p0[2]};
             F const a = dot3(u, w0), bb = dot3(v, w0);
-            F const s = (bb - uv * a) / denom, tc = (uv * bb - a) / denom;
+            F const tc = (uv * bb - a) / denom, s = bb + uv * tc;
             // beam::width at x; the select matches detail::max
             F const x[3] = {p0[0] + v[0] * s, p0[1] + v[1] * s, p0[2] + v[2] * s};
             F const xe[3] = {x[0] - f.eye.x, x[1] - f.eye.y, x[2] - f.eye.z};
@@ -97,10 +92,10 @@ void gather_beams(uintptr_t root, beam::PixelFootprint const& f, beam::Query con
             F const wr = wp + (w - wp) * sqrt_u;
             F const e[3] = {(o[0] + u[0] * tc) - x[0], (o[1] + u[1] * tc) - x[1],
                             (o[2] + u[2] * tc) - x[2]};
-            auto const miss = (len < kMinBeamLength) | (denom < 1e-5f) | (s < 0.0f) | (len < s) |
+            auto const miss = (len < kMinBeamSize) | (denom < 1e-5f) | (s < 0.0f) | (len < s) |
                               (s < F::load(l.s0 + h)) | (F::load(l.s1 + h) <= s) | (tc < tn) |
                               (tf < tc) | (wr <= embree::sqrt(dot3(e, e)));
-            for (size_t m = embree::movemask(!miss & (kMinBeamWidth < wr)); m; m &= m - 1) {
+            for (size_t m = embree::movemask(!miss & (kMinBeamSize < wr)); m; m &= m - 1) {
                 size_t const j = embree::bsf(m);
                 uint32_t const index = l.index[h + j];
                 float const kt = time_kernel(times ? times + index : nullptr, q.time);
@@ -157,9 +152,9 @@ void gather_point_beams(uintptr_t root, beam::PixelFootprint const& f, Query con
             F const foot = f.angle * embree::sqrt(dot3(ae, ae));
             F const w = select(cone < foot, foot, cone);
             F const r = clip ? select(qr < w, qr, w) : w;
-            auto const ok = (kMinBeamLength <= len) & (0.0f <= s) & (s <= len) &
+            auto const ok = (kMinBeamSize <= len) & (0.0f <= s) & (s <= len) &
                             (F::load(l.s0 + h) <= s) & (s < F::load(l.s1 + h)) &
-                            (kMinBeamWidth < r) & (d2 < r * r);
+                            (kMinBeamSize < r) & (d2 < r * r);
             for (size_t m = embree::movemask(ok); m; m &= m - 1) {
                 size_t const j = embree::bsf(m);
                 uint32_t const index = l.index[h + j];

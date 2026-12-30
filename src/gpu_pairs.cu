@@ -93,8 +93,7 @@ __global__ void beam_reach_kernel(beam::Header const* beams, uint32_t n, beam::P
 
 // Window i clipped to the box of the reach, as a beam of the width of the reach that starts at
 // t_a: s along the beam is t = t_a + s (dir is a unit vector). `pad` grows the boxes of its pieces
-// by 64 ulps of the largest coordinate, for the rounding of the camera point that beam::hit
-// tests. window_beam is false for a window that the find skips or that misses the box.
+// (hit_pad). window_beam is false for a window that the find skips or that misses the box.
 struct WindowBeam {
     beam::Header h;
     float t_a, pad;
@@ -107,10 +106,9 @@ __device__ bool window_beam(BeamFind const& b, BeamReach const& r, uint32_t i, W
         return false;
     Vec3f lo, hi;
     box_bounds(r.box, lo, hi);
-    float most = 0.0f;
-    for (int a = 0; a < 3; ++a)
-        most = fmaxf(most, fmaxf(fmaxf(fabsf(lo[a]), fabsf(hi[a])), fabsf(q.origin[a])));
-    w.pad = 64.0f * FLT_EPSILON * most;
+    // Rounding moves the window's boxes by 3 |o| + 44 |far|, counted as for hit_pad
+    Vec3f const far = (csk::max)(-lo, hi);
+    w.pad = hit_pad(length(q.origin) + length(far));
     Vec3f const inv{1.0f / q.dir.x, 1.0f / q.dir.y, 1.0f / q.dir.z};
     if (!slab_clip(q.origin, inv, lo - Vec3f(w.pad), hi + Vec3f(w.pad), w.t_a, t_b))
         return false;
@@ -160,8 +158,7 @@ __global__ void window_pairs_kernel(BeamFind b, uint32_t const* order, uint32_t 
     if (!(dot(e.v, e.v) > 0.0f)) // a beam beam::hit refuses for its length
         return;
     beam::PixelFootprint const f{{b.eye[0], b.eye[1], b.eye[2]}, b.angle};
-    Vec3f const inv{1.0f / e.v.x, 1.0f / e.v.y, 1.0f / e.v.z},
-        w(fmaxf(beam::width(g.header, f, e.a, e.sa), beam::width(g.header, f, e.c, e.sb)));
+    Vec3f const inv{1.0f / e.v.x, 1.0f / e.v.y, 1.0f / e.v.z}, w(widest(g.header, f, e));
     walk(
         tree.nodes, tree.root,
         [&](PhotonBox const& box) {

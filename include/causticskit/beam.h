@@ -9,8 +9,9 @@
 
 CSK_NAMESPACE_BEGIN
 namespace detail {
-// beam::hit accepts a beam longer and a kernel wider than these.
-inline constexpr float kMinBeamLength = 1e-9f, kMinBeamWidth = 1e-7f;
+// beam::hit refuses a shorter beam and a kernel no wider. The squares of anything longer lose no
+// more than a rounding when subnormals are flushed to zero (fp_env.h).
+inline constexpr float kMinBeamSize = 0x1p-50f;
 } // namespace detail
 
 namespace beam {
@@ -96,7 +97,7 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h, PixelFootprint c
                        Piece const* piece = nullptr) {
     Vec3f const bdir = b.p1 - b.p0;
     float const blen = length(bdir);
-    if (blen < detail::kMinBeamLength)
+    if (blen < detail::kMinBeamSize)
         return false;
     Vec3f const v = bdir / blen;
     Vec3f const u = q.dir;
@@ -111,11 +112,13 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h, PixelFootprint c
     Vec3f const w0 = q.origin - b.p0;
     float const a = dot(u, w0);
     float const bb = dot(v, w0);
-    float const s = (bb - uv * a) / denom;
-    if (s < 0.0f || s > blen || (piece && (s < piece->s0 || !(s < piece->s1))))
-        return false;
     float const tc = (uv * bb - a) / denom;
     if (tc < q.t_near || tc > q.t_far)
+        return false;
+    // The projection of the ray's point at tc. (bb - uv * a) / denom has an error that grows as
+    // 1 / denom, which would take a hit out of its piece's box.
+    float const s = bb + uv * tc;
+    if (s < 0.0f || s > blen || (piece && (s < piece->s0 || !(s < piece->s1))))
         return false;
 
     // A random width between the pixel's and the beam's own [CK20 6.2.1, Appendix A]. Without
@@ -127,7 +130,7 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h, PixelFootprint c
     float const foot = f.angle * length(x - f.eye);
     float const wp = (detail::min)(q.w_pixel > 0.0f ? q.w_pixel : foot > 0.0f ? foot : w, w);
     float const wr = wp + (w - wp) * std::sqrt(detail::clamp(q.u_width, 0.0f, 1.0f));
-    if (!(wr > detail::kMinBeamWidth)) // also a NaN u_width, which clamp passes through
+    if (!(wr > detail::kMinBeamSize)) // also a NaN u_width, which clamp passes through
         return false;
     if (length((q.origin + u * tc) - x) >= wr)
         return false;
@@ -159,7 +162,7 @@ CSK_HD inline bool hit(Header const& b, csk::Query const& q, PointHit& h,
                        PixelFootprint const& f = {}, Piece const* piece = nullptr) {
     Vec3f const bdir = b.p1 - b.p0;
     float const blen = length(bdir);
-    if (blen < detail::kMinBeamLength)
+    if (blen < detail::kMinBeamSize)
         return false;
     Vec3f const v = bdir / blen;
     float const s = dot(v, q.x - b.p0);
@@ -170,7 +173,7 @@ CSK_HD inline bool hit(Header const& b, csk::Query const& q, PointHit& h,
     float const d2 = dot(e, e);
     float const r = kernel_radius(width(b, f, a, s), q.r);
     // Positive tests, so a NaN fails them
-    if (!(r > detail::kMinBeamWidth && d2 < r * r))
+    if (!(r > detail::kMinBeamSize && d2 < r * r))
         return false;
     h.dir = v;
     h.s = s;
@@ -184,7 +187,7 @@ CSK_HD inline bool hit(Header const& b, csk::Query const& q, PointHit& h,
 // sigma_cull [CK20 6.2.2]. The host divides each hit by the survival exp(-sigma_cull d_cam).
 // A sigma_cull of 0 gives infinity: no culling.
 CSK_HD inline float cull_distance(float sigma_cull, float u) {
-    return sigma_cull > 0.0f ? -std::log(1.0f - detail::clamp(u, 0.0f, 0.999999f)) / sigma_cull
+    return sigma_cull > 0.0f ? -std::log(1.0f - detail::clamp(u, 0.0f, 1.0f)) / sigma_cull
                              : detail::kInfinity;
 }
 

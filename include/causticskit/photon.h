@@ -403,6 +403,10 @@ struct RayQuery {
 
 namespace detail {
 
+// The scale of a slab test's far t: three roundings in each of t0 and t1 (pbrt-v4
+// Bounds3::IntersectP).
+inline constexpr float kSlabFar = 1.0f + 2.0f * gamma(3);
+
 // Whether the segment o + t d, t0 <= t <= t1, meets the box [lo, hi], with inv = 1 / d. A robust
 // slab test [Kay & Kajiya 1986; Williams et al. 2005; Ize13 Listing 1, 4.2]: a NaN loses every
 // comparison and t1 is scaled up, so rounding never misses a box. On return, [t0, t1] is the
@@ -415,7 +419,7 @@ CSK_HD inline bool slab_clip(Vec3f o, Vec3f inv, Vec3f lo, Vec3f hi, float& t0, 
         t0 = t_in > t0 ? t_in : t0;
         t1 = t_out < t1 ? t_out : t1;
     }
-    t1 *= 1.00000024f;
+    t1 *= kSlabFar;
     return t0 <= t1;
 }
 CSK_HD inline bool slab(Vec3f o, Vec3f inv, Vec3f lo, Vec3f hi, float t0, float t1) {

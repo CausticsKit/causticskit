@@ -227,6 +227,12 @@ struct Frame {
 
 namespace detail {
 
+// The most that n float roundings change a product by, relative to it [Higham 2002, Lemma 3.1].
+CSK_HD constexpr float gamma(int n) {
+    float const nu = static_cast<float>(n) * 0x1p-24f;
+    return nu / (1.0f - nu);
+}
+
 CSK_HD inline bool finite(Vec3f const& x) {
     return is_finite(x.x) && is_finite(x.y) && is_finite(x.z);
 }

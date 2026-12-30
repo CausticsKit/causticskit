@@ -5,7 +5,6 @@
 
 #include <causticskit/beam.h>
 
-#include <cfloat>
 #include <cmath>
 #include <cstdint>
 
@@ -33,7 +32,7 @@ CSK_HD inline bool valid_beam(beam::Header const& b, beam::PixelFootprint const&
 CSK_HD inline Vec3f beam_axis(beam::Header const& b, float& len) {
     Vec3f const d = b.p1 - b.p0;
     len = length(d);
-    return len < kMinBeamLength ? Vec3f(0.0f) : d / len;
+    return len < kMinBeamSize ? Vec3f(0.0f) : d / len;
 }
 
 // Calls push(Piece) for the pieces of beam i in order, each k widths long, and returns their
@@ -68,17 +67,28 @@ CSK_HD inline PieceEnds ends(beam::Header const& b, beam::Piece const& p) {
     return {v, first ? b.p0 : b.p0 + v * sa, last ? b.p1 : b.p0 + v * sb, sa, sb};
 }
 
-// The padding of piece p of beam b: 64 ulps of the largest coordinate of p0, which places the
-// piece, and of the piece. It covers the rounding of the points beam::hit tests, unless
-// |o - p0| / sin^2 is large (far or near-parallel rays).
+// The kernel's largest width between the ends e, as the width is convex along the beam.
+CSK_HD inline float widest(beam::Header const& b, beam::PixelFootprint const& f,
+                           PieceEnds const& e) {
+    return (max)(beam::width(b, f, e.a, e.sa), beam::width(b, f, e.c, e.sb));
+}
+
+// How far rounding takes a hit of beam::hit out of its piece's box, if neither |p0| + s + w nor
+// |o| exceeds r. A rounding moves a point by at most 2^-24 of a length, and at most 50 r add up: 3
+// in the ray's point, 4 in the beam's and the ends, 18 in the distance and the widths, and 25 in s
+// and the box's sides.
+CSK_HD inline float hit_pad(float r) {
+    return gamma(50) * r;
+}
+
+// The padding of piece p of beam b, for rays that start no farther from 0 than the piece and the
+// footprint's eye together. |o| is in 9 of hit_pad's roundings. A hit of a ray from farther off is
+// lost if it is within rounding of the box's side.
 CSK_HD inline float cut_pad(beam::Header const& b, beam::PixelFootprint const& f,
                             beam::Piece const& p) {
     PieceEnds const e = ends(b, p);
-    float const w = (max)(beam::width(b, f, e.a, e.sa), beam::width(b, f, e.c, e.sb));
-    float most = 0.0f;
-    for (int k = 0; k < 3; ++k)
-        most = (max)(most, (max)(std::abs(b.p0[k]), (max)(std::abs(e.a[k]), std::abs(e.c[k])) + w));
-    return 64.0f * FLT_EPSILON * most;
+    float const eye = f.angle > 0.0f ? length(f.eye) : 0.0f;
+    return hit_pad(length(b.p0) + e.sb + widest(b, f, e)) + gamma(9) * eye;
 }
 
 // The box the kernel reaches over piece p of beam b, padded by pad (cut_pad): the hull of the
@@ -107,7 +117,7 @@ CSK_HD inline bool obb(beam::Header const& b, beam::PixelFootprint const& f, bea
     Vec3f x{r, 0.0f, 0.0f}, y{0.0f, r, 0.0f}, z{0.0f, 0.0f, r}, o = b.p0;
     if (ok) {
         Frame const fr(e.v);
-        float const w = (max)(beam::width(b, f, e.a, e.sa), beam::width(b, f, e.c, e.sb)) + r;
+        float const w = widest(b, f, e) + r;
         x = e.v * (0.5f * (e.sb - e.sa) + r);
         y = fr.t * w;
         z = fr.b * w;

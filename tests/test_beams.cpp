@@ -203,10 +203,8 @@ void gather_matches_brute_force_on_axes(csk::Device const& d) {
             int const a = b.p1.x != b.p0.x ? 0 : b.p1.y != b.p0.y ? 1 : 2;
             int const c = r != a ? 3 - r - a : (r + 1) % 3;
             // cut_pad (beam_cut.h) of a beam that is one piece
-            float most = 0.f;
-            for (int i = 0; i < 3; ++i)
-                most = std::max({most, std::abs(b.p0[i]) + b.radius, std::abs(b.p1[i]) + b.radius});
-            float const pad = 64.f * std::numeric_limits<float>::epsilon() * most;
+            float const pad =
+                csk::detail::gamma(50) * (length(b.p0) + length(b.p1 - b.p0) + b.radius);
 #if CSK_TEST_INTERNAL
             ASSERT_EQ(pad, csk::detail::cut_pad(b, {}, {0, -kInf, kInf}));
 #endif
@@ -238,7 +236,7 @@ void gather_matches_brute_force_on_axes(csk::Device const& d) {
 // are in, the kernel's edge is out, and the least beam length is in. One ulp flips each.
 void gather_matches_brute_force_on_ties(csk::Device const& d) {
     csk::BeamMap m(d);
-    float const least = 1e-9f; // sqrt(x * x) is x, so the beam at y = 0.5 has this length
+    float const least = 0x1p-50f; // sqrt(x * x) is x, so the beam at y = 0.5 has this length
     ASSERT_TRUE(
         m.build(fill(d, {{{0.25f, 0.5f, 0.5f}, {0.75f, 0.5f, 0.5f}, 0.125f},
                          {{0.f, 0.5f, 0.5f}, {least, 0.5f, 0.5f}, 0.125f},
@@ -394,17 +392,17 @@ void point_gather_matches_brute_force(csk::Device const& d) {
 }
 
 // Ties of the point beam::hit, on values a float holds exactly: the beam's ends are in, the
-// kernel's edge (d2 = r^2) is out, the least length is in and the least width (1e-7) is out. A
+// kernel's edge (d2 = r^2) is out, the least length is in and the least width (2^-50) is out. A
 // non-finite point meets nothing.
 void point_gather_matches_brute_force_on_ties(csk::Device const& d) {
     csk::BeamMap m(d);
-    float const least = 1e-9f;
+    float const least = 0x1p-50f;
     ASSERT_TRUE(
         m.build(fill(d, {{{0.25f, 0.5f, 0.5f}, {0.75f, 0.5f, 0.5f}, 0.125f},
                          {{0.f, 0.5f, 0.5f}, {least, 0.5f, 0.5f}, 0.125f},
                          {{0.f, 1.5f, 0.5f}, {std::nextafter(least, 0.f), 1.5f, 0.5f}, 0.125f},
-                         // width 0 at its start, 1e-7 at s = 0.5
-                         {{0.f, 3.f, 0.5f}, {1.f, 3.f, 0.5f}, 0.f, 0, 0, 2e-7f}})));
+                         // width 0 at its start, 2^-50 at s = 0.5
+                         {{0.f, 3.f, 0.5f}, {1.f, 3.f, 0.5f}, 0.f, 0, 0, 2.f * least}})));
     // The point (x, y, 0.5): s = x - 0.25 along the first beam, |y - 0.5| from its axis.
     auto const meets = [&](float x, float y, float r = 0.f) {
         csk::Query q;
@@ -424,9 +422,9 @@ void point_gather_matches_brute_force_on_ties(csk::Device const& d) {
     EXPECT_EQ(meets(0.5f, std::nextafter(0.5625f, 0.f), 0.0625f), 1u);
     EXPECT_EQ(meets(0.f, 0.5f), 1u);
     EXPECT_EQ(meets(0.f, 1.5f), 0u);
-    EXPECT_EQ(meets(0.5f, 3.f), 0u);                      // r = 1e-7f: refused
+    EXPECT_EQ(meets(0.5f, 3.f), 0u);                      // r = 2^-50: refused
     EXPECT_EQ(meets(std::nextafter(0.5f, 1.f), 3.f), 1u); // just past it
-    EXPECT_EQ(meets(0.75f, 3.f, 1e-7f), 0u);
+    EXPECT_EQ(meets(0.75f, 3.f, least), 0u);
     float const nan = std::numeric_limits<float>::quiet_NaN();
     EXPECT_EQ(meets(nan, 0.5f), 0u);
     EXPECT_EQ(meets(0.5f, kInf), 0u);
@@ -493,9 +491,8 @@ TEST(PhotonBeams, CutsPiecesKWidthsLong) {
 }
 
 // The axis-aligned and oriented boxes of a piece hold the kernel's disks along the piece, the
-// camera point of a well-conditioned ray hit (sin_theta >= 0.5 for the AABB, 0.1 for the OBB),
-// and the points a point hit accepts at the rims of the end disks. Some rim points lie outside
-// the unpadded boxes, so the pad of cut_pad is needed.
+// camera point of a ray hit at any angle, and the points a point hit accepts at the rims of the
+// end disks. Some points lie outside the unpadded boxes, so the pad of cut_pad is needed.
 TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
     std::mt19937 rng(4);
     std::uniform_real_distribution<float> u(0.f, 1.f);
@@ -512,13 +509,18 @@ TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
         }
         return true;
     };
-    csk::beam::PixelFootprint const f{{0.5f, 0.5f, -2.f}, 0.004f};
     int cut_beams = 0, hits = 0, rims = 0, outside_aabb = 0, outside_obb = 0;
-    for (int i = 0; i < 300; ++i) {
-        Vec3f const p0{u(rng), u(rng), u(rng)};
+    for (int i = 0; i < 400; ++i) {
+        // Every length in cut_pad has beams whose rounding it sets: the eye's, small beams near 0,
+        // and without a footprint, |p0| or, from 0, s.
+        float const size = i % 4 ? 1.f : 0.001f;
+        csk::beam::PixelFootprint f;
+        if (i % 4 < 2)
+            f = {{0.5f, 0.5f, -2.f}, 0.001f};
+        Vec3f const p0 = Vec3f{u(rng), u(rng), u(rng)} * (i % 4 == 3 ? 0.f : size);
         Header const b{p0,
-                       p0 + Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f),
-                       0.001f + 0.004f * u(rng),
+                       p0 + (Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f)) * size,
+                       (0.001f + 0.004f * u(rng)) * size,
                        0,
                        0,
                        i % 2 ? 0.f : 0.02f * u(rng)};
@@ -583,29 +585,41 @@ TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
                 }
             }
         }
+        // The point of a ray at tc, down to beam::hit's least angle, sin_theta = 0.0032, in a piece
+        // cut at the hit. A window can start or end at tc, so the box must hold this very point.
         for (int j = 0; j < 256; ++j) {
             float const s = len * u(rng);
             Vec3f const x = b.p0 + v * s;
             float const w = csk::beam::width(b, f, x, s);
+            float const sin = std::pow(10.f, -2.45f * u(rng)), phi = 2.f * csk::pi<float> * u(rng);
             csk::beam::Query q;
-            q.dir = normalize(Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f));
-            q.t_far = 0.5f + u(rng);
-            q.origin = x + (Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f)) * w - q.dir * q.t_far;
+            q.dir = normalize(fr.to_world(
+                {sin * std::cos(phi), sin * std::sin(phi), std::sqrt(1.f - sin * sin)}));
+            q.origin = x + (Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f)) * w -
+                       q.dir * (u(rng) * (length(p0) + s + w + length(f.eye) - length(x)));
             q.u_width = u(rng);
             csk::beam::Hit h;
-            if (!csk::beam::hit(b, q, h, f) || h.sin_theta < 0.1f)
+            if (!csk::beam::hit(b, q, h, f))
                 continue;
-            auto const p = std::find_if(pieces.begin(), pieces.end(),
-                                        [&](auto const& c) { return !(h.s < c.s0) && h.s < c.s1; });
-            ASSERT_NE(p, pieces.end());
-            Vec3f const at = q.origin + q.dir * h.tc;
-            float m[12];
-            csk::detail::obb(b, f, *p, csk::detail::cut_pad(b, f, *p), m);
-            ASSERT_TRUE(in_obb(m, dv(at))) << i;
-            auto const box = csk::detail::bounds(b, f, *p, csk::detail::cut_pad(b, f, *p));
-            for (int c = 0; c < 3 && h.sin_theta >= 0.5f; ++c) {
-                ASSERT_LE(box.lo[c], at[c]) << i;
-                ASSERT_GE(box.hi[c], at[c]) << i;
+            for (csk::beam::Piece const& p :
+                 {csk::beam::Piece{0, h.s, h.s + 16.f * w},
+                  csk::beam::Piece{0, h.s - 16.f * w, std::nextafter(h.s, kInf)}}) {
+                ASSERT_TRUE(csk::beam::hit(b, q, h, f, &p)) << i;
+                V const at = dv(q.origin) + dv(q.dir) * double(h.tc);
+                float const pad = csk::detail::cut_pad(b, f, p);
+                auto const box = csk::detail::bounds(b, f, p, pad),
+                           unpadded = csk::detail::bounds(b, f, p, 0.f);
+                for (int c = 0; c < 3; ++c) {
+                    ASSERT_LE(double(box.lo[c]), at[c]) << i << ' ' << h.sin_theta;
+                    ASSERT_GE(double(box.hi[c]), at[c]) << i << ' ' << h.sin_theta;
+                    outside_aabb +=
+                        at[c] < double(unpadded.lo[c]) || double(unpadded.hi[c]) < at[c];
+                }
+                float m[12], m0[12];
+                csk::detail::obb(b, f, p, pad, m);
+                csk::detail::obb(b, f, p, 0.f, m0);
+                ASSERT_TRUE(in_obb(m, at)) << i << ' ' << h.sin_theta;
+                outside_obb += !in_obb(m0, at);
             }
             ++hits;
         }

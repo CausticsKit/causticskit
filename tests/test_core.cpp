@@ -671,6 +671,8 @@ TEST(Beam, NoCullingIsAnUnboundedWindow) {
     for (float const sigma : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN()})
         EXPECT_EQ(beam::cull_distance(sigma, 0.0f), kInf);
     EXPECT_NEAR(beam::cull_distance(2.0f, 0.5f), 0.5f * std::log(2.0f), 1e-6f);
+    EXPECT_NEAR(beam::cull_distance(2.0f, 1.0f - 0x1p-24f), 12.0f * std::log(2.0f), 1e-5f);
+    EXPECT_EQ(beam::cull_distance(2.0f, 1.0f), kInf);
 }
 
 // ---- records and lookups
