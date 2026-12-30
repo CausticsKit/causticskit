@@ -239,9 +239,9 @@ struct CpuBeamMap::State {
             uint32_t const i0 = block * kBlock, i1 = i0 + std::min(kBlock, n - i0);
             for (uint32_t i = i0; i != i1; ++i) {
                 uint32_t j = static_cast<uint32_t>(first[i]);
-                float const pad = csk::detail::cut_pad(beams[i], f);
                 csk::detail::cut(beams[i], f, k, i, [&](csk::beam::Piece const& p) {
-                    auto const b = csk::detail::bounds(beams[i], f, p, pad);
+                    auto const b = csk::detail::bounds(
+                        beams[i], f, p, csk::detail::cut_pad(beams[i], f, p));
                     pieces[j] = p;
                     prims[j] = {b.lo.x, b.lo.y, b.lo.z, 0u, b.hi.x, b.hi.y, b.hi.z, j};
                     ++j;

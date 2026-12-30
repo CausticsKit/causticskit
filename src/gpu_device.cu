@@ -41,9 +41,8 @@ __global__ void cut_write_kernel(beam::Header const* beams, uint32_t n, beam::Pi
         return;
     beam::Header const b = beams[i];
     uint64_t j = first[i];
-    float const pad = cut_pad(b, f);
     cut(b, f, k, i, [&](beam::Piece const& p) {
-        Bounds3f const x = bounds(b, f, p, pad);
+        Bounds3f const x = bounds(b, f, p, cut_pad(b, f, p));
         pieces[j] = {b, p};
         boxes[j++] = {{x.lo.x, x.lo.y, x.lo.z}, {x.hi.x, x.hi.y, x.hi.z}};
     });
@@ -57,10 +56,9 @@ __global__ void cut_instances_kernel(beam::Header const* beams, uint32_t n, beam
         return;
     beam::Header const b = beams[i];
     uint64_t j = first[i];
-    float const pad = cut_pad(b, f);
     cut(b, f, k, i, [&](beam::Piece const& p) {
         Instance x = proto;
-        if (!obb(b, f, p, pad, x.transform))
+        if (!obb(b, f, p, cut_pad(b, f, p), x.transform))
             x.mask = 0;
         pieces[j] = {b, p};
         instances[j++] = x;

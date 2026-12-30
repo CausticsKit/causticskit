@@ -55,16 +55,6 @@ CSK_HD inline uint32_t cut(beam::Header const& b, beam::PixelFootprint const& f,
     }
 }
 
-// The padding of a beam's pieces: 64 ulps of the beam's largest coordinate. It covers the rounding
-// of the points beam::hit tests, unless |o - p0| / sin^2 is large (far or near-parallel rays).
-CSK_HD inline float cut_pad(beam::Header const& b, beam::PixelFootprint const& f) {
-    Bounds3f const x = beam::bounds(b, f);
-    float most = 0.0f;
-    for (int k = 0; k < 3; ++k)
-        most = (max)(most, (max)(std::abs(x.lo[k]), std::abs(x.hi[k])));
-    return 64.0f * FLT_EPSILON * most;
-}
-
 // The ends of piece p on the axis v of beam b: a at sa and c at sb from p0, clamped to the beam.
 struct PieceEnds {
     Vec3f v, a, c;
@@ -76,6 +66,19 @@ CSK_HD inline PieceEnds ends(beam::Header const& b, beam::Piece const& p) {
     bool const first = !(p.s0 > 0.0f), last = !(p.s1 < len);
     float const sa = first ? 0.0f : p.s0, sb = last ? len : p.s1;
     return {v, first ? b.p0 : b.p0 + v * sa, last ? b.p1 : b.p0 + v * sb, sa, sb};
+}
+
+// The padding of piece p of beam b: 64 ulps of the largest coordinate of p0, which places the
+// piece, and of the piece. It covers the rounding of the points beam::hit tests, unless
+// |o - p0| / sin^2 is large (far or near-parallel rays).
+CSK_HD inline float cut_pad(beam::Header const& b, beam::PixelFootprint const& f,
+                            beam::Piece const& p) {
+    PieceEnds const e = ends(b, p);
+    float const w = (max)(beam::width(b, f, e.a, e.sa), beam::width(b, f, e.c, e.sb));
+    float most = 0.0f;
+    for (int k = 0; k < 3; ++k)
+        most = (max)(most, (max)(std::abs(b.p0[k]), (max)(std::abs(e.a[k]), std::abs(e.c[k])) + w));
+    return 64.0f * FLT_EPSILON * most;
 }
 
 // The box the kernel reaches over piece p of beam b, padded by pad (cut_pad): the hull of the

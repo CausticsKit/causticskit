@@ -202,14 +202,13 @@ void gather_matches_brute_force_on_axes(csk::Device const& d) {
             int const r = q.dir.x != 0.f ? 0 : q.dir.y != 0.f ? 1 : 2;
             int const a = b.p1.x != b.p0.x ? 0 : b.p1.y != b.p0.y ? 1 : 2;
             int const c = r != a ? 3 - r - a : (r + 1) % 3;
-            // cut_pad (beam_cut.h): 64 ulps of the largest coordinate of the beam's box
-            auto const box = csk::beam::bounds(b);
+            // cut_pad (beam_cut.h) of a beam that is one piece
             float most = 0.f;
             for (int i = 0; i < 3; ++i)
-                most = std::max({most, std::abs(box.lo[i]), std::abs(box.hi[i])});
+                most = std::max({most, std::abs(b.p0[i]) + b.radius, std::abs(b.p1[i]) + b.radius});
             float const pad = 64.f * std::numeric_limits<float>::epsilon() * most;
 #if CSK_TEST_INTERNAL
-            ASSERT_EQ(pad, csk::detail::cut_pad(b, {}));
+            ASSERT_EQ(pad, csk::detail::cut_pad(b, {}, {0, -kInf, kInf}));
 #endif
             float const reach = b.radius + pad;
             q.origin = q.origin - q.dir + (b.p1 - b.p0) * u(rng);
@@ -530,9 +529,9 @@ TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
         Vec3f const v = (b.p1 - b.p0) / len;
         csk::Frame const fr(v);
         for (csk::beam::Piece const& p : pieces) {
-            auto const box = csk::detail::bounds(b, f, p, csk::detail::cut_pad(b, f));
+            auto const box = csk::detail::bounds(b, f, p, csk::detail::cut_pad(b, f, p));
             float m[12];
-            ASSERT_TRUE(csk::detail::obb(b, f, p, csk::detail::cut_pad(b, f), m));
+            ASSERT_TRUE(csk::detail::obb(b, f, p, csk::detail::cut_pad(b, f, p), m));
             float const a = std::max(p.s0, 0.f), e = std::min(p.s1, len);
             for (int j = 0; j <= 64; ++j) {
                 float const s = a + (e - a) * float(j) / 64.f;
@@ -601,9 +600,9 @@ TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
             ASSERT_NE(p, pieces.end());
             Vec3f const at = q.origin + q.dir * h.tc;
             float m[12];
-            csk::detail::obb(b, f, *p, csk::detail::cut_pad(b, f), m);
+            csk::detail::obb(b, f, *p, csk::detail::cut_pad(b, f, *p), m);
             ASSERT_TRUE(in_obb(m, dv(at))) << i;
-            auto const box = csk::detail::bounds(b, f, *p, csk::detail::cut_pad(b, f));
+            auto const box = csk::detail::bounds(b, f, *p, csk::detail::cut_pad(b, f, *p));
             for (int c = 0; c < 3 && h.sin_theta >= 0.5f; ++c) {
                 ASSERT_LE(box.lo[c], at[c]) << i;
                 ASSERT_GE(box.hi[c], at[c]) << i;
