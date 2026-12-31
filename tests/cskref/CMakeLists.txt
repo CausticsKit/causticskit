@@ -8,8 +8,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(cskref PRIVATE CausticsKit::runtime Threads::Threads csk_options)
 set_target_properties(cskref PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF) # as the public headers
 # The slab test in s1.h divides by zero direction components on purpose (pbrt-v4
-# Bounds3::IntersectP). MSVC warns about it (C4723) where fog.cpp passes its constant kUp, there
-# and in photon.h's walk_ray.
+# Bounds3::IntersectP). MSVC warns about it (C4723) where fog.cpp passes its constant kUp.
 set_source_files_properties(fog.cpp PROPERTIES COMPILE_OPTIONS $<$<CXX_COMPILER_ID:MSVC>:/wd4723>)
 
 # 16 seeds keep the spread of the fitted slope near 0.01. Sanitizer builds are several times

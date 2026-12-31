@@ -89,8 +89,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      # Upstream release binaries, as Linux and macOS take those of their package managers: vcpkg
-      # builds Embree from source, which takes too long. oneTBB 2022.3.0 is the version Embree
+      # Upstream release binaries, as Linux and macOS on arm64 take those of their package managers:
+      # vcpkg builds Embree from source, which takes too long. oneTBB 2022.3.0 is the version Embree
       # 4.4.1 ships: the two tbb12.dll are the same file. GoogleTest comes through FetchContent.
       - name: Embree and oneTBB
         run: |
@@ -123,18 +123,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-15, werror: "ON" }
-          # x86-64, for the x86-64-v3 object of the kernels as Mach-O has it. Homebrew's headers are
-          # under /usr/local/include there, which CMake never passes as a system directory, so
-          # they warn like the library's own code: no -Werror.
-          - { os: macos-15-intel, werror: "OFF" }
+        # Intel for the x86-64-v3 object of the kernels as Mach-O has it.
+        os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: brew install ninja tbb embree googletest
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAUSTICSKIT_WARNINGS_AS_ERRORS=${{ matrix.werror }}
+      - if: matrix.os == 'macos-15'
+        run: brew install ninja tbb embree googletest
+      # Homebrew has had no new bottles for Intel since September 2026 and would build Embree and
+      # LLVM from source, so upstream release binaries, as on Windows. Embree's archive brings a
+      # libtbb, removed so that a process loads only oneTBB's. Not in the checkout: CMake leaves a
+      # project's own directories out of the rpaths of what it installs (tests/consumer).
+      - name: Embree and oneTBB
+        if: matrix.os == 'macos-15-intel'
+        working-directory: ${{ runner.temp }}
+        run: |
+          fetch() { curl -fsSL --retry 3 -o "$1" "$2" && echo "$3  $1" | shasum -a 256 -c; }
+          fetch embree.zip https://github.com/RenderKit/embree/releases/download/v4.4.1/embree-4.4.1.x86_64.macosx.zip \
+            bbbfc0a1beea14c157d17349b71151b846baad884d81fb5da6d74fb8b0bacaec
+          fetch tbb.tgz https://github.com/uxlfoundation/oneTBB/releases/download/v2022.3.0/oneapi-tbb-2022.3.0-mac.tgz \
+            f9f9369e956bd1cb1efbe6eab400291970e55fad1f3ae2a33bc96d991882ed38
+          mkdir -p deps/embree
+          tar -xf embree.zip -C deps/embree
+          tar -xf tbb.tgz -C deps
+          rm deps/embree/lib/libtbb*
+          echo "CMAKE_PREFIX_PATH=$PWD/deps/embree:$PWD/deps/oneapi-tbb-2022.3.0" >> "$GITHUB_ENV"
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAUSTICSKIT_WARNINGS_AS_ERRORS=ON
       - run: cmake --build build
       # Without the variant its test skips, and the job would still pass.
       - if: matrix.os == 'macos-15-intel'

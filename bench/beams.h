@@ -42,10 +42,10 @@ inline std::vector<csk::beam::Header> beams(uint32_t n) {
             t = std::min(t, ((d[a] > 0.f ? 1.f : 0.f) - x[a]) / d[a]);
         v[i].p0 = x;
         v[i].p1 = x + d * t;
-        shadow += double{std::hypot(d.x, d.y) * t};
+        shadow += static_cast<double>(std::hypot(d.x, d.y) * t);
     }
     for (csk::beam::Header& b : v)
-        b.radius = static_cast<float>(double{kMet} / (2.0 * shadow));
+        b.radius = static_cast<float>(static_cast<double>(kMet) / (2.0 * shadow));
     return v;
 }
 

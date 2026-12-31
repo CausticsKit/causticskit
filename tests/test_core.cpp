@@ -276,7 +276,7 @@ TEST(StreamPick, KeepsEachByItsWeightAndLeavesAUniform) {
     }
     for (std::size_t i = 0; i < std::size(weights); ++i)
         for (double const n : count[i])
-            EXPECT_NEAR(n / kUniforms, double{weights[i]} / 16.0 / kBins, 1e-5) << i;
+            EXPECT_NEAR(n / kUniforms, static_cast<double>(weights[i]) / 16.0 / kBins, 1e-5) << i;
 }
 
 // ---- fixed point

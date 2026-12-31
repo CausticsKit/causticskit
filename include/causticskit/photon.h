@@ -437,6 +437,13 @@ CSK_HD inline bool crosses(PhotonBall const& p, RayQuery const& q, Hit& h) {
     return (t >= q.t0) & (t < q.t1) & (h.d2 < h.r * h.r);
 }
 
+// MSVC warns of the division by zero (C4723) where it inlines walk_ray for a constant direction
+// along an axis. It is on purpose (slab_clip).
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4723)
+#endif
+
 // As walk_near, for a ray: calls visit(i, hit) for the photons whose discs segment q crosses.
 // A box is entered if q crosses it once it is grown by the smaller of its radius and q's clip.
 template <class R, class Visit>
@@ -470,6 +477,10 @@ CSK_HD CSK_FORCEINLINE void walk_ray(PhotonMapView<R> const& m, RayQuery const& 
         },
         [&](uint32_t i, Hit& h) { return crosses(balls[i], q, h); }, visit);
 }
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 } // namespace detail
 

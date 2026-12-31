@@ -40,12 +40,13 @@ struct Morton {
     // A second code: the place of x within its cell, or within the box of `crowd` if that is
     // smaller. In double, over two cells' width, as rounding may leave x just outside its cell.
     CSK_HD uint64_t within(Vec3f x, Morton const& crowd) const {
-        double const unit = double{per_unit};
-        double const finer = (max)(0.5 * double{kCells}, double{crowd.per_unit} / unit);
+        double const unit = static_cast<double>(per_unit);
+        double const finer =
+            (max)(0.5 * static_cast<double>(kCells), static_cast<double>(crowd.per_unit) / unit);
         return code([&](int a) {
-            double const at = double{x[a]};
-            double const place = (at - double{lo[a]}) * unit - cell(x, a) + 0.5;
-            return nearest((min)(place, (at - double{crowd.lo[a]}) * unit) * finer);
+            double const at = static_cast<double>(x[a]);
+            double const place = (at - static_cast<double>(lo[a])) * unit - cell(x, a) + 0.5;
+            return nearest((min)(place, (at - static_cast<double>(crowd.lo[a])) * unit) * finer);
         });
     }
 
