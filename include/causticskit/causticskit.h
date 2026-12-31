@@ -199,11 +199,12 @@ typedef struct CSKBeamHeader {
     float cone_slope; /* the growth of the width per unit of length along the beam */
 } CSKBeamHeader;
 
-/* csk::beam::PixelFootprint: no beam is narrower than `angle` times its distance from `eye`.
-   An angle of 0 means no footprint. */
+/* csk::beam::PixelFootprint: no beam is narrower than `width` plus `angle` times its distance
+   from `eye`. 0 for both means no footprint. */
 typedef struct CSKPixelFootprint {
     float eye[3];
-    float angle;
+    float angle; /* of a perspective camera's pixel */
+    float width; /* of an orthographic camera's pixel */
 } CSKPixelFootprint;
 
 /* The path time of a timed deposit and the half width of its time kernel, as fractions of

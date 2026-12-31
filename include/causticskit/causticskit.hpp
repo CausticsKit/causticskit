@@ -134,7 +134,7 @@ struct DepositsDesc {
 namespace detail {
 
 inline beam::PixelFootprint footprint(CSKPixelFootprint const& f) {
-    return {{f.eye[0], f.eye[1], f.eye[2]}, f.angle};
+    return {{f.eye[0], f.eye[1], f.eye[2]}, f.angle, f.width};
 }
 
 // Records cross the C ABI as bytes, into the library's arrays, which malloc aligns (not

@@ -28,11 +28,15 @@ struct Header {
 };
 static_assert(sizeof(Header) == 36, "a beam, shared with the device");
 
-// The pixel footprint: where the camera sees a beam, the beam is no narrower than `angle`
-// times its distance from the eye [CK20 6.2.1]. An angle of 0 means no footprint.
+// The pixel footprint: where the camera sees a beam, the beam is no narrower than a pixel [CK20
+// 6.2.1]. A perspective camera's pixel has an angle and an orthographic one's a width. 0 for both
+// means no footprint.
 struct PixelFootprint {
     Vec3f eye;
     float angle = 0.0f;
+    float width = 0.0f;
+
+    CSK_HD float at(Vec3f const& x) const { return width + angle * length(x - eye); }
 };
 
 // A primitive of a map: the part [s0, s1) of a beam's axis. A beam's first piece starts at
@@ -52,7 +56,7 @@ static_assert(sizeof(GpuPiece) == 48, "a GPU map's primitive, shared with the de
 
 // The kernel's width at the point x, which lies s along the beam from p0.
 CSK_HD inline float width(Header const& b, PixelFootprint const& f, Vec3f const& x, float s) {
-    return (detail::max)(b.radius + b.cone_slope * s, f.angle * length(x - f.eye));
+    return (detail::max)(b.radius + b.cone_slope * s, f.at(x));
 }
 
 // The box that the kernel reaches along the whole beam. The width is largest at one end,
@@ -127,7 +131,7 @@ CSK_HD inline bool hit(Header const& b, Query const& q, Hit& h, PixelFootprint c
     // in long runs.
     Vec3f const x = b.p0 + v * s;
     float const w = width(b, f, x, s);
-    float const foot = f.angle * length(x - f.eye);
+    float const foot = f.at(x);
     float const wp = (detail::min)(q.w_pixel > 0.0f ? q.w_pixel : foot > 0.0f ? foot : w, w);
     float const wr = wp + (w - wp) * std::sqrt(detail::clamp(q.u_width, 0.0f, 1.0f));
     if (!(wr > detail::kMinBeamSize)) // also a NaN u_width, which clamp passes through

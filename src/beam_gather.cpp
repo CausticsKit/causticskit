@@ -85,7 +85,7 @@ void gather_beams(uintptr_t root, beam::PixelFootprint const& f, beam::Query con
             F const x[3] = {p0[0] + v[0] * s, p0[1] + v[1] * s, p0[2] + v[2] * s};
             F const xe[3] = {x[0] - f.eye.x, x[1] - f.eye.y, x[2] - f.eye.z};
             F const cone = F::load(l.radius + h) + F::load(l.cone_slope + h) * s;
-            F const foot = f.angle * embree::sqrt(dot3(xe, xe));
+            F const foot = f.width + f.angle * embree::sqrt(dot3(xe, xe));
             F const w = select(cone < foot, foot, cone);
             F const wpx = pixel ? F(q.w_pixel) : select(0.0f < foot, foot, w);
             F const wp = select(w < wpx, w, wpx); // unqualified: vfloat4's is a friend
@@ -149,7 +149,7 @@ void gather_point_beams(uintptr_t root, beam::PixelFootprint const& f, Query con
             // beam::width at a, then kernel_radius; the selects match detail::max and detail::min
             F const ae[3] = {a[0] - f.eye.x, a[1] - f.eye.y, a[2] - f.eye.z};
             F const cone = F::load(l.radius + h) + F::load(l.cone_slope + h) * s;
-            F const foot = f.angle * embree::sqrt(dot3(ae, ae));
+            F const foot = f.width + f.angle * embree::sqrt(dot3(ae, ae));
             F const w = select(cone < foot, foot, cone);
             F const r = clip ? select(qr < w, qr, w) : w;
             auto const ok = (kMinBeamSize <= len) & (0.0f <= s) & (s <= len) &

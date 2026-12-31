@@ -327,11 +327,12 @@ segments of a ray count each volume photon once. A `csk::beam::Query` is closed,
 `cone_slope` × s and the pixel's footprint. The first describes a photon whose footprint grows as
 it flies [CK20 §4.3]. The second keeps a beam from being narrower than a pixel where the camera
 sees it [CK20 §6.2.1]. The footprint is off unless you set `csk::BeamMapDesc::pixel_footprint` to
-`{{eye.x, eye.y, eye.z}, pixel_angle}` and pass the desc to the map's constructor. A lookup can
-also draw its radius between the pixel's and the beam's own. `beam::Query::u_width` is the
-uniform random number for that draw, one for all the beams of a query. The pixel's radius is
-`beam::Query::w_pixel` if you set it above 0, and otherwise the map's footprint. With a
-`u_width` of 1, or without a pixel radius, each beam keeps its own.
+`{{eye.x, eye.y, eye.z}, pixel_angle, 0}`, or for an orthographic camera to
+`{{}, 0, pixel_width}`, and pass the desc to the map's constructor. A lookup can also draw its
+radius between the pixel's and the beam's own. `beam::Query::u_width` is the uniform random number
+for that draw, one for all the beams of a query. The pixel's radius is `beam::Query::w_pixel` if
+you set it above 0, and otherwise the map's footprint. With a `u_width` of 1, or without a pixel
+radius, each beam keeps its own.
 
 **Beams at a point.** `beam_map.gather(csk::Query{x}, visit)` calls `visit(i, h, kt)` for every
 beam whose radius reaches the point `x`, with `h` a `csk::beam::PointHit` [Jar11 §6.2, eq. 24].

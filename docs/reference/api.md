@@ -1514,7 +1514,7 @@ class BeamMap {
 | `BeamMapDesc` field | Default | Meaning |
 |---|---|---|
 | `build_quality` | `CSK_BUILD_QUALITY_HIGH` | The quality of the map's tree, as Embree's build quality. The other values are `CSK_BUILD_QUALITY_MEDIUM` and `CSK_BUILD_QUALITY_LOW`. |
-| `pixel_footprint` | none | A `CSKPixelFootprint` with the camera position `eye[3]` and the `angle` that one pixel subtends. No beam is then narrower than `angle` times its distance from the eye [CK20 §6.2.1]. An angle of 0 means no footprint. |
+| `pixel_footprint` | none | A `CSKPixelFootprint` with the camera position `eye[3]` and the `angle` that one pixel subtends, or the `width` of an orthographic camera's pixel. No beam is then narrower than `width` plus `angle` times its distance from the eye [CK20 §6.2.1]. 0 for both means no footprint. |
 | `rtc_device` | null | For a CPU map. An Embree `RTCDevice` of your own, or null for the library's. Pass your own to limit Embree's threads or to account for its memory. |
 | `gpu` | an instance structure | For a GPU map. |
 
@@ -1608,6 +1608,9 @@ beam to `s` × phase function × `k`, times `time_weight` [Jar11 §6.2].
 struct beam::PixelFootprint {
     Vec3f eye;
     float angle = 0.0f;
+    float width = 0.0f;
+
+    float at(Vec3f const& x) const; // width + angle × |x - eye|
 };
 
 float beam::width(beam::Header const& b, beam::PixelFootprint const& f, Vec3f const& x, float s);

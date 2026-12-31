@@ -139,7 +139,7 @@ void gather_matches_brute_force(csk::Device const& d) {
         times.push_back({u(rng), 0.5f});
     }
     csk::BeamMapDesc fd;
-    fd.pixel_footprint = {{0.5f, 0.5f, -2.f}, 0.004f}; // 0.008-0.012 wide over the cube
+    fd.pixel_footprint = {{0.5f, 0.5f, -2.f}, 0.003f, 0.002f}; // 0.008-0.011 wide over the cube
     csk::BeamMap untimed(d, fd), timed(d);
     double const pieces = d.stat("beam_map.pieces"), beams = d.stat("beam_map.beams");
     ASSERT_TRUE(untimed.build(fill(d, all)));
@@ -204,7 +204,7 @@ void gather_matches_brute_force_on_axes(csk::Device const& d) {
             int const c = r != a ? 3 - r - a : (r + 1) % 3;
             // cut_pad (beam_cut.h) of a beam that is one piece
             float const pad =
-                csk::detail::gamma(50) * (length(b.p0) + length(b.p1 - b.p0) + b.radius);
+                csk::detail::gamma(52) * (length(b.p0) + length(b.p1 - b.p0) + b.radius);
 #if CSK_TEST_INTERNAL
             ASSERT_EQ(pad, csk::detail::cut_pad(b, {}, {0, -kInf, kInf}));
 #endif
@@ -344,7 +344,7 @@ void point_gather_matches_brute_force(csk::Device const& d) {
             times.push_back({u(rng), 0.5f});
         }
         csk::BeamMapDesc fd;
-        fd.pixel_footprint = {{0.5f + off, 0.5f + off, 0.5f + off}, 0.01f};
+        fd.pixel_footprint = {{0.5f + off, 0.5f + off, 0.5f + off}, 0.01f, 0.f};
         csk::BeamMap untimed(d, fd), timed(d);
         ASSERT_TRUE(untimed.build(fill(d, all)));
         ASSERT_TRUE(timed.build(fill(d, all, &times)));
@@ -484,6 +484,7 @@ TEST(PhotonBeams, CutsPiecesKWidthsLong) {
     Header const far{{1.f, 0.f, 0.f}, {3.f, 0.f, 0.f}, 0.f};
     csk::beam::PixelFootprint const origin{{0.f, 0.f, 0.f}, 1.f / 64.f}; // 16 widths: (1 + s) / 4
     EXPECT_EQ(ends(far, origin), (S{-inf, 0.25f, 0.5625f, 0.953125f, 1.44140625f, inf}));
+    EXPECT_EQ(ends(far, {{}, 0.f, 1.f / 32.f}), (S{-inf, 0.5f, 1.f, 1.5f, inf}));
     EXPECT_EQ(ends({{0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.f}, {}), (S{-inf, inf}));
     auto const capped = cut({{0.f, 0.f, 0.f}, {100.f, 0.f, 0.f}, 1e-6f}, {});
     EXPECT_EQ(capped.size(), csk::detail::kMaxPieces);
@@ -516,7 +517,7 @@ TEST(PhotonBeams, PieceBoxesHoldTheKernel) {
         float const size = i % 4 ? 1.f : 0.001f;
         csk::beam::PixelFootprint f;
         if (i % 4 < 2)
-            f = {{0.5f, 0.5f, -2.f}, 0.001f};
+            f = {{0.5f, 0.5f, -2.f}, 0.001f, i % 8 < 4 ? 0.f : 0.001f};
         Vec3f const p0 = Vec3f{u(rng), u(rng), u(rng)} * (i % 4 == 3 ? 0.f : size);
         Header const b{p0,
                        p0 + (Vec3f{u(rng), u(rng), u(rng)} - Vec3f(0.5f)) * size,
@@ -739,7 +740,7 @@ TEST(PhotonBeams, ParallelAndMissedBeamsAddNothing) {
 }
 
 // Without a pixel width in the query, the minimum width [CK20 6.2.1] is the map's footprint at
-// the hit (0.02 at 2 from the eye), else the beam's own width.
+// the hit (0.02 at 2 from the eye, or everywhere), else the beam's own width.
 TEST(PhotonBeams, UnknownPixelWidthIsTheFootprintAtTheHit) {
     Header const b{{-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, 0.1f};
     csk::beam::Query q;
@@ -750,9 +751,11 @@ TEST(PhotonBeams, UnknownPixelWidthIsTheFootprintAtTheHit) {
         q.origin = {0.f, -2.f, z};
         return csk::beam::hit(b, q, h, f);
     };
-    csk::beam::PixelFootprint const f{{0.f, -2.f, 0.f}, 0.01f};
-    EXPECT_TRUE(hits(0.019f, f));
-    EXPECT_FALSE(hits(0.021f, f));
+    for (csk::beam::PixelFootprint const f :
+         {csk::beam::PixelFootprint{{0.f, -2.f, 0.f}, 0.01f}, {{}, 0.f, 0.02f}}) {
+        EXPECT_TRUE(hits(0.019f, f));
+        EXPECT_FALSE(hits(0.021f, f));
+    }
     EXPECT_TRUE(hits(0.099f, {}));
     EXPECT_FALSE(hits(0.101f, {}));
 }
@@ -1621,12 +1624,15 @@ TEST(Beams, DescIsValidated) {
     EXPECT_EQ(cskNewBeamMap(d.get(), &bd), nullptr);
     EXPECT_EQ(d.error(), CSK_ERROR_INVALID_ARGUMENT);
     bd.build_quality = CSK_BUILD_QUALITY_HIGH;
-    for (int k = 0; k < 3; ++k) { // the footprint needs a finite eye and a finite angle >= 0
+    // The footprint needs a finite eye, angle and width, the last two >= 0.
+    for (int k = 0; k < 4; ++k) {
         CSKBeamMapDesc f = bd;
         if (k == 0)
             f.pixel_footprint.angle = -1.f;
         else if (k == 1)
             f.pixel_footprint.angle = std::numeric_limits<float>::infinity();
+        else if (k == 2)
+            f.pixel_footprint.width = -1.f;
         else
             f.pixel_footprint.eye[2] = std::numeric_limits<float>::quiet_NaN();
         EXPECT_EQ(cskNewBeamMap(d.get(), &f), nullptr) << k;

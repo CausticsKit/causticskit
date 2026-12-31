@@ -393,7 +393,8 @@ TEST(GpuPieces, AreTheHostsCut) {
               cudaSuccess);
     ASSERT_EQ(cudaMemcpy(d_beams, beams.data(), n * sizeof(beam::Header), cudaMemcpyHostToDevice),
               cudaSuccess);
-    for (beam::PixelFootprint const f : {beam::PixelFootprint{}, {{1.0f, 2.0f, 3.0f}, 1e-3f}}) {
+    for (beam::PixelFootprint const f :
+         {beam::PixelFootprint{}, {{1.0f, 2.0f, 3.0f}, 1e-3f, 1e-3f}}) {
         std::vector<beam::GpuPiece> want;
         std::vector<Box> want_boxes;
         std::vector<Instance> want_instances;

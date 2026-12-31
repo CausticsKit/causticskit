@@ -74,16 +74,16 @@ CSK_HD inline float widest(beam::Header const& b, beam::PixelFootprint const& f,
 }
 
 // How far rounding takes a hit of beam::hit out of its piece's box, if neither |p0| + s + w nor
-// |o| exceeds r. A rounding moves a point by at most 2^-24 of a length, and at most 50 r add up: 3
-// in the ray's point, 4 in the beam's and the ends, 18 in the distance and the widths, and 25 in s
+// |o| exceeds r. A rounding moves a point by at most 2^-24 of a length, and at most 52 r add up: 3
+// in the ray's point, 4 in the beam's and the ends, 20 in the distance and the widths, and 25 in s
 // and the box's sides.
 CSK_HD inline float hit_pad(float r) {
-    return gamma(50) * r;
+    return gamma(52) * r;
 }
 
-// The padding of piece p of beam b, for rays that start no farther from 0 than the piece and the
-// footprint's eye together. |o| is in 9 of hit_pad's roundings. A hit of a ray from farther off is
-// lost if it is within rounding of the box's side.
+// The padding of piece p of beam b, for rays that start no farther from 0 than the piece and a
+// perspective footprint's eye together. |o| is in 9 of hit_pad's roundings. A hit of a ray from
+// farther off is lost if it is within rounding of the box's side.
 CSK_HD inline float cut_pad(beam::Header const& b, beam::PixelFootprint const& f,
                             beam::Piece const& p) {
     PieceEnds const e = ends(b, p);

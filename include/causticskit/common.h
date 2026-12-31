@@ -5,7 +5,7 @@
 
 /* The layout version of the views that the core reads. cskDeviceDescInit compiles the host's
    value in, and device creation checks it. */
-#define CSK_VIEW_VERSION 9
+#define CSK_VIEW_VERSION 10
 
 #if defined(__CUDACC__)
 #define CSK_HD __host__ __device__

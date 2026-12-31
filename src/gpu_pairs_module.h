@@ -36,7 +36,7 @@ struct BeamFind {
     PhotonTime const* times;
     unsigned char const* queries; // CSKBeamQuery, `stride` bytes apart
     uint64_t handle;              // the map's GAS, or IAS over instances
-    float eye[3], angle;          // the map's PixelFootprint
+    float eye[3], angle, width;   // the map's PixelFootprint
     uint32_t stride;
     // For a window find (gpu_pairs.cpp). cap: the most pieces a window tests before it is marked
     // (mark). marked[j]: whether window j of the batch is marked. windows: the pieces of the
@@ -50,11 +50,14 @@ struct BeamFind {
         float const* const f = reinterpret_cast<float const*>(queries + std::size_t{i} * stride);
         return {{f[0], f[1], f[2]}, {f[3], f[4], f[5]}, f[6], f[7], f[8], f[9], f[10]};
     }
+    CSK_HD beam::PixelFootprint footprint() const {
+        return {{eye[0], eye[1], eye[2]}, angle, width};
+    }
     // Whether the window of q meets the beam of piece p within the piece, with a time kernel
     // > 0: the test of cskBeamMapGather.
     CSK_HD bool hit(uint32_t p, beam::Query const& q, beam::Hit& h) const {
         beam::GpuPiece const& g = pieces[p];
-        return beam::hit(g.header, q, h, {{eye[0], eye[1], eye[2]}, angle}, &g.piece) &&
+        return beam::hit(g.header, q, h, footprint(), &g.piece) &&
                time_kernel(times ? times + g.piece.beam : nullptr, q.time) > 0.0f;
     }
     // hit for window piece k: true only for the piece of the window that holds the hit's tc.
@@ -65,7 +68,7 @@ struct BeamFind {
     // The same for a point (cskBeamMapGatherPoint).
     CSK_HD bool hit(uint32_t p, Query const& q, beam::PointHit& h) const {
         beam::GpuPiece const& g = pieces[p];
-        return beam::hit(g.header, q, h, {{eye[0], eye[1], eye[2]}, angle}, &g.piece) &&
+        return beam::hit(g.header, q, h, footprint(), &g.piece) &&
                time_kernel(times ? times + g.piece.beam : nullptr, q.time) > 0.0f;
     }
 };

@@ -130,13 +130,13 @@ bool aligned(void const* a, uint32_t stride) {
 }
 
 #if CSK_ENABLE_BEAMS
-// The pixel footprint of a beam map: a finite eye, and a finite angle >= 0.
+// The pixel footprint of a beam map: a finite eye, and a finite angle and width >= 0.
 void check_footprint(CSKPixelFootprint const& f, char const* desc) {
     if (!(std::isfinite(f.eye[0]) && std::isfinite(f.eye[1]) && std::isfinite(f.eye[2]) &&
-          std::isfinite(f.angle) && f.angle >= 0.0f))
+          std::isfinite(f.angle) && f.angle >= 0.0f && std::isfinite(f.width) && f.width >= 0.0f))
         throw csk::detail::Failure(CSK_ERROR_INVALID_ARGUMENT,
                                    std::string(desc) + ": pixel_footprint's eye not finite, or "
-                                                       "its angle < 0 or not finite");
+                                                       "its angle or width < 0 or not finite");
 }
 #endif
 

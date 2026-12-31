@@ -466,7 +466,7 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1, bool built =
         }
     }
     csk::BeamMapDesc bd;
-    bd.pixel_footprint = {{0.5f, 0.5f, -1.0f}, 0.02f};
+    bd.pixel_footprint = {{0.5f, 0.5f, -1.0f}, 0.02f, 0.01f};
     csk::BeamMap map(dev, bd);
     ASSERT_TRUE(map.build(pass));
     BeamMapView<RgbBeam> const v = map.view<RgbBeam>();
@@ -524,6 +524,7 @@ static void beams(OptixTest& t, CSKGpuAccel accel, int devices = 1, bool built =
         EXPECT_EQ(g.instanced, accel == CSK_GPU_ACCEL_IAS);
         EXPECT_EQ(g.footprint.eye.z, -1.0f);
         EXPECT_EQ(g.footprint.angle, 0.02f);
+        EXPECT_EQ(g.footprint.width, 0.01f);
         BeamParams const bp{g, q.get(), sets.get(), sums.get(), gmap.handle(), words, nullptr};
         pipe.launch(bp, n);
         std::vector<uint32_t> const gpu_sets = sets.download();

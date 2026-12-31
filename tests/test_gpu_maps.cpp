@@ -2783,7 +2783,7 @@ TEST(GpuBeamMap, BuildsOnTheDevice) {
     ASSERT_TRUE(compact(dep, stored.get()));
     { // refused because of the map's pixel footprint alone
         csk::BeamMapDesc md;
-        md.pixel_footprint = {{0.0f, 0.0f, 0.0f}, 1e30f};
+        md.pixel_footprint = {{0.0f, 0.0f, 0.0f}, 1e30f, 0.0f};
         csk::BeamMap wide(gd, md);
         EXPECT_FALSE(wide.build(a));
         EXPECT_EQ(gd.error(), CSK_ERROR_INVALID_ARGUMENT);
@@ -3017,13 +3017,15 @@ TEST(GpuBeamMap, ChecksItsDeviceAndDesc) {
     md.gpu.sbt_offset = UINT32_MAX;
     EXPECT_FALSE(csk::BeamMap(with_optix, md));
     EXPECT_EQ(with_optix.error(), CSK_ERROR_INVALID_ARGUMENT);
-    // The pixel footprint needs a finite eye and a finite angle >= 0.
-    for (int k = 0; k < 3; ++k) {
+    // The pixel footprint needs a finite eye, angle and width, the last two >= 0.
+    for (int k = 0; k < 4; ++k) {
         csk::BeamMapDesc d;
         if (k == 0)
             d.pixel_footprint.angle = -1.0f;
         else if (k == 1)
             d.pixel_footprint.angle = std::numeric_limits<float>::infinity();
+        else if (k == 2)
+            d.pixel_footprint.width = -1.0f;
         else
             d.pixel_footprint.eye[1] = std::numeric_limits<float>::quiet_NaN();
         EXPECT_FALSE(csk::BeamMap(with_optix, d)) << k;
@@ -3170,7 +3172,7 @@ TEST(GpuBeamPairs, AreTheCpuGathersVisits) {
     };
     PairList plain;
     for (Case const& c :
-         {Case{false, {}}, Case{true, {}}, Case{false, {{0.5f, 0.5f, -2.0f}, 0.01f}}}) {
+         {Case{false, {}}, Case{true, {}}, Case{false, {{0.5f, 0.5f, -2.0f}, 0.008f, 0.004f}}}) {
         csk::BeamMap const m = cpu_beams(dev, n, c.timed, c.f);
         BeamMapView<RgbBeam> const v = m.view<RgbBeam>();
         PairList want;
@@ -3300,14 +3302,14 @@ TEST(GpuBeamPairs, FindAFocusFromTheBeams) {
     for (int c = 0; c < 3; ++c) {
         bool const timed = c == 1;
         CSKPixelFootprint const f =
-            c == 2 ? CSKPixelFootprint{{0.5f, 0.5f, -2.0f}, 0.004f} : CSKPixelFootprint{};
+            c == 2 ? CSKPixelFootprint{{0.5f, 0.5f, -2.0f}, 0.003f, 0.002f} : CSKPixelFootprint{};
         std::mt19937 rng(7);
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
         auto const u = [&] { return u01(rng); };
         csk::BeamDeposits<RgbBeam> pass(dev, cpu_desc(timed));
         {
             auto b = pass.block(0);
-            beam::PixelFootprint const pf{{f.eye[0], f.eye[1], f.eye[2]}, f.angle};
+            beam::PixelFootprint const pf{{f.eye[0], f.eye[1], f.eye[2]}, f.angle, f.width};
             float widest = 0.0f;
             int n = 0;
             auto const push = [&](Vec3f const& p0, Vec3f const& p1, float r, float cone = 0.0f) {
@@ -3749,7 +3751,7 @@ TEST(GpuBeamPointPairs, AreTheCpuGathersVisits) {
     };
     PairList plain;
     for (Case const& c :
-         {Case{false, {}}, Case{true, {}}, Case{false, {{0.5f, 0.5f, -2.0f}, 0.01f}}}) {
+         {Case{false, {}}, Case{true, {}}, Case{false, {{0.5f, 0.5f, -2.0f}, 0.008f, 0.004f}}}) {
         csk::BeamMap const m = cpu_beams(dev, n, c.timed, c.f);
         BeamMapView<RgbBeam> const v = m.view<RgbBeam>();
         std::vector<QueryRecord> const qr = beam_points(m, nq);
@@ -3915,15 +3917,15 @@ std::vector<unsigned char> beam_bytes(csk::BeamMap const& m, bool gpu = false) {
     return b;
 }
 
-// A beam map's pixel footprint: the eye, then the angle.
-std::array<float, 4> footprint_of(csk::BeamMap const& m) {
+// A beam map's pixel footprint: the eye, the angle, the width.
+std::array<float, 5> footprint_of(csk::BeamMap const& m) {
     CSKBeamMapData d{};
     EXPECT_TRUE(cskBeamMapGetData(m.get(), &d));
     CSKPixelFootprint const& f = d.pixel_footprint;
-    return {f.eye[0], f.eye[1], f.eye[2], f.angle};
+    return {f.eye[0], f.eye[1], f.eye[2], f.angle, f.width};
 }
 
-constexpr CSKPixelFootprint kFootprint{{0.5f, 0.5f, -2.0f}, 0.01f};
+constexpr CSKPixelFootprint kFootprint{{0.5f, 0.5f, -2.0f}, 0.008f, 0.004f};
 
 template <class T> std::vector<T> field(std::vector<Appended> const& w, T Appended::* f) {
     std::vector<T> v;
@@ -4043,7 +4045,7 @@ TEST(GpuBeamMap, DownloadsAsTheCpuBuildsIt) {
     EXPECT_EQ(footprint_of(c), footprint_of(g));
     csk::BeamDeposits<RgbBeam> const none(dev);
     ASSERT_TRUE(c.build(none));
-    EXPECT_EQ(footprint_of(c), (std::array<float, 4>{}));
+    EXPECT_EQ(footprint_of(c), (std::array<float, 5>{}));
 
     csk::Device small(csk::DeviceDesc::defaults());
     csk::BeamMap d = cpu_beams(small, 10);

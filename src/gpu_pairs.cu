@@ -106,7 +106,7 @@ __device__ bool window_beam(BeamFind const& b, BeamReach const& r, uint32_t i, W
         return false;
     Vec3f lo, hi;
     box_bounds(r.box, lo, hi);
-    // Rounding moves the window's boxes by 3 |o| + 44 |far|, counted as for hit_pad
+    // Rounding moves the window's boxes by 3 |o| + 46 |far|, counted as for hit_pad
     Vec3f const far = (csk::max)(-lo, hi);
     w.pad = hit_pad(length(q.origin) + length(far));
     Vec3f const inv{1.0f / q.dir.x, 1.0f / q.dir.y, 1.0f / q.dir.z};
@@ -157,7 +157,7 @@ __global__ void window_pairs_kernel(BeamFind b, uint32_t const* order, uint32_t 
     PieceEnds const e = ends(g.header, g.piece);
     if (!(dot(e.v, e.v) > 0.0f)) // a beam beam::hit refuses for its length
         return;
-    beam::PixelFootprint const f{{b.eye[0], b.eye[1], b.eye[2]}, b.angle};
+    beam::PixelFootprint const f = b.footprint();
     Vec3f const inv{1.0f / e.v.x, 1.0f / e.v.y, 1.0f / e.v.z}, w(widest(g.header, f, e));
     walk(
         tree.nodes, tree.root,
